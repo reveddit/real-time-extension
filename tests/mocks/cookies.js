@@ -1,7 +1,9 @@
 // A fake of the browser's cookies API over one in-memory jar, keyed by domain,
 // path and name the way a browser keys cookies. cookies.set follows the rules
 // the tests rely on: no domain makes a host-only cookie, no expiry a session
-// cookie, and it resolves with the cookie it set.
+// cookie, and it resolves with the cookie it set. A cookie with another
+// storeId is in another store, such as a Firefox private window's or
+// container's, which a call reaches only by naming it.
 import { vi } from 'vitest'
 
 export const COOKIE_EXPIRES = 2000000000
@@ -22,24 +24,42 @@ export const cookie = (name, value, extra = {}) => ({
     ...extra,
 })
 
+// The default store's id, as Chrome names it
+const DEFAULT_STORE = '0'
+const storeOf = c => c.storeId ?? DEFAULT_STORE
+const inStore = (c, storeId) => storeOf(c) === (storeId ?? DEFAULT_STORE)
+
 export const jar = new Map()
-export const cookieKey = c => `${c.domain}|${c.path}|${c.name}`
+export const cookieKey = c =>
+    `${storeOf(c) === DEFAULT_STORE ? '' : `${storeOf(c)}|`}${c.domain}|${c.path}|${c.name}`
 export const fill = cookies => {
     jar.clear()
     for (const c of cookies) jar.set(cookieKey(c), { ...c })
 }
-export const find = name => [...jar.values()].find(c => c.name === name)
+export const find = (name, storeId) => [...jar.values()].find(c => c.name === name && inStore(c, storeId))
 
 export const cookiesApi = {
-    getAll: vi.fn(async ({ domain }) => [...jar.values()].filter(c => c.domain.replace(/^\./, '').endsWith(domain))),
-    get: vi.fn(async ({ name, url }) => {
+    getAll: vi.fn(async ({ domain, storeId }) =>
+        [...jar.values()].filter(c => inStore(c, storeId) && c.domain.replace(/^\./, '').endsWith(domain)),
+    ),
+    get: vi.fn(async ({ name, url, storeId }) => {
         const { hostname } = new URL(url)
-        return [...jar.values()].find(c => c.name === name && hostname.endsWith(c.domain.replace(/^\./, ''))) || null
+        return (
+            [...jar.values()].find(
+                c => c.name === name && inStore(c, storeId) && hostname.endsWith(c.domain.replace(/^\./, '')),
+            ) || null
+        )
     }),
-    remove: vi.fn(async ({ url, name }) => {
+    remove: vi.fn(async ({ url, name, storeId }) => {
         const { hostname, pathname } = new URL(url)
         for (const [k, c] of jar) {
-            if (c.name === name && c.domain.replace(/^\./, '') === hostname && c.path === pathname) jar.delete(k)
+            if (
+                c.name === name &&
+                inStore(c, storeId) &&
+                c.domain.replace(/^\./, '') === hostname &&
+                c.path === pathname
+            )
+                jar.delete(k)
         }
     }),
     set: vi.fn(async d => {

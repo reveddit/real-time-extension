@@ -16,7 +16,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { cookie, fill, jar, cookiesApi } from '../mocks/cookies.js'
-import { refusing, res, untilAborted } from '../mocks/responses.js'
+import { json, refusing, res, untilAborted } from '../mocks/responses.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState, WWW_FETCH_TIMEOUT_MS } from '../../src/src/logged-in-fetch'
@@ -323,6 +323,25 @@ const repeating = [
                 { tab: { url: 'https://www.reveddit.com/v/someuser/' } },
                 answer => answer.error === 'not_logged_in',
             ),
+        },
+    ],
+    [
+        "reveddit.com's requests from a Firefox container tab every 5 seconds while reddit says nobody is signed in there",
+        {
+            every: 5000,
+            start: () => {
+                // Its store holds a login cookie, which reddit's me.json names no one's
+                fill([cookie('reddit_session', 'C1', { storeId: 'firefox-container-1' })])
+                const fetch = vi.fn(async () => json(200, {}))
+                vi.stubGlobal('fetch', fetch)
+                const looks = asking(
+                    { action: 'bridge-fetch', url: 'https://www.reddit.com/api/info.json?id=t1_abc' },
+                    { tab: { url: 'https://www.reveddit.com/v/someuser/', cookieStoreId: 'firefox-container-1' } },
+                    answer => answer.error === 'not_logged_in',
+                )()
+                // Its answers, once reddit has been asked who's signed in there
+                return { ...looks, looked: () => (meJsonReads(fetch) > 0 ? looks.looked() : 0) }
+            },
         },
     ],
 ]

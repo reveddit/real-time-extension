@@ -103,6 +103,19 @@ const REDDIT_LOCATION = { protocol: 'https:', hostname: 'www.reddit.com', href: 
 const FROM_REDDIT_TAB = { tab: { id: 7, url: REDDIT_PAGE }, url: REDDIT_PAGE }
 const REVEDDIT_PAGE = 'https://www.reveddit.com/v/spez/'
 const FROM_REVEDDIT_TAB = { tab: { id: 9, url: REVEDDIT_PAGE }, url: REVEDDIT_PAGE }
+// A Firefox private window's and a container tab's own logins, in their stores
+const TAB_LOGINS = [
+    cookie('reddit_session', 'P1', { storeId: 'firefox-private' }),
+    cookie('reddit_session', 'C1', { storeId: 'firefox-container-1' }),
+]
+const FROM_PRIVATE_WINDOW = {
+    tab: { id: 12, url: REVEDDIT_PAGE, incognito: true, cookieStoreId: 'firefox-private' },
+    url: REVEDDIT_PAGE,
+}
+const FROM_CONTAINER_TAB = {
+    tab: { id: 13, url: REVEDDIT_PAGE, cookieStoreId: 'firefox-container-1' },
+    url: REVEDDIT_PAGE,
+}
 const BRIDGE_URL = 'https://www.reddit.com/user/spez/about/.json'
 
 // A reddit page for the follow button's row to put its button on
@@ -212,6 +225,16 @@ const ROWS = [
         check: bridgeSaysBusy,
     },
     {
+        name: 'the bridge, relayed from a reveddit.com tab in a Firefox private window, with its own login',
+        drive: () => background.send({ action: 'bridge-fetch', url: BRIDGE_URL }, FROM_PRIVATE_WINDOW),
+        check: bridgeSaysBusy,
+    },
+    {
+        name: 'the bridge, relayed from a reveddit.com tab in a Firefox container, with its own login',
+        drive: () => background.send({ action: 'bridge-fetch', url: BRIDGE_URL }, FROM_CONTAINER_TAB),
+        check: bridgeSaysBusy,
+    },
+    {
         name: 'the bridge, from a reveddit.com page in Chrome',
         drive: () =>
             new Promise(resolve =>
@@ -260,7 +283,7 @@ beforeEach(async () => {
     vi.useFakeTimers({ now: clock })
     __resetStorage(SYNC, LOCAL)
     // The browser's login: the second account's during a sign-in
-    fill([cookie('reddit_session', 'S2')])
+    fill([cookie('reddit_session', 'S2'), ...TAB_LOGINS])
     _resetLoggedInFetchState()
     reply = asDuringSignIn
     globalThis.document = parseHTML(REDDIT_DOCUMENT).document

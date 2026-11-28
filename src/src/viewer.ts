@@ -190,20 +190,23 @@ export const inIncognitoContext = (): boolean => {
     }
 }
 
-const redditCookies = async (): Promise<any[]> => {
+// The browser's reddit cookies, or another cookie store's (storeId: a Firefox
+// private window's or container's, tab-login.ts)
+export const redditCookies = async (storeId?: string): Promise<any[]> => {
     try {
-        return ((await browser.cookies.getAll({ domain: 'reddit.com' })) as any[]) || []
+        return ((await browser.cookies.getAll({ domain: 'reddit.com', ...(storeId && { storeId }) })) as any[]) || []
     } catch {
         return []
     }
 }
 // Whether the browser holds a reddit login, by the login cookie names
 // (getRemoteLoginCookies: the news feed's, in case reddit renames its session
-// cookie). A sign-in that ends, grace mode and the bridge ask.
-export const hasRedditLoginCookie = async (): Promise<boolean> => {
+// cookie), or another cookie store does. A sign-in that ends, grace mode and
+// the bridge ask.
+export const hasRedditLoginCookie = async (storeId?: string): Promise<boolean> => {
     try {
         for (const name of await getRemoteLoginCookies()) {
-            if (await browser.cookies.get({ url: 'https://www.reddit.com/', name })) {
+            if (await browser.cookies.get({ url: 'https://www.reddit.com/', name, ...(storeId && { storeId }) })) {
                 return true
             }
         }

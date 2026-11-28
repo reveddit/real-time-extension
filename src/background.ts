@@ -5,7 +5,6 @@ import {
     createNotification,
     createTab,
     setWarningBadge,
-    isOtherIdentity,
     showsWhatsNew,
     BELLS_CHANGED,
     feedbackFormLink,
@@ -39,6 +38,7 @@ import { dropRetiredRests } from './src/request-gates'
 import { setupContextualMenu } from './src/contextMenus'
 import browser from 'webextension-polyfill'
 import { handleBridgeFetch } from './src/bridge'
+import { tabLoginOf } from './src/tab-login'
 import {
     applyRemoteConfig,
     fetchNews,
@@ -363,16 +363,13 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     } else if (request.action === 'bridge-fetch') {
         // Relay from the reveddit.com content script (Firefox has no
         // externally_connectable). Guard on the sender tab's origin; the
-        // Chrome path arrives via onMessageExternal below instead.
+        // Chrome path arrives via onMessageExternal below instead. A tab in a
+        // private window or a container reads with its own login.
         if (!isBridgePage(sender?.tab?.url || sender?.url || '')) {
             sendResponse({ ok: false, status: 0, error: 'forbidden' })
             return true
         }
-        if (isOtherIdentity(sender?.tab)) {
-            sendResponse({ ok: false, status: 0, error: 'unsupported_context' })
-            return true
-        }
-        remoteConfigApplied.then(() => handleBridgeFetch(request)).then(sendResponse)
+        remoteConfigApplied.then(() => handleBridgeFetch(request, tabLoginOf(sender?.tab))).then(sendResponse)
         return true
     } else if (request.action === 'store-reddit-cookies') {
         // Trigger cookie capture in background context

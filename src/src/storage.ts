@@ -721,7 +721,7 @@ const RATE_LIMIT_LEVEL_KEY = 'rate_limit_level'
 // after (see computeAbsentVerifyBudget) so a recovered cycle doesn't burst
 // straight back into the limiter.
 const RATE_LIMIT_LAST_HIT_KEY = 'rate_limit_last_hit'
-const RATE_LIMIT_BASE_MS = 2 * 60 * 1000 // 2 minutes
+export const RATE_LIMIT_BASE_MS = 2 * 60 * 1000 // 2 minutes
 const RATE_LIMIT_MAX_MS = 30 * 60 * 1000 // 30 minutes
 
 // Hits and clears run one at a time, in the order they're called, in every

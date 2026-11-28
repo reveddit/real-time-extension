@@ -97,8 +97,9 @@ export const setWarningBadge = (errorStatus?: string) => {
 
 // Firefox runs one background for every window and container, and its fetches
 // carry the default container's cookies: a private window or a container tab
-// would get another identity's logged-in view. (Chrome and Edge run incognito
-// tabs in their own instance.)
+// would get another identity's logged-in view. The bridge reads for such a tab
+// with its own cookies (tab-login.ts), and monitoring leaves such tabs out.
+// (Chrome and Edge run incognito tabs in their own instance.)
 export const isOtherIdentity = (tab?: chrome.tabs.Tab): boolean => {
     const cookieStoreId = (tab as any)?.cookieStoreId
     return (

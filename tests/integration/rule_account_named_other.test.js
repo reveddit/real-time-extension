@@ -518,6 +518,28 @@ const rows = [
         },
     ],
     [
+        "the website's reads through the bridge from a Firefox private window signed in there as u/other mark both the account's and followed items' removals",
+        async () => {
+            // The browser's own account is someone else
+            __getLocalStorage().last_logged_in_user = 'alice'
+            fill([cookie('reddit_session', 'P1', { storeId: 'firefox-private' })])
+            const children = [
+                [MINE, ACCOUNT],
+                [FOLLOWED, 'someone'],
+            ].map(([name, author]) => ({ kind: 't1', data: { name, author, body: 'text' } }))
+            vi.stubGlobal('fetch', async url =>
+                new URL(url).pathname === '/api/me.json'
+                    ? json(200, { kind: 't2', data: { name: ACCOUNT } })
+                    : json(200, { kind: 'Listing', data: { children } }),
+            )
+            const answer = await handleBridgeFetch(
+                { url: `https://www.reddit.com/api/info.json?id=${MINE},${FOLLOWED}` },
+                { storeId: 'firefox-private', private: true },
+            )
+            expect(answer.data.data.children.map(child => child.data.body)).toEqual(['[removed]', '[removed]'])
+        },
+    ],
+    [
         "signed in as u/other, reddit's pages mark the account's removed items as its own, and no followed item",
         async () => {
             const removed = await new Promise(resolve => loadOwnRemovedSets(resolve))

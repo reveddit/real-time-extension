@@ -1,6 +1,7 @@
 import browser from 'webextension-polyfill'
 import { getViewer, viewerCookieHeaderFor, ViewerAccount, VIEWER_KEY } from './viewer'
 import { isPublicViewUrl, publicCookieHeaderFor, PUBLIC_VIEW_URL_FILTER } from './public-cookies'
+import { tabCookieHeaderFor, TAB_LOGIN_URL_FILTER } from './tab-login'
 
 // The header rules the extension's own requests need (from the background, and
 // the logged-out reads its tab routes send from inside a reddit tab), and
@@ -35,15 +36,23 @@ export function installWebRequestHeaders() {
 
     browser.webRequest.onBeforeSendHeaders.addListener(
         function (details): any {
+            // The extension's own GETs, from no tab, which the next two
+            // branches are kept to
+            const ownGet =
+                details.tabId === -1 &&
+                details.method === 'GET' &&
+                String(details.originUrl || '').startsWith(ownPrefix)
+            // The bridge's reads for a private window or container tab
+            // (tab-login.ts): that tab's cookies replace the request's, if
+            // the marker carries the token of a read that's out
+            const tabHeader = ownGet ? tabCookieHeaderFor(details.url) : null
+            if (tabHeader !== null) {
+                return { requestHeaders: withCookie(details.requestHeaders, tabHeader) }
+            }
             // The extension's own GETs as the second account: its cookies
             // replace the request's, if the marker carries its current token.
             // Firefox lets a blocking listener answer with a promise.
-            if (
-                details.tabId === -1 &&
-                details.method === 'GET' &&
-                /[?&]rv_viewer=/.test(details.url) &&
-                String(details.originUrl || '').startsWith(ownPrefix)
-            ) {
+            if (ownGet && /[?&]rv_viewer=/.test(details.url)) {
                 const withViewerCookies = (viewer: ViewerAccount | null) => ({
                     requestHeaders: withCookie(details.requestHeaders, viewerCookieHeaderFor(details.url, viewer)),
                 })
@@ -92,16 +101,17 @@ export function installWebRequestHeaders() {
             return { requestHeaders: details.requestHeaders }
         },
         {
-            // The rv_ patterns are the markers of the second account and the
-            // logged-out reads (match patterns test the query
-            // string too); keeping this list narrow matters because the
-            // listener is blocking and would otherwise run on every request
-            // the user's own reddit tabs make.
+            // The rv_ patterns are the markers of the second account, the
+            // logged-out reads and the bridge's reads for other windows' tabs
+            // (match patterns test the query string too); keeping this list
+            // narrow matters because the listener is blocking and would
+            // otherwise run on every request the user's own reddit tabs make.
             urls: [
                 'https://oauth.reddit.com/*.json*',
                 'https://*.reddit.com/api/info*',
                 'https://www.reddit.com/*rv_viewer=*',
                 PUBLIC_VIEW_URL_FILTER,
+                TAB_LOGIN_URL_FILTER,
             ],
         },
         opt_extraInfoSpec,

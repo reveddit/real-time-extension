@@ -54,6 +54,11 @@
 //   view (the shadowban signature, lookup-status.ts), the bridge answers 404 for
 //   it, as reddit does logged out.
 // Monitoring's own public-view fetches stay logged out.
+//
+// A reveddit.com tab in a Firefox private window or a container tab reads with
+// its own login instead (tab-login.ts), whose account, asked of reddit, is the
+// user here. Nothing a private window's read does is saved: its log lines go to
+// the console only, and a 429 starts a backoff of its own, kept in memory.
 
 import browser from 'webextension-polyfill'
 import {
@@ -61,15 +66,17 @@ import {
     getMsSinceLastRateLimitHit,
     getObjectNamesForThing,
     getPublicLiveKey,
+    RATE_LIMIT_BASE_MS,
 } from './storage'
 import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
 import { isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
 import { isPlaceholderText, isRemovedInModView, isViewerBlockedItem } from './common'
-import { dlog } from './diaglog'
+import { dlog, consoleOnly } from './diaglog'
 import { getPublicModlogsFeed } from './bridge-config'
-import { fetchLoggedIn, withDeadline } from './logged-in-fetch'
+import { fetchLoggedIn, isBlockPage, withDeadline } from './logged-in-fetch'
 import { isViewerConnecting, hasRedditLoginCookie } from './viewer'
+import { fetchAsTab, tabLoginName, TabLogin } from './tab-login'
 
 const www_reddit = 'https://www.reddit.com'
 
@@ -471,8 +478,24 @@ const ownProfileUser = (url: string, me: string): boolean => {
     return Boolean(me && name && name.toLowerCase() === me.toLowerCase())
 }
 
-export const handleBridgeFetch = async (request: any): Promise<BridgeResponse> => {
+// A bridge 429 must enter the shared backoff; monitoring's next cycle needs to
+// know the IP is hot (message shape matters, see flagIfRateLimited). Other
+// statuses are about one resource and leave the user's warning alone. A
+// private window's reads store nothing, so theirs starts a backoff of their
+// own instead, in memory, as long as the shared one's first.
+let privateBackoffUntil = 0
+const noteRateLimited = (tab?: TabLogin) => {
+    if (tab?.private) {
+        privateBackoffUntil = Date.now() + RATE_LIMIT_BASE_MS
+    } else {
+        flagIfRateLimited(new Error('www.reddit.com request failed: 429'))
+    }
+}
+
+// tab: a Firefox private window's or container tab's own login (tab-login.ts)
+export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<BridgeResponse> => {
     const deadline = Date.now() + BRIDGE_DEADLINE_MS
+    const log = tab?.private ? consoleOnly : dlog
     const url = validateBridgeUrl(request?.url)
     if (!url) {
         return { ok: false, status: 0, error: 'invalid url' }
@@ -483,7 +506,7 @@ export const handleBridgeFetch = async (request: any): Promise<BridgeResponse> =
         return busy()
     }
     // Before any wait: someone logged out shouldn't wait to be told so
-    if (!(await hasRedditLoginCookie())) {
+    if (!(await hasRedditLoginCookie(tab?.storeId))) {
         return { ok: false, status: 0, error: 'not_logged_in' }
     }
     // Before the backoff check: a cycle that ends in a 429 starts one
@@ -491,7 +514,7 @@ export const handleBridgeFetch = async (request: any): Promise<BridgeResponse> =
         const waitStart = Date.now()
         const maxWait = Math.min(BUSY_WAIT_MAX_MS, deadline - Date.now() - MIN_FETCH_MS)
         const idle = await waitUntilIdle(isCycleInFlight, maxWait, BUSY_POLL_MS)
-        dlog(
+        log(
             'bridge',
             `[reveddit] bridge: ${idle ? 'waited' : 'gave up after'} ${Date.now() - waitStart}ms for a monitoring cycle`,
         )
@@ -499,19 +522,47 @@ export const handleBridgeFetch = async (request: any): Promise<BridgeResponse> =
             return busy()
         }
     }
-    const backoffMs = await getRateLimitBackoffRemainingMs()
+    const backoffMs = Math.max(
+        await getRateLimitBackoffRemainingMs(),
+        tab?.private ? privateBackoffUntil - Date.now() : 0,
+    )
     if (backoffMs > 0) {
-        dlog('bridge', `[reveddit] bridge: refusing during rate-limit backoff (${Math.ceil(backoffMs / 1000)}s left)`)
+        log('bridge', `[reveddit] bridge: refusing during rate-limit backoff (${Math.ceil(backoffMs / 1000)}s left)`)
         return { ok: false, status: 0, error: 'rate_limited', retryAfterMs: backoffMs }
     }
     const now = Date.now()
     recentTimes = recentTimes.filter(t => now - t < BRIDGE_WINDOW_MS)
     const budget = computeBridgeBudget(await getMsSinceLastRateLimitHit())
     if (recentTimes.length >= budget) {
-        dlog('bridge', `[reveddit] bridge: window budget exhausted (${budget}/${BRIDGE_WINDOW_MS / 60000}min)`)
+        log('bridge', `[reveddit] bridge: window budget exhausted (${budget}/${BRIDGE_WINDOW_MS / 60000}min)`)
         return { ok: false, status: 0, error: 'budget_exhausted', retryAfterMs: 60 * 1000 }
     }
-    const me = await getLoggedInUser()
+    // Whose view reddit answers with: the user's, as monitoring last saw it, or
+    // a tab's own login's, which reddit is asked for
+    let me: string
+    if (tab) {
+        // me.json is a request too. Reads that came at once share its answer,
+        // and only the one that asked enters a 429 in the backoff.
+        let asked = false
+        const who = await tabLoginName(tab, deadline - Date.now(), () => {
+            asked = true
+            recentTimes.push(Date.now())
+        })
+        if (asked && who.status === 429) {
+            noteRateLimited(tab)
+        }
+        // A miss a page can repeat, so not in the saved log
+        if (who.name === undefined) {
+            consoleOnly('bridge', `[reveddit] bridge: a tab's login unconfirmed (me.json -> ${who.status})`)
+            return { ok: false, status: who.status, error: 'login_unconfirmed' }
+        }
+        if (!who.name) {
+            return { ok: false, status: 0, error: 'not_logged_in' }
+        }
+        me = who.name
+    } else {
+        me = await getLoggedInUser()
+    }
     if (ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
         return { ok: false, status: 404 }
     }
@@ -524,34 +575,35 @@ export const handleBridgeFetch = async (request: any): Promise<BridgeResponse> =
         }
         return withDeadline(deadline - Date.now(), async signal => {
             try {
-                const { response: r, blockPage } = await fetchLoggedIn(url, {
-                    signal,
-                    canRetry: () => deadline - Date.now() >= MIN_FETCH_MS,
-                    // the retry is a request too
-                    onRetry: () => recentTimes.push(Date.now()),
-                    onSwitched: (blocked, answered, status) =>
-                        dlog(
-                            'bridge',
-                            `[reveddit] bridge: block page in cache mode ${blocked}, ${answered} got through (${status})`,
-                        ),
-                })
+                const { response: r, blockPage } = tab
+                    ? await fetchAsTab(url, tab, signal).then(response => ({
+                          response,
+                          blockPage: isBlockPage(response),
+                      }))
+                    : await fetchLoggedIn(url, {
+                          signal,
+                          canRetry: () => deadline - Date.now() >= MIN_FETCH_MS,
+                          // the retry is a request too
+                          onRetry: () => recentTimes.push(Date.now()),
+                          onSwitched: (blocked, answered, status) =>
+                              log(
+                                  'bridge',
+                                  `[reveddit] bridge: block page in cache mode ${blocked}, ${answered} got through (${status})`,
+                              ),
+                      })
                 if (!r.ok) {
-                    dlog(
+                    log(
                         'bridge',
                         `[reveddit] bridge: ${url.split('?')[0]} -> ${r.status}${blockPage ? ' (block page)' : ''}`,
                     )
-                    // A bridge 429 must enter the shared backoff; monitoring's
-                    // next cycle needs to know the IP is hot (message shape
-                    // matters, see flagIfRateLimited). Other statuses are about
-                    // one resource and leave the user's warning alone.
                     if (r.status === 429) {
-                        flagIfRateLimited(new Error(`www.reddit.com request failed: ${r.status}`))
+                        noteRateLimited(tab)
                     }
                     return { ok: false, status: r.status, data: null }
                 }
                 const json = await r.json()
                 if (isMembersOnlyAnswer(json)) {
-                    dlog('bridge', `[reveddit] bridge: ${url.split('?')[0]} -> members-only community, answered 403`)
+                    log('bridge', `[reveddit] bridge: ${url.split('?')[0]} -> members-only community, answered 403`)
                     return { ok: false, status: 403, data: MEMBERS_ONLY_ANSWER }
                 }
                 return {
