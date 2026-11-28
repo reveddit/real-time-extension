@@ -55,10 +55,11 @@
 //   it, as reddit does logged out.
 // Monitoring's own public-view fetches stay logged out.
 //
-// A reveddit.com tab in a Firefox private window or a container tab reads with
-// its own login instead (tab-login.ts), whose account, asked of reddit, is the
-// user here. Nothing a private window's read does is saved: its log lines go to
-// the console only, and a 429 starts a backoff of its own, kept in memory.
+// A reveddit.com tab in a Firefox private window reads with its own login
+// instead (tab-login.ts), whose account, asked of reddit, is the user here.
+// Nothing such a read does is saved: its log lines go to the console only, and
+// a 429 starts a backoff of its own, kept in memory. Container tabs are refused
+// (background.ts).
 
 import browser from 'webextension-polyfill'
 import {
@@ -174,15 +175,17 @@ interface PublicViewContext {
     verifiedLive: Set<string>
 }
 
-const getPublicViewContext = async (me: string): Promise<PublicViewContext> => {
+// current: me is the browser's logged-in account, whose lists monitoring keeps
+// up to date. A private window signed in as another account isn't.
+const getPublicViewContext = async (me: string, current = true): Promise<PublicViewContext> => {
     const context: PublicViewContext = { knownRemoved: new Set(), me: me.toLowerCase(), verifiedLive: new Set() }
     try {
         // The logged-in account's removed hash is the one monitoring keeps
         // current; other subscribed accounts' hashes go stale while it's
-        // logged in as someone else. Followed items ('other') are checked
-        // whoever is logged in.
+        // logged in as someone else, and an item approved since would read
+        // removed. Followed items ('other') are checked whoever is logged in.
         const keys = [getObjectNamesForThing('other', false).removed]
-        if (me) {
+        if (me && current) {
             keys.push(getObjectNamesForThing(me, true).removed)
         }
         const stored = (await browser.storage.sync.get(keys)) as Record<string, any>
@@ -485,17 +488,17 @@ const ownProfileUser = (url: string, me: string): boolean => {
 // own instead, in memory, as long as the shared one's first.
 let privateBackoffUntil = 0
 const noteRateLimited = (tab?: TabLogin) => {
-    if (tab?.private) {
+    if (tab) {
         privateBackoffUntil = Date.now() + RATE_LIMIT_BASE_MS
     } else {
         flagIfRateLimited(new Error('www.reddit.com request failed: 429'))
     }
 }
 
-// tab: a Firefox private window's or container tab's own login (tab-login.ts)
+// tab: a Firefox private window's own login (tab-login.ts)
 export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<BridgeResponse> => {
     const deadline = Date.now() + BRIDGE_DEADLINE_MS
-    const log = tab?.private ? consoleOnly : dlog
+    const log = tab ? consoleOnly : dlog
     const url = validateBridgeUrl(request?.url)
     if (!url) {
         return { ok: false, status: 0, error: 'invalid url' }
@@ -522,10 +525,7 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
             return busy()
         }
     }
-    const backoffMs = Math.max(
-        await getRateLimitBackoffRemainingMs(),
-        tab?.private ? privateBackoffUntil - Date.now() : 0,
-    )
+    const backoffMs = Math.max(await getRateLimitBackoffRemainingMs(), tab ? privateBackoffUntil - Date.now() : 0)
     if (backoffMs > 0) {
         log('bridge', `[reveddit] bridge: refusing during rate-limit backoff (${Math.ceil(backoffMs / 1000)}s left)`)
         return { ok: false, status: 0, error: 'rate_limited', retryAfterMs: backoffMs }
@@ -538,8 +538,9 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         return { ok: false, status: 0, error: 'budget_exhausted', retryAfterMs: 60 * 1000 }
     }
     // Whose view reddit answers with: the user's, as monitoring last saw it, or
-    // a tab's own login's, which reddit is asked for
-    let me: string
+    // a private window's own login's, which reddit is asked for
+    let me = await getLoggedInUser()
+    let current = true
     if (tab) {
         // me.json is a request too. Reads that came at once share its answer,
         // and only the one that asked enters a 429 in the backoff.
@@ -551,17 +552,15 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         if (asked && who.status === 429) {
             noteRateLimited(tab)
         }
-        // A miss a page can repeat, so not in the saved log
         if (who.name === undefined) {
-            consoleOnly('bridge', `[reveddit] bridge: a tab's login unconfirmed (me.json -> ${who.status})`)
+            log('bridge', `[reveddit] bridge: a private window's login unconfirmed (me.json -> ${who.status})`)
             return { ok: false, status: who.status, error: 'login_unconfirmed' }
         }
         if (!who.name) {
             return { ok: false, status: 0, error: 'not_logged_in' }
         }
+        current = who.name.toLowerCase() === me.toLowerCase()
         me = who.name
-    } else {
-        me = await getLoggedInUser()
     }
     if (ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
         return { ok: false, status: 404 }
@@ -609,7 +608,7 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
                 return {
                     ok: true,
                     status: r.status,
-                    data: toPublicView(json, await getPublicViewContext(me)),
+                    data: toPublicView(json, await getPublicViewContext(me, current)),
                     view: 'logged_in',
                 }
             } catch (err: any) {

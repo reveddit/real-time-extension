@@ -5,6 +5,7 @@ import {
     createNotification,
     createTab,
     setWarningBadge,
+    isOtherIdentity,
     showsWhatsNew,
     BELLS_CHANGED,
     feedbackFormLink,
@@ -341,6 +342,12 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         run.then(sendResponse, (e: any) => sendResponse({ ok: false, error: String(e?.message || e) }))
         return true
     } else if (request.action === PAGE_WRITE) {
+        // A Firefox private window's page marks nothing seen: nothing a private
+        // window's read does is saved (tab-login.ts)
+        if (request.write === 'markIDsAsSeenIfSubscribed' && tabLoginOf(sender?.tab)) {
+            sendResponse({ ok: true, answer: false })
+            return true
+        }
         const run = Array.isArray(request.args) && PAGE_WRITES.get(String(request.write))?.(request.args)
         if (!run) {
             sendResponse({ ok: false, error: 'forbidden' })
@@ -364,12 +371,19 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         // Relay from the reveddit.com content script (Firefox has no
         // externally_connectable). Guard on the sender tab's origin; the
         // Chrome path arrives via onMessageExternal below instead. A tab in a
-        // private window or a container reads with its own login.
+        // private window reads with its own login (tab-login.ts). A container
+        // tab is refused: these reads go out from the background, so a proxy
+        // or VPN set for that container wouldn't carry them.
         if (!isBridgePage(sender?.tab?.url || sender?.url || '')) {
             sendResponse({ ok: false, status: 0, error: 'forbidden' })
             return true
         }
-        remoteConfigApplied.then(() => handleBridgeFetch(request, tabLoginOf(sender?.tab))).then(sendResponse)
+        const tabLogin = tabLoginOf(sender?.tab)
+        if (isOtherIdentity(sender?.tab) && !tabLogin) {
+            sendResponse({ ok: false, status: 0, error: 'unsupported_context' })
+            return true
+        }
+        remoteConfigApplied.then(() => handleBridgeFetch(request, tabLogin)).then(sendResponse)
         return true
     } else if (request.action === 'store-reddit-cookies') {
         // Trigger cookie capture in background context

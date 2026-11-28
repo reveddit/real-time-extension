@@ -11,12 +11,13 @@ export const res = (status, body, type) => ({
     text: async () => body,
 })
 
-// A JSON answer with its content type
+// A JSON answer with its content type, readable either way, as a Response is
 export const json = (status, data, type = 'application/json; charset=UTF-8') => ({
     ok: status >= 200 && status < 300,
     status,
     headers: contentType(type),
     json: async () => data,
+    text: async () => JSON.stringify(data),
 })
 
 // Reddit's edge turning a request away: its "network security" page, a 403

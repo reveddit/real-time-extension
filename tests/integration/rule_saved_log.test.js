@@ -326,17 +326,23 @@ const repeating = [
         },
     ],
     [
-        "reveddit.com's requests from a Firefox container tab every 5 seconds while reddit says nobody is signed in there",
+        "reveddit.com's requests from a Firefox private window every 5 seconds while reddit says nobody is signed in there",
         {
             every: 5000,
             start: () => {
                 // Its store holds a login cookie, which reddit's me.json names no one's
-                fill([cookie('reddit_session', 'C1', { storeId: 'firefox-container-1' })])
+                fill([cookie('reddit_session', 'P1', { storeId: 'firefox-private' })])
                 const fetch = vi.fn(async () => json(200, {}))
                 vi.stubGlobal('fetch', fetch)
                 const looks = asking(
                     { action: 'bridge-fetch', url: 'https://www.reddit.com/api/info.json?id=t1_abc' },
-                    { tab: { url: 'https://www.reveddit.com/v/someuser/', cookieStoreId: 'firefox-container-1' } },
+                    {
+                        tab: {
+                            url: 'https://www.reveddit.com/v/someuser/',
+                            incognito: true,
+                            cookieStoreId: 'firefox-private',
+                        },
+                    },
                     answer => answer.error === 'not_logged_in',
                 )()
                 // Its answers, once reddit has been asked who's signed in there

@@ -96,22 +96,29 @@ const isMeChallengeSolveDisabled = () =>
 type MeProbe =
     | { state: 'user'; user: string }
     | { state: 'loggedOut' }
-    | { state: 'indeterminate'; reason: string; html?: string }
+    // status: reddit's answer's, when there was one
+    | { state: 'indeterminate'; reason: string; html?: string; status?: number }
+
+// How one read of a me.json URL goes out: with the browser's login, or with a
+// Firefox private window's own (tab-login.ts)
+export type MeSend = (url: string, signal: AbortSignal) => Promise<Response>
+const sendWithLogin: MeSend = async (url, signal) =>
+    (await fetchLoggedIn(url, { signal, modes: UNCACHED_MODES })).response
 
 // One read of an /api/me.json URL, classified. Logged-out is only concluded
 // from a clean 2xx JSON body without a username; every other shape (non-2xx,
 // HTML/challenge, network error, no answer by the deadline) is indeterminate.
 // The deadline covers the body too: one that stalls would hold up the cycle.
-const probeMeJson = (url: string): Promise<MeProbe> =>
-    withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
+const probeMeJson = (url: string, send: MeSend = sendWithLogin, ms = WWW_FETCH_TIMEOUT_MS): Promise<MeProbe> =>
+    withDeadline(ms, async signal => {
         let response: Response
         try {
-            response = (await fetchLoggedIn(url, { signal, modes: UNCACHED_MODES })).response
+            response = await send(url, signal)
         } catch (err: any) {
             return { state: 'indeterminate', reason: `network error: ${String(err?.message || err)}` }
         }
         if (!response.ok) {
-            return { state: 'indeterminate', reason: `status ${response.status}` }
+            return { state: 'indeterminate', reason: `status ${response.status}`, status: response.status }
         }
         let text: string
         try {
@@ -124,18 +131,29 @@ const probeMeJson = (url: string): Promise<MeProbe> =>
             const name = data?.data?.name
             return name ? { state: 'user', user: String(name) } : { state: 'loggedOut' }
         } catch {
-            return { state: 'indeterminate', reason: 'non-JSON response (challenge or HTML page)', html: text }
+            return {
+                state: 'indeterminate',
+                reason: 'non-JSON response (challenge or HTML page)',
+                html: text,
+                status: response.status,
+            }
         }
     })
 
-const probeMeJsonWithChallengeRetry = async (host: string, log = dlog): Promise<MeProbe> => {
+// send and ms: as probeMeJson's, for each of its reads
+export const probeMeJsonWithChallengeRetry = async (
+    host: string,
+    log = dlog,
+    send?: MeSend,
+    ms?: number,
+): Promise<MeProbe> => {
     const targetUrl = `https://${host}/api/me.json`
-    let probe = await probeMeJson(targetUrl)
+    let probe = await probeMeJson(targetUrl, send, ms)
     if (probe.state === 'indeterminate' && probe.html && !(await isMeChallengeSolveDisabled())) {
         const solutionUrl = solveChallenge(probe.html, targetUrl)
         if (solutionUrl) {
             log('auth', `[reveddit] me.json challenge detected on ${host} — retrying with solution`)
-            probe = await probeMeJson(solutionUrl)
+            probe = await probeMeJson(solutionUrl, send, ms)
         }
     }
     if (probe.state === 'indeterminate') {

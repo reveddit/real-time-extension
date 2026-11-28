@@ -520,8 +520,9 @@ const rows = [
     [
         "the website's reads through the bridge from a Firefox private window signed in there as u/other mark both the account's and followed items' removals",
         async () => {
-            // The browser's own account is someone else
-            __getLocalStorage().last_logged_in_user = 'alice'
+            // The browser's own account, whose lists monitoring keeps up to
+            // date, signed in to the private window too
+            __getLocalStorage().last_logged_in_user = ACCOUNT
             fill([cookie('reddit_session', 'P1', { storeId: 'firefox-private' })])
             const children = [
                 [MINE, ACCOUNT],
@@ -534,7 +535,7 @@ const rows = [
             )
             const answer = await handleBridgeFetch(
                 { url: `https://www.reddit.com/api/info.json?id=${MINE},${FOLLOWED}` },
-                { storeId: 'firefox-private', private: true },
+                { storeId: 'firefox-private' },
             )
             expect(answer.data.data.children.map(child => child.data.body)).toEqual(['[removed]', '[removed]'])
         },

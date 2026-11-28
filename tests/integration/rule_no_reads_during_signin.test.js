@@ -230,9 +230,10 @@ const ROWS = [
         check: bridgeSaysBusy,
     },
     {
-        name: 'the bridge, relayed from a reveddit.com tab in a Firefox container, with its own login',
+        name: 'the bridge, relayed from a reveddit.com tab in a Firefox container, which it refuses',
         drive: () => background.send({ action: 'bridge-fetch', url: BRIDGE_URL }, FROM_CONTAINER_TAB),
-        check: bridgeSaysBusy,
+        check: answer => expect(answer).toEqual({ ok: false, status: 0, error: 'unsupported_context' }),
+        reads: false,
     },
     {
         name: 'the bridge, from a reveddit.com page in Chrome',
