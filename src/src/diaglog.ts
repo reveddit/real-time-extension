@@ -239,6 +239,9 @@ export const dlog = (area: DiagArea, message: string, data?: unknown): void =>
 export const dlogSummary = (area: DiagArea, message: string, data?: unknown): void =>
     record('summary', area, message, data)
 
+// In dlog's place for a line the saved log mustn't keep: the console only
+export const consoleOnly: typeof dlog = (_area, message) => console.log(message)
+
 export const getDiagTiers = async (): Promise<{ summary: DiagEntry[]; details: DiagEntry[] }> => {
     if (loadPromise) {
         await loadPromise

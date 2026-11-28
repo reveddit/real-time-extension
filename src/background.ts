@@ -60,7 +60,7 @@ import {
     VIEWER_CONNECT_ALARM,
 } from './src/viewer'
 import { loginWallLanding } from './src/login-wall-config'
-import { initDiagPersistence, buildDiagReport, clearDiagLog, dlog } from './src/diaglog'
+import { initDiagPersistence, buildDiagReport, clearDiagLog, dlog, consoleOnly } from './src/diaglog'
 import { getRateLimitBackoffRemainingMs, getSyncUsageLine } from './src/storage'
 import { installWebRequestHeaders, installDnrHeaderRules } from './src/header-rules'
 import { installPublicCookies } from './src/public-cookies'
@@ -110,9 +110,6 @@ let lastMeRecoverTs = 0
 // service-worker restart resetting it just allows one extra manual run.
 const MANUAL_CHECK_MIN_INTERVAL_MS = 60000
 let lastManualCheckTs = 0
-
-// For a look that finds no login every few seconds: the console only
-const consoleOnly: typeof dlog = (_area, message) => console.log(message)
 
 // A login was found: only a warning it settles goes, if it's still the one up.
 // Needing a second account, say, stays until a check finds it gone.
