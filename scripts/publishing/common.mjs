@@ -2,8 +2,9 @@
 //
 // What the store publish scripts share: the extension's settings (shared.json,
 // modules.publish), the checks a publish makes before it builds, the record of
-// which store has the current version (.publish-status.json), the publish log
-// (.publish-log.jsonl), and the pause for a listing a store's API can't set.
+// which store has the current version (.publish-status.json), the packages kept
+// for its GitHub release (release-files/), the publish log (.publish-log.jsonl),
+// and the pause for a listing a store's API can't set.
 // Nothing beyond node: .env through ../lib/env.mjs, the clipboard through
 // pbcopy, links through `open`, and AMO's JWT through node:crypto.
 import fs from 'fs'
@@ -13,7 +14,7 @@ import crypto from 'crypto'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { loadDotEnv } from '../lib/env.mjs'
-import { STORE_NAMES, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
+import { STORE_NAMES, RELEASE_FILES, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const DESCRIPTION = 'STORE_DESCRIPTION.txt'
@@ -29,6 +30,11 @@ export const ARTIFACTS = {
     edge: path.join(ROOT, 'edge.zip'),
     firefox: path.join(ROOT, 'dist-firefox'),
 }
+// Each version's GitHub release files, kept as the stores got them:
+// release-files/<version>/chrome.zip, say (gitignored)
+export const RELEASE_DIR = 'release-files'
+export const releaseFile = (version, store) => path.join(ROOT, RELEASE_DIR, version, RELEASE_FILES[store])
+export const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 loadDotEnv()
 
@@ -73,7 +79,10 @@ export const SETTINGS = (() => {
 // answer the prompts through a pipe.
 export const isInteractive = () => (process.stdin.isTTY || process.env.PUBLISH_TEST_INTERACTIVE === '1') && !process.env.CI
 
+let abortHandled = false
 export function setupAbortHandler() {
+    if (abortHandled) return
+    abortHandled = true
     process.on('SIGINT', () => {
         console.log('\n' + c.red('✖ Aborted'))
         process.exit(130)
@@ -160,7 +169,7 @@ export function openUrl(url) {
 // What the built extension is made from: every tracked file but shared.json's
 // notBuildInputs and these scripts' own files (the dependencies count). One
 // version must not ship different code to different stores.
-const OWN_FILES = ['.publish-status.json', '.publish-log.jsonl', 'web-ext-artifacts', SETTINGS.sourceZip]
+const OWN_FILES = ['.publish-status.json', '.publish-log.jsonl', 'web-ext-artifacts', RELEASE_DIR, SETTINGS.sourceZip]
 const BUILD_INPUTS = ['.', ...[...SETTINGS.notBuildInputs, ...OWN_FILES].map(p => `:(exclude)${p}`)]
 // The store description reaches the build through its release notes. When the
 // extension doesn't show them (its build reads them only to refuse a version
@@ -323,9 +332,9 @@ export function logPublishEvent(event) {
     }
 }
 
-// The start of a store's run: Ctrl+C aborts it, and the log gets its start now and,
-// on exit, whether it published, failed, was aborted, or exited without the store
-// confirming it
+// The start of a store's run (or the GitHub release's): Ctrl+C aborts it, and the
+// log gets its start now and, on exit, whether it did its job (finishRun), failed,
+// was aborted, or exited without the store confirming it
 export function startRun(store) {
     setupAbortHandler()
     logPublishEvent({ store, event: 'started' })
@@ -336,16 +345,45 @@ export function startRun(store) {
     })
 }
 
+// The end of a run that did its job: the log gets `event` in place of the failed
+// or unconfirmed startRun would log on exit
+export function finishRun(store, event, details = {}) {
+    publishedThisRun = true
+    logPublishEvent({ store, event, ...details })
+}
+
 // Record that a store accepted the current version, built from `commit`. Each
 // store script calls this once its store has it, whether or not publish-all
-// started it.
-export function markPublished(store, commit) {
-    publishedThisRun = true
-    logPublishEvent({ store, event: 'published', commit: commit.slice(0, 7) })
+// started it. `upload`, the package the store took, is kept for the version's
+// GitHub release: the same bytes.
+export function markPublished(store, commit, upload) {
+    finishRun(store, 'published', { commit: commit.slice(0, 7) })
     const status = readPublishStatus()
     status.commit = status.commit || commit
     status.published[store] = new Date().toISOString()
+    if (upload) {
+        try {
+            const file = releaseFile(status.version, store)
+            fs.mkdirSync(path.dirname(file), { recursive: true })
+            fs.writeFileSync(file, upload)
+            status.uploads = { ...status.uploads, [store]: { sha256: sha256(upload), commit } }
+        } catch (error) {
+            // The store has it either way. The release rebuilds it while the code is the same.
+            console.warn(c.yellow(`⚠ Couldn't keep a copy of ${RELEASE_FILES[store]} for the GitHub release: ${error.message}`))
+        }
+    }
     writePublishStatus(status)
+}
+
+// The add-on's id on AMO: FIREFOX_EXTENSION_ID, else the built manifest's gecko id
+export function amoAddonId() {
+    if (process.env.FIREFOX_EXTENSION_ID) return process.env.FIREFOX_EXTENSION_ID
+    try {
+        const dist = JSON.parse(fs.readFileSync(path.join(ARTIFACTS.firefox, 'manifest.json'), 'utf8'))
+        return dist.browser_specific_settings.gecko.id
+    } catch {
+        stop("Can't tell the AMO add-on id: build dist-firefox or set FIREFOX_EXTENSION_ID.")
+    }
 }
 
 // The listing step of a store whose API can't set the listing text: the

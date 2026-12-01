@@ -6,6 +6,10 @@
 
 export const STORES = ['chrome', 'edge', 'firefox']
 export const STORE_NAMES = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox' }
+// Each store's file in a GitHub release: the package Chrome and Edge got, and the
+// one Mozilla signed. Names that never change, so releases/latest/download/<name>
+// always fetches the newest.
+export const RELEASE_FILES = { chrome: 'chrome.zip', edge: 'edge.zip', firefox: 'firefox.xpi' }
 const DEFAULT_BUILD = { chrome: 'build-chrome', edge: 'build-edge', firefox: 'build-firefox' }
 
 // How the extension's build finds a version's line in VERSION HISTORY: the
@@ -18,18 +22,33 @@ export const VERSION_LINES = {
     either: line => line.match(/^(?:\d{4}\/\d{2}\/\d{2} - )?(\d+(?:\.\d+)+)$/)?.[1],
 }
 
-// Whether VERSION HISTORY has a line for `version`, in the form `versionLine`
-// names, with a note on the next line (a note may start with "- ")
-export function hasChangelogEntry(description, version, versionLine) {
+// The note under `version`'s line in VERSION HISTORY, in the form `versionLine`
+// names: the next line, which may start with "- ". '' when there's none.
+export function releaseNote(description, version, versionLine) {
     const versionOf = VERSION_LINES[versionLine]
     const lines = String(description || '').split('\n')
     const start = lines.findIndex(l => l.startsWith('VERSION HISTORY'))
-    if (start === -1 || !versionOf) return false
+    if (start === -1 || !versionOf) return ''
     for (let i = start + 1; i < lines.length; i++) {
         if (versionOf(lines[i].trim()) !== version) continue
-        if ((lines[i + 1] || '').trim().replace(/^-\s*/, '')) return true
+        const note = (lines[i + 1] || '').trim().replace(/^-\s*/, '')
+        if (note) return note
     }
-    return false
+    return ''
+}
+
+// Whether VERSION HISTORY has a line for `version` with a note on the next line
+export const hasChangelogEntry = (description, version, versionLine) => !!releaseNote(description, version, versionLine)
+
+// Orders dotted versions (1.2.10 after 1.2.9): below 0 when `a` is older than `b`
+export function compareVersions(a, b) {
+    const pa = String(a).split('.').map(Number)
+    const pb = String(b).split('.').map(Number)
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const d = (pa[i] || 0) - (pb[i] || 0)
+        if (d) return d
+    }
+    return 0
 }
 
 // The line a new version's entry starts with, for the message that asks for one
@@ -80,6 +99,9 @@ const RULES = {
         )
             ? ''
             : 'checks must be a list of { script, label?, skipFlag?, remember? }, with skipFlag like --skip-name',
+    // The GitHub repo, owner/name, that gets a release of each version with the
+    // files the stores got, for installs from outside the stores
+    githubRelease: v => (isText(v) && /^[\w.-]+\/[\w.-]+$/.test(v) ? '' : 'githubRelease must be a GitHub repo, as owner/name'),
     // The tracked files that aren't the extension's code: git pathspecs
     notBuildInputs: v => (isTextList(v) && !v.some(p => p.startsWith(':')) ? '' : 'notBuildInputs must be a list of paths'),
     // Variables that make test builds, dropped from the checks' and builds' environment
@@ -92,7 +114,7 @@ const RULES = {
     // A command the publish log suggests for what each store serves now
     storeCheck: v => (isText(v) ? '' : 'storeCheck must be a command'),
 }
-const REQUIRED = ['stores', 'showsReleaseNotes', 'versionLine', 'notBuildInputs']
+const REQUIRED = ['stores', 'showsReleaseNotes', 'versionLine', 'githubRelease', 'notBuildInputs']
 
 // What's wrong with a modules.publish object, as a list of sentences
 export function settingsProblems(s) {

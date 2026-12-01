@@ -4,6 +4,7 @@
       "stores": ["chrome", "edge", "firefox"],
       "showsReleaseNotes": true,
       "versionLine": "date - version",
+      "githubRelease": "reveddit/real-time-extension",
       "privacyFile": "STORE_PRIVACY.txt",
       "checks": [
         { "script": "preflight", "label": "Preflight" },

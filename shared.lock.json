@@ -5,16 +5,18 @@
       "scripts/shared-files.test.mjs": "d2f3437b7f75063e34e161c8a46c4c51ff67d657808f201ebbacc5230cbce7a8"
     },
     "publish": {
+      "INSTALL.md": "f1aaeda72d80fbb6c31840f17d1c91714d063219bf0920662f6e47981abd5236",
       "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
-      "scripts/publishing/__tests__/publish.test.mjs": "e36554ef19c031cc792c07ceb51d3187438c4cd90d54783cc1b35dd9694de34b",
-      "scripts/publishing/common.mjs": "0e43e2b084805a639221ab5e02f266fa117030cc65e82e791841783939b52b59",
-      "scripts/publishing/publish-all.mjs": "0a0f5664468dcfe363dd848e9e510008d38e37f9de6080162bd8d64610ca51a9",
-      "scripts/publishing/publish-chrome.mjs": "6ef9ec17f68fc4c3a6c7dd2926bcaea80c6421c8ed33937f258081f1ea64b21c",
-      "scripts/publishing/publish-edge.mjs": "cf7c4982d6357cf6d25a282fff4634cca7a58cbc1b8f05b2f98e9d04398a9a99",
-      "scripts/publishing/publish-firefox.mjs": "2399f9ca81c88051e0f2d888ffdd623424ad8120dcabf82faa332f633a9f11ac",
-      "scripts/publishing/publish-log.mjs": "b8287e582c0875b3cc1eb3b3fe4befc4a8347ac2123d417abe15bcaca7cd6bee",
+      "scripts/publishing/__tests__/publish.test.mjs": "4c32e451a747d3584f0ad2b5c11731dba98fc6b8ab2aacefcb1ed1cfc5c164c9",
+      "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
+      "scripts/publishing/publish-all.mjs": "8567991515015c33df967bc6ae147b9b1d0bd56aea126e4e977cef3f22709fd1",
+      "scripts/publishing/publish-chrome.mjs": "25ad848cf8bdafd117d91b38e0aa385793fc960fb0afd202be8e03d0944965ed",
+      "scripts/publishing/publish-edge.mjs": "9689a2ed4d677e151ff13b937f431bb99258cf55c036dbcdcb96a509d91c2116",
+      "scripts/publishing/publish-firefox.mjs": "692d5eee22dc39fd94bc609a4b4299265ee6aff8f79ddfce0186958e0cb55795",
+      "scripts/publishing/publish-log.mjs": "f177848c1b4338180ef0a4e9b2843bfb35153d3aaf5360147df7a26c5e8dc16b",
+      "scripts/publishing/publish-release.mjs": "808691d8a7e11b1abf2630b63d45f6fd4986437c76b3d3692c392902b0addf0b",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
-      "scripts/publishing/settings.mjs": "6c8a9314cc1bcee3f6f173116f7fc2d16dbe8292c1e59e2247c92bb9dfeb052b"
+      "scripts/publishing/settings.mjs": "41ea51f6468f8e0677f4d1da5c64fce35b4346c16be186ffe3c894cf1bbe9380"
     }
   }
 }

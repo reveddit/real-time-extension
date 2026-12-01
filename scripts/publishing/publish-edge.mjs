@@ -82,11 +82,13 @@ async function main() {
 
     console.log('\n' + c.yellow('[1/3] Uploading edge.zip...'))
     const uploadUrl = `${API_BASE}/${productId}/submissions/draft/package`
+    // Kept for the GitHub release once the store takes it
+    const zip = fs.readFileSync(ARTIFACTS.edge)
     let op, operationId
     try {
         const res = await request(
             uploadUrl,
-            { method: 'POST', headers: { ...headers, 'Content-Type': 'application/zip' }, body: fs.readFileSync(ARTIFACTS.edge) },
+            { method: 'POST', headers: { ...headers, 'Content-Type': 'application/zip' }, body: zip },
             'Upload',
         )
         operationId = operationIdFrom(res)
@@ -144,7 +146,7 @@ async function main() {
         stop(`Edge didn't accept the submission (operation ${operationId}):\n  ${describeOperation(op)}`, '', 'submission refused')
     }
     console.log(c.green('✔ Submitted for certification. It goes live once Microsoft certifies it, which can take days.'))
-    markPublished('edge', commit)
+    markPublished('edge', commit, zip)
 }
 
 main().catch(e => stop(`Edge publish failed: ${e.message || e}`, '', String(e.message || e).slice(0, 200)))

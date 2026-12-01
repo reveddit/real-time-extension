@@ -59,11 +59,13 @@ async function uploadAndSubmit(commit) {
     const id = process.env.CHROME_EXTENSION_ID
 
     console.log('\n' + c.yellow('[1/3] Uploading chrome.zip...'))
+    // Kept for the GitHub release once the store takes it
+    const zip = fs.readFileSync(ARTIFACTS.chrome)
     const up = await answer(
         await fetch(`${API}/upload/chromewebstore/v1.1/items/${id}`, {
             method: 'PUT',
             headers: headers(token),
-            body: fs.readFileSync(ARTIFACTS.chrome),
+            body: zip,
         }),
         'Upload failed',
         'upload refused',
@@ -102,7 +104,7 @@ async function uploadAndSubmit(commit) {
     )
     if (pub.status?.[0] !== 'OK') stop(`Submit failed or returned warnings: ${JSON.stringify(pub)}`, '', 'submit not accepted')
     console.log(c.green("✔ Submitted for review. It goes live once the review clears; until then the dashboard won't take another submission."))
-    markPublished('chrome', commit)
+    markPublished('chrome', commit, zip)
 }
 
 async function main() {

@@ -40,6 +40,7 @@ const detail = e =>
         e.published ? `published: ${e.published.join(', ') || 'none'}` : '',
         e.failed ? `failed: ${e.failed.join(', ')}` : '',
         e.unconfirmed ? `unconfirmed: ${e.unconfirmed.join(', ')}` : '',
+        e.url || '',
         e.note || '',
     ]
         .filter(Boolean)
