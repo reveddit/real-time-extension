@@ -320,6 +320,21 @@ li.rev-own-mark-li {
     background-color: rgba(255, 88, 91, 0.1) !important;
 }
 
+/* A kept copy placed where the page leaves its comment out (recovered-inserter.ts).
+   The copy's own look is in its shadow root (archive-fill.ts); its replies sit
+   beside it, indented. */
+.rev-inserted-comment {
+    margin: 4px 0;
+    display: flow-root;
+}
+.rev-rec-children {
+    /* New reddit's list of replies is a two-column grid */
+    grid-column: 1 / -1;
+    margin-left: 18px;
+    padding-left: 10px;
+    border-left: 1px solid var(--color-neutral-border-weak, #e0e0e0);
+}
+
 /* RES night mode's values for reddit's theme variables, which old reddit lacks */
 .res-nightmode {
     --color-neutral-border-weak: #343536;

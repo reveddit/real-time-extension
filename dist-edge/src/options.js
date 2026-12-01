@@ -1,4 +1,4 @@
-(()=>{"use strict";var e,t,r,o={932:(e,t,r)=>{var o=r(893),n=r(294),a=r(206);const i="notifyme";new Map;var c=r(150),s=r.n(c);const d=(e,t)=>{const r=new Date(e),o=r.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});return r.toDateString()===new Date(t).toDateString()?o:`${r.toLocaleDateString([],{month:"short",day:"numeric"})}, ${o}`};var l=r(745),u=r(917);const h={sm:"4px",md:"6px",lg:"8px",pill:"999px"},g={xs:"4px",sm:"8px",md:"12px",lg:"16px",xl:"24px"},m={body:'-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',mono:"ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"},b=u.iv`
+(()=>{"use strict";var e,t,o,r={952:(e,t,o)=>{var r=o(893),n=o(294),a=o(206);const i="notifyme";const s=new Map,c=(e,t,o)=>new Promise(((r,n)=>{const a=()=>{const e=Promise.resolve().then(t);let o;e.then(r,n);const a=new Promise((e=>o=setTimeout(e,1e4)));return Promise.race([e.then((()=>{}),(()=>{})),a]).finally((()=>clearTimeout(o)))},i=globalThis.navigator?.locks;if(i?.request)return void i.request(`reveddit:${e}`,{mode:o},a).catch(n);const c=s.get(e)??Promise.resolve();if("shared"===o)return void c.then(a);const d=c.then(a);s.set(e,d),d.then((()=>{s.get(e)===d&&s.delete(e)}))}));var d=o(150),l=o.n(d);const u=(e,t,o=(e=>e))=>l().storage.local.get({[e]:t}).then((r=>o(r[e]||t))),h=(e,t,o)=>c(e,(async()=>{const r=await u(e,t);await l().storage.local.set({[e]:o(r)??r})}),"exclusive"),m="personal_archive",g=[7,30,90],b={on:!1,days:30,resetAt:0},p=e=>({on:!0===e?.on,days:g.includes(e?.days)?e.days:b.days,resetAt:Number(e?.resetAt)||0}),v=()=>u(m,b,p),f=e=>h(m,b,(t=>{const o=p(t),r=!1===e.on&&o.on||e.cleared;return p({...o,..."on"in e&&{on:e.on},..."days"in e&&{days:e.days},...r&&{resetAt:Date.now()}})})),x=(e,t)=>{const o=new Date(e),r=o.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});return o.toDateString()===new Date(t).toDateString()?r:`${o.toLocaleDateString([],{month:"short",day:"numeric"})}, ${r}`};var y=o(745),k=o(917);const j={sm:"4px",md:"6px",lg:"8px",pill:"999px"},w={xs:"4px",sm:"8px",md:"12px",lg:"16px",xl:"24px"},$={body:'-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',mono:"ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"},C=k.iv`
     :root {
         /* Backgrounds */
         --bg-primary: #1a1b1e;
@@ -94,13 +94,13 @@
 
         color-scheme: light;
     }
-`,p=u.iv`
+`,_=k.iv`
     html,
     body {
         margin: 0;
         background: var(--bg-primary);
         color: var(--text-primary);
-        font-family: ${m.body};
+        font-family: ${$.body};
         font-size: 14px;
         line-height: 1.45;
     }
@@ -122,7 +122,7 @@
     hr {
         border: 0;
         border-top: 1px solid var(--border);
-        margin: ${g.md} 0;
+        margin: ${w.md} 0;
     }
 
     h1,
@@ -133,15 +133,15 @@
     }
     h1 {
         font-size: 22px;
-        margin: 0 0 ${g.lg} 0;
+        margin: 0 0 ${w.lg} 0;
     }
     h2 {
         font-size: 18px;
-        margin: 0 0 ${g.md} 0;
+        margin: 0 0 ${w.md} 0;
     }
     h3 {
         font-size: 16px;
-        margin: 0 0 ${g.sm} 0;
+        margin: 0 0 ${w.sm} 0;
     }
 
     button {
@@ -156,7 +156,7 @@
         background: var(--input-bg);
         color: var(--text-primary);
         border: 1px solid var(--input-border);
-        border-radius: ${h.sm};
+        border-radius: ${j.sm};
         padding: 6px 8px;
         font-family: inherit;
         font-size: inherit;
@@ -169,7 +169,7 @@
     input[type='checkbox'] {
         accent-color: var(--link);
     }
-`,f=u.iv`
+`,S=k.iv`
     .md-body {
         word-break: break-word;
         color: var(--text-primary);
@@ -204,14 +204,14 @@
         overflow: auto;
         border: 1px solid var(--code-border);
         background: var(--code-bg);
-        border-radius: ${h.md};
+        border-radius: ${j.md};
     }
     .md-body code {
         background: var(--code-bg);
         border: 1px solid var(--code-border);
         border-radius: 3px;
         padding: 0 4px;
-        font-family: ${m.mono};
+        font-family: ${$.mono};
         font-size: 0.92em;
     }
     .md-body pre code {
@@ -233,14 +233,14 @@
     .md-body > *:last-child {
         margin-bottom: 0;
     }
-`,v="ui_theme";function x(e){document.documentElement.setAttribute("data-theme",function(e){return"auto"===e?window.matchMedia?.("(prefers-color-scheme: light)").matches?"light":"dark":e}(e))}function y(){return(0,n.useEffect)((()=>{try{chrome.storage.local.get([v],(e=>{x(e?.[v]||"auto")}))}catch{x("auto")}const e=window.matchMedia?.("(prefers-color-scheme: light)"),t=()=>{try{chrome.storage.local.get([v],(e=>{"auto"===(e?.[v]||"auto")&&x("auto")}))}catch(e){}};e?.addEventListener?.("change",t);const r=(e,t)=>{"local"===t&&e[v]&&x(e[v].newValue||"auto")};return chrome.storage.onChanged.addListener(r),()=>{e?.removeEventListener?.("change",t),chrome.storage.onChanged.removeListener(r)}}),[]),(0,o.jsxs)(o.Fragment,{children:[(0,o.jsx)(u.xB,{styles:b}),(0,o.jsx)(u.xB,{styles:p}),(0,o.jsx)(u.xB,{styles:f})]})}const k=a.Z.a`
+`,Z="ui_theme";function M(e){document.documentElement.setAttribute("data-theme",function(e){return"auto"===e?window.matchMedia?.("(prefers-color-scheme: light)").matches?"light":"dark":e}(e))}function A(){return(0,n.useEffect)((()=>{try{chrome.storage.local.get([Z],(e=>{M(e?.[Z]||"auto")}))}catch{M("auto")}const e=window.matchMedia?.("(prefers-color-scheme: light)"),t=()=>{try{chrome.storage.local.get([Z],(e=>{"auto"===(e?.[Z]||"auto")&&M("auto")}))}catch(e){}};e?.addEventListener?.("change",t);const o=(e,t)=>{"local"===t&&e[Z]&&M(e[Z].newValue||"auto")};return chrome.storage.onChanged.addListener(o),()=>{e?.removeEventListener?.("change",t),chrome.storage.onChanged.removeListener(o)}}),[]),(0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(k.xB,{styles:C}),(0,r.jsx)(k.xB,{styles:_}),(0,r.jsx)(k.xB,{styles:S})]})}const O=a.Z.a`
     color: var(--link);
     text-decoration: none;
     &:hover {
         color: var(--link-hover);
         text-decoration: underline;
     }
-`,j=(a.Z.a`
+`,R=(a.Z.a`
     color: var(--text-secondary);
     text-decoration: none;
     &:hover {
@@ -255,7 +255,7 @@
     background: var(--accent);
     color: var(--text-on-accent);
     border: 0;
-    border-radius: ${h.md};
+    border-radius: ${j.md};
     cursor: pointer;
     font-size: 0.95em;
     font-weight: 600;
@@ -268,7 +268,7 @@
         color: var(--text-muted);
         cursor: wait;
     }
-`),w=((0,a.Z)(j)`
+`),T=((0,a.Z)(R)`
     background: transparent;
     color: var(--text-primary);
     border: 1px solid var(--border-light);
@@ -281,7 +281,7 @@
     justify-content: center;
     gap: 6px;
     padding: 6px 12px;
-    border-radius: ${h.md};
+    border-radius: ${j.md};
     font-size: 0.92em;
     font-weight: 600;
     cursor: pointer;
@@ -290,21 +290,21 @@
         background 0.15s ease,
         border-color 0.15s ease,
         color 0.15s ease;
-    ${e=>{switch(e.variant){case"secondary":return u.iv`
+    ${e=>{switch(e.variant){case"secondary":return k.iv`
                     background: var(--button-bg);
                     color: var(--button-text);
                     border-color: var(--border);
                     &:hover {
                         background: var(--bg-surface-hover);
                     }
-                `;case"ghost":return u.iv`
+                `;case"ghost":return k.iv`
                     background: transparent;
                     color: var(--link);
                     border-color: transparent;
                     &:hover {
                         background: var(--bg-surface-hover);
                     }
-                `;default:return u.iv`
+                `;default:return k.iv`
                     background: var(--accent);
                     color: var(--text-on-accent);
                     border-color: var(--accent);
@@ -317,22 +317,22 @@
         opacity: 0.6;
         cursor: not-allowed;
     }
-`),$={warning:["var(--locked-bg)","var(--locked-border)","var(--text-primary)"],success:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],info:["var(--bg-surface)","var(--border)","var(--text-secondary)"]},C=a.Z.div`
+`),z={warning:["var(--locked-bg)","var(--locked-border)","var(--text-primary)"],success:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],info:["var(--bg-surface)","var(--border)","var(--text-secondary)"]},I=a.Z.div`
     padding: 10px 12px;
     margin: 6px 0;
-    border-radius: ${h.md};
+    border-radius: ${j.md};
     font-size: 0.92em;
-    ${e=>{const[t,r,o]=$[e.variant]??$.info;return u.iv`
+    ${e=>{const[t,o,r]=z[e.variant]??z.info;return k.iv`
             background: ${t};
-            border: 1px solid ${r};
-            color: ${o};
+            border: 1px solid ${o};
+            color: ${r};
         `}}
-`,S=(a.Z.div`
+`,L=(a.Z.div`
     background: var(--bg-surface);
     border: 1px solid var(--border);
-    border-radius: ${h.lg};
-    padding: ${g.md} ${g.lg};
-    margin-bottom: ${g.md};
+    border-radius: ${j.lg};
+    padding: ${w.md} ${w.lg};
+    margin-bottom: ${w.md};
     transition: border-color 0.15s ease;
     &:hover {
         border-color: var(--border-light);
@@ -341,18 +341,18 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: ${g.sm};
-    margin-bottom: ${g.xs};
+    gap: ${w.sm};
+    margin-bottom: ${w.xs};
 `,a.Z.div`
     display: flex;
     flex-wrap: wrap;
-    gap: ${g.sm};
+    gap: ${w.sm};
     color: var(--text-secondary);
     font-size: 0.85em;
-    margin-bottom: ${g.sm};
+    margin-bottom: ${w.sm};
     & > span + span::before {
         content: '·';
-        margin-right: ${g.sm};
+        margin-right: ${w.sm};
         color: var(--text-muted);
     }
 `,a.Z.div`
@@ -360,98 +360,62 @@
     font-size: 0.95em;
 `,a.Z.div`
     display: flex;
-    gap: ${g.sm};
-    margin-top: ${g.sm};
-    padding-top: ${g.sm};
+    gap: ${w.sm};
+    margin-top: ${w.sm};
+    padding-top: ${w.sm};
     border-top: 1px solid var(--border);
-`,{removed:["var(--removed-bg)","var(--removed-border)","var(--removed-text)"],deleted:["var(--deleted-bg)","var(--deleted-border)","var(--deleted-text)"],approved:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],locked:["var(--locked-bg)","var(--locked-border)","var(--text-primary)"],unlocked:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],edited:["var(--bg-surface-hover)","var(--border)","var(--text-primary)"],default:["var(--bg-surface-hover)","var(--border)","var(--text-secondary)"]}),_=(a.Z.span`
+`,{removed:["var(--removed-bg)","var(--removed-border)","var(--removed-text)"],deleted:["var(--deleted-bg)","var(--deleted-border)","var(--deleted-text)"],approved:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],locked:["var(--locked-bg)","var(--locked-border)","var(--text-primary)"],unlocked:["var(--approved-bg)","var(--approved-border)","var(--text-primary)"],edited:["var(--bg-surface-hover)","var(--border)","var(--text-primary)"],default:["var(--bg-surface-hover)","var(--border)","var(--text-secondary)"]}),E=(a.Z.span`
     display: inline-flex;
     align-items: center;
     padding: 3px 10px;
-    border-radius: ${h.pill};
+    border-radius: ${j.pill};
     font-weight: 700;
     font-size: 0.75em;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     white-space: nowrap;
     border: 1px solid transparent;
-    ${e=>{const[t,r,o]=S[e.variant??"default"]??S.default;return u.iv`
+    ${e=>{const[t,o,r]=L[e.variant??"default"]??L.default;return k.iv`
             background: ${t};
-            border-color: ${r};
-            color: ${o};
+            border-color: ${o};
+            color: ${r};
         `}}
 `,a.Z.h2`
     font-size: 0.78em;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--text-secondary);
-    margin: ${g.lg} 0 ${g.sm} 0;
-    padding-bottom: ${g.xs};
+    margin: ${w.lg} 0 ${w.sm} 0;
+    padding-bottom: ${w.xs};
     border-bottom: 1px solid var(--border);
-`),Z=(a.Z.span`
+`),P=(a.Z.span`
     color: var(--author);
     font-weight: 600;
 `,a.Z.span`
     color: var(--text-secondary);
 `,a.Z.h3`
-    margin: ${g.xs} 0 ${g.sm} 0;
+    margin: ${w.xs} 0 ${w.sm} 0;
     color: var(--text-primary);
 `,a.Z.div`
     font-size: 0.95em;
 `,a.Z.div`
     max-width: 820px;
     margin: 0 auto;
-    padding: ${g.xl} ${g.lg};
+    padding: ${w.xl} ${w.lg};
 `,a.Z.p`
   color: var(--text-secondary);
   font-size: 0.88em;
-  margin: ${g.sm} 0;
-`),R=a.Z.div`
+  margin: ${w.sm} 0;
+`),B=a.Z.div`
   display: flex;
-  gap: ${g.sm};
-  margin-top: ${g.sm};
-`,M=chrome.runtime.sendMessage,O=chrome.runtime;new Set(["cycle","auth","feed","ratelimit","news","ui"]);new Set;const z={tokenFields:["jsc_token","token"],solutionRegex:'await\\(async e=>e\\+e\\)\\("([^"]*)"\\)'};const I={commentIdAttributes:["thingId","thing-id"],postIdAttributes:["id"],postBannerSlots:["post-removed-banner"],commentButtonSlots:["comment-share"],postButtonSlots:["action-row-whitespace"]};const L={paths:["/login","/account/login","/register","/account/register"],markers:[]};new Set([429]);const T="viewer_account",E="viewer_connect",F="viewer_connect_result",B=(e,t)=>!!e&&!!t&&e.toLowerCase()===t.toLowerCase(),D=()=>{try{return!!globalThis.chrome?.extension?.inIncognitoContext}catch{return!1}};Promise.resolve();const A="viewer_identity",P="https://www.reveddit.com/about/reddit-login/",Y={same_account:"That's your main account. Connect a different one.",not_signed_in:"The sign-in ended before an account signed in. Your own login is back.",unconfirmed:"Reddit didn't say which account signed in, so the sign-in was undone. Your own login is back. Try again in a few minutes.",cancelled:"Sign-in cancelled. Your own login is back.",timed_out:"The sign-in took too long, so it ended. Your own login is back.",no_tab:"Couldn't open Reddit's login page."},N=6e5,H=a.Z.dialog`
-  max-width: 400px;
-  padding: ${g.lg};
-  color: var(--text-primary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: ${h.lg};
-  &::backdrop {
-    background: rgba(0, 0, 0, 0.45);
-  }
-  h3 {
-    margin: 0 0 ${g.sm};
-    font-size: 1em;
-  }
-  p {
-    margin: 0 0 ${g.md};
-    color: var(--text-secondary);
-    font-size: 0.92em;
-  }
-`,U=a.Z.div`
-  display: flex;
-  justify-content: flex-end;
-  gap: ${g.sm};
-`,W=8;function V({anchor:e,title:t,text:r,confirmLabel:a,onConfirm:i,onCancel:c}){const s=(0,n.useRef)(null);return(0,n.useEffect)((()=>{const t=s.current;if(e&&t&&!t.open){t.showModal();const r=e.getBoundingClientRect(),o=t.offsetHeight,n=Math.max(W,Math.min(r.top+r.height/2-o/2,window.innerHeight-o-W));t.style.margin=`${n}px auto auto`}!e&&t?.open&&t.close()}),[e]),(0,o.jsxs)(H,{ref:s,"aria-label":t,onCancel:e=>{e.preventDefault(),c()},children:[(0,o.jsx)("h3",{children:t}),(0,o.jsx)("p",{children:r}),(0,o.jsxs)(U,{children:[(0,o.jsx)(w,{variant:"secondary",onClick:c,children:"cancel"}),(0,o.jsx)(w,{variant:"primary",onClick:i,autoFocus:!0,children:a})]})]})}function q(){const[e,t]=(0,n.useState)(null),[r,a]=(0,n.useState)(!1),[i,c]=(0,n.useState)(""),[s,d]=(0,n.useState)(!1),[l,u]=(0,n.useState)(null),[h,g]=(0,n.useState)(!1),[m,b]=(0,n.useState)(null);(0,n.useEffect)((()=>{const e=[T,E,F,A,"last_logged_in_user"],r=()=>{chrome.storage.local.get(e,(e=>{const r=e?.[T];t(r&&"string"==typeof r.name?{name:r.name,connectedAt:Number(r.connectedAt)||0}:null);const o=e?.[A];a(!!r&&o?.token===r.token&&"signed_out"===o?.result),c(String(e?.last_logged_in_user||"")),d(!!e?.[E]);const n=e?.[F];u(n&&Date.now()-Number(n.t)<N?n:null)}))},o=(t,o)=>{"local"===o&&e.some((e=>e in t))&&r()};return r(),chrome.storage.onChanged.addListener(o),"#second-account"===window.location.hash&&setTimeout((()=>document.getElementById("second-account")?.scrollIntoView()),0),()=>chrome.storage.onChanged.removeListener(o)}),[]);const p=e=>{g(!0),M({action:e},(()=>{O.lastError,g(!1)}))};return(0,o.jsxs)(o.Fragment,{children:[(0,o.jsx)(_,{id:"second-account",children:"Second account"}),(0,o.jsx)(Z,{children:"When Reddit asks for a login before it shows profiles, the extension checks your posts and comments through a second Reddit account, the way other people see them. It only reads: it never posts, votes or joins anything."}),D()?(0,o.jsxs)(Z,{children:[e?`Connected: u/${e.name}. `:"","To connect or change the second account, open these options in a normal window, not a private or incognito one."]}):s?(0,o.jsxs)(o.Fragment,{children:[(0,o.jsx)(Z,{children:"Waiting for you to sign in on Reddit's page. Your other Reddit tabs are signed out until then."}),(0,o.jsx)(R,{children:(0,o.jsx)(w,{variant:"secondary",onClick:()=>p("viewer-connect-cancel"),disabled:h,children:"cancel"})})]}):!e||B(e.name,i)||r?(0,o.jsxs)(o.Fragment,{children:[(0,o.jsx)(Z,{children:e&&B(e.name,i)?(0,o.jsxs)(o.Fragment,{children:["u/",e.name," is connected, but it's also the account you're signed in to Reddit with, so it can't check its own posts and comments. Connect a different account to check them."]}):e?(0,o.jsxs)(o.Fragment,{children:["u/",e.name," was signed out of Reddit, so your posts and comments aren't being checked. Connect it again to pick up where it left off."]}):(0,o.jsx)(o.Fragment,{children:"Use an account that isn't your main one, isn't a moderator where you post, and that you haven't blocked. You'll sign in on Reddit's own page."})}),(0,o.jsxs)(R,{style:{alignItems:"center"},children:[(0,o.jsx)(w,{variant:"primary",onClick:e=>b(e.currentTarget),disabled:h,children:e?B(e.name,i)?"connect a different account":"connect it again":"connect a second account"}),e&&(0,o.jsx)(w,{variant:"secondary",onClick:()=>p("viewer-disconnect"),disabled:h,children:"disconnect"}),(0,o.jsx)(k,{target:"_blank",href:P,children:"Why?"})]})]}):(0,o.jsxs)(o.Fragment,{children:[(0,o.jsxs)(Z,{children:["Connected: u/",e.name,e.connectedAt?`, since ${new Date(e.connectedAt).toLocaleDateString()}`:"",". Your posts and comments are checked through it."]}),(0,o.jsx)(R,{children:(0,o.jsx)(w,{variant:"secondary",onClick:()=>p("viewer-disconnect"),disabled:h,children:"disconnect"})})]}),(0,o.jsx)(V,{anchor:m,title:"Connect a second account",text:"You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in automatically when you finish.",confirmLabel:"continue",onConfirm:()=>{b(null),p("viewer-connect-start")},onCancel:()=>b(null)}),l?.ok&&e&&(0,o.jsx)(C,{variant:"success",children:"✓ Connected, and your own login is back."}),l&&!l.ok&&l.error&&Y[l.error]&&(0,o.jsx)(C,{variant:"warning",children:Y[l.error]})]})}const G=a.Z.div`
-  width: 380px;
-  min-height: 300px;
-  padding: ${g.lg};
-`,J=a.Z.div`
+  gap: ${w.sm};
+  margin-top: ${w.sm};
+`,F=a.Z.div`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: ${g.md};
-  margin-bottom: ${g.md};
-`,K=a.Z.h1`
-  margin: 0;
-  font-size: 18px;
-`,Q=a.Z.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: ${g.md};
-  padding: ${g.sm} 0;
+  gap: ${w.md};
+  padding: ${w.sm} 0;
   border-bottom: 1px solid var(--border);
   &:last-child {
     border-bottom: 0;
@@ -466,27 +430,63 @@
     width: 90px;
     text-align: right;
   }
-`,X=a.Z.div``,ee=({label:e,checked:t,onChange:r})=>(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:e}),(0,o.jsx)("input",{type:"checkbox",checked:t,onChange:e=>r(e.target.checked)})]}),te=a.Z.div`
+`,D=a.Z.div``,N=({label:e,checked:t,onChange:o})=>(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:e}),(0,r.jsx)("input",{type:"checkbox",checked:t,onChange:e=>o(e.target.checked)})]}),Y=chrome.runtime.sendMessage,H=chrome.runtime,U=a.Z.dialog`
+  max-width: 400px;
+  padding: ${w.lg};
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: ${j.lg};
+  &::backdrop {
+    background: rgba(0, 0, 0, 0.45);
+  }
+  h3 {
+    margin: 0 0 ${w.sm};
+    font-size: 1em;
+  }
+  p {
+    margin: 0 0 ${w.md};
+    color: var(--text-secondary);
+    font-size: 0.92em;
+  }
+`,W=a.Z.div`
+  display: flex;
+  justify-content: flex-end;
+  gap: ${w.sm};
+`,q=8;function V({anchor:e,title:t,text:o,confirmLabel:a,onConfirm:i,onCancel:s}){const c=(0,n.useRef)(null);return(0,n.useEffect)((()=>{const t=c.current;if(e&&t&&!t.open){t.showModal();const o=e.getBoundingClientRect(),r=t.offsetHeight,n=Math.max(q,Math.min(o.top+o.height/2-r/2,window.innerHeight-r-q));t.style.margin=`${n}px auto auto`}!e&&t?.open&&t.close()}),[e]),(0,r.jsxs)(U,{ref:c,"aria-label":t,onCancel:e=>{e.preventDefault(),s()},children:[(0,r.jsx)("h3",{children:t}),(0,r.jsx)("p",{children:o}),(0,r.jsxs)(W,{children:[(0,r.jsx)(T,{variant:"secondary",onClick:s,children:"cancel"}),(0,r.jsx)(T,{variant:"primary",onClick:i,autoFocus:!0,children:a})]})]})}new Set(["cycle","auth","feed","ratelimit","news","ui"]);new Set;const K={tokenFields:["jsc_token","token"],solutionRegex:'await\\(async e=>e\\+e\\)\\("([^"]*)"\\)'};const G={commentIdAttributes:["thingId","thing-id"],postIdAttributes:["id"],postBannerSlots:["post-removed-banner"],commentButtonSlots:["comment-share"],postButtonSlots:["action-row-whitespace"],commentTextSlots:["comment"],authorDeletedAttributes:["is-comment-deleted"],commentPostAttributes:["postId"],commentPermalinkAttributes:["permalink"]},J={commentIdAttributes:"comment_id_attributes",postIdAttributes:"post_id_attributes",postBannerSlots:"post_banner_slots",commentButtonSlots:"comment_button_slots",postButtonSlots:"post_button_slots",commentTextSlots:"comment_text_slots",authorDeletedAttributes:"author_deleted_attributes",commentPostAttributes:"comment_post_attributes",commentPermalinkAttributes:"comment_permalink_attributes"},Q=Object.keys(J),X=e=>Object.fromEntries(Q.map((t=>{const o=e[t]||[];return[t,[...o,...G[t].filter((e=>!o.includes(e)))]]})));X({});const ee={paths:["/login","/account/login","/register","/account/register"],markers:[]};new Set([429]);const te="viewer_account",oe="viewer_connect",re="viewer_connect_result",ne=(e,t)=>!!e&&!!t&&e.toLowerCase()===t.toLowerCase(),ae=()=>{try{return!!globalThis.chrome?.extension?.inIncognitoContext}catch{return!1}};Promise.resolve();const ie="viewer_identity",se="https://www.reveddit.com/about/reddit-login/",ce={same_account:"That's your main account. Connect a different one.",not_signed_in:"The sign-in ended before an account signed in. Your own login is back.",unconfirmed:"Reddit didn't say which account signed in, so the sign-in was undone. Your own login is back. Try again in a few minutes.",cancelled:"Sign-in cancelled. Your own login is back.",timed_out:"The sign-in took too long, so it ended. Your own login is back.",no_tab:"Couldn't open Reddit's login page."},de=6e5;function le(){const[e,t]=(0,n.useState)(null),[o,a]=(0,n.useState)(!1),[i,s]=(0,n.useState)(""),[c,d]=(0,n.useState)(!1),[l,u]=(0,n.useState)(null),[h,m]=(0,n.useState)(!1),[g,b]=(0,n.useState)(null);(0,n.useEffect)((()=>{const e=[te,oe,re,ie,"last_logged_in_user"],o=()=>{chrome.storage.local.get(e,(e=>{const o=e?.[te];t(o&&"string"==typeof o.name?{name:o.name,connectedAt:Number(o.connectedAt)||0}:null);const r=e?.[ie];a(!!o&&r?.token===o.token&&"signed_out"===r?.result),s(String(e?.last_logged_in_user||"")),d(!!e?.[oe]);const n=e?.[re];u(n&&Date.now()-Number(n.t)<de?n:null)}))},r=(t,r)=>{"local"===r&&e.some((e=>e in t))&&o()};return o(),chrome.storage.onChanged.addListener(r),"#second-account"===window.location.hash&&setTimeout((()=>document.getElementById("second-account")?.scrollIntoView()),0),()=>chrome.storage.onChanged.removeListener(r)}),[]);const p=e=>{m(!0),Y({action:e},(()=>{H.lastError,m(!1)}))};return(0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(E,{id:"second-account",children:"Second account"}),(0,r.jsx)(P,{children:"When Reddit asks for a login before it shows profiles, the extension checks your posts and comments through a second Reddit account, the way other people see them. It only reads: it never posts, votes or joins anything."}),ae()?(0,r.jsxs)(P,{children:[e?`Connected: u/${e.name}. `:"","To connect or change the second account, open these options in a normal window, not a private or incognito one."]}):c?(0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(P,{children:"Waiting for you to sign in on Reddit's page. Your other Reddit tabs are signed out until then."}),(0,r.jsx)(B,{children:(0,r.jsx)(T,{variant:"secondary",onClick:()=>p("viewer-connect-cancel"),disabled:h,children:"cancel"})})]}):!e||ne(e.name,i)||o?(0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(P,{children:e&&ne(e.name,i)?(0,r.jsxs)(r.Fragment,{children:["u/",e.name," is connected, but it's also the account you're signed in to Reddit with, so it can't check its own posts and comments. Connect a different account to check them."]}):e?(0,r.jsxs)(r.Fragment,{children:["u/",e.name," was signed out of Reddit, so your posts and comments aren't being checked. Connect it again to pick up where it left off."]}):(0,r.jsx)(r.Fragment,{children:"Use an account that isn't your main one, isn't a moderator where you post, and that you haven't blocked. You'll sign in on Reddit's own page."})}),(0,r.jsxs)(B,{style:{alignItems:"center"},children:[(0,r.jsx)(T,{variant:"primary",onClick:e=>b(e.currentTarget),disabled:h,children:e?ne(e.name,i)?"connect a different account":"connect it again":"connect a second account"}),e&&(0,r.jsx)(T,{variant:"secondary",onClick:()=>p("viewer-disconnect"),disabled:h,children:"disconnect"}),(0,r.jsx)(O,{target:"_blank",href:se,children:"Why?"})]})]}):(0,r.jsxs)(r.Fragment,{children:[(0,r.jsxs)(P,{children:["Connected: u/",e.name,e.connectedAt?`, since ${new Date(e.connectedAt).toLocaleDateString()}`:"",". Your posts and comments are checked through it."]}),(0,r.jsx)(B,{children:(0,r.jsx)(T,{variant:"secondary",onClick:()=>p("viewer-disconnect"),disabled:h,children:"disconnect"})})]}),(0,r.jsx)(V,{anchor:g,title:"Connect a second account",text:"You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in automatically when you finish.",confirmLabel:"continue",onConfirm:()=>{b(null),p("viewer-connect-start")},onCancel:()=>b(null)}),l?.ok&&e&&(0,r.jsx)(I,{variant:"success",children:"✓ Connected, and your own login is back."}),l&&!l.ok&&l.error&&ce[l.error]&&(0,r.jsx)(I,{variant:"warning",children:ce[l.error]})]})}const ue="archive-usage",he="archive-clear",me=({comments:e,bytes:t})=>e?`${e.toLocaleString("en-US")} ${1===e?"comment":"comments"} kept, about ${t<1048576?`${Math.max(1,Math.round(t/1024))} KB`:`${Math.round(t/1024/1024)} MB`}`:"No comments kept yet.";function ge(){const[e,t]=(0,n.useState)(null),[o,a]=(0,n.useState)(""),[i,s]=(0,n.useState)(null),c=()=>Y({action:ue},(e=>{H.lastError,a(e?.ok?me(e):"")}));(0,n.useEffect)((()=>{v().then(t,(()=>t(p(void 0)))),c();const e=(e,o)=>{"local"===o&&m in e&&(t(p(e[m].newValue)),c())};return chrome.storage.onChanged.addListener(e),()=>chrome.storage.onChanged.removeListener(e)}),[]);const d=e=>{t((t=>t&&{...t,...e})),f(e)};return e?(0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(E,{id:"personal-archive",children:"Comments you read"}),ae()?(0,r.jsx)(P,{children:"Private and incognito windows keep no copies of the comments you read. Change this from a normal window."}):(0,r.jsxs)(r.Fragment,{children:[(0,r.jsxs)(D,{children:[(0,r.jsx)(N,{label:"Keep a private copy of comments you read (only in this browser)",checked:e.on,onChange:e=>d({on:e})}),(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"keep each copy for"}),(0,r.jsx)("select",{value:e.days,onChange:e=>d({days:Number(e.target.value)}),children:g.map((e=>(0,r.jsxs)("option",{value:e,children:[e," days"]},e)))})]})]}),(0,r.jsx)(P,{children:"When a moderator removes a comment you read on a Reddit thread, your copy shows in its place on new reddit, marked as yours. Copies never leave this browser, and private windows keep none. Clearing the browser's history or site data doesn't remove them, so use the button below. A copy goes once you haven't seen its comment for the days chosen above, and if the disk gets nearly full the browser may remove them."}),o&&(0,r.jsx)(P,{children:o}),(0,r.jsx)(B,{children:(0,r.jsx)(T,{variant:"secondary",onClick:e=>s(e.currentTarget),children:"clear saved comments"})}),(0,r.jsx)(V,{anchor:i,title:"Clear saved comments",text:"This deletes every copy of a comment you read that's kept in this browser. It can't be undone.",confirmLabel:"clear",onConfirm:()=>{s(null),Y({action:he},(()=>{H.lastError,c()}))},onCancel:()=>s(null)})]})]}):null}const be=a.Z.div`
+  width: 380px;
+  min-height: 300px;
+  padding: ${w.lg};
+`,pe=a.Z.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: ${w.md};
+  margin-bottom: ${w.md};
+`,ve=a.Z.h1`
+  margin: 0;
+  font-size: 18px;
+`,fe=a.Z.div`
   font-size: 0.8em;
   font-weight: normal;
   color: var(--text-secondary);
   margin-top: 3px;
   max-width: 28em;
-`,re=a.Z.select`
+`,xe=a.Z.select`
   && {
     width: auto;
     min-width: 175px;
     text-align: left;
   }
-`,oe=a.Z.div`
+`,ye=a.Z.div`
   font-size: 0.9em;
-  margin-top: ${g.xs};
-`,ne=a.Z.div`
+  margin-top: ${w.xs};
+`,ke=a.Z.div`
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: ${g.lg};
-  padding-top: ${g.md};
+  margin-top: ${w.lg};
+  padding-top: ${w.md};
   border-top: 1px solid var(--border);
-  gap: ${g.md};
-`,ae=e=>e.track?e.notify?"notify":"badge":"off",ie=[{value:"notify",label:"badge + notifications"},{value:"badge",label:"badge only"},{value:"off",label:"off"}];!function(e){(0,l.createRoot)(document.getElementById("root")).render((0,o.jsxs)(o.Fragment,{children:[(0,o.jsx)(y,{}),(0,o.jsx)(e,{})]}))}((function(){const[e,t]=(0,n.useState)(""),[r,a]=(0,n.useState)(""),[c,l]=(0,n.useState)("off"),[u,h]=(0,n.useState)("off"),[g,m]=(0,n.useState)(!1),[b,p]=(0,n.useState)(!0),[f,y]=(0,n.useState)("auto"),[j,$]=(0,n.useState)(""),[S,z]=(0,n.useState)(!1),[I,L]=(0,n.useState)(!1),[T,E]=(0,n.useState)(!1),[F,B]=(0,n.useState)(""),[D,A]=(0,n.useState)(!1);(0,n.useEffect)((()=>{let e=!1;const r=(e,t)=>{"sync"===t&&e.options&&o()},o=()=>{var o;o=o=>{if(e||!o||!Object.keys(o).length)return;e=!0,chrome.storage.onChanged.removeListener(r);const n=o,i=n.removal_status||{},c=n.lock_status||{};t(String(n.interval??1)),a(String(n.seen_count||2)),l(ae(i)),h(ae(c)),m(!!n.hide_subscribe),p(!1!==n.highlight_own_profile_status),z(!0)},s().storage.sync.get(["options"]).then((e=>o((e||{}).options))).catch((e=>(console.log(e),o({}))))};return chrome.storage.onChanged.addListener(r),o(),chrome.storage.local.get([v],(e=>{y(e?.[v]||"auto")})),M({action:"get-diag-status"},(e=>{if(O.lastError||!e||e.error)return;const t=((e,t=Date.now())=>{const r=[];return e.itemsFailingSince?r.push(e.itemsCheckedAt?`last good check ${d(e.itemsCheckedAt,t)}`:`checks failing since ${d(e.itemsFailingSince,t)}`):e.lastCheck&&r.push(`last check ${d(1e3*e.lastCheck,t)}`),e.backoffRemainingMs&&e.backoffRemainingMs>0?r.push(`paused ~${Math.max(1,Math.ceil(e.backoffRemainingMs/6e4))} min (Reddit rate limit)`):e.nextCheck&&e.nextCheck>t&&r.push(`next ~${d(e.nextCheck,t)}`),r.join(" · ")})(e);t&&B(t)})),()=>chrome.storage.onChanged.removeListener(r)}),[]);const P=e=>{y(e),function(e){chrome.storage.local.set({[v]:e}),x(e)}(e)},Y=()=>{const t=Number(e),o=Number(r),n=e=>{$(e),setTimeout((()=>$("")),2800)};return Number.isInteger(t)&&t>0?Number.isInteger(o)&&o>0?($(""),a={seen_count:o,interval:t,removal_status:{track:"off"!==c,notify:"notify"===c},lock_status:{track:"off"!==u,notify:"notify"===u},hide_subscribe:g,highlight_own_profile_status:b},s=()=>{var e;e=t,chrome.alarms.clear(i),chrome.alarms.create(i,{delayInMinutes:1,periodInMinutes:e}),chrome.runtime.sendMessage({action:"update-badge"}),window.close()},void chrome.storage.sync.set({options:a},s)):n('"same-status count before alert" must be a positive integer'):n('"minutes between Reddit checks" must be a positive integer');var a,s};return S?(0,o.jsxs)(G,{children:[(0,o.jsxs)(J,{children:[(0,o.jsx)(K,{children:"Options"}),(0,o.jsx)(w,{variant:"primary",onClick:Y,children:"save"})]}),(0,o.jsx)(_,{children:"Subscriptions"}),(0,o.jsx)(X,{children:(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:"other subscriptions"}),(0,o.jsx)(k,{target:"_blank",href:"/src/other.html",children:"manage ↗"})]})}),(0,o.jsx)(q,{}),(0,o.jsx)(_,{children:"Tracking & notification"}),(0,o.jsxs)(X,{children:[(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:"removed content"}),(0,o.jsx)(re,{value:c,onChange:e=>l(e.target.value),children:ie.map((e=>(0,o.jsx)("option",{value:e.value,children:e.label},e.value)))})]}),(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:"locked content"}),(0,o.jsx)(re,{value:u,onChange:e=>h(e.target.value),children:ie.map((e=>(0,o.jsx)("option",{value:e.value,children:e.label},e.value)))})]})]}),("notify"===c||"notify"===u)&&(0,o.jsx)(oe,{children:(0,o.jsx)(k,{href:"#",onClick:e=>{e.preventDefault(),"notify"===c&&l("badge"),"notify"===u&&h("badge")},children:"turn off all notifications"})}),(0,o.jsx)(Z,{children:'"badge only" counts changes on the toolbar icon and in history, without showing system notifications.'}),(0,o.jsx)(_,{children:"Polling"}),(0,o.jsxs)(X,{children:[(0,o.jsxs)(Q,{children:[(0,o.jsxs)("label",{children:["minutes between Reddit checks",(0,o.jsx)(te,{children:"How often the extension checks Reddit for removed content. Increase this if Reddit rate-limits you (429 errors)."})]}),(0,o.jsx)("input",{type:"text",value:e,onChange:e=>t(e.target.value)})]}),(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:"same-status count before alert"}),(0,o.jsx)("input",{type:"text",value:r,onChange:e=>a(e.target.value)})]}),(0,o.jsx)(ee,{label:"hide subscribe button",checked:g,onChange:m}),(0,o.jsx)(ee,{label:"flag your removed/locked content on your own profile",checked:b,onChange:p})]}),(0,o.jsx)(_,{children:"Appearance"}),(0,o.jsx)(X,{children:(0,o.jsxs)(Q,{children:[(0,o.jsx)("label",{children:"theme"}),(0,o.jsxs)("select",{value:f,onChange:e=>P(e.target.value),children:[(0,o.jsx)("option",{value:"auto",children:"auto"}),(0,o.jsx)("option",{value:"dark",children:"dark"}),(0,o.jsx)("option",{value:"light",children:"light"})]})]})}),(0,o.jsx)(_,{children:"Diagnostics"}),(0,o.jsx)(Z,{children:"If removal detection seems broken, run a check, then copy the log and include it in a GitHub issue or email. The log stays on this device — nothing is sent automatically. Your username is left out unless you include it. The log lists the ids of your recent posts and comments, which let the developer check what happened to them, so leave them in if you can. Hidden, each becomes a stand-in that can't be traced back, as long as your username stays out too."}),(0,o.jsxs)(X,{children:[(0,o.jsx)(ee,{label:"include username in copied log",checked:I,onChange:L}),(0,o.jsx)(ee,{label:"hide post and comment ids",checked:T,onChange:E})]}),(0,o.jsxs)(R,{children:[(0,o.jsx)(w,{onClick:()=>{M({action:"run-check-now"},(e=>{!O.lastError&&e?B(e.throttled?"a manual check already ran in the last minute":"check started — wait about 30 seconds, then copy the log"):B("could not start a check — try reopening this page")}))},children:"check now"}),(0,o.jsx)(w,{onClick:()=>{A(!0),M({action:"get-diag-log",includeUsername:I,hideIds:T},(e=>{if(A(!1),O.lastError||!e||e.error||"string"!=typeof e.text)return void B("could not read the log — try reopening this page");const t=e.text;navigator.clipboard.writeText(t).then((()=>B(`copied ${t.split("\n").length} lines to the clipboard`)),(()=>B("copy failed — clipboard unavailable")))}))},disabled:D,children:"copy log"}),(0,o.jsx)(w,{onClick:()=>{M({action:"clear-diag-log"},(()=>{O.lastError||B("log cleared")}))},children:"clear log"})]}),F&&(0,o.jsx)(Z,{children:F}),j&&(0,o.jsx)(C,{variant:"warning",children:j}),(0,o.jsxs)(ne,{children:[(0,o.jsx)(k,{href:"#",onClick:e=>{e.preventDefault(),t(String(1)),a(String(2))},children:"reset to defaults"}),(0,o.jsx)(w,{variant:"primary",onClick:Y,children:"save"})]})]}):(0,o.jsx)(G,{children:"Loading…"})}))}},n={};function a(e){var t=n[e];if(void 0!==t)return t.exports;var r=n[e]={exports:{}};return o[e].call(r.exports,r,r.exports,a),r.exports}a.m=o,e=[],a.O=(t,r,o,n)=>{if(!r){var i=1/0;for(l=0;l<e.length;l++){for(var[r,o,n]=e[l],c=!0,s=0;s<r.length;s++)(!1&n||i>=n)&&Object.keys(a.O).every((e=>a.O[e](r[s])))?r.splice(s--,1):(c=!1,n<i&&(i=n));if(c){e.splice(l--,1);var d=o();void 0!==d&&(t=d)}}return t}n=n||0;for(var l=e.length;l>0&&e[l-1][2]>n;l--)e[l]=e[l-1];e[l]=[r,o,n]},a.n=e=>{var t=e&&e.__esModule?()=>e.default:()=>e;return a.d(t,{a:t}),t},r=Object.getPrototypeOf?e=>Object.getPrototypeOf(e):e=>e.__proto__,a.t=function(e,o){if(1&o&&(e=this(e)),8&o)return e;if("object"==typeof e&&e){if(4&o&&e.__esModule)return e;if(16&o&&"function"==typeof e.then)return e}var n=Object.create(null);a.r(n);var i={};t=t||[null,r({}),r([]),r(r)];for(var c=2&o&&e;"object"==typeof c&&!~t.indexOf(c);c=r(c))Object.getOwnPropertyNames(c).forEach((t=>i[t]=()=>e[t]));return i.default=()=>e,a.d(n,i),n},a.d=(e,t)=>{for(var r in t)a.o(t,r)&&!a.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},a.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),a.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})},(()=>{var e={798:0};a.O.j=t=>0===e[t];var t=(t,r)=>{var o,n,[i,c,s]=r,d=0;if(i.some((t=>0!==e[t]))){for(o in c)a.o(c,o)&&(a.m[o]=c[o]);if(s)var l=s(a)}for(t&&t(r);d<i.length;d++)n=i[d],a.o(e,n)&&e[n]&&e[n][0](),e[n]=0;return a.O(l)},r=self.webpackChunkreveddit_real_time=self.webpackChunkreveddit_real_time||[];r.forEach(t.bind(null,0)),r.push=t.bind(null,r.push.bind(r))})();var i=a.O(void 0,[736],(()=>a(932)));i=a.O(i)})();
+  gap: ${w.md};
+`,je=e=>e.track?e.notify?"notify":"badge":"off",we=[{value:"notify",label:"badge + notifications"},{value:"badge",label:"badge only"},{value:"off",label:"off"}];!function(e){(0,y.createRoot)(document.getElementById("root")).render((0,r.jsxs)(r.Fragment,{children:[(0,r.jsx)(A,{}),(0,r.jsx)(e,{})]}))}((function(){const[e,t]=(0,n.useState)(""),[o,a]=(0,n.useState)(""),[s,c]=(0,n.useState)("off"),[d,u]=(0,n.useState)("off"),[h,m]=(0,n.useState)(!1),[g,b]=(0,n.useState)(!0),[p,v]=(0,n.useState)("auto"),[f,y]=(0,n.useState)(""),[k,j]=(0,n.useState)(!1),[w,$]=(0,n.useState)(!1),[C,_]=(0,n.useState)(!1),[S,A]=(0,n.useState)(""),[R,z]=(0,n.useState)(!1);(0,n.useEffect)((()=>{let e=!1;const o=(e,t)=>{"sync"===t&&e.options&&r()},r=()=>{var r;r=r=>{if(e||!r||!Object.keys(r).length)return;e=!0,chrome.storage.onChanged.removeListener(o);const n=r,i=n.removal_status||{},s=n.lock_status||{};t(String(n.interval??1)),a(String(n.seen_count||2)),c(je(i)),u(je(s)),m(!!n.hide_subscribe),b(!1!==n.highlight_own_profile_status),j(!0)},l().storage.sync.get(["options"]).then((e=>r((e||{}).options))).catch((e=>(console.log(e),r({}))))};return chrome.storage.onChanged.addListener(o),r(),chrome.storage.local.get([Z],(e=>{v(e?.[Z]||"auto")})),Y({action:"get-diag-status"},(e=>{if(H.lastError||!e||e.error)return;const t=((e,t=Date.now())=>{const o=[];return e.itemsFailingSince?o.push(e.itemsCheckedAt?`last good check ${x(e.itemsCheckedAt,t)}`:`checks failing since ${x(e.itemsFailingSince,t)}`):e.lastCheck&&o.push(`last check ${x(1e3*e.lastCheck,t)}`),e.backoffRemainingMs&&e.backoffRemainingMs>0?o.push(`paused ~${Math.max(1,Math.ceil(e.backoffRemainingMs/6e4))} min (Reddit rate limit)`):e.nextCheck&&e.nextCheck>t&&o.push(`next ~${x(e.nextCheck,t)}`),o.join(" · ")})(e);t&&A(t)})),()=>chrome.storage.onChanged.removeListener(o)}),[]);const L=e=>{v(e),function(e){chrome.storage.local.set({[Z]:e}),M(e)}(e)},U=()=>{const t=Number(e),r=Number(o),n=e=>{y(e),setTimeout((()=>y("")),2800)};return Number.isInteger(t)&&t>0?Number.isInteger(r)&&r>0?(y(""),a={seen_count:r,interval:t,removal_status:{track:"off"!==s,notify:"notify"===s},lock_status:{track:"off"!==d,notify:"notify"===d},hide_subscribe:h,highlight_own_profile_status:g},c=()=>{var e;e=t,chrome.alarms.clear(i),chrome.alarms.create(i,{delayInMinutes:1,periodInMinutes:e}),chrome.runtime.sendMessage({action:"update-badge"}),window.close()},void chrome.storage.sync.set({options:a},c)):n('"same-status count before alert" must be a positive integer'):n('"minutes between Reddit checks" must be a positive integer');var a,c};return k?(0,r.jsxs)(be,{children:[(0,r.jsxs)(pe,{children:[(0,r.jsx)(ve,{children:"Options"}),(0,r.jsx)(T,{variant:"primary",onClick:U,children:"save"})]}),(0,r.jsx)(E,{children:"Subscriptions"}),(0,r.jsx)(D,{children:(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"other subscriptions"}),(0,r.jsx)(O,{target:"_blank",href:"/src/other.html",children:"manage ↗"})]})}),(0,r.jsx)(le,{}),(0,r.jsx)(ge,{}),(0,r.jsx)(E,{children:"Tracking & notification"}),(0,r.jsxs)(D,{children:[(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"removed content"}),(0,r.jsx)(xe,{value:s,onChange:e=>c(e.target.value),children:we.map((e=>(0,r.jsx)("option",{value:e.value,children:e.label},e.value)))})]}),(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"locked content"}),(0,r.jsx)(xe,{value:d,onChange:e=>u(e.target.value),children:we.map((e=>(0,r.jsx)("option",{value:e.value,children:e.label},e.value)))})]})]}),("notify"===s||"notify"===d)&&(0,r.jsx)(ye,{children:(0,r.jsx)(O,{href:"#",onClick:e=>{e.preventDefault(),"notify"===s&&c("badge"),"notify"===d&&u("badge")},children:"turn off all notifications"})}),(0,r.jsx)(P,{children:'"badge only" counts changes on the toolbar icon and in history, without showing system notifications.'}),(0,r.jsx)(E,{children:"Polling"}),(0,r.jsxs)(D,{children:[(0,r.jsxs)(F,{children:[(0,r.jsxs)("label",{children:["minutes between Reddit checks",(0,r.jsx)(fe,{children:"How often the extension checks Reddit for removed content. Increase this if Reddit rate-limits you (429 errors)."})]}),(0,r.jsx)("input",{type:"text",value:e,onChange:e=>t(e.target.value)})]}),(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"same-status count before alert"}),(0,r.jsx)("input",{type:"text",value:o,onChange:e=>a(e.target.value)})]}),(0,r.jsx)(N,{label:"hide subscribe button",checked:h,onChange:m}),(0,r.jsx)(N,{label:"flag your removed/locked content on your own profile",checked:g,onChange:b})]}),(0,r.jsx)(E,{children:"Appearance"}),(0,r.jsx)(D,{children:(0,r.jsxs)(F,{children:[(0,r.jsx)("label",{children:"theme"}),(0,r.jsxs)("select",{value:p,onChange:e=>L(e.target.value),children:[(0,r.jsx)("option",{value:"auto",children:"auto"}),(0,r.jsx)("option",{value:"dark",children:"dark"}),(0,r.jsx)("option",{value:"light",children:"light"})]})]})}),(0,r.jsx)(E,{children:"Diagnostics"}),(0,r.jsx)(P,{children:"If removal detection seems broken, run a check, then copy the log and include it in a GitHub issue or email. The log stays on this device — nothing is sent automatically. Your username is left out unless you include it. The log lists the ids of your recent posts and comments, which let the developer check what happened to them, so leave them in if you can. Hidden, each becomes a stand-in that can't be traced back, as long as your username stays out too."}),(0,r.jsxs)(D,{children:[(0,r.jsx)(N,{label:"include username in copied log",checked:w,onChange:$}),(0,r.jsx)(N,{label:"hide post and comment ids",checked:C,onChange:_})]}),(0,r.jsxs)(B,{children:[(0,r.jsx)(T,{onClick:()=>{Y({action:"run-check-now"},(e=>{!H.lastError&&e?A(e.throttled?"a manual check already ran in the last minute":"check started — wait about 30 seconds, then copy the log"):A("could not start a check — try reopening this page")}))},children:"check now"}),(0,r.jsx)(T,{onClick:()=>{z(!0),Y({action:"get-diag-log",includeUsername:w,hideIds:C},(e=>{if(z(!1),H.lastError||!e||e.error||"string"!=typeof e.text)return void A("could not read the log — try reopening this page");const t=e.text;navigator.clipboard.writeText(t).then((()=>A(`copied ${t.split("\n").length} lines to the clipboard`)),(()=>A("copy failed — clipboard unavailable")))}))},disabled:R,children:"copy log"}),(0,r.jsx)(T,{onClick:()=>{Y({action:"clear-diag-log"},(()=>{H.lastError||A("log cleared")}))},children:"clear log"})]}),S&&(0,r.jsx)(P,{children:S}),f&&(0,r.jsx)(I,{variant:"warning",children:f}),(0,r.jsxs)(ke,{children:[(0,r.jsx)(O,{href:"#",onClick:e=>{e.preventDefault(),t(String(1)),a(String(2))},children:"reset to defaults"}),(0,r.jsx)(T,{variant:"primary",onClick:U,children:"save"})]})]}):(0,r.jsx)(be,{children:"Loading…"})}))}},n={};function a(e){var t=n[e];if(void 0!==t)return t.exports;var o=n[e]={exports:{}};return r[e].call(o.exports,o,o.exports,a),o.exports}a.m=r,e=[],a.O=(t,o,r,n)=>{if(!o){var i=1/0;for(l=0;l<e.length;l++){for(var[o,r,n]=e[l],s=!0,c=0;c<o.length;c++)(!1&n||i>=n)&&Object.keys(a.O).every((e=>a.O[e](o[c])))?o.splice(c--,1):(s=!1,n<i&&(i=n));if(s){e.splice(l--,1);var d=r();void 0!==d&&(t=d)}}return t}n=n||0;for(var l=e.length;l>0&&e[l-1][2]>n;l--)e[l]=e[l-1];e[l]=[o,r,n]},a.n=e=>{var t=e&&e.__esModule?()=>e.default:()=>e;return a.d(t,{a:t}),t},o=Object.getPrototypeOf?e=>Object.getPrototypeOf(e):e=>e.__proto__,a.t=function(e,r){if(1&r&&(e=this(e)),8&r)return e;if("object"==typeof e&&e){if(4&r&&e.__esModule)return e;if(16&r&&"function"==typeof e.then)return e}var n=Object.create(null);a.r(n);var i={};t=t||[null,o({}),o([]),o(o)];for(var s=2&r&&e;"object"==typeof s&&!~t.indexOf(s);s=o(s))Object.getOwnPropertyNames(s).forEach((t=>i[t]=()=>e[t]));return i.default=()=>e,a.d(n,i),n},a.d=(e,t)=>{for(var o in t)a.o(t,o)&&!a.o(e,o)&&Object.defineProperty(e,o,{enumerable:!0,get:t[o]})},a.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t),a.r=e=>{"undefined"!=typeof Symbol&&Symbol.toStringTag&&Object.defineProperty(e,Symbol.toStringTag,{value:"Module"}),Object.defineProperty(e,"__esModule",{value:!0})},(()=>{var e={798:0};a.O.j=t=>0===e[t];var t=(t,o)=>{var r,n,[i,s,c]=o,d=0;if(i.some((t=>0!==e[t]))){for(r in s)a.o(s,r)&&(a.m[r]=s[r]);if(c)var l=c(a)}for(t&&t(o);d<i.length;d++)n=i[d],a.o(e,n)&&e[n]&&e[n][0](),e[n]=0;return a.O(l)},o=self.webpackChunkreveddit_real_time=self.webpackChunkreveddit_real_time||[];o.forEach(t.bind(null,0)),o.push=t.bind(null,o.push.bind(o))})();var i=a.O(void 0,[736],(()=>a(952)));i=a.O(i)})();
