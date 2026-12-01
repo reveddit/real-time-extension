@@ -6,14 +6,13 @@
 // signed, downloaded from AMO once it's signed and checked against AMO's hash. It
 // waits until every store has the version, and tags the commit they got once
 // that commit is on GitHub's default branch: it never pushes. The release is made
-// as a draft, its files checked on GitHub, then published. A store that has the
-// version may still be reviewing it, and may refuse it, so the release is a
-// pre-release until every store serves the version: GitHub's latest release,
-// which INSTALL.md and the READMEs link to, is always one they all serve. Run
-// again once they do, it makes the pre-release a release, the latest unless a
-// newer version has one. publish:all runs it last. `--dry-run` makes every check
-// and prints the release, but changes nothing on GitHub. Through the gh CLI,
-// signed in to an account that can write to the repo.
+// as a draft, its files checked on GitHub, then published, so the latest release
+// always has every file. It's the latest at once, while a store may still be
+// reviewing the version: one a store refuses is pulled back by hand, by making
+// its release a pre-release, which GitHub never makes the latest, or deleting it.
+// publish:all runs it last. `--dry-run` makes every check and prints the release,
+// but changes nothing on GitHub. Through the gh CLI, signed in to an account that
+// can write to the repo.
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -21,7 +20,7 @@ import { spawnSync } from 'child_process'
 import {
     ROOT, ARTIFACTS, DESCRIPTION, RELEASE_DIR, SETTINGS, c, getManifest, readDescription, readPublishStatus, writePublishStatus,
     extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
-    finishRun, stop, listed,
+    finishRun, stop,
 } from './common.mjs'
 import { STORE_NAMES, RELEASE_FILES, releaseNote, compareVersions } from './settings.mjs'
 
@@ -152,66 +151,6 @@ async function signedPackage(version) {
     return { store: 'firefox', file, bytes }
 }
 
-// The version each store's listing serves now, asked as browsers and store pages
-// ask: Chrome's update check, Edge Add-ons' product details, AMO's add-on. Each
-// answers the version, or throws why it can't tell.
-const LISTINGS = {
-    async chrome() {
-        const id = process.env.CHROME_EXTENSION_ID
-        if (!id) throw new Error('CHROME_EXTENSION_ID is not set')
-        const xml = await fetchText(
-            `https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion=999&acceptformat=crx3&x=id%3D${encodeURIComponent(id)}%26uc`,
-        )
-        const app = attributes(xml, 'app')
-        const check = attributes(xml, 'updatecheck')
-        if (app.appid !== id || app.status !== 'ok' || check.status !== 'ok') {
-            throw new Error(`its update check answers ${check.status || app.status || 'nothing'} for ${id}`)
-        }
-        return check.version
-    },
-    async edge() {
-        const id = SETTINGS.edgeCrxId
-        const details = JSON.parse(await fetchText(`https://microsoftedge.microsoft.com/addons/getproductdetailsbycrxid/${id}`))
-        if (details.crxId !== id) throw new Error(`it answers for ${details.crxId || 'no extension'}, not ${id}`)
-        return details.version
-    },
-    async firefox() {
-        const addon = JSON.parse(await fetchText(`https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/`))
-        return addon.current_version?.version
-    },
-}
-
-async function fetchText(url) {
-    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return res.text()
-}
-
-// The attributes of an XML answer's first `tag`, as { name: value }
-function attributes(xml, tag) {
-    const found = String(xml).match(new RegExp(`<${tag}\\s([^>]*)>`))
-    return Object.fromEntries([...(found?.[1] || '').matchAll(/([\w:-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]))
-}
-
-// The stores whose listing doesn't serve `version` yet (a newer one counts), each
-// as { store, serves } or, when it can't tell, { store, error }
-async function storesBehind(version) {
-    console.log('\nWhat each store serves now:')
-    const behind = []
-    for (const store of SETTINGS.stores) {
-        let answer
-        try {
-            const serves = await LISTINGS[store]()
-            answer = /^\d+(\.\d+)*$/.test(serves || '') ? { serves } : { error: 'it answers no version' }
-        } catch (error) {
-            answer = { error: error.message }
-        }
-        console.log(`  ${name(store)}: ${answer.serves || `can't tell (${answer.error})`}`)
-        if (answer.error || compareVersions(answer.serves, version) < 0) behind.push({ store, ...answer })
-    }
-    return behind
-}
-
 // The release's text: the version's note as the stores got it, then the files
 function releaseText(note, files, commit, branch) {
     const forWhom = {
@@ -258,7 +197,7 @@ async function main() {
             `Run ${c.bold('yarn publish:all')} first.`,
         )
     }
-    if (status.release && !status.release.prerelease) {
+    if (status.release) {
         console.log(c.green(`✔ ${version} is already released: ${status.release.url}`))
         return
     }
@@ -297,52 +236,19 @@ async function main() {
     }
     const target = tagged.ok ? [] : ['--target', commit]
     const pushTag = `git push origin ${commit}:refs/tags/${tag}`
-    // A release made already (a pre-release an earlier run made, say), or a draft an earlier run left
-    const found = gh(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,isPrerelease,url'])
+    // A release made already, or a draft an earlier run left
+    const found = gh(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'])
     if (!found.ok && !/release not found/i.test(found.err)) stop(`Can't read the ${tag} release: ${found.err}`, '', "can't read the release")
     const existing = found.ok ? JSON.parse(found.out) : null
 
     const files = []
     for (const store of SETTINGS.stores) files.push(store === 'firefox' ? await signedPackage(version) : storePackage(store, status, commit))
 
-    if (existing && !existing.isDraft && !existing.isPrerelease) {
+    if (existing && !existing.isDraft) {
         // Made by hand, or by a run that stopped before recording it
         assertReleaseFiles(tag, files)
-        if (!DRY_RUN) record('released', tag, existing.url, commit)
+        if (!DRY_RUN) record(tag, existing.url, commit)
         console.log(c.green(`✔ GitHub already has ${tag} with these files: ${existing.url}`))
-        return
-    }
-
-    // GitHub's latest release is one every store serves. Until they all serve
-    // this version, it's a pre-release, which is never Latest.
-    const behind = await storesBehind(version)
-    const waiting = listed(behind.map(b => name(b.store)))
-    const serve = behind.length === 1 ? 'serves' : 'serve'
-    const releases = ghJson(
-        ['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease', '--limit', '100'],
-        `Can't list ${REPO}'s releases`,
-    )
-    // A release of a newer version keeps Latest
-    const newer = releases.some(r => !r.isDraft && !r.isPrerelease && /^v\d+(\.\d+)*$/.test(r.tagName) && compareVersions(r.tagName.slice(1), version) > 0)
-    const latest = !behind.length && !newer
-
-    if (existing && !existing.isDraft) {
-        // A pre-release: a release once every store serves the version
-        assertReleaseFiles(tag, files)
-        if (behind.length) {
-            if (!DRY_RUN) record('waiting', tag, existing.url, commit, behind)
-            console.log('\n' + c.yellow(`${tag} stays a pre-release until ${waiting} ${serve} ${version}: ${existing.url}`))
-            console.log(`Run ${c.bold('yarn publish:release')} again once ${behind.length === 1 ? 'it does' : 'they do'}.`)
-            return
-        }
-        ghWrite(['release', 'edit', tag, '--repo', REPO, '--prerelease=false', `--latest=${latest}`], "Couldn't make the pre-release a release", pushTag)
-        if (DRY_RUN) {
-            console.log('\n' + c.green(`✔ Dry run: every store serves ${version}, so ${tag} is ready to be a release${latest ? ', the latest' : ''}. Nothing changed on GitHub.`))
-            return
-        }
-        const url = assertPublished(tag, commit, false)
-        record('released', tag, url, commit)
-        console.log('\n' + c.green(`✔ Every store serves ${version}, so ${tag} is a release now${latest ? ', the latest' : ''}: ${url}`))
         return
     }
 
@@ -352,8 +258,17 @@ async function main() {
     const noteIn = text => releaseNote(text, version, SETTINGS.versionLine)
     const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`))
     const text = releaseText(note, files, commit, branch)
-    const how = behind.length ? `a pre-release until ${waiting} ${serve} it` : latest ? 'marked Latest' : 'not Latest: a newer version has a release'
-    console.log(`\n${c.bold(tag)} at ${commit} (on ${branch}), ${how}:`)
+    const releases = ghJson(
+        ['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease', '--limit', '100'],
+        `Can't list ${REPO}'s releases`,
+    )
+    // A release of a newer version keeps Latest. A pre-release (a version pulled
+    // back after a store refused it) doesn't: GitHub never makes one the latest.
+    const latest = !releases.some(
+        r => !r.isDraft && !r.isPrerelease && /^v\d+(\.\d+)*$/.test(r.tagName) && compareVersions(r.tagName.slice(1), version) > 0,
+    )
+
+    console.log(`\n${c.bold(tag)} at ${commit} (on ${branch})${latest ? ', marked Latest' : ''}:`)
     for (const f of files) console.log(`  ${RELEASE_FILES[f.store].padEnd(12)} ${String(f.bytes.length).padStart(9)} bytes  sha256 ${sha256(f.bytes)}`)
     console.log(c.dim(text.replace(/^/gm, '  | ')))
 
@@ -362,52 +277,33 @@ async function main() {
     const paths = files.map(f => f.file)
     if (existing) ghWrite(['release', 'upload', tag, '--repo', REPO, '--clobber', ...paths], 'Uploading to the draft failed', pushTag)
     else ghWrite(['release', 'create', tag, '--repo', REPO, '--draft', ...target, '--title', version, '--notes-file', textFile, ...paths], "Couldn't make the draft", pushTag)
-    const kind = behind.length ? ['--prerelease', '--latest=false'] : [`--latest=${latest}`]
     if (DRY_RUN) {
-        console.log(c.dim(`  would check the draft's files on GitHub, then run: gh release edit ${tag} --repo ${REPO} --draft=false ${kind.join(' ')} ...`))
-        console.log('\n' + c.green(`✔ Dry run: ${tag} is ready to release${behind.length ? ' as a pre-release' : ''}. Nothing changed on GitHub.`))
+        console.log(c.dim(`  would check the draft's files on GitHub, then run: gh release edit ${tag} --repo ${REPO} --draft=false --latest=${latest} ...`))
+        console.log('\n' + c.green(`✔ Dry run: ${tag} is ready to release. Nothing changed on GitHub.`))
         return
     }
     assertReleaseFiles(tag, files)
     ghWrite(
-        ['release', 'edit', tag, '--repo', REPO, '--draft=false', ...target, '--title', version, '--notes-file', textFile, ...kind],
+        ['release', 'edit', tag, '--repo', REPO, '--draft=false', ...target, '--title', version, '--notes-file', textFile, `--latest=${latest}`],
         "Couldn't publish the draft",
         pushTag,
     )
-    const url = assertPublished(tag, commit, behind.length > 0)
-    if (!behind.length) {
-        record('released', tag, url, commit)
-        console.log('\n' + c.green(`✔ Released ${tag}: ${url}`))
-        return
-    }
-    record('prereleased', tag, url, commit, behind)
-    console.log('\n' + c.green(`✔ Released ${tag} as a pre-release: ${url}`))
-    console.log(`Once ${waiting} ${serve} ${version}, run ${c.bold('yarn publish:release')}: it makes ${tag} a release${newer ? '' : ', the latest'}.`)
-}
-
-// Stop unless GitHub's release is published at `commit`, as a pre-release or not.
-// Its address.
-function assertPublished(tag, commit, prerelease) {
-    const made = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,isPrerelease,url'], `Can't read the ${tag} release`)
+    const made = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'], `Can't read the ${tag} release`)
     const at = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha']).out
-    if (made.isDraft || made.isPrerelease !== prerelease || at !== commit) {
-        stop(`GitHub's ${tag} release isn't published${prerelease ? ' as a pre-release' : ''} at ${short(commit)}: check ${made.url}.`, '', 'release not published')
-    }
-    return made.url
+    if (made.isDraft || at !== commit) stop(`GitHub's ${tag} release isn't published at ${short(commit)}: check ${made.url}.`, '', 'release not published')
+    record(tag, made.url, commit)
+    console.log('\n' + c.green(`✔ Released ${tag}: ${made.url}`))
 }
 
 function git(...args) {
     return spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' }).stdout || ''
 }
 
-// The release in .publish-status.json and the publish log. `behind`: the stores
-// that don't serve the version yet, while it's a pre-release.
-function record(event, tag, url, commit, behind = []) {
+function record(tag, url, commit) {
     const status = readPublishStatus()
-    const waiting = behind.map(b => b.store)
-    status.release = { tag, url, commit, at: new Date().toISOString(), ...(waiting.length && { prerelease: true, waiting }) }
+    status.release = { tag, url, commit, at: new Date().toISOString() }
     writePublishStatus(status)
-    finishRun('github', event, { url, ...(waiting.length && { waiting }) })
+    finishRun('github', 'released', { url })
 }
 
 main().catch(e => stop(`GitHub release failed: ${e.message || e}`, '', String(e.message || e).slice(0, 200)))

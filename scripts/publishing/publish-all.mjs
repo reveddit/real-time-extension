@@ -7,16 +7,15 @@
 // the others, and each store that takes the version is recorded (common.mjs), so
 // running this again publishes only to the stores still missing it, and skips the
 // checks that passed for this code. Once every store has the version, it makes the
-// version's GitHub release (publish-release.mjs), on a rerun too: a pre-release
-// until every store serves the version, which a rerun then makes a release.
-// Ctrl+C, at a store's prompt too, kills the current child and aborts.
+// version's GitHub release (publish-release.mjs), on a rerun too. Ctrl+C, at a
+// store's prompt too, kills the current child and aborts.
 import { spawn, spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
     ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
     descriptionChangedSince, assertVersionInDescription, assertCleanBuildInputs, assertSameCodeForVersion,
-    assertNodeVersion, installLockedDependencies, releaseEnv, logPublishEvent, listed,
+    assertNodeVersion, installLockedDependencies, releaseEnv, logPublishEvent,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 
@@ -86,35 +85,18 @@ function runCheck(status, check) {
     pinResult(status, check, {})
 }
 
-// The version's GitHub release, once every store has it: a pre-release until
-// every store serves the version, so GitHub's latest release is always one they
-// all serve. When it can't be made yet (the commit isn't pushed, Mozilla hasn't
-// signed it), the stores' run still stands: it says what's left, and yarn
-// publish:release or a rerun makes it.
+// The version's GitHub release, once every store has it. When it can't be made yet
+// (the commit isn't pushed, Mozilla hasn't signed it), the stores' run still
+// stands: it says what's left, and yarn publish:release or a rerun makes it.
 async function release() {
-    const made = () => readPublishStatus().release
-    if (made() && !made().prerelease) return
+    if (readPublishStatus().release) return
     console.log('')
     try {
         await run('publish-release.mjs')
     } catch {
-        const now = made()
-        if (aborted || (now && !now.prerelease)) return
-        const what = now ? `${now.tag} is still a pre-release` : `No GitHub release of ${version} yet`
-        console.log('\n' + c.yellow(`⚠ ${what} (see above). Once that's sorted, run ${c.bold('yarn publish:release')}.`))
-        return
+        if (aborted) return
+        console.log('\n' + c.yellow(`⚠ No GitHub release of ${version} yet (see above). Once that's sorted, run ${c.bold('yarn publish:release')}.`))
     }
-    const pre = made()
-    if (!pre?.prerelease) return
-    const waiting = (pre.waiting || []).map(name)
-    console.log(
-        '\n' +
-            c.yellow(
-                `⚠ ${pre.tag} is a pre-release on GitHub until ${listed(waiting) || 'every store'} ${waiting.length === 1 ? 'serves' : 'serve'} it, ` +
-                    `so GitHub's latest release stays the version every store serves. ` +
-                    `Once ${waiting.length === 1 ? 'it does' : 'they do'}, run ${c.bold('yarn publish:release')} to make ${pre.tag} the latest.`,
-            ),
-    )
 }
 
 // Only committed code pins a check's result: with local edits, the next run checks again

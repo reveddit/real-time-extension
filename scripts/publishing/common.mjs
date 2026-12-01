@@ -49,9 +49,6 @@ export const c = {
     dim: s => `\x1b[2m${s}\x1b[0m`,
 }
 
-// Names in a sentence: "Chrome", "Chrome and Edge", "Chrome, Edge and Firefox"
-export const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(''))
-
 // Why a store's run stopped, for the publish log
 let failureReason = ''
 
