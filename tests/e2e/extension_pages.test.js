@@ -24,7 +24,7 @@ test.describe('Popup page', () => {
         await expect(page.getByText('loaded from a folder')).toBeVisible()
         await expect(page.getByRole('link', { name: 'Download v9.9.9.9' })).toHaveAttribute(
             'href',
-            'https://github.com/reveddit/real-time-extension/releases/latest',
+            'https://github.com/reveddit/real-time-extension/releases/tag/v9.9.9.9',
         )
     })
 
