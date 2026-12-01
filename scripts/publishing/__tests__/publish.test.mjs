@@ -3,25 +3,30 @@
 // The publish flow end to end, with nothing sent anywhere. The real publish scripts
 // run in a scratch git repo set up with this repo's publish settings (shared.json)
 // and its .gitignore, against a fake yarn (the checks and the builds), fake pbcopy
-// and open, a fake web-ext package for AMO, and a fetch stub for the stores' APIs.
-// The shared source runs them with each case in PUBLISH_TEST_CASES instead.
+// and open, a fake gh for the GitHub release, a fake web-ext package for AMO, and a
+// fetch stub for the stores' APIs. The shared source runs them with each case in
+// PUBLISH_TEST_CASES instead.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync, spawn, spawnSync } from 'child_process'
+import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { hasChangelogEntry, settingsProblems, versionLineExample } from '../settings.mjs'
+import { RELEASE_FILES, compareVersions, hasChangelogEntry, releaseNote, settingsProblems, versionLineExample } from '../settings.mjs'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const SCRIPTS = [
     'scripts/lib/env.mjs',
-    ...['settings', 'common', 'publish-all', 'publish-chrome', 'publish-edge', 'publish-firefox', 'publish-log'].map(
+    ...['settings', 'common', 'publish-all', 'publish-chrome', 'publish-edge', 'publish-firefox', 'publish-release', 'publish-log'].map(
         name => `scripts/publishing/${name}.mjs`,
     ),
 ]
 const SLOW = { timeout: 60_000 }
 const VERSION = '1.2.3'
+// The package AMO's stub says Mozilla signed
+const XPI = 'signed by Mozilla\n'
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const NAMES = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox' }
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
 // Without the GIT_* variables git hands a hook (GIT_INDEX_FILE, and GIT_DIR in a
@@ -55,6 +60,90 @@ const FAKE_OPEN = `#!/bin/sh
 echo "open $*" >> "$FAKE_LOG"
 `
 
+// gh, with GitHub's side kept in $FAKE_GH_STATE: { tags: { name: sha }, releases:
+// [{ tag, draft, target, title, notes, latest, assets }] }. FAKE_GH_PUSHED=no: the
+// commit isn't on GitHub. FAKE_GH_PERMISSION: the account's permission (ADMIN).
+// FAKE_GH_FAIL=upload: making a release leaves a draft with no files, as a failed
+// upload does. FAKE_GH_FAIL=workflow: a release naming a target commit is refused,
+// as GitHub refuses one whose workflow files differ without gh's workflow permission.
+const FAKE_GH = `#!/usr/bin/env node
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.FAKE_LOG, 'gh ' + args.join(' ') + '\\n')
+const file = process.env.FAKE_GH_STATE
+const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { tags: {}, releases: [] }
+const save = () => fs.writeFileSync(file, JSON.stringify(state, null, 2))
+const fail = message => {
+    process.stderr.write(message + '\\n')
+    process.exit(1)
+}
+const print = value => process.stdout.write((typeof value === 'string' ? value : JSON.stringify(value)) + '\\n')
+const flags = {}
+const positional = []
+for (let i = 2; i < args.length; i++) {
+    const a = args[i]
+    if (!a.startsWith('--')) positional.push(a)
+    else if (a.includes('=')) flags[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1)
+    else if (['--draft', '--clobber', '--latest'].includes(a)) flags[a] = 'true'
+    else flags[a] = args[++i]
+}
+const asset = f => {
+    const bytes = fs.readFileSync(f)
+    return { name: path.basename(f), size: bytes.length, digest: 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex') }
+}
+const find = tag => state.releases.find(r => r.tag === tag)
+const [area, command] = args
+if (area === 'repo' && command === 'view') {
+    print({ viewerPermission: process.env.FAKE_GH_PERMISSION || 'ADMIN', defaultBranchRef: { name: 'main' } })
+} else if (area === 'api' && command.includes('/compare/')) {
+    if (process.env.FAKE_GH_PUSHED === 'no') fail('gh: Not Found (HTTP 404)')
+    print('ahead')
+} else if (area === 'api' && command.includes('/commits/')) {
+    const sha = state.tags[command.split('/commits/')[1]]
+    if (!sha) fail('gh: No commit found for SHA (HTTP 422)')
+    print(sha)
+} else if (area === 'release' && command === 'view') {
+    const r = find(positional[0])
+    if (!r) fail('release not found')
+    print({ isDraft: r.draft, url: r.url, assets: r.assets })
+} else if (area === 'release' && command === 'list') {
+    print(state.releases.map(r => ({ tagName: r.tag, isDraft: r.draft })))
+} else if (area === 'release' && command === 'create') {
+    const [tag, ...files] = positional
+    if (find(tag)) fail('a release with the same tag name already exists: ' + tag)
+    if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to create release, "workflow" scope may be required.')
+    const r = { tag, draft: flags['--draft'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
+    state.releases.push(r)
+    if (process.env.FAKE_GH_FAIL === 'upload') {
+        save()
+        fail('upload failed')
+    }
+    r.assets = files.map(asset)
+    if (!r.draft) state.tags[tag] = r.target
+    save()
+} else if (area === 'release' && command === 'upload') {
+    const [tag, ...files] = positional
+    const r = find(tag)
+    if (!r) fail('release not found')
+    for (const f of files.map(asset)) r.assets = [...r.assets.filter(a => a.name !== f.name), f]
+    save()
+} else if (area === 'release' && command === 'edit') {
+    const r = find(positional[0])
+    if (!r) fail('release not found')
+    if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to update release, "workflow" scope may be required.')
+    if (flags['--draft']) r.draft = flags['--draft'] === 'true'
+    if (flags['--target']) r.target = flags['--target']
+    if (flags['--notes-file']) r.notes = fs.readFileSync(flags['--notes-file'], 'utf8')
+    if (flags['--latest']) r.latest = flags['--latest'] === 'true'
+    if (!r.draft && !state.tags[r.tag]) state.tags[r.tag] = r.target
+    save()
+} else {
+    fail('fake gh: unexpected ' + args.join(' '))
+}
+`
+
 // FAKE_AMO: ok (default), exists (AMO already has the version) or fail (no answer).
 // It lists the source zip it's handed, and FAKE_ZIP_SHOW names a file in it to print.
 const FAKE_WEB_EXT = `import fs from 'fs'
@@ -86,9 +175,15 @@ export default {
 // (the submission never settles). FAKE_COMMIT_DURING_SUBMIT: other code is
 // committed while a store's step waits. FAKE_CTRL_C: the first store call gets
 // Ctrl+C, as at a store's prompt (only that store's script sees it, and exits 130).
+// FAKE_AMO_SIGNED: public (default), unreviewed, later (unreviewed the first time
+// it's asked), missing (404) or badhash (the download isn't the file AMO describes).
+// Each package uploaded is logged with its hash.
 const STUB_FETCH = `import fs from 'fs'
+import crypto from 'crypto'
 import { execFileSync } from 'child_process'
 const log = line => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n')
+const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+const XPI = ${JSON.stringify(XPI)}
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const accepted = operation => new Response(null, { status: 202, headers: { location: operation } })
 const googleError = status => json({ error: { code: Number(status), message: 'Backend Error', status: 'UNAVAILABLE' } }, Number(status))
@@ -109,6 +204,7 @@ globalThis.fetch = async (url, init = {}) => {
     }
     if (u === 'https://oauth2.googleapis.com/token') return json({ access_token: 'token' })
     if (u.startsWith('https://www.googleapis.com/upload/chromewebstore/')) {
+        log('upload chrome ' + hash(init.body))
         return process.env.FAKE_CHROME_UPLOAD ? googleError(process.env.FAKE_CHROME_UPLOAD) : json({ uploadState: 'SUCCESS' })
     }
     if (u.startsWith('https://www.googleapis.com/chromewebstore/') && u.endsWith('/publish')) {
@@ -119,7 +215,10 @@ globalThis.fetch = async (url, init = {}) => {
     if (u.startsWith('https://api.addons.microsoftedge.microsoft.com/')) {
         const mode = process.env.FAKE_EDGE || 'ok'
         if (mode === 'unauthorized') return json({ message: 'Unauthorized' }, 401)
-        if (method === 'POST' && u.endsWith('/submissions/draft/package')) return accepted('op-package')
+        if (method === 'POST' && u.endsWith('/submissions/draft/package')) {
+            log('upload edge ' + hash(init.body))
+            return accepted('op-package')
+        }
         if (u.endsWith('/operations/op-package')) {
             return json(mode === 'refuse-package' ? { status: 'Failed', errorCode: 'InvalidPackage', message: 'The package is not valid.' } : { status: 'Succeeded' })
         }
@@ -133,6 +232,19 @@ globalThis.fetch = async (url, init = {}) => {
             return json({ status: 'Succeeded' })
         }
     }
+    if (u.startsWith('https://addons.mozilla.org/api/v5/addons/addon/') && u.includes('/versions/')) {
+        let signed = process.env.FAKE_AMO_SIGNED || 'public'
+        if (signed === 'later') {
+            const asked = process.env.FAKE_LOG + '.amo-asked'
+            signed = fs.existsSync(asked) ? 'public' : 'unreviewed'
+            fs.writeFileSync(asked, '')
+        }
+        if (signed === 'missing') return json({ detail: 'Not found.' }, 404)
+        if (signed === 'unreviewed') return json({ file: { status: 'unreviewed' } })
+        const file = { status: 'public', url: 'https://addons.mozilla.org/firefox/downloads/file/1/x.xpi', hash: 'sha256:' + hash(signed === 'badhash' ? 'other' : XPI) }
+        return json({ file })
+    }
+    if (u === 'https://addons.mozilla.org/firefox/downloads/file/1/x.xpi') return new Response(XPI)
     if (u.startsWith('https://addons.mozilla.org/')) {
         if (init.body) log('amo description ' + JSON.stringify(JSON.parse(init.body).description['en-US']))
         return json({})
@@ -162,7 +274,7 @@ describe('the VERSION HISTORY entry', () => {
 })
 
 describe('the publish settings', () => {
-    const fine = { stores: ['chrome'], showsReleaseNotes: true, versionLine: 'version', notBuildInputs: ['tests'] }
+    const fine = { stores: ['chrome'], showsReleaseNotes: true, versionLine: 'version', githubRelease: 'owner/name', notBuildInputs: ['tests'] }
     it('are checked before anything runs', () => {
         expect(settingsProblems(fine)).toEqual([])
         expect(settingsProblems(undefined)).toHaveLength(1)
@@ -178,8 +290,26 @@ describe('the publish settings', () => {
         expect(settingsProblems({ ...fine, clearEnv: ['NOT A NAME'] })).toHaveLength(1)
         expect(settingsProblems({ ...fine, sourceZip: '../source.zip' })).toHaveLength(1)
         expect(settingsProblems({ ...fine, notBuildInputs: [':(exclude)src'] })).toHaveLength(1)
+        expect(settingsProblems({ ...fine, githubRelease: 'https://github.com/owner/name' })).toHaveLength(1)
         const { versionLine, ...missing } = fine
         expect(settingsProblems(missing)).toContain('versionLine is missing')
+        const { githubRelease, ...noRepo } = fine
+        expect(settingsProblems(noRepo)).toContain('githubRelease is missing')
+    })
+})
+
+describe('versions and their notes', () => {
+    it('orders dotted versions by number', () => {
+        expect(compareVersions('0.0.5.10', '0.0.5.9')).toBeGreaterThan(0)
+        expect(compareVersions('0.0.5', '0.0.5.1')).toBeLessThan(0)
+        expect(compareVersions('1.2.3', '1.2.3')).toBe(0)
+    })
+
+    it("reads a version's note, the line after its own", () => {
+        const text = 'Text.\n\nVERSION HISTORY:\n2026/11/20 - 1.2.4\n- the newest\n2026/11/19 - 1.2.3\nthe one before\n'
+        expect(releaseNote(text, '1.2.3', 'date - version')).toBe('the one before')
+        expect(releaseNote(text, '1.2.4', 'either')).toBe('the newest')
+        expect(releaseNote(text, '1.2.5', 'either')).toBe('')
     })
 })
 
@@ -229,8 +359,8 @@ describe.each(CASES)('publishing with $name', kase => {
     // the clearEnv variables each script saw go to $FAKE_LOG.env.
     function fakeYarn() {
         const make = {
-            chrome: 'echo zip > chrome.zip',
-            edge: 'echo zip > edge.zip',
+            chrome: 'echo "chrome $$" > chrome.zip',
+            edge: 'echo "edge $$" > edge.zip',
             firefox: `mkdir -p dist-firefox && echo '{"browser_specific_settings":{"gecko":{"id":"test@example.com"}}}' > dist-firefox/manifest.json`,
         }
         const envs = (settings.clearEnv || []).map(n => ` ${n}=\${${n}-unset}`).join('')
@@ -275,6 +405,7 @@ describe.each(CASES)('publishing with $name', kase => {
             EDGE_POLL_TIMEOUT_MS: '300',
             FIREFOX_JWT_ISSUER: 'issuer',
             FIREFOX_JWT_SECRET: 'secret',
+            FAKE_GH_STATE: path.join(tmp, 'gh.json'),
             ...extra,
         }
     }
@@ -283,6 +414,7 @@ describe.each(CASES)('publishing with $name', kase => {
         fs.writeFileSync(log, '')
         fs.rmSync(`${log}.env`, { force: true })
         fs.rmSync(`${log}.reworded`, { force: true })
+        fs.rmSync(`${log}.amo-asked`, { force: true })
     }
 
     // Runs one publish script as `node scripts/publishing/<script>` in the repo
@@ -329,6 +461,7 @@ describe.each(CASES)('publishing with $name', kase => {
         fs.writeFileSync(path.join(tmp, 'bin', 'yarn'), fakeYarn(), { mode: 0o755 })
         fs.writeFileSync(path.join(tmp, 'bin', 'pbcopy'), FAKE_PBCOPY, { mode: 0o755 })
         fs.writeFileSync(path.join(tmp, 'bin', 'open'), FAKE_OPEN, { mode: 0o755 })
+        fs.writeFileSync(path.join(tmp, 'bin', 'gh'), FAKE_GH, { mode: 0o755 })
         // Outside the repo, where node finds it walking up from scripts/publishing
         fs.mkdirSync(path.join(tmp, 'node_modules', 'web-ext'), { recursive: true })
         fs.writeFileSync(path.join(tmp, 'node_modules', 'web-ext', 'package.json'), '{"name":"web-ext","type":"module","main":"index.js"}')
@@ -403,7 +536,7 @@ describe.each(CASES)('publishing with $name', kase => {
         })
 
         it("never counts its own files as the extension's, whatever .gitignore says", SLOW, () => {
-            const own = ['.publish-status.json', '.publish-log.jsonl', 'web-ext-artifacts/']
+            const own = ['.publish-status.json', '.publish-log.jsonl', 'web-ext-artifacts/', 'release-files/']
             write('.gitignore', kase.gitignore.split('\n').filter(line => !own.includes(line)).join('\n'))
             commitAll('ignore less')
             expect(run('publish-all.mjs', FAIL[stores[0]]).code).toBe(1)
@@ -520,6 +653,8 @@ describe.each(CASES)('publishing with $name', kase => {
                 expect(r.out).toContain('Its listing text is from an earlier STORE_DESCRIPTION.txt')
                 expect(published()).toEqual(sorted(stores))
                 expect(status().commit).toBe(builtFrom)
+                // So does the GitHub release
+                expect(JSON.parse(fs.readFileSync(path.join(tmp, 'gh.json'), 'utf8')).releases[0].notes).toContain(`A reworded note for ${VERSION}.`)
                 // AMO's listing gets the reworded note
                 if (stores.slice(1).includes('firefox')) {
                     expect(r.calls).toContain(`amo description ${JSON.stringify(read('STORE_DESCRIPTION.txt').trim())}`)
@@ -804,6 +939,188 @@ describe.each(CASES)('publishing with $name', kase => {
         })
     })
 
+    describe('the GitHub release', () => {
+        const TAG = `v${VERSION}`
+        const gh = () => JSON.parse(fs.readFileSync(path.join(tmp, 'gh.json'), 'utf8'))
+        const ghWrites = lines => lines.filter(line => /^gh release (create|upload|edit) /.test(line))
+        const zipStores = stores.filter(store => store !== 'firefox')
+        const kept = store => path.join('release-files', VERSION, RELEASE_FILES[store])
+
+        it('is made once every store has the version, with the packages they got, at the commit they got', SLOW, () => {
+            const builtFrom = git('rev-parse', 'HEAD')
+            const first = run('publish-all.mjs', FAIL[stores[0]])
+            expect(ghWrites(first.calls)).toEqual([])
+            const uploaded = Object.fromEntries(first.calls.filter(l => l.startsWith('upload ')).map(l => l.split(' ').slice(1)))
+
+            const r = run('publish-all.mjs')
+            expect(r.code).toBe(0)
+            for (const line of r.calls.filter(l => l.startsWith('upload '))) uploaded[line.split(' ')[1]] = line.split(' ')[2]
+            // Made as a draft, checked, then published
+            const writes = ghWrites(r.calls)
+            expect(writes[0]).toMatch(new RegExp(`^gh release create ${TAG} .*--draft --target ${builtFrom}`))
+            expect(writes.at(-1)).toMatch(new RegExp(`^gh release edit ${TAG} .*--draft=false .*--latest=true`))
+            const [release] = gh().releases
+            expect(gh().releases).toHaveLength(1)
+            expect(release).toMatchObject({ tag: TAG, draft: false, target: builtFrom, title: VERSION })
+            expect(gh().tags[TAG]).toBe(builtFrom)
+            expect(release.assets.map(a => a.name).sort()).toEqual(stores.map(s => RELEASE_FILES[s]).sort())
+            // The same bytes each store took, and the file Mozilla signed
+            const digest = file => release.assets.find(a => a.name === file).digest
+            for (const store of zipStores) expect(digest(RELEASE_FILES[store])).toBe(`sha256:${uploaded[store]}`)
+            if (stores.includes('firefox')) expect(digest('firefox.xpi')).toBe(`sha256:${sha256(XPI)}`)
+            // Only the store that was missing built: the release rebuilt nothing
+            expect(built(r.calls)).toEqual([stores[0]])
+            expect(release.notes).toContain(`A note for ${VERSION}.`)
+            expect(release.notes).toContain(builtFrom)
+            expect(status().release).toMatchObject({ tag: TAG, commit: builtFrom })
+
+            const again = run('publish-release.mjs')
+            expect(again.code).toBe(0)
+            expect(again.out).toContain(`${VERSION} is already released`)
+            expect(again.calls).toEqual([])
+        })
+
+        it('waits for the commit to be on GitHub, which it never pushes, and yarn publish:release makes it later', SLOW, () => {
+            const r = run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' })
+            expect(r.code).toBe(0)
+            expect(published()).toEqual(sorted(stores))
+            expect(r.out).toContain("isn't on GitHub's main yet")
+            expect(r.out).toContain('yarn publish:release')
+            expect(ghWrites(r.calls)).toEqual([])
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed', reason: 'commit not on GitHub' })
+
+            const later = run('publish-release.mjs')
+            expect(later.code).toBe(0)
+            expect(gh().releases[0].draft).toBe(false)
+            expect(built(later.calls)).toEqual([])
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'released' })
+        })
+
+        it('needs every store to have the version first', SLOW, () => {
+            expect(run(`publish-${stores[0]}.mjs`).code).toBe(0)
+            const r = run('publish-release.mjs')
+            expect(r.code).toBe(1)
+            expect(r.out).toContain(`got ${VERSION} yet`)
+            expect(r.calls).toEqual([])
+        })
+
+        it.runIf(stores.includes('firefox'))("waits for Mozilla's signature, and leaves the release to a rerun when it doesn't come", SLOW, () => {
+            const waits = { RELEASE_AMO_POLL_MS: '20', RELEASE_AMO_WAIT_MS: '150' }
+            const unsigned = run('publish-all.mjs', { FAKE_AMO_SIGNED: 'unreviewed', ...waits })
+            expect(unsigned.code).toBe(0)
+            expect(unsigned.out).toContain("Mozilla hasn't signed")
+            expect(ghWrites(unsigned.calls)).toEqual([])
+
+            const later = run('publish-release.mjs', { FAKE_AMO_SIGNED: 'later', ...waits })
+            expect(later.code).toBe(0)
+            expect(later.out).toContain('Waiting for Mozilla to sign')
+            expect(gh().releases[0].draft).toBe(false)
+        })
+
+        it.runIf(stores.includes('firefox'))("refuses a signed package that isn't the file AMO describes", SLOW, () => {
+            const r = run('publish-all.mjs', { FAKE_AMO_SIGNED: 'badhash' })
+            expect(r.out).toContain("doesn't match AMO's hash")
+            expect(ghWrites(r.calls)).toEqual([])
+            expect(exists(kept('firefox'))).toBe(false)
+        })
+
+        it.runIf(zipStores.length)('uses the packages the stores took, and rebuilds one only while the code is the same', SLOW, () => {
+            const store = zipStores[0]
+            expect(run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' }).code).toBe(0)
+            write(kept(store), 'changed\n')
+            const changed = run('publish-release.mjs')
+            expect(changed.code).toBe(1)
+            expect(changed.out).toContain(`isn't the package ${NAMES[store]} got`)
+            expect(ghWrites(changed.calls)).toEqual([])
+
+            fs.rmSync(path.join(repo, kept(store)))
+            write('src/main.ts', 'export const main = 2\n')
+            commitAll('other code')
+            const other = run('publish-release.mjs')
+            expect(other.code).toBe(1)
+            expect(other.out).toContain("can't be rebuilt here")
+            expect(built(other.calls)).toEqual([])
+
+            write('src/main.ts', 'export const main = 1\n')
+            commitAll('the same code again')
+            const rebuilt = run('publish-release.mjs')
+            expect(rebuilt.out).not.toContain('failed')
+            expect(rebuilt.code).toBe(0)
+            expect(built(rebuilt.calls)).toEqual([store])
+            const asset = gh().releases[0].assets.find(a => a.name === RELEASE_FILES[store])
+            expect(asset.digest).toBe(`sha256:${sha256(fs.readFileSync(path.join(repo, kept(store))))}`)
+        })
+
+        it('--dry-run makes every check and changes nothing on GitHub', SLOW, () => {
+            expect(run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' }).code).toBe(0)
+            const dry = run('publish-release.mjs', {}, ['--dry-run'])
+            expect(dry.code).toBe(0)
+            expect(dry.out).toContain(`${TAG} is ready to release`)
+            for (const store of stores) expect(dry.out).toContain(RELEASE_FILES[store])
+            expect(dry.out).toContain(`would run: gh release create ${TAG}`)
+            expect(ghWrites(dry.calls)).toEqual([])
+            expect(fs.existsSync(path.join(tmp, 'gh.json'))).toBe(false)
+            expect(status().release).toBeUndefined()
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed' })
+        })
+
+        it('finishes a draft an earlier run left', SLOW, () => {
+            expect(run('publish-all.mjs', { FAKE_GH_FAIL: 'upload' }).code).toBe(0)
+            expect(gh().releases[0]).toMatchObject({ draft: true, assets: [] })
+            const again = run('publish-release.mjs')
+            expect(again.code).toBe(0)
+            expect(ghWrites(again.calls)[0]).toMatch(new RegExp(`^gh release upload ${TAG} .*--clobber`))
+            expect(gh().releases).toHaveLength(1)
+            expect(gh().releases[0].draft).toBe(false)
+            expect(gh().releases[0].assets).toHaveLength(stores.length)
+        })
+
+        it('uses a tag already on GitHub at the commit as it is, naming no target', SLOW, () => {
+            const builtFrom = git('rev-parse', 'HEAD')
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: builtFrom }, releases: [] }))
+            expect(run('publish-all.mjs').code).toBe(0)
+            const r = run('publish-release.mjs')
+            expect(r.out).toContain('already released')
+            expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+            expect(gh().tags[TAG]).toBe(builtFrom)
+        })
+
+        it("says how to push the tag when GitHub wants gh's workflow permission, then uses the pushed tag", SLOW, () => {
+            const builtFrom = git('rev-parse', 'HEAD')
+            const refused = run('publish-all.mjs', { FAKE_GH_FAIL: 'workflow' })
+            expect(refused.code).toBe(0)
+            expect(refused.out).toContain(`git push origin ${builtFrom}:refs/tags/${TAG}`)
+            // Nothing was made on GitHub
+            expect(fs.existsSync(path.join(tmp, 'gh.json'))).toBe(false)
+            // The push, by hand
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: builtFrom }, releases: [] }))
+            const r = run('publish-release.mjs', { FAKE_GH_FAIL: 'workflow' })
+            expect(r.code).toBe(0)
+            expect(ghWrites(r.calls).some(line => line.includes('--target'))).toBe(false)
+            expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+        })
+
+        it('stops when GitHub has the tag at another commit', SLOW, () => {
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: 'f'.repeat(40) }, releases: [] }))
+            const r = run('publish-all.mjs')
+            expect(r.out).toContain(`The tag ${TAG} on GitHub is at fffffff`)
+            expect(ghWrites(r.calls)).toEqual([])
+        })
+
+        it("stops when gh's account can't write to the repo", SLOW, () => {
+            const r = run('publish-all.mjs', { FAKE_GH_PERMISSION: 'READ' })
+            expect(r.out).toContain("gh's account can't make releases")
+            expect(ghWrites(r.calls)).toEqual([])
+        })
+
+        it("leaves Latest with a newer version's release", SLOW, () => {
+            const newer = { tag: 'v9.9.9', draft: false, target: 'a'.repeat(40), assets: [] }
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { 'v9.9.9': newer.target }, releases: [newer] }))
+            expect(run('publish-all.mjs').code).toBe(0)
+            expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, latest: false })
+        })
+    })
+
     describe('the publish log', () => {
         it('keeps every run, and yarn publish:log prints it', SLOW, () => {
             const builtFrom = git('rev-parse', 'HEAD').slice(0, 7)
@@ -821,6 +1138,8 @@ describe.each(CASES)('publishing with $name', kase => {
                 [stores[0], 'started'],
                 [stores[0], 'published'],
                 ['', 'publish:all finished'],
+                ['github', 'started'],
+                ['github', 'released'],
             ])
             expect(events().find(e => e.event === 'published')).toMatchObject({ version: VERSION, commit: builtFrom })
             expect(events()[3 + 2 * (stores.length - 1) - 1]).toMatchObject({ failed: [stores[0]] })
@@ -858,9 +1177,21 @@ describe.each(CASES)('publishing with $name', kase => {
     describe.runIf(kase.repo)('in this repo', () => {
         it("names yarn scripts package.json has", () => {
             const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts || {}
-            for (const script of [...stores.map(store => BUILD[store]), ...checks.map(check => check.script)]) {
+            // publish:all tells you to run publish:release when the release has to wait
+            for (const script of [...stores.map(store => BUILD[store]), ...checks.map(check => check.script), 'publish:release']) {
                 expect(scripts, `package.json has no "${script}" script`).toHaveProperty([script])
             }
+        })
+
+        it('points its README to the install steps and the latest release', () => {
+            const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
+            expect(readme).toContain('(INSTALL.md)')
+            expect(readme).toContain(`https://github.com/${settings.githubRelease}/releases/latest`)
+        })
+
+        it('keeps the release packages out of git', () => {
+            const ignored = spawnSync('git', ['check-ignore', '-q', 'release-files/1.2.3/chrome.zip'], { cwd: ROOT, env: GIT_ENV })
+            expect(ignored.status, '.gitignore should cover release-files/').toBe(0)
         })
 
         // The same-code checks leave STORE_DESCRIPTION.txt out when shared.json says the

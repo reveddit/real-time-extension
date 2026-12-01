@@ -6,8 +6,9 @@
 // script builds its own fresh production artifact. A store that fails doesn't stop
 // the others, and each store that takes the version is recorded (common.mjs), so
 // running this again publishes only to the stores still missing it, and skips the
-// checks that passed for this code. Ctrl+C, at a store's prompt too, kills the
-// current child and aborts.
+// checks that passed for this code. Once every store has the version, it makes the
+// version's GitHub release (publish-release.mjs), on a rerun too. Ctrl+C, at a
+// store's prompt too, kills the current child and aborts.
 import { spawn, spawnSync } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -43,9 +44,8 @@ function abort() {
 }
 process.on('SIGINT', abort)
 
-const run = store =>
+const run = script =>
     new Promise((resolve, reject) => {
-        const script = `publish-${store}.mjs`
         current = spawn(process.execPath, [path.join(HERE, script)], { stdio: 'inherit', cwd: ROOT })
         current.on('close', code => {
             current = null
@@ -85,6 +85,20 @@ function runCheck(status, check) {
     pinResult(status, check, {})
 }
 
+// The version's GitHub release, once every store has it. When it can't be made yet
+// (the commit isn't pushed, Mozilla hasn't signed it), the stores' run still
+// stands: it says what's left, and yarn publish:release or a rerun makes it.
+async function release() {
+    if (readPublishStatus().release) return
+    console.log('')
+    try {
+        await run('publish-release.mjs')
+    } catch {
+        if (aborted) return
+        console.log('\n' + c.yellow(`⚠ No GitHub release of ${version} yet (see above). Once that's sorted, run ${c.bold('yarn publish:release')}.`))
+    }
+}
+
 // Only committed code pins a check's result: with local edits, the next run checks again
 function pinResult(status, check, result) {
     const head = headCommit()
@@ -104,6 +118,7 @@ assertSameCodeForVersion()
 assertNodeVersion()
 if (stores.every(publishedAt)) {
     console.log(c.green(`✔ Every store already has ${version}.`))
+    await release()
     process.exit(0)
 }
 // The checks test the dependencies the stores' builds get
@@ -125,7 +140,7 @@ for (const store of stores) {
         continue
     }
     try {
-        await run(store)
+        await run(`publish-${store}.mjs`)
         // Exited cleanly without recording it: the store didn't confirm it (Edge
         // still processing the submission, say)
         if (!publishedAt(store)) unconfirmed.push(store)
@@ -149,6 +164,7 @@ if (!aborted) {
     })
     if (!missing.length) {
         console.log('\n' + c.green(`✔ Every store has ${version}!`))
+        await release()
     } else {
         console.log('')
         if (notPublished.length) console.error(c.red(`✖ Not published: ${notPublished.map(name).join(', ')} (see its output above)`))

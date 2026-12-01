@@ -3,8 +3,9 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
+import { RELEASES_URL } from '../../src/src/report'
 import { openPage } from '../mocks/extension-page.js'
 
 const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
@@ -470,5 +471,66 @@ describe("the personal archive's invite", () => {
         await vi.waitFor(() => expect(page.document.querySelector('h1, h2, button')).toBeTruthy())
         await new Promise(resolve => setTimeout(resolve, 50))
         expect(invite(page.document)).toBeNull()
+    })
+})
+
+// The update notice as the popup shows it, from a fresh fetch's cache, so the
+// popup fetches nothing. Its words are in update_notice.test.js.
+describe('the update notice', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const feedFrom = published => ({
+        news_cache: {
+            feed: { messages: [], latest_version: '0.0.5.40', latest_version_published_utc: published },
+            lastFetched: Date.now(),
+        },
+    })
+    // installType: how this copy was installed, as management.getSelf says
+    const installed = installType => () => {
+        chrome.runtime.getManifest = () => ({ version: '0.0.5.39' })
+        chrome.runtime.requestUpdateCheck = vi.fn()
+        chrome.management = { getSelf: vi.fn(callback => callback({ installType })) }
+    }
+    const notice = document =>
+        [...document.querySelectorAll('h4')].find(h => h.textContent.startsWith('Update available'))?.parentElement
+    // The popup has asked how it was installed, so a notice would be up by now
+    const settled = async () => {
+        await vi.waitFor(() => expect(chrome.management.getSelf).toHaveBeenCalled())
+        await new Promise(resolve => setTimeout(resolve, 50))
+    }
+
+    afterEach(() => {
+        delete chrome.management
+        delete chrome.runtime.getManifest
+        delete chrome.runtime.requestUpdateCheck
+    })
+
+    it('tells a copy loaded from a folder of a newer version at once, with the GitHub release, and asks no store', async () => {
+        const { document } = await openPopup({ local: feedFrom(Date.now()), fakes: installed('development') })
+        await vi.waitFor(() => expect(notice(document)).toBeTruthy())
+        expect(notice(document).querySelector('h4').textContent).toBe('Update available: v0.0.5.40')
+        expect(notice(document).textContent).toContain('loaded from a folder')
+        expect(notice(document).querySelector('a').getAttribute('href')).toBe(RELEASES_URL)
+        expect(chrome.runtime.requestUpdateCheck).not.toHaveBeenCalled()
+    })
+
+    it("leaves a store's install alone while its update may still be rolling out", async () => {
+        const { document } = await openPopup({ local: feedFrom(Date.now()), fakes: installed('normal') })
+        await settled()
+        expect(notice(document)).toBeUndefined()
+        expect(chrome.runtime.requestUpdateCheck).not.toHaveBeenCalled()
+    })
+
+    it("gives a store's install still behind after the grace window the store's steps, and asks the browser to update", async () => {
+        const { document } = await openPopup({ local: feedFrom(Date.now() - 6 * DAY), fakes: installed('normal') })
+        await vi.waitFor(() => expect(notice(document)).toBeTruthy())
+        expect(notice(document).textContent).toContain("Your browser hasn't installed it yet")
+        expect(chrome.runtime.requestUpdateCheck).toHaveBeenCalledTimes(1)
+    })
+
+    it('stays away for a version whose notice was dismissed', async () => {
+        const local = { ...feedFrom(Date.now()), dismissed_update_notice_version: '0.0.5.40' }
+        const { document } = await openPopup({ local, fakes: installed('development') })
+        await settled()
+        expect(notice(document)).toBeUndefined()
     })
 })

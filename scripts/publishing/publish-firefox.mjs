@@ -11,19 +11,9 @@ import { execFileSync } from 'child_process'
 import webExt from 'web-ext'
 import {
     ARTIFACTS, ROOT, SETTINGS, c, getManifest, readDescription, assertStore, assertVersionInDescription, amoJwt,
-    requireEnv, setupAbortHandler, startRun, stop, buildFresh, markPublished, readPublishStatus, writePublishStatus,
-    extensionChangedSince,
+    amoAddonId, requireEnv, setupAbortHandler, startRun, stop, buildFresh, markPublished, readPublishStatus,
+    writePublishStatus, extensionChangedSince,
 } from './common.mjs'
-
-function extensionId() {
-    if (process.env.FIREFOX_EXTENSION_ID) return process.env.FIREFOX_EXTENSION_ID
-    try {
-        const dist = JSON.parse(fs.readFileSync(path.join(ARTIFACTS.firefox, 'manifest.json'), 'utf8'))
-        return dist.browser_specific_settings.gecko.id
-    } catch {
-        stop("Can't tell the AMO add-on id: build dist-firefox or set FIREFOX_EXTENSION_ID.")
-    }
-}
 
 function createSourceZip(commit) {
     console.log('\n' + c.yellow('[1/3] Zipping source for review...'))
@@ -66,7 +56,7 @@ async function updateStoreListing(version) {
         console.log('No description file: skipping the metadata update.')
         return
     }
-    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(extensionId())}/`
+    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/`
     try {
         const res = await fetch(url, {
             method: 'PATCH',

@@ -219,15 +219,46 @@ export const shouldShowUpdateNotice = (
     return nowMs - published >= graceMs
 }
 
-// The newer version the store should have delivered by now, or null when up
-// to date, unknown, or still within the rollout grace window.
-export const getPendingUpdateVersion = async (): Promise<string | null> => {
+// Pure, unit-tested. A copy loaded from a folder never updates itself, so it
+// hears of a newer version as soon as the feed names one: the feed names a
+// version only once every store serves it, so no grace window.
+export const shouldShowFolderUpdateNotice = (ownVersion: string, latestVersion: unknown): latestVersion is string =>
+    isValidVersion(latestVersion) && compareVersions(ownVersion, latestVersion) < 0
+
+// Whether this copy was loaded from a folder (Load unpacked, or Firefox's
+// temporary add-on), which no store updates. getSelf needs no permission.
+export const isLoadedFromFolder = (): Promise<boolean> =>
+    new Promise(resolve => {
+        try {
+            chrome.management.getSelf(info => {
+                void (chrome.runtime as any).lastError
+                resolve(info?.installType === 'development')
+            })
+        } catch {
+            resolve(false)
+        }
+    })
+
+export interface PendingUpdate {
+    version: string
+    // Loaded from a folder: the new version comes from GitHub, not a store
+    fromFolder: boolean
+}
+
+// The newer version this copy should have by now, or null when up to date,
+// unknown, or a store's update still within the rollout grace window.
+export const getPendingUpdate = async (): Promise<PendingUpdate | null> => {
     try {
-        const cache = await getCachedNews()
-        const feed = cache?.feed
+        const feed = (await getCachedNews())?.feed
+        if (!feed) return null
         const own = chrome.runtime.getManifest().version
-        if (feed && shouldShowUpdateNotice(own, feed.latest_version, feed.latest_version_published_utc, Date.now())) {
-            return feed.latest_version as string
+        if (await isLoadedFromFolder()) {
+            return shouldShowFolderUpdateNotice(own, feed.latest_version)
+                ? { version: feed.latest_version, fromFolder: true }
+                : null
+        }
+        if (shouldShowUpdateNotice(own, feed.latest_version, feed.latest_version_published_utc, Date.now())) {
+            return { version: feed.latest_version as string, fromFolder: false }
         }
     } catch {
         /* ignored */

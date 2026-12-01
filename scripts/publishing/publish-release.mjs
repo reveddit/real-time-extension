@@ -1,0 +1,298 @@
+// Synced from the shared source (see shared.json): change it there, not here.
+//
+// The version's GitHub release (shared.json's githubRelease), so people can
+// install it from outside the stores: the packages Chrome and Edge took, kept in
+// release-files/ when each store took them, and the Firefox package Mozilla
+// signed, downloaded from AMO once it's signed and checked against AMO's hash. It
+// waits until every store has the version, and tags the commit they got once
+// that commit is on GitHub's default branch: it never pushes. The release is made
+// as a draft, its files checked on GitHub, then published, so the latest release
+// always has every file. publish:all runs it last. `--dry-run` makes every check
+// and prints the release, but changes nothing on GitHub. Through the gh CLI,
+// signed in to an account that can write to the repo.
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { spawnSync } from 'child_process'
+import {
+    ROOT, ARTIFACTS, DESCRIPTION, RELEASE_DIR, SETTINGS, c, getManifest, readDescription, readPublishStatus, writePublishStatus,
+    extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
+    finishRun, stop,
+} from './common.mjs'
+import { STORE_NAMES, RELEASE_FILES, releaseNote, compareVersions } from './settings.mjs'
+
+const DRY_RUN = process.argv.includes('--dry-run')
+// How long to wait for Mozilla to sign the version, asking AMO this often. The
+// tests shorten both.
+const AMO_WAIT_MS = Number(process.env.RELEASE_AMO_WAIT_MS ?? 10 * 60 * 1000)
+const AMO_POLL_MS = Number(process.env.RELEASE_AMO_POLL_MS ?? 30 * 1000)
+const REPO = SETTINGS.githubRelease
+const short = commit => String(commit).slice(0, 7)
+const name = store => STORE_NAMES[store]
+
+// gh's answer. Without gh there's no release, so the run stops.
+function gh(args) {
+    const r = spawnSync('gh', args, { cwd: ROOT, encoding: 'utf8' })
+    if (r.error?.code === 'ENOENT') {
+        stop('The GitHub release needs the gh CLI (https://cli.github.com), signed in with gh auth login.', '', 'gh not installed')
+    }
+    return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }
+}
+
+function ghJson(args, what) {
+    const r = gh(args)
+    if (!r.ok) stop(`${what}: ${r.err || r.out}`, '', what)
+    return JSON.parse(r.out)
+}
+
+// A gh command that changes the release. A dry run only says what it would run.
+// `pushTag` pushes the tag by hand, for when GitHub wants gh's workflow permission.
+function ghWrite(args, what, pushTag) {
+    if (DRY_RUN) {
+        console.log(c.dim(`  would run: gh ${args.join(' ')}`))
+        return
+    }
+    const r = gh(args)
+    if (r.ok) return
+    const hint = /workflow/i.test(r.err)
+        ? `GitHub wants gh's workflow permission to tag a commit whose workflow files differ from the default branch's. ` +
+          `Push the tag with ${c.bold(pushTag)}, then run ${c.bold('yarn publish:release')} again.`
+        : `Run ${c.bold('yarn publish:release')} again: it finishes the draft.`
+    stop(`${what}: ${r.err || r.out}`, hint, what)
+}
+
+// The package `store` took, as kept when it took it. When no copy is kept (a
+// version published before copies were kept, say) and the extension's code is
+// still what the stores got, a fresh build of it.
+function storePackage(store, status, commit) {
+    const file = releaseFile(status.version, store)
+    const kept = status.uploads?.[store]
+    if (fs.existsSync(file)) {
+        const bytes = fs.readFileSync(file)
+        if (kept && sha256(bytes) === kept.sha256) return { store, file, bytes }
+        stop(
+            `${path.relative(ROOT, file)} isn't the package ${name(store)} got: it changed after the store took it.`,
+            "Delete it: the release then rebuilds it, while the extension's code is the one the stores got.",
+            'kept package changed',
+        )
+    }
+    if (extensionChangedSince(commit)) {
+        stop(
+            `No copy of the package ${name(store)} got is kept in ${RELEASE_DIR}/${status.version}/, ` +
+                `and the extension's files have changed since ${short(commit)}, so it can't be rebuilt here.`,
+            `Check out ${short(commit)} and run ${c.bold('yarn publish:release')} there.`,
+            'kept package missing',
+        )
+    }
+    console.log(c.yellow(`No copy of ${name(store)}'s package is kept here, so it's rebuilt from the same code (${short(commit)}).`))
+    buildFresh(store)
+    const bytes = fs.readFileSync(ARTIFACTS[store])
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, bytes)
+    const latest = readPublishStatus()
+    latest.uploads = { ...latest.uploads, [store]: { sha256: sha256(bytes), commit, rebuilt: true } }
+    writePublishStatus(latest)
+    return { store, file, bytes }
+}
+
+// AMO's record of the version's file: { status, url, hash }. A version AMO
+// doesn't show (401 or 404: not uploaded, or still in review without the AMO
+// keys) counts as not signed.
+async function amoVersion(id, version) {
+    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/`
+    const { FIREFOX_JWT_ISSUER: issuer, FIREFOX_JWT_SECRET: secret } = process.env
+    const headers = issuer && secret ? { Authorization: `JWT ${amoJwt(issuer, secret)}` } : {}
+    let res
+    try {
+        res = await fetch(url, { headers })
+    } catch (error) {
+        return { status: `unreachable, ${error.message}` }
+    }
+    if (!res.ok) return { status: `HTTP ${res.status}` }
+    const file = (await res.json().catch(() => ({}))).file || {}
+    if (file.status === 'public' && /^sha256:[0-9a-f]{64}$/.test(file.hash) && /^https:\/\//.test(file.url)) {
+        return { status: 'public', url: file.url, hash: file.hash.slice('sha256:'.length) }
+    }
+    return { status: file.status || 'no file yet' }
+}
+
+// The package Mozilla signed for the version, once it has signed it
+async function signedPackage(version) {
+    const id = amoAddonId()
+    let amo = await amoVersion(id, version)
+    const deadline = Date.now() + AMO_WAIT_MS
+    while (amo.status !== 'public' && !DRY_RUN && Date.now() < deadline) {
+        console.log(c.dim(`Waiting for Mozilla to sign ${version} (AMO: ${amo.status})...`))
+        await new Promise(resolve => setTimeout(resolve, AMO_POLL_MS))
+        amo = await amoVersion(id, version)
+    }
+    if (amo.status !== 'public') {
+        stop(
+            `Mozilla hasn't signed ${version} yet (AMO: ${amo.status}).`,
+            `Run ${c.bold('yarn publish:release')} again once it has: AMO usually signs a version within minutes.`,
+            'not signed yet',
+        )
+    }
+    const file = releaseFile(version, 'firefox')
+    if (fs.existsSync(file) && sha256(fs.readFileSync(file)) === amo.hash) return { store: 'firefox', file, bytes: fs.readFileSync(file) }
+    const res = await fetch(amo.url).catch(error => stop(`Couldn't download the signed package from AMO: ${error.message}`, '', 'download failed'))
+    if (!res.ok) stop(`Couldn't download the signed package from AMO: HTTP ${res.status}`, '', 'download failed')
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (sha256(bytes) !== amo.hash) {
+        stop(`The package downloaded from AMO doesn't match AMO's hash for it (${amo.url}).`, 'Run it again.', 'signed package hash mismatch')
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, bytes)
+    return { store: 'firefox', file, bytes }
+}
+
+// The release's text: the version's note as the stores got it, then the files
+function releaseText(note, files, commit, branch) {
+    const forWhom = {
+        chrome: SETTINGS.stores.includes('edge') ? 'Chrome and other Chromium browsers' : 'Chrome, Edge and other Chromium browsers',
+        edge: 'Edge',
+        firefox: 'Firefox, signed by Mozilla',
+    }
+    return [
+        note,
+        '',
+        `The files the stores got, built from ${commit}. [How to install or update](https://github.com/${REPO}/blob/${branch}/INSTALL.md)`,
+        '',
+        '| File | For | SHA-256 |',
+        '| --- | --- | --- |',
+        ...files.map(f => `| ${RELEASE_FILES[f.store]} | ${forWhom[f.store]} | \`${sha256(f.bytes)}\` |`),
+        '',
+    ].join('\n')
+}
+
+// Stop unless GitHub's release holds exactly these files
+function assertReleaseFiles(tag, files) {
+    const held = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'assets'], `Can't read the ${tag} release`).assets || []
+    const want = new Map(files.map(f => [RELEASE_FILES[f.store], f.bytes]))
+    for (const [file, bytes] of want) {
+        const asset = held.find(a => a.name === file)
+        const same = asset && asset.size === bytes.length && (!asset.digest || asset.digest === `sha256:${sha256(bytes)}`)
+        if (!same) stop(`GitHub's ${tag} release doesn't hold ${file} as it is here.`, `Run ${c.bold('yarn publish:release')} again.`, 'release files differ')
+    }
+    const others = held.filter(a => !want.has(a.name)).map(a => a.name)
+    if (others.length) stop(`GitHub's ${tag} release holds files this one doesn't: ${others.join(', ')}.`, 'Remove them there, then run it again.', 'release has other files')
+}
+
+async function main() {
+    setupAbortHandler()
+    const { version } = getManifest()
+    const tag = `v${version}`
+    const status = readPublishStatus()
+    console.log(c.cyan(`🚀 GitHub release ${tag} in ${REPO}${DRY_RUN ? ' (dry run: nothing changes on GitHub)' : ''}`))
+
+    const missing = SETTINGS.stores.filter(store => !status.published[store])
+    if (missing.length) {
+        stop(
+            `${missing.map(name).join(', ')} ${missing.length > 1 ? "haven't" : "hasn't"} got ${version} yet, and the release holds what every store got.`,
+            `Run ${c.bold('yarn publish:all')} first.`,
+        )
+    }
+    if (status.release) {
+        console.log(c.green(`✔ ${version} is already released: ${status.release.url}`))
+        return
+    }
+    if (!DRY_RUN) startRun('github')
+    const commit = status.commit
+
+    // The account gh uses can write to the repo
+    const repo = ghJson(['repo', 'view', REPO, '--json', 'viewerPermission,defaultBranchRef'], `Can't read ${REPO} on GitHub`)
+    if (!['ADMIN', 'MAINTAIN', 'WRITE'].includes(repo.viewerPermission)) {
+        stop(
+            `gh's account can't make releases in ${REPO} (its permission there: ${repo.viewerPermission || 'none'}).`,
+            'gh auth status shows the accounts it has, and gh auth switch picks another.',
+            'no write access to the repo',
+        )
+    }
+    const branch = repo.defaultBranchRef?.name
+    // The commit the stores got, on GitHub's default branch. Pushing is yours.
+    const compare = gh(['api', `repos/${REPO}/compare/${commit}...${branch}`, '--jq', '.status'])
+    if (!compare.ok || !['ahead', 'identical'].includes(compare.out)) {
+        stop(
+            `${short(commit)}, the commit the stores got, isn't on GitHub's ${branch} yet.`,
+            `Push it, then run ${c.bold('yarn publish:release')}.`,
+            'commit not on GitHub',
+        )
+    }
+    // A tag for this version must be that commit. One already there (pushed by
+    // hand, say) is used as it is, naming no target: a target whose workflow files
+    // differ from the default branch's makes GitHub want gh's workflow permission.
+    const tagged = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha'])
+    if (tagged.ok && tagged.out !== commit) {
+        stop(
+            `The tag ${tag} on GitHub is at ${short(tagged.out)}, not ${short(commit)}, the commit the stores got.`,
+            'Delete or move that tag on GitHub, then run it again.',
+            'tag at another commit',
+        )
+    }
+    const target = tagged.ok ? [] : ['--target', commit]
+    const pushTag = `git push origin ${commit}:refs/tags/${tag}`
+    // A release made already, or a draft an earlier run left
+    const found = gh(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'])
+    if (!found.ok && !/release not found/i.test(found.err)) stop(`Can't read the ${tag} release: ${found.err}`, '', "can't read the release")
+    const existing = found.ok ? JSON.parse(found.out) : null
+
+    const files = []
+    for (const store of SETTINGS.stores) files.push(store === 'firefox' ? await signedPackage(version) : storePackage(store, status, commit))
+
+    if (existing && !existing.isDraft) {
+        // Made by hand, or by a run that stopped before recording it
+        assertReleaseFiles(tag, files)
+        if (!DRY_RUN) record(tag, existing.url, commit)
+        console.log(c.green(`✔ GitHub already has ${tag} with these files: ${existing.url}`))
+        return
+    }
+
+    // The note as STORE_DESCRIPTION.txt words it now, which the listings get (a
+    // note the extension doesn't show can be reworded after a store took it),
+    // else as the commit the stores got had it
+    const noteIn = text => releaseNote(text, version, SETTINGS.versionLine)
+    const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`))
+    const text = releaseText(note, files, commit, branch)
+    const releases = ghJson(['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft', '--limit', '100'], `Can't list ${REPO}'s releases`)
+    // A release of a newer version keeps Latest
+    const latest = !releases.some(r => !r.isDraft && /^v\d+(\.\d+)*$/.test(r.tagName) && compareVersions(r.tagName.slice(1), version) > 0)
+
+    console.log(`\n${c.bold(tag)} at ${commit} (on ${branch})${latest ? ', marked Latest' : ''}:`)
+    for (const f of files) console.log(`  ${RELEASE_FILES[f.store].padEnd(12)} ${String(f.bytes.length).padStart(9)} bytes  sha256 ${sha256(f.bytes)}`)
+    console.log(c.dim(text.replace(/^/gm, '  | ')))
+
+    const textFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'release-')), 'notes.md')
+    fs.writeFileSync(textFile, text)
+    const paths = files.map(f => f.file)
+    if (existing) ghWrite(['release', 'upload', tag, '--repo', REPO, '--clobber', ...paths], 'Uploading to the draft failed', pushTag)
+    else ghWrite(['release', 'create', tag, '--repo', REPO, '--draft', ...target, '--title', version, '--notes-file', textFile, ...paths], "Couldn't make the draft", pushTag)
+    if (DRY_RUN) {
+        console.log(c.dim(`  would check the draft's files on GitHub, then run: gh release edit ${tag} --repo ${REPO} --draft=false --latest=${latest} ...`))
+        console.log('\n' + c.green(`✔ Dry run: ${tag} is ready to release. Nothing changed on GitHub.`))
+        return
+    }
+    assertReleaseFiles(tag, files)
+    ghWrite(
+        ['release', 'edit', tag, '--repo', REPO, '--draft=false', ...target, '--title', version, '--notes-file', textFile, `--latest=${latest}`],
+        "Couldn't publish the draft",
+        pushTag,
+    )
+    const made = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'], `Can't read the ${tag} release`)
+    const at = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha']).out
+    if (made.isDraft || at !== commit) stop(`GitHub's ${tag} release isn't published at ${short(commit)}: check ${made.url}.`, '', 'release not published')
+    record(tag, made.url, commit)
+    console.log('\n' + c.green(`✔ Released ${tag}: ${made.url}`))
+}
+
+function git(...args) {
+    return spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' }).stdout || ''
+}
+
+function record(tag, url, commit) {
+    const status = readPublishStatus()
+    status.release = { tag, url, commit, at: new Date().toISOString() }
+    writePublishStatus(status)
+    finishRun('github', 'released', { url })
+}
+
+main().catch(e => stop(`GitHub release failed: ${e.message || e}`, '', String(e.message || e).slice(0, 200)))

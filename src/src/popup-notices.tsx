@@ -4,7 +4,7 @@ import browser from 'webextension-polyfill'
 import { ActionBtn, SecondaryActionBtn, MessageBanner, Card } from './ui/components'
 import { tokens } from './ui/tokens'
 import { markdownToHTML } from './ui/markdown'
-import { LOGIN_WALL_INFO_URL } from './report'
+import { LOGIN_WALL_INFO_URL, RELEASES_URL } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
@@ -72,12 +72,27 @@ export function NewsBanner({ message, onDismiss }: { message: NewsMessage; onDis
   )
 }
 
-export function UpdateNotice({ version, onDismiss }: { version: string; onDismiss: () => void }) {
-  const steps =
-    __STORE__ === 'firefox'
-      ? 'Open about:addons, click the gear icon at the top of the page and choose Check for Updates. ' +
-        'If reveddit real-time then shows under Available Updates, press Install.'
-      : 'Open chrome://extensions, turn on Developer mode (top right), and press Update.'
+// fromFolder: this copy was loaded from a folder, which no store updates, so
+// the new version comes from the GitHub release
+export function UpdateNotice({
+  version,
+  fromFolder = false,
+  onDismiss,
+}: {
+  version: string
+  fromFolder?: boolean
+  onDismiss: () => void
+}) {
+  const firefox = __STORE__ === 'firefox'
+  const steps = firefox
+    ? 'Open about:addons, click the gear icon at the top of the page and choose Check for Updates. ' +
+      'If reveddit real-time then shows under Available Updates, press Install.'
+    : 'Open chrome://extensions, turn on Developer mode (top right), and press Update.'
+  const release = (
+    <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+      {firefox ? `Install v${version}` : `Download v${version}`}
+    </a>
+  )
   return (
     <NewsCard>
       <button className="dismiss" onClick={onDismiss} aria-label="Dismiss">
@@ -85,10 +100,26 @@ export function UpdateNotice({ version, onDismiss }: { version: string; onDismis
       </button>
       <h4>Update available: v{version}</h4>
       <div className="md-body">
-        Your browser hasn't installed it yet. {steps}{' '}
-        <a href="https://www.reveddit.com/update-help" target="_blank" rel="noopener noreferrer">
-          Still stuck?
-        </a>
+        {fromFolder && firefox && (
+          <>
+            This copy is a temporary add-on, so it doesn't update itself, and Firefox removes it when it restarts.{' '}
+            {release} from GitHub instead: Mozilla signed that file, and it updates itself.
+          </>
+        )}
+        {fromFolder && !firefox && (
+          <>
+            This copy was loaded from a folder, so it doesn't update itself. {release} from GitHub, unzip it, and copy
+            its files into that folder. Then press the extension's reload arrow in chrome://extensions.
+          </>
+        )}
+        {!fromFolder && (
+          <>
+            Your browser hasn't installed it yet. {steps}{' '}
+            <a href="https://www.reveddit.com/update-help" target="_blank" rel="noopener noreferrer">
+              Still stuck?
+            </a>
+          </>
+        )}
       </div>
     </NewsCard>
   )

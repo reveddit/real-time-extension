@@ -8,7 +8,10 @@
 //
 // Import-free, so tests and any page can use it.
 
-export const ISSUES_URL = 'https://github.com/reveddit/real-time-extension/issues'
+const REPO_URL = 'https://github.com/reveddit/real-time-extension'
+export const ISSUES_URL = `${REPO_URL}/issues`
+// Each version's release holds the files the stores got, for a copy loaded from a folder
+export const RELEASES_URL = `${REPO_URL}/releases/latest`
 export const ISSUE_FORM = 'problem.yml'
 // GitHub turns away an issue whose text passes 65,536 characters. This leaves
 // room for the form's other fields.

@@ -12,6 +12,22 @@ const installWarned = worker =>
         .toEqual({ error_status: 'needs_user' })
 
 test.describe('Popup page', () => {
+    // Playwright loads the extension unpacked, so this is a copy loaded from a
+    // folder: management.getSelf, which needs no permission, says 'development'
+    test('tells a copy loaded from a folder of a newer version, with the GitHub release', async ({ worker, openPage }) => {
+        await worker.evaluate(cache => chrome.storage.local.set({ news_cache: cache }), {
+            feed: { messages: [], latest_version: '9.9.9.9', latest_version_published_utc: Date.now() },
+            lastFetched: Date.now(),
+        })
+        const page = await openPage('popup.html')
+        await expect(page.getByRole('heading', { name: 'Update available: v9.9.9.9' })).toBeVisible()
+        await expect(page.getByText('loaded from a folder')).toBeVisible()
+        await expect(page.getByRole('link', { name: 'Download v9.9.9.9' })).toHaveAttribute(
+            'href',
+            'https://github.com/reveddit/real-time-extension/releases/latest',
+        )
+    })
+
     test('renders the popup with expected elements', async ({ openPage }) => {
         const page = await openPage('popup.html')
 

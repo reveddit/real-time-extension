@@ -1,37 +1,28 @@
-## Installing from source
+<!-- Synced from the shared source (see shared.json): change it there, not here. -->
 
-###  Chrome [![chrome](images/chrome.png)](#)
+# Installing from GitHub
 
-1. Download and expand this [zip file](https://github.com/reveddit/real-time-extension/archive/master.zip)
+The [latest release](../../releases/latest) holds the same files the browser stores got. Use them when a store doesn't offer the extension, or doesn't offer its newest version yet.
 
-2. Visit `chrome://extensions/`
+## Firefox
 
-3. Enable `Developer mode` in the top right of the window:
+1. Download `firefox.xpi` from the [latest release](../../releases/latest). It's the file Mozilla signed for its add-on store.
+2. In Firefox, open `about:addons`, click the gear icon, and choose **Install Add-on From File...**. Pick the file, then click **Add**.
 
-[![enable developer mode](/images/enable-dev-mode.png)](#)
+It stays installed when Firefox restarts, and Firefox keeps it up to date from Mozilla's add-on store, like any other add-on, as long as the store lists it.
 
-4. Click `Load unpacked` in the top left:
+## Chrome, Edge and other Chromium browsers
 
-[![Load unpacked](/images/load-unpacked.png)](#)
+1. Download `chrome.zip` from the [latest release](../../releases/latest). In Edge, take `edge.zip` when the release has one.
+2. Unzip it into a folder you'll keep, for example in Documents. The browser loads the extension from that folder each time it starts, and keeps the extension's settings under the folder's location, so don't move, rename or delete it.
+3. Open `chrome://extensions` (in Edge, `edge://extensions`), turn on **Developer mode**, click **Load unpacked**, and choose the folder.
 
-5. Locate the expanded zip folder and highlight the folder `dist-chrome`
+A copy loaded this way doesn't update itself.
 
-[![Load unpacked](/images/select-extension-folder.png)](#)
+### Updating
 
-6. Click open
+1. Download the new version's zip from the [latest release](../../releases/latest) and unzip it.
+2. Copy everything in it into your folder, replacing the files there.
+3. On the extensions page, click the reload arrow on the extension's card.
 
-[![Load unpacked](/images/click-open.png)](#)
-
-### Firefox
-
-1. Download and expand this [zip file](https://github.com/reveddit/real-time-extension/archive/master.zip)
-
-2. Visit `about:debugging#/runtime/this-firefox`
-
-3. Click `Load Temporary add-on...`
-
-4. Locate the expanded zip folder, open `dist-firefox`, and select the file `manifest.json`
-
-## Installing from a store
-
-See the main [readme page](README.md)
+Loading the new version from another folder adds a second copy instead, without your settings.
