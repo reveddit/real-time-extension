@@ -102,9 +102,6 @@ const RULES = {
     // The GitHub repo, owner/name, that gets a release of each version with the
     // files the stores got, for installs from outside the stores
     githubRelease: v => (isText(v) && /^[\w.-]+\/[\w.-]+$/.test(v) ? '' : 'githubRelease must be a GitHub repo, as owner/name'),
-    // The extension's id in Edge Add-ons (its listing's address ends with it), not
-    // Partner Center's product id: the release asks Edge which version it serves
-    edgeCrxId: v => (isText(v) && /^[a-p]{32}$/.test(v) ? '' : "edgeCrxId must be the 32-letter id that ends the extension's Edge Add-ons address"),
     // The tracked files that aren't the extension's code: git pathspecs
     notBuildInputs: v => (isTextList(v) && !v.some(p => p.startsWith(':')) ? '' : 'notBuildInputs must be a list of paths'),
     // Variables that make test builds, dropped from the checks' and builds' environment
@@ -129,7 +126,6 @@ export function settingsProblems(s) {
     }
     for (const key of REQUIRED) if (!(key in s)) problems.push(`${key} is missing`)
     if (s.showsReleaseNotes === false && !('notesGlobal' in s)) problems.push('notesGlobal is missing (showsReleaseNotes is false)')
-    if (Array.isArray(s.stores) && s.stores.includes('edge') && !('edgeCrxId' in s)) problems.push('edgeCrxId is missing (Edge is a store)')
     for (const store of Object.keys(s.build || {})) {
         if (Array.isArray(s.stores) && !s.stores.includes(store)) problems.push(`build names ${store}, which isn't in stores`)
     }
@@ -147,7 +143,6 @@ export function withDefaults(s) {
         sourceZipExcludes: [],
         chromeDashboardUser: null,
         storeCheck: '',
-        edgeCrxId: '',
         ...s,
         build: { ...DEFAULT_BUILD, ...s.build },
     }
