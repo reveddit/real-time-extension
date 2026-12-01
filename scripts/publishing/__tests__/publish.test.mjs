@@ -61,7 +61,8 @@ echo "open $*" >> "$FAKE_LOG"
 `
 
 // gh, with GitHub's side kept in $FAKE_GH_STATE: { tags: { name: sha }, releases:
-// [{ tag, draft, target, title, notes, latest, assets }] }. FAKE_GH_PUSHED=no: the
+// [{ tag, draft, prerelease, target, title, notes, latest, assets }] }. Like
+// GitHub, it refuses to make a draft or a pre-release Latest. FAKE_GH_PUSHED=no: the
 // commit isn't on GitHub. FAKE_GH_PERMISSION: the account's permission (ADMIN).
 // FAKE_GH_FAIL=upload: making a release leaves a draft with no files, as a failed
 // upload does. FAKE_GH_FAIL=workflow: a release naming a target commit is refused,
@@ -86,7 +87,7 @@ for (let i = 2; i < args.length; i++) {
     const a = args[i]
     if (!a.startsWith('--')) positional.push(a)
     else if (a.includes('=')) flags[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1)
-    else if (['--draft', '--clobber', '--latest'].includes(a)) flags[a] = 'true'
+    else if (['--draft', '--clobber', '--latest', '--prerelease'].includes(a)) flags[a] = 'true'
     else flags[a] = args[++i]
 }
 const asset = f => {
@@ -107,14 +108,14 @@ if (area === 'repo' && command === 'view') {
 } else if (area === 'release' && command === 'view') {
     const r = find(positional[0])
     if (!r) fail('release not found')
-    print({ isDraft: r.draft, url: r.url, assets: r.assets })
+    print({ isDraft: r.draft, isPrerelease: !!r.prerelease, url: r.url, assets: r.assets })
 } else if (area === 'release' && command === 'list') {
-    print(state.releases.map(r => ({ tagName: r.tag, isDraft: r.draft })))
+    print(state.releases.map(r => ({ tagName: r.tag, isDraft: r.draft, isPrerelease: !!r.prerelease })))
 } else if (area === 'release' && command === 'create') {
     const [tag, ...files] = positional
     if (find(tag)) fail('a release with the same tag name already exists: ' + tag)
     if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to create release, "workflow" scope may be required.')
-    const r = { tag, draft: flags['--draft'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
+    const r = { tag, draft: flags['--draft'] === 'true', prerelease: flags['--prerelease'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
     state.releases.push(r)
     if (process.env.FAKE_GH_FAIL === 'upload') {
         save()
@@ -134,8 +135,10 @@ if (area === 'repo' && command === 'view') {
     if (!r) fail('release not found')
     if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to update release, "workflow" scope may be required.')
     if (flags['--draft']) r.draft = flags['--draft'] === 'true'
+    if (flags['--prerelease']) r.prerelease = flags['--prerelease'] === 'true'
     if (flags['--target']) r.target = flags['--target']
     if (flags['--notes-file']) r.notes = fs.readFileSync(flags['--notes-file'], 'utf8')
+    if (flags['--latest'] === 'true' && (r.draft || r.prerelease)) fail('Drafts and prereleases cannot be set as latest')
     if (flags['--latest']) r.latest = flags['--latest'] === 'true'
     if (!r.draft && !state.tags[r.tag]) state.tags[r.tag] = r.target
     save()
@@ -177,6 +180,8 @@ export default {
 // Ctrl+C, as at a store's prompt (only that store's script sees it, and exits 130).
 // FAKE_AMO_SIGNED: public (default), unreviewed, later (unreviewed the first time
 // it's asked), missing (404) or badhash (the download isn't the file AMO describes).
+// FAKE_SERVED: what each store's listing serves, as { store: version, or down for
+// an answer of HTTP 503 }; a store it doesn't name serves 0.0.1, an older version.
 // Each package uploaded is logged with its hash.
 const STUB_FETCH = `import fs from 'fs'
 import crypto from 'crypto'
@@ -245,6 +250,26 @@ globalThis.fetch = async (url, init = {}) => {
         return json({ file })
     }
     if (u === 'https://addons.mozilla.org/firefox/downloads/file/1/x.xpi') return new Response(XPI)
+    const served = store => JSON.parse(process.env.FAKE_SERVED || '{}')[store] || '0.0.1'
+    const down = () => new Response('Service Unavailable', { status: 503 })
+    if (u.startsWith('https://clients2.google.com/service/update2/crx?')) {
+        if (served('chrome') === 'down') return down()
+        const id = decodeURIComponent(new URL(u).searchParams.get('x')).match(/^id=([^&]*)/)[1]
+        return new Response(
+            '<?xml version="1.0" encoding="UTF-8"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0" server="prod">' +
+                \`<daystart elapsed_days="7000" elapsed_seconds="1"/><app appid="\${id}" cohort="1::" cohortname="" status="ok">\` +
+                \`<updatecheck codebase="https://example.com/x.crx" status="ok" version="\${served('chrome')}"/></app></gupdate>\`,
+        )
+    }
+    if (u.startsWith('https://microsoftedge.microsoft.com/addons/getproductdetailsbycrxid/')) {
+        if (served('edge') === 'down') return down()
+        return json({ crxId: u.split('/').at(-1), name: 'test', version: served('edge') })
+    }
+    // The add-on itself (a version's file is above, and the description goes by PATCH)
+    if (method === 'GET' && u.startsWith('https://addons.mozilla.org/api/v5/addons/addon/')) {
+        if (served('firefox') === 'down') return down()
+        return json({ guid: decodeURIComponent(u.split('/').at(-2)), current_version: { version: served('firefox') } })
+    }
     if (u.startsWith('https://addons.mozilla.org/')) {
         if (init.body) log('amo description ' + JSON.stringify(JSON.parse(init.body).description['en-US']))
         return json({})
@@ -295,6 +320,10 @@ describe('the publish settings', () => {
         expect(settingsProblems(missing)).toContain('versionLine is missing')
         const { githubRelease, ...noRepo } = fine
         expect(settingsProblems(noRepo)).toContain('githubRelease is missing')
+        // Edge's listing is asked by its own id
+        expect(settingsProblems({ ...fine, stores: ['chrome', 'edge'] })).toContain('edgeCrxId is missing (Edge is a store)')
+        expect(settingsProblems({ ...fine, stores: ['chrome', 'edge'], edgeCrxId: 'a'.repeat(32) })).toEqual([])
+        expect(settingsProblems({ ...fine, stores: ['chrome', 'edge'], edgeCrxId: 'z'.repeat(32) })).toHaveLength(1)
     })
 })
 
@@ -320,6 +349,9 @@ describe.each(CASES)('publishing with $name', kase => {
     const BUILD = { chrome: 'build-chrome', edge: 'build-edge', firefox: 'build-firefox', ...settings.build }
     const sourceZip = settings.sourceZip || 'source.zip'
     const FAIL = { chrome: { FAKE_CHROME: 'fail' }, edge: { FAKE_EDGE: 'refuse-submit' }, firefox: { FAKE_AMO: 'fail' } }
+    // What the stores' listings serve: the version in these stores, an older one in the others
+    const serving = (...list) => ({ FAKE_SERVED: JSON.stringify(Object.fromEntries(list.map(store => [store, VERSION]))) })
+    const EVERY_STORE = serving(...stores)
     let tmp, repo, log
 
     const write = (file, text) => {
@@ -500,7 +532,8 @@ describe.each(CASES)('publishing with $name', kase => {
             // Firefox's step returns once AMO has the version, without waiting for approval
             if (stores.includes('firefox')) expect(first.calls).toContain(`sign approvalTimeout=0 source=${sourceZip}`)
 
-            const second = run('publish-all.mjs')
+            // Every store serves it by then, so its GitHub release is made, and isn't a pre-release
+            const second = run('publish-all.mjs', EVERY_STORE)
             expect(second.code).toBe(0)
             // The checks passed for this code already, so only one that caches itself runs
             for (const check of checks) expect(ran(second.calls, check.script)).toBe(check.remember === false)
@@ -945,23 +978,25 @@ describe.each(CASES)('publishing with $name', kase => {
         const ghWrites = lines => lines.filter(line => /^gh release (create|upload|edit) /.test(line))
         const zipStores = stores.filter(store => store !== 'firefox')
         const kept = store => path.join('release-files', VERSION, RELEASE_FILES[store])
+        const lastLine = out => out.trim().split('\n').at(-1)
 
-        it('is made once every store has the version, with the packages they got, at the commit they got', SLOW, () => {
+        it('is made once every store has the version, with the packages they got, at the commit they got, as a pre-release', SLOW, () => {
             const builtFrom = git('rev-parse', 'HEAD')
             const first = run('publish-all.mjs', FAIL[stores[0]])
             expect(ghWrites(first.calls)).toEqual([])
             const uploaded = Object.fromEntries(first.calls.filter(l => l.startsWith('upload ')).map(l => l.split(' ').slice(1)))
 
-            const r = run('publish-all.mjs')
+            // Firefox serves it once Mozilla has signed it; the other stores are still reviewing it
+            const r = run('publish-all.mjs', serving('firefox'))
             expect(r.code).toBe(0)
             for (const line of r.calls.filter(l => l.startsWith('upload '))) uploaded[line.split(' ')[1]] = line.split(' ')[2]
-            // Made as a draft, checked, then published
+            // Made as a draft, checked, then published as a pre-release, which isn't Latest
             const writes = ghWrites(r.calls)
             expect(writes[0]).toMatch(new RegExp(`^gh release create ${TAG} .*--draft --target ${builtFrom}`))
-            expect(writes.at(-1)).toMatch(new RegExp(`^gh release edit ${TAG} .*--draft=false .*--latest=true`))
+            expect(writes.at(-1)).toMatch(new RegExp(`^gh release edit ${TAG} .*--draft=false .*--prerelease --latest=false$`))
             const [release] = gh().releases
             expect(gh().releases).toHaveLength(1)
-            expect(release).toMatchObject({ tag: TAG, draft: false, target: builtFrom, title: VERSION })
+            expect(release).toMatchObject({ tag: TAG, draft: false, prerelease: true, latest: false, target: builtFrom, title: VERSION })
             expect(gh().tags[TAG]).toBe(builtFrom)
             expect(release.assets.map(a => a.name).sort()).toEqual(stores.map(s => RELEASE_FILES[s]).sort())
             // The same bytes each store took, and the file Mozilla signed
@@ -972,12 +1007,58 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(built(r.calls)).toEqual([stores[0]])
             expect(release.notes).toContain(`A note for ${VERSION}.`)
             expect(release.notes).toContain(builtFrom)
-            expect(status().release).toMatchObject({ tag: TAG, commit: builtFrom })
+            const waiting = stores.filter(store => store !== 'firefox')
+            expect(status().release).toMatchObject({ tag: TAG, commit: builtFrom, prerelease: true, waiting })
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'prereleased', waiting })
+            // publish:all's last line says what's left to do
+            expect(lastLine(r.out)).toContain(`${TAG} is a pre-release on GitHub until`)
+            for (const store of waiting) expect(lastLine(r.out)).toContain(NAMES[store])
+            expect(lastLine(r.out)).toContain('yarn publish:release')
+        })
+
+        it('stays a pre-release until every store serves the version, then yarn publish:release makes it the latest', SLOW, () => {
+            expect(run('publish-all.mjs').code).toBe(0)
+            expect(gh().releases[0]).toMatchObject({ draft: false, prerelease: true })
+
+            // A store that can't be asked counts as not serving it yet, and one that serves a newer version as serving it
+            const [first, ...others] = stores
+            const behind = run('publish-release.mjs', { FAKE_SERVED: JSON.stringify({ [first]: 'down', ...Object.fromEntries(others.map(s => [s, '9.0'])) }) })
+            expect(behind.code).toBe(0)
+            expect(behind.out).toContain(`${NAMES[first]}: can't tell (HTTP 503)`)
+            expect(behind.out).toContain(`${TAG} stays a pre-release until ${NAMES[first]} serves ${VERSION}`)
+            expect(ghWrites(behind.calls)).toEqual([])
+            expect(status().release).toMatchObject({ prerelease: true, waiting: [first] })
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'waiting', waiting: [first] })
+
+            const dry = run('publish-release.mjs', EVERY_STORE, ['--dry-run'])
+            expect(dry.code).toBe(0)
+            expect(dry.out).toContain(`would run: gh release edit ${TAG} --repo ${settings.githubRelease} --prerelease=false --latest=true`)
+            expect(ghWrites(dry.calls)).toEqual([])
+            expect(gh().releases[0].prerelease).toBe(true)
+
+            const r = run('publish-release.mjs', EVERY_STORE)
+            expect(r.code).toBe(0)
+            expect(ghWrites(r.calls)).toEqual([`gh release edit ${TAG} --repo ${settings.githubRelease} --prerelease=false --latest=true`])
+            expect(gh().releases[0]).toMatchObject({ draft: false, prerelease: false, latest: true })
+            expect(r.out).toContain(`Every store serves ${VERSION}, so ${TAG} is a release now, the latest`)
+            expect(built(r.calls)).toEqual([])
+            expect(status().release).toMatchObject({ tag: TAG })
+            expect(status().release.prerelease).toBeUndefined()
+            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'released' })
 
             const again = run('publish-release.mjs')
             expect(again.code).toBe(0)
             expect(again.out).toContain(`${VERSION} is already released`)
             expect(again.calls).toEqual([])
+        })
+
+        it('is made a release by a rerun of publish:all too, once every store serves the version', SLOW, () => {
+            expect(run('publish-all.mjs').code).toBe(0)
+            const r = run('publish-all.mjs', EVERY_STORE)
+            expect(r.code).toBe(0)
+            expect(r.out).toContain(`Every store already has ${VERSION}`)
+            expect(gh().releases[0]).toMatchObject({ prerelease: false, latest: true })
+            expect(lastLine(r.out)).toContain(`${TAG} is a release now, the latest`)
         })
 
         it('waits for the commit to be on GitHub, which it never pushes, and yarn publish:release makes it later', SLOW, () => {
@@ -989,9 +1070,10 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(ghWrites(r.calls)).toEqual([])
             expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed', reason: 'commit not on GitHub' })
 
-            const later = run('publish-release.mjs')
+            // Made once every store serves it, it's a release at once
+            const later = run('publish-release.mjs', EVERY_STORE)
             expect(later.code).toBe(0)
-            expect(gh().releases[0].draft).toBe(false)
+            expect(gh().releases[0]).toMatchObject({ draft: false, prerelease: false, latest: true })
             expect(built(later.calls)).toEqual([])
             expect(events().at(-1)).toMatchObject({ store: 'github', event: 'released' })
         })
@@ -1032,6 +1114,14 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(changed.code).toBe(1)
             expect(changed.out).toContain(`isn't the package ${NAMES[store]} got`)
             expect(ghWrites(changed.calls)).toEqual([])
+            // A kept file with no record of what the store took can't be checked
+            const unrecorded = status()
+            delete unrecorded.uploads[store]
+            write('.publish-status.json', JSON.stringify(unrecorded))
+            const unchecked = run('publish-release.mjs')
+            expect(unchecked.code).toBe(1)
+            expect(unchecked.out).toContain(`no record of the package ${NAMES[store]} got`)
+            expect(unchecked.out).not.toContain('changed after')
 
             fs.rmSync(path.join(repo, kept(store)))
             write('src/main.ts', 'export const main = 2\n')
@@ -1055,10 +1145,14 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' }).code).toBe(0)
             const dry = run('publish-release.mjs', {}, ['--dry-run'])
             expect(dry.code).toBe(0)
-            expect(dry.out).toContain(`${TAG} is ready to release`)
+            expect(dry.out).toContain(`${TAG} is ready to release as a pre-release`)
             for (const store of stores) expect(dry.out).toContain(RELEASE_FILES[store])
             expect(dry.out).toContain(`would run: gh release create ${TAG}`)
-            expect(ghWrites(dry.calls)).toEqual([])
+            expect(dry.out).toContain('--draft=false --prerelease --latest=false')
+            const served = run('publish-release.mjs', EVERY_STORE, ['--dry-run'])
+            expect(served.out).toContain(`${TAG} is ready to release.`)
+            expect(served.out).toContain('--draft=false --latest=true')
+            expect(ghWrites([...dry.calls, ...served.calls])).toEqual([])
             expect(fs.existsSync(path.join(tmp, 'gh.json'))).toBe(false)
             expect(status().release).toBeUndefined()
             expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed' })
@@ -1078,8 +1172,10 @@ describe.each(CASES)('publishing with $name', kase => {
         it('uses a tag already on GitHub at the commit as it is, naming no target', SLOW, () => {
             const builtFrom = git('rev-parse', 'HEAD')
             fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: builtFrom }, releases: [] }))
-            expect(run('publish-all.mjs').code).toBe(0)
-            const r = run('publish-release.mjs')
+            const made = run('publish-all.mjs', EVERY_STORE)
+            expect(made.code).toBe(0)
+            expect(ghWrites(made.calls).some(line => line.includes('--target'))).toBe(false)
+            const r = run('publish-release.mjs', EVERY_STORE)
             expect(r.out).toContain('already released')
             expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
             expect(gh().tags[TAG]).toBe(builtFrom)
@@ -1116,8 +1212,15 @@ describe.each(CASES)('publishing with $name', kase => {
         it("leaves Latest with a newer version's release", SLOW, () => {
             const newer = { tag: 'v9.9.9', draft: false, target: 'a'.repeat(40), assets: [] }
             fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { 'v9.9.9': newer.target }, releases: [newer] }))
-            expect(run('publish-all.mjs').code).toBe(0)
-            expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, latest: false })
+            expect(run('publish-all.mjs', EVERY_STORE).code).toBe(0)
+            expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, prerelease: false, latest: false })
+        })
+
+        it("takes Latest from an older version even while a newer version's pre-release waits", SLOW, () => {
+            const newer = { tag: 'v9.9.9', draft: false, prerelease: true, target: 'a'.repeat(40), assets: [] }
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { 'v9.9.9': newer.target }, releases: [newer] }))
+            expect(run('publish-all.mjs', EVERY_STORE).code).toBe(0)
+            expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, prerelease: false, latest: true })
         })
     })
 
@@ -1139,15 +1242,22 @@ describe.each(CASES)('publishing with $name', kase => {
                 [stores[0], 'published'],
                 ['', 'publish:all finished'],
                 ['github', 'started'],
-                ['github', 'released'],
+                ['github', 'prereleased'],
             ])
             expect(events().find(e => e.event === 'published')).toMatchObject({ version: VERSION, commit: builtFrom })
             expect(events()[3 + 2 * (stores.length - 1) - 1]).toMatchObject({ failed: [stores[0]] })
+
+            run('publish-release.mjs', EVERY_STORE)
+            expect(events().slice(-2).map(e => [e.store, e.event])).toEqual([
+                ['github', 'started'],
+                ['github', 'released'],
+            ])
 
             const printed = run('publish-log.mjs')
             expect(printed.code).toBe(0)
             expect(printed.out).toMatch(/when\s+version\s+store\s+event\s+commit\s+detail/)
             expect(printed.out).toContain('publish:all finished')
+            expect(printed.out).toMatch(/github\s+prereleased\s+\w+\s+.*waiting for: /)
             if (settings.storeCheck) expect(printed.out).toContain(settings.storeCheck)
         })
     })
