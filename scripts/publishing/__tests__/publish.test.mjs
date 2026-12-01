@@ -64,7 +64,8 @@ echo "open $*" >> "$FAKE_LOG"
 // [{ tag, draft, target, title, notes, latest, assets }] }. FAKE_GH_PUSHED=no: the
 // commit isn't on GitHub. FAKE_GH_PERMISSION: the account's permission (ADMIN).
 // FAKE_GH_FAIL=upload: making a release leaves a draft with no files, as a failed
-// upload does.
+// upload does. FAKE_GH_FAIL=workflow: a release naming a target commit is refused,
+// as GitHub refuses one whose workflow files differ without gh's workflow permission.
 const FAKE_GH = `#!/usr/bin/env node
 import fs from 'fs'
 import path from 'path'
@@ -112,6 +113,7 @@ if (area === 'repo' && command === 'view') {
 } else if (area === 'release' && command === 'create') {
     const [tag, ...files] = positional
     if (find(tag)) fail('a release with the same tag name already exists: ' + tag)
+    if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to create release, "workflow" scope may be required.')
     const r = { tag, draft: flags['--draft'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
     state.releases.push(r)
     if (process.env.FAKE_GH_FAIL === 'upload') {
@@ -130,6 +132,7 @@ if (area === 'repo' && command === 'view') {
 } else if (area === 'release' && command === 'edit') {
     const r = find(positional[0])
     if (!r) fail('release not found')
+    if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to update release, "workflow" scope may be required.')
     if (flags['--draft']) r.draft = flags['--draft'] === 'true'
     if (flags['--target']) r.target = flags['--target']
     if (flags['--notes-file']) r.notes = fs.readFileSync(flags['--notes-file'], 'utf8')
@@ -1070,6 +1073,31 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(gh().releases).toHaveLength(1)
             expect(gh().releases[0].draft).toBe(false)
             expect(gh().releases[0].assets).toHaveLength(stores.length)
+        })
+
+        it('uses a tag already on GitHub at the commit as it is, naming no target', SLOW, () => {
+            const builtFrom = git('rev-parse', 'HEAD')
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: builtFrom }, releases: [] }))
+            expect(run('publish-all.mjs').code).toBe(0)
+            const r = run('publish-release.mjs')
+            expect(r.out).toContain('already released')
+            expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+            expect(gh().tags[TAG]).toBe(builtFrom)
+        })
+
+        it("says how to push the tag when GitHub wants gh's workflow permission, then uses the pushed tag", SLOW, () => {
+            const builtFrom = git('rev-parse', 'HEAD')
+            const refused = run('publish-all.mjs', { FAKE_GH_FAIL: 'workflow' })
+            expect(refused.code).toBe(0)
+            expect(refused.out).toContain(`git push origin ${builtFrom}:refs/tags/${TAG}`)
+            // Nothing was made on GitHub
+            expect(fs.existsSync(path.join(tmp, 'gh.json'))).toBe(false)
+            // The push, by hand
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { [TAG]: builtFrom }, releases: [] }))
+            const r = run('publish-release.mjs', { FAKE_GH_FAIL: 'workflow' })
+            expect(r.code).toBe(0)
+            expect(ghWrites(r.calls).some(line => line.includes('--target'))).toBe(false)
+            expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
         })
 
         it('stops when GitHub has the tag at another commit', SLOW, () => {

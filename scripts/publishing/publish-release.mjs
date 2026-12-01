@@ -46,13 +46,19 @@ function ghJson(args, what) {
 }
 
 // A gh command that changes the release. A dry run only says what it would run.
-function ghWrite(args, what) {
+// `pushTag` pushes the tag by hand, for when GitHub wants gh's workflow permission.
+function ghWrite(args, what, pushTag) {
     if (DRY_RUN) {
         console.log(c.dim(`  would run: gh ${args.join(' ')}`))
         return
     }
     const r = gh(args)
-    if (!r.ok) stop(`${what}: ${r.err || r.out}`, `Run ${c.bold('yarn publish:release')} again: it finishes the draft.`, what)
+    if (r.ok) return
+    const hint = /workflow/i.test(r.err)
+        ? `GitHub wants gh's workflow permission to tag a commit whose workflow files differ from the default branch's. ` +
+          `Push the tag with ${c.bold(pushTag)}, then run ${c.bold('yarn publish:release')} again.`
+        : `Run ${c.bold('yarn publish:release')} again: it finishes the draft.`
+    stop(`${what}: ${r.err || r.out}`, hint, what)
 }
 
 // The package `store` took, as kept when it took it. When no copy is kept (a
@@ -212,7 +218,9 @@ async function main() {
             'commit not on GitHub',
         )
     }
-    // A tag for this version must be that commit
+    // A tag for this version must be that commit. One already there (pushed by
+    // hand, say) is used as it is, naming no target: a target whose workflow files
+    // differ from the default branch's makes GitHub want gh's workflow permission.
     const tagged = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha'])
     if (tagged.ok && tagged.out !== commit) {
         stop(
@@ -221,6 +229,8 @@ async function main() {
             'tag at another commit',
         )
     }
+    const target = tagged.ok ? [] : ['--target', commit]
+    const pushTag = `git push origin ${commit}:refs/tags/${tag}`
     // A release made already, or a draft an earlier run left
     const found = gh(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'])
     if (!found.ok && !/release not found/i.test(found.err)) stop(`Can't read the ${tag} release: ${found.err}`, '', "can't read the release")
@@ -254,8 +264,8 @@ async function main() {
     const textFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'release-')), 'notes.md')
     fs.writeFileSync(textFile, text)
     const paths = files.map(f => f.file)
-    if (existing) ghWrite(['release', 'upload', tag, '--repo', REPO, '--clobber', ...paths], 'Uploading to the draft failed')
-    else ghWrite(['release', 'create', tag, '--repo', REPO, '--draft', '--target', commit, '--title', version, '--notes-file', textFile, ...paths], "Couldn't make the draft")
+    if (existing) ghWrite(['release', 'upload', tag, '--repo', REPO, '--clobber', ...paths], 'Uploading to the draft failed', pushTag)
+    else ghWrite(['release', 'create', tag, '--repo', REPO, '--draft', ...target, '--title', version, '--notes-file', textFile, ...paths], "Couldn't make the draft", pushTag)
     if (DRY_RUN) {
         console.log(c.dim(`  would check the draft's files on GitHub, then run: gh release edit ${tag} --repo ${REPO} --draft=false --latest=${latest} ...`))
         console.log('\n' + c.green(`✔ Dry run: ${tag} is ready to release. Nothing changed on GitHub.`))
@@ -263,8 +273,9 @@ async function main() {
     }
     assertReleaseFiles(tag, files)
     ghWrite(
-        ['release', 'edit', tag, '--repo', REPO, '--draft=false', '--target', commit, '--title', version, '--notes-file', textFile, `--latest=${latest}`],
+        ['release', 'edit', tag, '--repo', REPO, '--draft=false', ...target, '--title', version, '--notes-file', textFile, `--latest=${latest}`],
         "Couldn't publish the draft",
+        pushTag,
     )
     const made = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'], `Can't read the ${tag} release`)
     const at = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha']).out
