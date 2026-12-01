@@ -1,0 +1,250 @@
+// The personal archive's clicked check (Phase 2): what a comment's own page
+// says of it, and what the background does with that. Only the comment's own
+// element decides, by the same positive evidence as a fill on the page: a
+// moderator's removal, its author's deletion, or unknown. Never removed from
+// absence, never while a second account signs in or monitoring rests, a few
+// comments a click, a fixed gap apart, signed out.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import { loadBackground } from '../mocks/background.js'
+import { res } from '../mocks/responses.js'
+import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment } from '../reddit-markup.js'
+import { ownCommentVerdict } from '../../src/src/parse_html/new'
+import { setMarkupConfig } from '../../src/src/markup-config'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { MAX_CHECKED_PER_CLICK } from '../../src/src/archive-messages'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
+import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+
+const ID = 't1_ouz0d47'
+
+afterEach(() => setMarkupConfig({}))
+
+describe("a comment's own page", () => {
+    it.each([
+        ['a moderator’s removal', commentPage(ID, { kind: 'removed' }), 'removed'],
+        ['its author’s deletion', commentPage(ID, { kind: 'deleted' }), 'deleted'],
+        ['the comment live', commentPage(ID), 'unknown'],
+        // The tree names the comment, and the comment isn't there: never removed from absence
+        ['its thread without it', postElement(POST) + commentTree([]).replace('post-id', `thingId="${ID}" post-id`), 'unknown'],
+        ['another page', '<html><body><shreddit-feed></shreddit-feed></body></html>', 'unknown'],
+        ['Reddit’s challenge', '<html><body><form><input name="jsc_token" value="x"></form>js_challenge</body></html>', 'unknown'],
+    ])('reads %s', (_, html, verdict) => {
+        expect(ownCommentVerdict(html, ID)).toBe(verdict)
+    })
+
+    it('reads the attributes in any case, as Reddit serves them (thingId, postId)', () => {
+        const served = commentPage(ID, { kind: 'removed' }).replace('thingid=', 'thingId=').replace('postid=', 'postId=')
+        expect(ownCommentVerdict(served, ID)).toBe('removed')
+    })
+
+    it.each([
+        ['without its post', html => html.replace(/ postid="[^"]*"/, '')],
+        // The comment's, not the post's, which comes first
+        ['without its permalink', html => html.replace(/ permalink="[^"]*\/comment\/[^"]*"/, '')],
+        ['with words of its own', html => html.replace('<div class="md">', '<div slot="comment"><p>x</p></div><div class="md">')],
+    ])('reads a tombstone %s as unknown', (_, change) => {
+        expect(ownCommentVerdict(change(commentPage(ID, { kind: 'removed' })), ID)).toBe('unknown')
+    })
+
+    it('reads only the comment’s own part for its words, not its replies', () => {
+        const page = commentPage(ID, { kind: 'removed', replies: comment('t1_reply', { parent: ID }) })
+        expect(ownCommentVerdict(page, ID)).toBe('removed')
+    })
+
+    it('counts a deletion mark only as an attribute, not as words inside a value', () => {
+        const page = commentPage(ID, { kind: 'removed', attributes: 'arialabel="is-comment-deleted"' })
+        expect(ownCommentVerdict(page, ID)).toBe('removed')
+    })
+
+    it('reads a deletion mark the feed adds', () => {
+        setMarkupConfig({ authorDeletedAttributes: ['is-gone'] })
+        expect(ownCommentVerdict(commentPage(ID, { kind: 'removed', attributes: 'is-gone' }), ID)).toBe('deleted')
+    })
+})
+
+const WWW = 'https://www.reddit.com'
+const DAY = 24 * 60 * 60 * 1000
+const fromThread = {
+    tab: { id: 5, url: WWW + THREAD, incognito: false, cookieStoreId: 'firefox-default' },
+    frameId: 0,
+    url: WWW + THREAD,
+}
+const record = (id, changes = {}) => ({
+    id,
+    post: POST,
+    parent: POST,
+    subreddit: 'pics',
+    author: 'someone',
+    created: Date.now() - 60000,
+    html: '<p>Words</p>',
+    seen: Date.now() - 1000,
+    ...changes,
+})
+// Reddit's answer for each comment's own page, by id; each request, with when
+// it went out and whether it carried cookies
+let pages, requests
+const idOf = url => `t1_${(String(url).match(/\/comment\/([a-z0-9]+)\//) || [])[1]}`
+
+describe('the background’s check', () => {
+    let background
+    beforeAll(async () => {
+        background = await loadBackground()
+    })
+
+    beforeEach(async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+        delete browserMock.storage.session
+        chrome.extension.inIncognitoContext = false
+        _resetArchiveBackground()
+        _resetArchiveCheck()
+        _checkPace.gapMs = 0
+        _wwwRouteTiming.switchDelayMs = 0
+        browserMock.tabs.query = async () => []
+        pages = {}
+        requests = []
+        globalThis.fetch = vi.fn(async (url, init) => {
+            requests.push({ url: String(url), at: Date.now(), credentials: init?.credentials })
+            const page = pages[idOf(url)]
+            if (typeof page === 'function') return page()
+            return page === undefined ? res(404, 'nothing here') : res(200, page, 'text/html; charset=utf-8')
+        })
+        await clearArchive()
+    })
+
+    afterEach(() => {
+        _checkPace.gapMs = 3000
+        closeArchiveStore()
+    })
+
+    const check = (ids, sender = fromThread) => background.send({ action: 'archive-check', post: POST, ids }, sender)
+
+    it("lists what's kept for the thread the page shows, and no other thread's", async () => {
+        await keepComments([record('t1_a'), record('t1_b', { parent: 't1_a' }), record('t1_c', { post: OTHER_POST, parent: OTHER_POST })])
+        expect(await background.send({ action: 'archive-kept', post: POST }, fromThread)).toEqual({
+            ok: true,
+            checks: true,
+            kept: [
+                { id: 't1_a', parent: POST },
+                { id: 't1_b', parent: 't1_a' },
+            ],
+        })
+        expect(await background.send({ action: 'archive-kept', post: OTHER_POST }, fromThread)).toEqual({
+            ok: false,
+            error: 'forbidden',
+        })
+    })
+
+    it('reads each comment’s own page, signed out, and acts on what it says', async () => {
+        await keepComments([record('t1_rem'), record('t1_del'), record('t1_unk')])
+        pages = {
+            t1_rem: commentPage('t1_rem', { kind: 'removed' }),
+            t1_del: commentPage('t1_del', { kind: 'deleted' }),
+            t1_unk: commentPage('t1_unk'),
+        }
+        const answer = await check(['t1_rem', 't1_del', 't1_unk'])
+        expect(answer).toMatchObject({
+            ok: true,
+            verdicts: { t1_rem: 'removed', t1_del: 'deleted', t1_unk: 'unknown' },
+            copies: [expect.objectContaining({ id: 't1_rem', html: '<p>Words</p>' })],
+            later: [],
+        })
+        // Built from the kept record, never from the page's message, and with no cookies
+        expect(requests.map(r => r.url.replace(/\?.*$/, ''))).toEqual([
+            `${WWW}/r/pics/comments/abc123/comment/rem/`,
+            `${WWW}/r/pics/comments/abc123/comment/del/`,
+            `${WWW}/r/pics/comments/abc123/comment/unk/`,
+        ])
+        expect(requests.every(r => r.credentials === 'omit')).toBe(true)
+        // The deletion's copy went; the unknown one waits a day
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_rem', parent: POST },
+            { id: 't1_unk', parent: POST, checkedAt: expect.any(Number) },
+        ])
+    })
+
+    it('asks nothing again for a day about a comment whose check came back unknown', async () => {
+        await keepComments([record('t1_unk')])
+        pages = { t1_unk: commentPage('t1_unk') }
+        await check(['t1_unk'])
+        expect(await check(['t1_unk'])).toMatchObject({ ok: true, verdicts: {} })
+        expect(requests).toHaveLength(1)
+        const realNow = Date.now
+        try {
+            Date.now = () => realNow() + DAY + 1000
+            await check(['t1_unk'])
+        } finally {
+            Date.now = realNow
+        }
+        expect(requests).toHaveLength(2)
+    })
+
+    it('reads nothing during a second account’s sign-in, nor while monitoring rests', async () => {
+        await keepComments([record('t1_a')])
+        pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+        await browserMock.storage.local.set({ [VIEWER_CONNECT_KEY]: { started: Date.now(), main: [] } })
+        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'], stopped: 'busy' })
+        await browserMock.storage.local.remove(VIEWER_CONNECT_KEY)
+        await browserMock.storage.local.set({ rate_limit_until: Date.now() + 60000 })
+        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'], stopped: 'resting' })
+        expect(requests).toEqual([])
+    })
+
+    it('checks a few comments a click, a fixed gap apart, and leaves the rest for the next', async () => {
+        const ids = Array.from({ length: MAX_CHECKED_PER_CLICK + 2 }, (_, i) => `t1_m${i.toString(36)}`)
+        await keepComments(ids.map(id => record(id)))
+        ids.forEach(id => (pages[id] = commentPage(id)))
+        _checkPace.gapMs = 40
+        const answer = await check(ids)
+        expect(Object.keys(answer.verdicts)).toEqual(ids.slice(0, MAX_CHECKED_PER_CLICK))
+        expect(answer.later).toEqual(ids.slice(MAX_CHECKED_PER_CLICK))
+        const gaps = requests.slice(1).map((r, i) => r.at - requests[i].at)
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(35)
+    })
+
+    it('checks one click at a time', async () => {
+        await keepComments([record('t1_a')])
+        let answer
+        pages = { t1_a: () => new Promise(resolve => (answer = resolve)) }
+        const first = check(['t1_a'])
+        await vi.waitFor(() => expect(requests).toHaveLength(1))
+        expect(await check(['t1_a'])).toEqual({ ok: false, error: 'busy' })
+        answer(res(200, commentPage('t1_a', { kind: 'removed' }), 'text/html'))
+        expect(await first).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+    })
+
+    it('ends a click when Reddit answers nothing, and marks nothing', async () => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        globalThis.fetch = vi.fn(async () => {
+            throw new TypeError('Failed to fetch')
+        })
+        expect(await check(['t1_a', 't1_b'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a', 't1_b'], stopped: 'failed' })
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_a', parent: POST },
+            { id: 't1_b', parent: POST },
+        ])
+    })
+
+    it('checks nothing while the remote switch is off, and the kept list says so', async () => {
+        await keepComments([record('t1_a')])
+        await browserMock.storage.local.set({ dev_disable_archive_check: true })
+        expect(await check(['t1_a'])).toEqual({ ok: false, error: 'off' })
+        expect(await background.send({ action: 'archive-kept', post: POST }, fromThread)).toMatchObject({ checks: false })
+        expect(requests).toEqual([])
+    })
+
+    it('checks only for the thread the page shows', async () => {
+        await keepComments([record('t1_a')])
+        const elsewhere = { ...fromThread, tab: { ...fromThread.tab, url: WWW + OTHER_THREAD }, url: WWW + OTHER_THREAD }
+        expect(await check(['t1_a'], elsewhere)).toEqual({ ok: false, error: 'forbidden' })
+        expect(requests).toEqual([])
+    })
+})

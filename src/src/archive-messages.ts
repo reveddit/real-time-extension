@@ -9,10 +9,14 @@ export const ARCHIVE_STATE = 'archive-state'
 export const ARCHIVE_SAVE = 'archive-save'
 export const ARCHIVE_SHOW = 'archive-show'
 export const ARCHIVE_DROP = 'archive-drop'
+// Phase 2: which comments are kept for the thread, and a clicked check of the
+// ones it no longer shows (archive-check.ts)
+export const ARCHIVE_KEPT = 'archive-kept'
+export const ARCHIVE_CHECK = 'archive-check'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
-export const ARCHIVE_PAGE_ACTIONS = [ARCHIVE_STATE, ARCHIVE_SAVE, ARCHIVE_SHOW, ARCHIVE_DROP]
+export const ARCHIVE_PAGE_ACTIONS = [ARCHIVE_STATE, ARCHIVE_SAVE, ARCHIVE_SHOW, ARCHIVE_DROP, ARCHIVE_KEPT, ARCHIVE_CHECK]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
@@ -27,6 +31,18 @@ export const ARCHIVE_INVITE_TEXT =
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 export const MAX_ASKED = 50
+// Comments one click checks, each a read of its own page; the rest wait for
+// the next click
+export const MAX_CHECKED_PER_CLICK = 10
+// What a check finds on a comment's own page
+export type CheckVerdict = 'removed' | 'deleted' | 'unknown'
+// A comment kept for a thread, as its page compares them with what it shows
+export interface KeptRef {
+    id: string
+    parent: string
+    // When a check last came back unknown: not offered again for a day
+    checkedAt?: number
+}
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
 export const MAX_KEPT_HTML = 40000

@@ -18,6 +18,7 @@ import {
     thread,
     packedThread,
     postElement,
+    commentPage,
     openNewReddit,
     settle,
     startRouter,
@@ -71,6 +72,43 @@ const keptCopies = async page => {
     }
     walk(root)
     return copies
+}
+
+// The words of the note above a thread (archive-missing.ts), from its closed
+// shadow root, and a click on its button where it shows, as a person clicks:
+// no locator reaches into a closed root
+const noteNode = async page => {
+    const cdp = await page.context().newCDPSession(page)
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true })
+    let note
+    const walk = node => {
+        const attributes = node.attributes || []
+        const at = attributes.indexOf('class')
+        if (at >= 0 && attributes[at + 1] === 'rev-archive-note') note = node
+        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(walk)
+    }
+    walk(root)
+    return { cdp, note }
+}
+const textOf = node =>
+    (node.nodeType === 3 ? node.nodeValue : '') + [...(node.children || []), ...(node.shadowRoots || [])].map(textOf).join('')
+const noteText = async page => {
+    const { cdp, note } = await noteNode(page)
+    await cdp.detach()
+    return note ? textOf(note).replace(/\s+/g, ' ') : ''
+}
+const pressCheck = async page => {
+    const { cdp, note } = await noteNode(page)
+    let button
+    const find = node => {
+        if (node.nodeName === 'BUTTON') button = node
+        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(find)
+    }
+    find(note)
+    const { model } = await cdp.send('DOM.getBoxModel', { backendNodeId: button.backendNodeId })
+    await cdp.detach()
+    const [x1, y1, , , x3, y3] = model.content
+    await page.mouse.click((x1 + x3) / 2, (y1 + y3) / 2)
 }
 
 const A = 't1_aaa'
@@ -256,5 +294,39 @@ test.describe('the personal archive', () => {
         expect(before).toBeGreaterThan(0)
         expect(late).toEqual([])
         expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    })
+
+    test('puts back a removed chain of two that the thread now leaves out, on a click, its reply shown', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { text: WORDS, replies: comment(REPLY, { parent: A, text: 'A reply' }) }), comment(B)]),
+        )
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [REPLY]: POST, [B]: POST })
+        await first.close()
+        // Removed with its only reply, so the thread shows neither (Phase 0,
+        // result 1), and each one's own page shows a moderator's removal
+        for (const id of [A, REPLY]) {
+            await context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${id.slice(3)}/**`, route =>
+                route.fulfill({ contentType: 'text/html', body: commentPage(id, { kind: 'removed', parent: id === REPLY ? A : undefined }) }),
+            )
+        }
+        const page = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await expect.poll(() => noteText(page), { timeout: 15000 }).toContain("2 comments you read here aren't shown now")
+        await pressCheck(page)
+        const placedFirst = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
+        const placedReply = placedFirst.locator(`.rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`)
+        await expect(placedReply).toBeVisible({ timeout: 30000 })
+        await expect(placedFirst).toBeVisible()
+        expect((await keptCopies(page)).map(copy => copy.text)).toEqual([
+            expect.stringContaining(WORDS),
+            expect.stringContaining('A reply'),
+        ])
+        await expect.poll(() => noteText(page)).toContain('2 comments put back below')
     })
 })

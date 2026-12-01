@@ -18,6 +18,7 @@ import {
 import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
 import { fillTombstone, removeKeptCopies } from './archive-fill'
+import { MissingComments, message } from './archive-missing'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -145,8 +146,6 @@ function oldRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     }
 }
 
-const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
-
 type Deadline = { timeRemaining: () => number }
 const whenIdle = (task: (deadline: Deadline) => void) => {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(task, { timeout: 2000 })
@@ -176,6 +175,8 @@ class Arrival {
     // Comments whose page shows their author deleted them
     private toDrop = new Set<string>()
     private watch: MutationObserver
+    // Phase 2: what the page leaves out, counted once it settles
+    private missing: MissingComments
     private reading = false
     private sendTimer?: ReturnType<typeof setTimeout>
 
@@ -184,6 +185,7 @@ class Arrival {
         private ctx: PageContext,
         presentSeen: number,
     ) {
+        this.missing = new MissingComments(isNewReddit, ctx.post, ctx.single)
         const selector = isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT
         document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
         this.watch = observe(document, selector, el => {
@@ -220,6 +222,7 @@ class Arrival {
             }
             this.sendSoon()
             this.readSoon()
+            if (!this.queue.size) this.missing.soon()
         })
     }
 
@@ -324,6 +327,7 @@ class Arrival {
         if (sendFirst) this.send(false)
         this.stopped = true
         this.watch.disconnect()
+        this.missing.stop()
         clearTimeout(this.sendTimer)
         document.removeEventListener('visibilitychange', this.whenHidden)
         window.removeEventListener('pagehide', this.whenLeft)

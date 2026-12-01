@@ -12,6 +12,9 @@ import {
     pruneArchive,
     seenSince,
     closeArchiveStore,
+    keptOfPost,
+    keptUnder,
+    markChecked,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -183,5 +186,25 @@ describe('a connection the browser closes under the store', () => {
         connections.at(-1).onclose(new Event('close'))
         expect((await archiveUsage()).comments).toBe(1)
         expect(connections).toHaveLength(3)
+    })
+})
+
+describe("what a thread's page and a clicked check read (Phase 2)", () => {
+    it("lists a post's kept comments with their parents, and only that post's", async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' }), comment('t1_c', { post: 't3_other', parent: 't3_other' })])
+        expect(await keptOfPost('t3_post')).toEqual([
+            { id: 't1_a', parent: 't3_post' },
+            { id: 't1_b', parent: 't1_a' },
+        ])
+        expect((await keptUnder('t3_post', ['t1_a', 't1_c'])).map(c => c.id)).toEqual(['t1_a'])
+    })
+
+    it('marks a check that came back unknown, under its own post only, until the comment is read live again', async () => {
+        await keepComments([comment('t1_a'), comment('t1_c', { post: 't3_other', parent: 't3_other' })])
+        await markChecked('t3_post', ['t1_a', 't1_c'], NOW)
+        expect(await keptOfPost('t3_post')).toEqual([{ id: 't1_a', parent: 't3_post', checkedAt: NOW }])
+        expect(await keptOfPost('t3_other')).toEqual([{ id: 't1_c', parent: 't3_other' }])
+        await keepComments([comment('t1_a', { seen: NOW + 1000 })])
+        expect(await keptOfPost('t3_post')).toEqual([{ id: 't1_a', parent: 't3_post' }])
     })
 })

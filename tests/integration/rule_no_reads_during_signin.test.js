@@ -12,6 +12,7 @@
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
@@ -25,7 +26,9 @@ import { ALARM_NAME, REMOVED } from '../../src/src/common'
 import { setCurrentStateForId } from '../../src/src/monitoring'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
-import { PAGE_WRITE } from '../../src/src/storage'
+import { PAGE_WRITE, ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { keepComments } from '../../src/src/archive-store'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -101,6 +104,11 @@ const signingIn = () => ({ [VIEWER_CONNECT_KEY]: { started: Date.now(), mainUser
 const REDDIT_PAGE = 'https://www.reddit.com/r/pics/comments/abc123/a_title/def456/'
 const REDDIT_LOCATION = { protocol: 'https:', hostname: 'www.reddit.com', href: REDDIT_PAGE }
 const FROM_REDDIT_TAB = { tab: { id: 7, url: REDDIT_PAGE }, url: REDDIT_PAGE }
+// A thread page's tab, and a comment read there that the personal archive
+// kept, for its clicked check (archive-check.ts)
+const THREAD_PAGE = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
+const FROM_THREAD_TAB = { tab: { id: 8, url: THREAD_PAGE }, frameId: 0, url: THREAD_PAGE }
+const KEPT = { id: 't1_kept1', post: 't3_abc123', parent: 't3_abc123', subreddit: 'pics', author: 'someone', created: 1, html: '<p>Words</p>', seen: Date.now() }
 const REVEDDIT_PAGE = 'https://www.reveddit.com/v/spez/'
 const FROM_REVEDDIT_TAB = { tab: { id: 9, url: REVEDDIT_PAGE }, url: REVEDDIT_PAGE }
 // A Firefox private window's and a container tab's own logins, in their stores
@@ -218,6 +226,17 @@ const ROWS = [
             __getLocalStorage().error_status = 'needs_user'
             fire('onUpdated', 5, { status: 'complete' }, { id: 5, url: 'https://www.reddit.com/r/pics/' })
         },
+    },
+    {
+        name: "a reddit thread's clicked check of comments it no longer shows",
+        drive: async () => {
+            await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+            _resetArchiveBackground()
+            await keepComments([{ ...KEPT, seen: Date.now() }])
+            return background.send({ action: 'archive-check', post: KEPT.post, ids: [KEPT.id] }, FROM_THREAD_TAB)
+        },
+        // It says why, and the comment waits for another click
+        check: answer => expect(answer).toMatchObject({ ok: true, verdicts: {}, later: [KEPT.id], stopped: 'busy' }),
     },
     {
         name: 'the bridge, relayed from a reveddit.com tab',

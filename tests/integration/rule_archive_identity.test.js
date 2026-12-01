@@ -42,6 +42,8 @@ const MESSAGES = {
     'archive-save': { action: 'archive-save', comments: [record('t1_a')] },
     'archive-show': { action: 'archive-show', post: POST, ids: ['t1_a'] },
     'archive-drop': { action: 'archive-drop', post: POST, ids: ['t1_a'] },
+    'archive-kept': { action: 'archive-kept', post: POST },
+    'archive-check': { action: 'archive-check', post: POST, ids: ['t1_a'] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 

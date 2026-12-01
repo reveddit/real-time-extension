@@ -28,6 +28,8 @@ import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { _checkPace } from '../../src/src/archive-check'
+import { commentPage } from '../reddit-markup.js'
 
 // The cycle, whose misses are the record
 vi.mock('../../src/src/monitoring', async importOriginal => ({ ...(await importOriginal()), checkForChanges: vi.fn() }))
@@ -375,9 +377,9 @@ describe('what repeats while it finds no login writes to the saved log no more o
 })
 
 // The personal archive (archive-background.ts) hears from every Reddit tab
-// every few seconds. Its saved lines are one a day and one per Clear, with
-// counts only: the log goes into public issues, and what a person read is
-// theirs. Each row is one thing it does over and over; a row passes when that
+// every few seconds. Its saved lines are one a day, one per Clear and one per
+// clicked check, with counts only: the log goes into public issues, and what a
+// person read is theirs. Each row is one thing it does over and over; a row passes when that
 // writes no saved line and the day's line names nothing that was read.
 describe('the personal archive writes no line per batch, and nothing it keeps', () => {
     const THREAD_URL = 'https://www.reddit.com/r/secretsub/comments/abc123/a_title/'
@@ -411,6 +413,7 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         ['a batch of comments every 3 seconds', i => background.send({ action: 'archive-save', comments: [read(i), read(i + 1000)] }, tab)],
         ['a question about tombstones every 3 seconds', i => background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(i).id] }, tab)],
         ["a deletion's drop every 3 seconds", i => background.send({ action: 'archive-drop', post: 't3_abc123', ids: [read(i).id] }, tab)],
+        ["the list of what's kept, as each thread page asks, every 3 seconds", () => background.send({ action: 'archive-kept', post: 't3_abc123' }, tab)],
         [
             'a batch every 3 seconds that a full disk refuses',
             i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
@@ -445,6 +448,28 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         const lines = (await savedLines()).filter(line => line.includes('personal archive'))
         expect(lines).toEqual([expect.stringMatching(/^\[reveddit\] personal archive: 2 comments read or shown/)])
         expect(lines[0]).not.toMatch(NAMED)
+    })
+
+    it('a clicked check is one line of counts, naming nothing', async () => {
+        await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
+        _checkPace.gapMs = 0
+        const removed = read(1).id
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url =>
+                String(url).includes(`/comment/${removed.slice(3)}/`)
+                    ? res(200, commentPage(removed, { kind: 'removed' }), 'text/html')
+                    : res(200, commentPage(read(2).id), 'text/html'),
+            ),
+        )
+        const before = (await savedLines()).length
+        await background.send({ action: 'archive-check', post: 't3_abc123', ids: [removed, read(2).id] }, tab)
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            '[reveddit] personal archive: a clicked check found 1 removed, 0 deleted, 1 unknown',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        _checkPace.gapMs = 3000
     })
 
     it('a Clear from the options page is one line, naming nothing', async () => {

@@ -78,6 +78,14 @@ export const commentTree = (comments, { post = POST } = {}) =>
 export const thread = (comments, { post = POST } = {}) =>
     postElement(post, { author: 'op' }) + commentTree(comments, { post })
 
+// A comment's own new reddit page, as the personal archive's check reads it:
+// the post, then a tree naming the comment, holding it as the page's focus
+export const commentPage = (id, { post = POST, ...options } = {}) =>
+    postElement(post, { author: 'op' }) +
+    `<shreddit-comment-tree id="comment-tree" thingId="${id}" post-id="${post}" total-comments="25">` +
+    comment(id, { post, ...options, attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' ') }) +
+    `</shreddit-comment-tree>`
+
 // A new reddit page as served: the comment tree packed in a <template>, which
 // Reddit's script unpacks after the page loads
 export const packedThread = (comments, { post = POST } = {}) =>

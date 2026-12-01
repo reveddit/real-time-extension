@@ -33,7 +33,7 @@ export const REVEDDIT_LINK = 'RevedditLink'
 export const attributeOf = (el: Element, names: string[]): string =>
     names.map(name => el.getAttribute(name.toLowerCase())).find(Boolean) || ''
 
-const DELETED_AUTHOR = '[deleted]'
+export const DELETED_AUTHOR = '[deleted]'
 
 // What a new reddit tombstone shows, read from its markup alone, since its
 // words may follow the page's language (2026-11-27 pages):
@@ -94,6 +94,9 @@ export const oldRedditCommentId = (el: Element): string =>
 export function oldRedditTombstone(el: Element): 'deleted' | undefined {
     return oldRedditTombstoneWords(el) === DELETED_AUTHOR ? 'deleted' : undefined
 }
+// Old reddit's "[removed]", which a clicked check settles on the comment's own
+// www page (archive-missing.ts)
+export const isOldRedditRemoval = (el: Element) => oldRedditTombstoneWords(el) === '[removed]'
 const oldRedditTombstoneWords = (el: Element) =>
     el.hasAttribute('data-author') || el.hasAttribute('data-fullname')
         ? undefined

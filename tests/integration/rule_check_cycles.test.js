@@ -6,10 +6,12 @@
 // Two checks at once doubled the request rate right before reddit's first 429s
 // (issue #14). A new way to start a check goes in `triggers`, a new step a check
 // takes before its requests in `phases` and `failures`, and anything else that
-// sends requests on its own, with a guard of its own, at the end.
+// sends requests on its own, with a guard of its own, at the end: the login
+// recovery, and the personal archive's clicked check.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
@@ -23,6 +25,12 @@ import { isCycleInFlight } from '../../src/src/monitoring'
 import { isViewerConnecting, recoverViewerConnect, VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 import { createDevActionHandler } from '../../src/src/background-dev'
 import { ALARM_NAME } from '../../src/src/common'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { keepComments, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
+import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { commentPage } from '../reddit-markup.js'
 
 const { checks, nextCheck } = vi.hoisted(() => ({ checks: [], nextCheck: { arm: null } }))
 
@@ -496,4 +504,85 @@ describe("the login recovery, which asks reddit who's logged in on its own", () 
             await until('asked again', () => asks.length === 1)
         },
     )
+})
+
+// The personal archive's clicked check (archive-check.ts) reads comments' own
+// pages on its own: one check at a time, and nothing while a monitoring check
+// runs, as the bridge waits for one. Two clicks at once read one page at a
+// time, and a click that fails leaves nothing marked running.
+describe("the personal archive's clicked check, which reads pages on its own", () => {
+    const THREAD_PAGE = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
+    const fromTab = id => ({ tab: { id, url: THREAD_PAGE }, frameId: 0, url: THREAD_PAGE })
+    const read = id => ({ id, post: 't3_abc123', parent: 't3_abc123', subreddit: 'pics', author: 'someone', created: 1, html: '<p>Words</p>', seen: Date.now() })
+    const check = (tab, ids) => background.send({ action: 'archive-check', post: 't3_abc123', ids }, fromTab(tab))
+    // An answer, with the fake clock moved on meanwhile for the fetcher's deadlines
+    const answered = async promise => {
+        let answer
+        promise.then(value => (answer = { value }))
+        await until('answered', () => answer)
+        return answer.value
+    }
+    const removedPage = url => res(200, commentPage(`t1_${String(url).match(/\/comment\/([a-z0-9]+)\//)[1]}`, { kind: 'removed' }), 'text/html')
+    beforeEach(async () => {
+        await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+        _resetArchiveBackground()
+        _resetArchiveCheck()
+        _checkPace.gapMs = 0
+        _wwwRouteTiming.switchDelayMs = 0
+        await clearArchive()
+        await keepComments([read('t1_a'), read('t1_b')])
+    })
+    afterEach(() => {
+        _checkPace.gapMs = 3000
+        closeArchiveStore()
+    })
+
+    it('reads one page at a time, though clicks from two tabs come in at once', async () => {
+        const pages = []
+        let mostPages = 0
+        vi.stubGlobal('fetch', async url => {
+            if (!String(url).includes('/comment/')) return res(500, '')
+            return new Promise(resolve => {
+                pages.push(() => resolve(removedPage(url)))
+                mostPages = Math.max(mostPages, pages.length)
+            })
+        })
+        const first = check(1, ['t1_a'])
+        await until('a page asked for', () => pages.length === 1)
+        expect(await answered(check(2, ['t1_b']))).toEqual({ ok: false, error: 'busy' })
+        pages.splice(0).forEach(answer => answer())
+        expect(await answered(first)).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+        expect(mostPages).toBe(1)
+    })
+
+    it('reads nothing while a monitoring check runs, and says so', async () => {
+        stubFetch()
+        const listingFetch = globalThis.fetch
+        let pagesAsked = 0
+        vi.stubGlobal('fetch', async url => {
+            if (String(url).includes('/comment/')) pagesAsked++
+            return listingFetch(url)
+        })
+        await fireAlarm()
+        await until('a check is out', () => listings.length > 0)
+        expect(await check(1, ['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'], stopped: 'busy' })
+        expect(pagesAsked).toBe(0)
+        await endEveryCheck()
+        await expectTheRule()
+    })
+
+    it('leaves nothing marked running after a click whose read failed: the next click reads', async () => {
+        vi.stubGlobal('fetch', async () => {
+            throw new TypeError('Failed to fetch')
+        })
+        expect(await answered(check(1, ['t1_a']))).toMatchObject({ ok: true, stopped: 'failed' })
+        let pagesAsked = 0
+        vi.stubGlobal('fetch', async url => {
+            if (!String(url).includes('/comment/')) return res(500, '')
+            pagesAsked++
+            return removedPage(url)
+        })
+        expect(await answered(check(2, ['t1_a']))).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+        expect(pagesAsked).toBe(1)
+    })
 })

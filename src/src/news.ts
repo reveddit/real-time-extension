@@ -107,6 +107,11 @@ export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
 // or a removal like a deletion: copies are still kept, and none is shown or
 // dropped.
 export const MECHANISM_ARCHIVE_FILL = 'archiveFill'
+// The personal archive's clicked checks of comments a thread no longer shows
+// (archive-check.ts), each a signed-out read of the comment's own page. On by
+// default. Flip to 'off' if reddit refuses or misreads those pages: no note
+// offers a check, and a click on one already up checks nothing.
+export const MECHANISM_ARCHIVE_CHECK = 'archiveCheck'
 
 interface NewsFeed {
     messages: NewsMessage[]

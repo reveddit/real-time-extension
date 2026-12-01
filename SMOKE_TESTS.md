@@ -108,6 +108,10 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] A Firefox private window, a Firefox container tab and a Chrome incognito window add nothing to the count
 - [ ] A comment you read that a moderator then removes shows your copy under "Comment removed by moderator" on new reddit, labelled as kept by Reveddit Real-Time in this browser, with no reveddit.com link; one its author deleted shows nothing, and leaves the count
 - [ ] "clear saved comments" asks first, then the usage line says none are kept; turning it off stops saving in open tabs without a reload
+- [ ] A comment you read that its thread no longer shows, with nothing left to load: a note above the comments counts it, and nothing is read until "check"
+- [ ] "check" puts back a comment a moderator removed under its parent, a removed reply under it too; one its author deleted leaves the count and the usage line
+- [ ] Old reddit: a "[removed]" you read gets the same note, and a confirmed removal shows your copy under it
+- [ ] While a second account signs in, "check" reads nothing and says to try again; the same right after Reddit refuses with a 429
 
 ---
 

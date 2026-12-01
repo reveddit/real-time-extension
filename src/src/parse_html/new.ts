@@ -25,6 +25,7 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
+import { DELETED_AUTHOR } from '../comment-dom'
 import { isLoginWallMessage } from '../login-wall-config'
 
 interface PublicItem {
@@ -418,6 +419,41 @@ export const classifyCommentPage = (
         hasId(parseAttrs(m[1]), commentIdAttributes, commentId),
     )
     return servedForComment ? scaffoldAbsence : 'unknown'
+}
+
+// What a comment's own page says of it, for the personal archive's clicked
+// check (archive-check.ts). The same reading as a tombstone on the page
+// (comment-dom.ts newRedditTombstone), from the page's HTML, since Chrome's
+// worker has no DOM: author [deleted] and marked as its author's deletion is a
+// deletion; author [deleted], unmarked, with no words of its own before its
+// first reply, and still carrying its post and permalink, is a moderator's
+// removal. Anything else is unknown: a page without the comment, a live one, a
+// challenge, a gate or a login wall. Never removed from absence, unlike
+// classifyCommentPage.
+export type OwnCommentVerdict = 'removed' | 'deleted' | 'unknown'
+// A bare attribute (is-comment-deleted), outside any quoted value
+const QUOTED_VALUE_REGEX = /"[^"]*"/g
+const hasBareAttr = (tagAttrs: string, name: string): boolean =>
+    new RegExp(`(?:^|\\s)${name.replace(/[^\w-]/g, '')}(?=[\\s=/]|$)`, 'i').test(tagAttrs.replace(QUOTED_VALUE_REGEX, '""'))
+// Where a comment's own part ends: its first reply, or its end
+const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
+export const ownCommentVerdict = (html: string, commentId: string): OwnCommentVerdict => {
+    const markup = getMarkupConfig()
+    for (const m of html.matchAll(COMMENT_TAG_REGEX)) {
+        // HTML's attribute names have no case: thingId, postId
+        const attrs: Record<string, string> = {}
+        for (const [name, value] of Object.entries(parseAttrs(m[1]))) attrs[name.toLowerCase()] = value
+        const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
+        if (!markup.commentIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === commentId)) continue
+        if (ownAttr(attrs, 'author') !== DELETED_AUTHOR) return 'unknown'
+        if (markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))) return 'deleted'
+        if (!valueOf(markup.commentPostAttributes) || !valueOf(markup.commentPermalinkAttributes)) return 'unknown'
+        const rest = html.slice((m.index || 0) + m[0].length)
+        const end = rest.search(OWN_PART_END_REGEX)
+        const own = end < 0 ? rest : rest.slice(0, end)
+        return markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed'
+    }
+    return 'unknown'
 }
 
 // The challenge is a string-doubling puzzle served instead of the real page:

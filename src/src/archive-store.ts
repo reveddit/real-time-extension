@@ -24,6 +24,9 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     lastSeen: number
     // When its copy first showed in place of a moderator's tombstone
     removedAt?: number
+    // When a clicked check of its own page last came back unknown: not asked
+    // again for a day. A later live read drops it.
+    checkedAt?: number
     bytes: number
 }
 
@@ -229,6 +232,39 @@ export const dropCopies = (post: string, ids: string[]): Promise<number> =>
         }
         await applyChanges(threads, changes)
         return changes.get(post) ? -changes.get(post)!.count : 0
+    })
+
+// The comments kept under a post, for its page to find the ones it no longer
+// shows: their ids and parents, and when a check last came back unknown
+export type KeptOfPost = Pick<KeptComment, 'id' | 'parent' | 'checkedAt'>
+export const keptOfPost = (post: string): Promise<KeptOfPost[]> =>
+    inTransaction('readonly', async store =>
+        ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(({ id, parent, checkedAt }) => ({
+            id,
+            parent,
+            ...(checkedAt && { checkedAt }),
+        })),
+    )
+
+// The records of these comments kept under this post, for a check to build
+// each one's own page from
+export const keptUnder = (post: string, ids: string[]): Promise<KeptComment[]> =>
+    inTransaction('readonly', async store => {
+        const found: KeptComment[] = []
+        for (const id of ids) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept?.post === post) found.push(kept)
+        }
+        return found
+    })
+
+// Checks that came back unknown: these comments aren't asked again for a day
+export const markChecked = (post: string, ids: string[], now: number): Promise<void> =>
+    inTransaction('readwrite', async store => {
+        for (const id of ids) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept?.post === post) store.put({ ...kept, checkedAt: now })
+        }
     })
 
 export const archiveUsage = (): Promise<{ comments: number; bytes: number }> =>

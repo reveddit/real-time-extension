@@ -79,10 +79,14 @@ export function keptCopyHost(copy: ShownCopy): HTMLElement {
     return host
 }
 
-// Every copy placed in this document, on the page or not: Reddit keeps a left
-// page's nodes, copies included, to put back on Back. Held weakly, so a page
-// Reddit lets go of isn't kept alive.
-let placed: { id: string; host: WeakRef<HTMLElement> }[] = []
+// Every copy shown in this document, filled or placed (recovered-inserter.ts),
+// on the page or not: Reddit keeps a left page's nodes, copies included, to put
+// back on Back. Held weakly, so a page Reddit lets go of isn't kept alive.
+let shown: { id: string; el: WeakRef<HTMLElement> }[] = []
+export const noteShownCopy = (id: string, el: HTMLElement) => {
+    shown = shown.filter(entry => entry.el.deref())
+    shown.push({ id, el: new WeakRef(el) })
+}
 
 // Puts the copy under the tombstone's notice. False when it's there already, or
 // the tombstone has no place for it.
@@ -90,11 +94,24 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
     const host = keptCopyHost(copy)
     if (!addUnderComment(tombstone, host)) return false
-    placed.push({ id: copy.id, host: new WeakRef(host) })
+    noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it
     tombstone.querySelectorAll(`.${REVEDDIT_LINK}`).forEach(link => {
         if (link.closest('shreddit-comment') === tombstone) link.remove()
     })
+    return true
+}
+
+// Old reddit's "[removed]", once a clicked check of the comment's own page
+// confirmed a moderator removed it (archive-missing.ts): the copy goes under
+// the tombstone's own words. False when it's there already, or there's no
+// place for it.
+export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
+    const entry = tombstone.querySelector(':scope > .entry')
+    if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false
+    const host = keptCopyHost(copy)
+    entry.append(host)
+    noteShownCopy(copy.id, host)
     return true
 }
 
@@ -103,11 +120,11 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 // whose copies were dropped. The tombstone's own link returns with the next
 // page's links (content-reddit.ts).
 export function removeKeptCopies(ids?: string[]) {
-    placed = placed.filter(({ id, host }) => {
-        const el = host.deref()
-        if (!el) return false
+    shown = shown.filter(({ id, el }) => {
+        const copy = el.deref()
+        if (!copy) return false
         if (ids && !ids.includes(id)) return true
-        el.remove()
+        copy.remove()
         return false
     })
 }

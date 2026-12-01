@@ -234,10 +234,12 @@ export const _fetchViaExecuteScript = async (
 // Other failures (a 429, a 404) are about the client or the page, so they
 // never switch routes. Nor does a login page (login-wall-config.ts): every
 // route is logged out alike, so the fetch ends there, and that kind of page is
-// fetched once an hour until one loads.
-const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page'] as const
+// fetched once an hour until one loads. The personal archive's clicked checks
+// (archive-check.ts) name their own kind, so a route refused to them never
+// rests monitoring's page reads.
+const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
 
-type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
+export type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
 
 export const wwwPageKind = (url: string): WwwPageKind => {
     const path = url.replace(/^https?:\/\/[^/]+/, '')
@@ -453,7 +455,8 @@ interface WwwHtmlFetcher {
     withTab: boolean
 }
 
-export const getWwwHtmlFetcher = async (): Promise<WwwHtmlFetcher> => {
+// kind: one kind of page for every fetch, rather than each URL's own
+export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind } = {}): Promise<WwwHtmlFetcher> => {
     let tabs: any[] = []
     try {
         if (typeof chrome !== 'undefined' && chrome.tabs) {
@@ -773,7 +776,7 @@ export const getWwwHtmlFetcher = async (): Promise<WwwHtmlFetcher> => {
     // settled outcome, not the page.
     const queues: Partial<Record<WwwPageKind, Promise<unknown>>> = {}
     const fetchHtml: FetchHtml = (url, accept) => {
-        const kind = wwwPageKind(url)
+        const kind = ownKind || wwwPageKind(url)
         const run = (queues[kind] || Promise.resolve()).then(() => fetchKind(kind, url, accept))
         queues[kind] = run.then(
             () => undefined,

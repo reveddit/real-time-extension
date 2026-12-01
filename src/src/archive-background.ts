@@ -1,15 +1,17 @@
 // The personal archive in the background: the one door to its store
 // (archive-store.ts). Every archive message passes one guard first. A Reddit
 // tab may save the comments of the threads it showed, ask about tombstones
-// under the thread it shows now, and drop copies its page shows deleted. The
-// extension's own pages read the usage line and clear. Nothing from
+// under the thread it shows now, drop copies its page shows deleted, and, for
+// the thread it shows, list what's kept and check what the thread no longer
+// shows (archive-check.ts). The extension's own pages read the usage line and
+// clear. Nothing from
 // reveddit.com reaches here: it sends only the bridge's messages.
 import browser from 'webextension-polyfill'
 import { getFullIDsFromURL, isOtherIdentity } from './common'
 import { isSupportedRedditTab, messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { isMechanismDisabled } from './request-gates'
-import { MECHANISM_ARCHIVE_FILL } from './news'
+import { MECHANISM_ARCHIVE_FILL, MECHANISM_ARCHIVE_CHECK } from './news'
 import { dlog } from './diaglog'
 import {
     ARCHIVE_SETTINGS_KEY,
@@ -23,6 +25,8 @@ import {
     ARCHIVE_SAVE,
     ARCHIVE_SHOW,
     ARCHIVE_DROP,
+    ARCHIVE_KEPT,
+    ARCHIVE_CHECK,
     ARCHIVE_USAGE,
     ARCHIVE_CLEAR,
     ARCHIVE_CHANGED,
@@ -31,6 +35,8 @@ import {
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
+    MAX_CHECKED_PER_CLICK,
+    CheckVerdict,
     PageComment,
     ShownCopy,
 } from './archive-messages'
@@ -42,7 +48,11 @@ import {
     clearArchive,
     pruneArchive,
     seenSince,
+    keptOfPost,
+    keptUnder,
+    markChecked,
 } from './archive-store'
+import { readOwnPages } from './archive-check'
 
 const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -53,6 +63,7 @@ const PREVIOUS_POST_MS = MINUTE_MS
 // Tombstones a tab may ask about in a minute
 export const ASKED_PER_MINUTE = 60
 const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
+const DEV_DISABLE_ARCHIVE_CHECK_KEY = 'dev_disable_archive_check'
 const PRUNED_AT_KEY = 'personal_archive_pruned_at'
 const ROOM_MADE_KEY = 'personal_archive_room_made'
 
@@ -336,7 +347,61 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         )
         return { ok: true, copies, later: ids.slice(granted) }
     }
+    if (action === ARCHIVE_KEPT || action === ARCHIVE_CHECK) {
+        const { post, ids } = request
+        // Only for the thread the page shows
+        if (!POST.test(post) || !showsPost(tab, url, post)) return FORBIDDEN
+        if (action === ARCHIVE_KEPT) {
+            // Whether checks are on, so no note offers one that's switched off
+            const checks = !(await isMechanismDisabled(DEV_DISABLE_ARCHIVE_CHECK_KEY, MECHANISM_ARCHIVE_CHECK, false))
+            return { ok: true, kept: await keptOfPost(post), checks }
+        }
+        return isIds(ids) ? checkThread(post, ids) : FORBIDDEN
+    }
     return FORBIDDEN
+}
+
+// A click's check (archive-check.ts), and what each verdict does: a
+// moderator's removal puts the copy back on the page, its author's deletion
+// drops it, and an unknown isn't asked again for a day. A few comments a click;
+// the rest wait for the next. Its one log line holds counts only.
+const checkThread = async (post: string, ids: string[]) => {
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_CHECK_KEY, MECHANISM_ARCHIVE_CHECK, false)) {
+        return { ok: false, error: 'off' }
+    }
+    const records = (await keptUnder(post, ids.slice(0, MAX_CHECKED_PER_CLICK))).filter(
+        kept => !isFresh(kept.checkedAt || 0, DAY_MS, Date.now()),
+    )
+    const read = await readOwnPages(records)
+    if ('error' in read) return { ok: false, error: read.error }
+    const { verdicts, stopped } = read
+    const of = (verdict: CheckVerdict) => Object.keys(verdicts).filter(id => verdicts[id] === verdict)
+    const [removed, deleted, unknown] = [of('removed'), of('deleted'), of('unknown')]
+    const copies: ShownCopy[] = removed.length
+        ? (await inTurn(() => showCopies(post, removed, Date.now()))).map(({ id, author, html, readAt }) => ({
+              id,
+              author,
+              html,
+              readAt,
+          }))
+        : []
+    if (deleted.length && (await inTurn(() => dropCopies(post, deleted)))) {
+        messageRedditTabs({ action: ARCHIVE_DROPPED, ids: deleted })
+    }
+    if (unknown.length) await inTurn(() => markChecked(post, unknown, Date.now()))
+    dlog(
+        'verify',
+        `[reveddit] personal archive: a clicked check found ` +
+            `${removed.length} removed, ${deleted.length} deleted, ${unknown.length} unknown` +
+            (stopped ? `, stopped (${stopped})` : ''),
+    )
+    return {
+        ok: true,
+        verdicts,
+        copies,
+        later: [...read.later, ...ids.slice(MAX_CHECKED_PER_CLICK)],
+        ...(stopped && { stopped }),
+    }
 }
 
 // Once a day, on the monitoring alarm: comments past their days and over the
