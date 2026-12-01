@@ -22,6 +22,9 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
+2026/11/30 - 0.0.5.39
+- reveddit.com pages now load in private windows, using that window's own Reddit login
+
 2026/11/23 - 0.0.5.38
 - removes scans, which Reddit no longer supports; a news page lists announcements and versions
 
