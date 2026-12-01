@@ -1,7 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
-import styled from '@emotion/styled'
+import { useState, useEffect } from 'react'
 import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
-import { tokens } from './ui/tokens'
 import {
   VIEWER_KEY,
   VIEWER_CONNECT_KEY,
@@ -12,7 +10,7 @@ import {
   inIncognitoContext,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
-import { Note, DiagActions, sendMessageAny, runtimeAny } from './options-shared'
+import { Note, DiagActions, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
 
 // The second Reddit account (viewer.ts): connect it, cancel a sign-in, or
 // disconnect it. The popup's login-required warning links here
@@ -27,74 +25,6 @@ const SIGN_IN_ENDED: Record<string, string> = {
   no_tab: "Couldn't open Reddit's login page.",
 }
 const SIGN_IN_RESULT_SHOWN_MS = 10 * 60 * 1000
-
-const Dialog = styled.dialog`
-  max-width: 400px;
-  padding: ${tokens.space.lg};
-  color: var(--text-primary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: ${tokens.radius.lg};
-  &::backdrop {
-    background: rgba(0, 0, 0, 0.45);
-  }
-  h3 {
-    margin: 0 0 ${tokens.space.sm};
-    font-size: 1em;
-  }
-  p {
-    margin: 0 0 ${tokens.space.md};
-    color: var(--text-secondary);
-    font-size: 0.92em;
-  }
-`
-
-const DialogActions = styled.div`
-  display: flex;
-  justify-content: flex-end;
-  gap: ${tokens.space.sm};
-`
-
-const DIALOG_EDGE_PX = 8
-
-// The page's own dialog rather than the browser's confirm(): Esc or cancel
-// closes it, continue goes ahead. It opens over the button that asked for it,
-// not in the middle of the page: Firefox shows options inside about:addons in
-// a frame as tall as the whole page, where the middle is off screen.
-function ConfirmDialog({ anchor, title, text, confirmLabel, onConfirm, onCancel }: {
-  anchor: HTMLElement | null
-  title: string
-  text: string
-  confirmLabel: string
-  onConfirm: () => void
-  onCancel: () => void
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const dialog = ref.current
-    if (anchor && dialog && !dialog.open) {
-      dialog.showModal()
-      const a = anchor.getBoundingClientRect()
-      const h = dialog.offsetHeight
-      const top = Math.max(
-        DIALOG_EDGE_PX,
-        Math.min(a.top + a.height / 2 - h / 2, window.innerHeight - h - DIALOG_EDGE_PX),
-      )
-      dialog.style.margin = `${top}px auto auto`
-    }
-    if (!anchor && dialog?.open) dialog.close()
-  }, [anchor])
-  return (
-    <Dialog ref={ref} aria-label={title} onCancel={e => { e.preventDefault(); onCancel() }}>
-      <h3>{title}</h3>
-      <p>{text}</p>
-      <DialogActions>
-        <Button variant="secondary" onClick={onCancel}>cancel</Button>
-        <Button variant="primary" onClick={onConfirm} autoFocus>{confirmLabel}</Button>
-      </DialogActions>
-    </Dialog>
-  )
-}
 
 export function SecondAccount() {
   const [viewer, setViewer] = useState<{ name: string; connectedAt: number } | null>(null)

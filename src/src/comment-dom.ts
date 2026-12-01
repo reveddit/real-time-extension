@@ -1,4 +1,5 @@
 import { getMarkupConfig } from './markup-config'
+import { getFullIDsFromPath } from './common'
 
 // A comment's replies sit inside it, so a plain lookup can land on a reply's part
 export function ownPart(comment: Element, selector: string): HTMLElement | undefined {
@@ -22,3 +23,84 @@ export const commentSelector = (id?: string): string =>
     commentIdAttributes()
         .map(name => `shreddit-comment[${name}${id ? `="${id}"` : ''}]`)
         .join(', ')
+
+export const newRedditCommentEl = (id: string) => document.querySelector(commentSelector(id)) as HTMLElement | null
+
+// The "view on Reveddit" link content-reddit.ts puts beside a removal notice
+export const REVEDDIT_LINK = 'RevedditLink'
+
+// The first of an element's attributes, by any of its names, that has a value
+export const attributeOf = (el: Element, names: string[]): string =>
+    names.map(name => el.getAttribute(name.toLowerCase())).find(Boolean) || ''
+
+const DELETED_AUTHOR = '[deleted]'
+
+// What a new reddit tombstone shows, read from its markup alone, since its
+// words may follow the page's language (2026-11-27 pages):
+// - a moderator's removal, kept for its replies: no author, no words of its
+//   own, not marked as its author's deletion, and still carrying its post and
+//   permalink, which an author's deletion loses;
+// - an author's deletion: marked so.
+// Anything else is neither, so nothing is filled in or dropped for it.
+export function newRedditTombstone(comment: Element): 'removed' | 'deleted' | undefined {
+    const markup = getMarkupConfig()
+    if (comment.getAttribute('author') !== DELETED_AUTHOR) return undefined
+    if (markup.authorDeletedAttributes.some(name => comment.hasAttribute(name.toLowerCase()))) return 'deleted'
+    const ownWords = markup.commentTextSlots.some(slot => ownPart(comment, `[slot="${slot}"]`))
+    return !ownWords &&
+        attributeOf(comment, markup.commentPostAttributes) &&
+        attributeOf(comment, markup.commentPermalinkAttributes)
+        ? 'removed'
+        : undefined
+}
+
+// Reddit collapses removed comments, and old reddit low-scored ones, with their
+// replies inside, so something placed in one needs it and all around it open.
+export function openComment(comment: Element) {
+    let c: Element | null | undefined = comment
+    for (; c; c = c.parentElement?.closest('shreddit-comment, .thing.comment')) {
+        c.querySelector(':scope > details')?.setAttribute('open', '')
+        expandComment(c)
+    }
+}
+
+// Under the comment's words, above its own buttons, not below its replies.
+// False when the comment has no row of buttons to go above.
+export function addUnderComment(comment: HTMLElement, ...els: HTMLElement[]): boolean {
+    const actionRow = ownPart(comment, '[slot="actionRow"]')
+    if (!actionRow) return false
+    actionRow.before(...els)
+    openComment(comment)
+    return true
+}
+
+// An old reddit comment by its fullname. A tombstone has no data-fullname, so
+// its id comes from the end of its data-permalink.
+export function findOldRedditCommentEl(commentId: string): HTMLElement | null {
+    const byFullname = document.querySelector(`.thing.comment[data-fullname="${commentId}"]`)
+    if (byFullname) return byFullname as HTMLElement
+    for (const el of Array.from(document.querySelectorAll('.commentarea .thing.comment'))) {
+        if (oldRedditCommentId(el) === commentId) return el as HTMLElement
+    }
+    return null
+}
+
+export const oldRedditCommentId = (el: Element): string =>
+    el.getAttribute('data-fullname') || getFullIDsFromPath(el.getAttribute('data-permalink') || '')[1] || ''
+
+// An old reddit tombstone has no author or fullname, and words reddit put in
+// place of the comment's: "[deleted]" when its author deleted it. "[removed]"
+// can also be a removal its author then deleted (t1_n67nggh), so it's neither.
+export function oldRedditTombstone(el: Element): 'deleted' | undefined {
+    if (el.hasAttribute('data-author') || el.hasAttribute('data-fullname')) return undefined
+    const words = el.querySelector(':scope > .entry .usertext-body .md')?.textContent?.trim()
+    return words === DELETED_AUTHOR ? 'deleted' : undefined
+}
+
+export function expandComment(el: Element) {
+    if (!el.classList.contains('collapsed')) return
+    el.classList.remove('collapsed')
+    el.classList.add('noncollapsed')
+    const btn = el.querySelector(':scope > .entry .expand')
+    if (btn) btn.textContent = '[–]'
+}

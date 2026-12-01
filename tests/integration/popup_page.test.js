@@ -384,7 +384,8 @@ describe('the news message', () => {
         ...extra,
     })
     const newsCache = (...messages) => ({ news_cache: { feed: { messages }, lastFetched: Date.now() } })
-    const card = document => document.querySelector('button[aria-label="Dismiss"]')?.parentElement
+    // Not the personal archive's invite, which has its own rows below
+    const card = document => document.querySelector(':not(.archive-invite) > button[aria-label="Dismiss"]')?.parentElement
     const title = document => card(document)?.querySelector('h4').textContent
     const dismiss = document => card(document).querySelector('button[aria-label="Dismiss"]').click()
     const PNG = 'data:image/png;base64,iVBORw0KGgo='
@@ -432,5 +433,34 @@ describe('the news message', () => {
         await vi.waitFor(() => expect(card(document)).toBeTruthy())
         expect(card(document).className).not.toContain('has-icon')
         expect(card(document).querySelector('img')).toBeNull()
+    })
+})
+
+// The personal archive is off until the person turns it on: the popup asks
+// once, with one click to turn it on, until it's on or the invite is dismissed
+describe("the personal archive's invite", () => {
+    const invite = document => document.querySelector('.archive-invite')
+    const button = (document, text) => Array.from(invite(document).querySelectorAll('button')).find(b => b.textContent === text)
+
+    it('asks while the archive is off, and turns it on with one click', async () => {
+        const page = await openPopup()
+        await vi.waitFor(() => expect(invite(page.document)).toBeTruthy())
+        button(page.document, 'Turn it on').click()
+        await vi.waitFor(() => expect(page.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
+        await vi.waitFor(() => expect(invite(page.document).textContent).toContain("It's on."))
+    })
+
+    it('stays away once dismissed, and while the archive is on', async () => {
+        const page = await openPopup()
+        await vi.waitFor(() => expect(invite(page.document)).toBeTruthy())
+        button(page.document, '×').click()
+        await vi.waitFor(() => expect(invite(page.document)).toBeNull())
+        expect(page.__getLocalStorage().personal_archive?.on).not.toBe(true)
+        for (const local of [page.__getLocalStorage(), { personal_archive: { on: true } }]) {
+            const again = await openPopup({ local })
+            await vi.waitFor(() => expect(again.document.querySelector('h1, h2, button')).toBeTruthy())
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(invite(again.document)).toBeNull()
+        }
     })
 })

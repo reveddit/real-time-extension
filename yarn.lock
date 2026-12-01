@@ -3193,6 +3193,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"fake-indexeddb@npm:^6.2.8":
+  version: 6.2.8
+  resolution: "fake-indexeddb@npm:6.2.8"
+  checksum: 10c0/69a85018a3a714e81ae88d9294ab54ed73f83a23dd28b926d41dabf892a939dd029207e8f2dca1238ed5ebde75f1971a7a8ab14f773d5fad396923e117b6e8fe
+  languageName: node
+  linkType: hard
+
 "fast-deep-equal@npm:^3.1.1, fast-deep-equal@npm:^3.1.3":
   version: 3.1.3
   resolution: "fast-deep-equal@npm:3.1.3"
@@ -5584,6 +5591,7 @@ __metadata:
     dotenv: "npm:^17.2.3"
     eslint: "npm:^10.0.0"
     eslint-config-prettier: "npm:^10.1.8"
+    fake-indexeddb: "npm:^6.2.8"
     globals: "npm:^17.4.0"
     husky: "npm:^9.1.7"
     linkedom: "npm:^0.18.0"

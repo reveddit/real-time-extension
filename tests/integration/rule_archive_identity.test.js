@@ -1,0 +1,269 @@
+// Every message to the personal archive passes one guard (archive-background.ts).
+// From a page it must come from a Reddit tab's top frame in this browser's own
+// identity: not a Firefox private window or container, which share this
+// background and its database, not reveddit.com, not another site and not a
+// frame. The extension's own pages may read the usage line and clear, with or
+// without a tab. Chrome's incognito copy, whose database is its own and empty,
+// answers nothing. A tab's comments are kept only under the thread it shows,
+// or the one it just left, and never move a kept comment to another post.
+// Where a private window's or container's tab goes isn't noted at all.
+//
+// Each row is one sender, or one way a batch meets the tab's threads. Add a row
+// for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest'
+import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
+import { loadBackground } from '../mocks/background.js'
+import { THREAD, OTHER_THREAD, POST, OTHER_POST } from '../reddit-markup.js'
+import { ARCHIVE_PAGE_ACTIONS } from '../../src/src/archive-messages'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { _resetArchiveBackground, _archiveLimits } from '../../src/src/archive-background'
+import { archiveUsage, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+
+const WWW = 'https://www.reddit.com'
+const NOW = Date.now()
+const record = (id, post = POST, changes = {}) => ({
+    id,
+    post,
+    parent: post,
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - 60000,
+    html: '<p>Words</p>',
+    seen: NOW - 1000,
+    ...changes,
+})
+const MESSAGES = {
+    'archive-state': { action: 'archive-state' },
+    'archive-save': { action: 'archive-save', comments: [record('t1_a')] },
+    'archive-show': { action: 'archive-show', post: POST, ids: ['t1_a'] },
+    'archive-drop': { action: 'archive-drop', post: POST, ids: ['t1_a'] },
+}
+const FORBIDDEN = { ok: false, error: 'forbidden' }
+
+// A tab's content script, as the browser describes it
+const tabSender = (url, tab = {}, frameId = 0) => ({
+    tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default', ...tab },
+    frameId,
+    url,
+})
+const OPTIONS_PAGE = `chrome-extension://fakeid/src/options.html`
+
+let background
+beforeAll(async () => {
+    background = await loadBackground()
+})
+
+beforeEach(async () => {
+    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+    delete browserMock.storage.session
+    chrome.extension.inIncognitoContext = false
+    _resetArchiveBackground()
+    await clearArchive()
+})
+
+afterEach(() => {
+    closeArchiveStore()
+})
+
+const kept = async () => (await archiveUsage()).comments
+
+describe('who may reach the personal archive', () => {
+    const refused = [
+        ['a Firefox private window', tabSender(WWW + THREAD, { incognito: true })],
+        ['a Firefox container tab', tabSender(WWW + THREAD, { cookieStoreId: 'firefox-container-1' })],
+        ['a reveddit.com tab', tabSender('https://www.reveddit.com' + THREAD)],
+        ['another site', tabSender('https://example.com' + THREAD)],
+        ['a frame inside a Reddit tab', tabSender(WWW + THREAD, {}, 3)],
+        ['a message with no tab or page', {}],
+    ]
+    const cases = refused.flatMap(([who, sender]) => ARCHIVE_PAGE_ACTIONS.map(action => [action, who, sender]))
+
+    it.each(cases)('refuses %s from %s, and keeps nothing', async (action, _, sender) => {
+        expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
+        expect(await kept()).toBe(0)
+    })
+
+    it.each(ARCHIVE_PAGE_ACTIONS)('takes %s from a www and an old reddit tab', async action => {
+        for (const host of [WWW, 'https://old.reddit.com']) {
+            expect(await background.send(MESSAGES[action], tabSender(host + THREAD))).toMatchObject({ ok: true })
+        }
+    })
+
+    it('answers the options page with and without a tab, as Firefox and Android send it', async () => {
+        await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+        for (const sender of [{ url: OPTIONS_PAGE }, { url: OPTIONS_PAGE, tab: { id: 2, url: 'about:addons' } }]) {
+            expect(await background.send({ action: 'archive-usage' }, sender)).toMatchObject({ ok: true, comments: 1 })
+        }
+        expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE, tab: { id: 2 } })).toEqual({
+            ok: true,
+        })
+        expect(await kept()).toBe(0)
+    })
+
+    it("refuses the extension pages' messages from a Reddit tab, and a tab's from the extension pages", async () => {
+        await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+        for (const action of ['archive-usage', 'archive-clear']) {
+            expect(await background.send({ action }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        }
+        for (const action of ARCHIVE_PAGE_ACTIONS) {
+            expect(await background.send(MESSAGES[action], { url: OPTIONS_PAGE })).toEqual(FORBIDDEN)
+        }
+        expect(await kept()).toBe(1)
+    })
+
+    it("answers nothing in Chrome's incognito copy, and tells its options page where the copies are", async () => {
+        chrome.extension.inIncognitoContext = true
+        for (const action of ARCHIVE_PAGE_ACTIONS) {
+            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        }
+        expect(await background.send({ action: 'archive-usage' }, { url: OPTIONS_PAGE })).toEqual({
+            ok: false,
+            incognito: true,
+        })
+        expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE })).toEqual(FORBIDDEN)
+    })
+
+    it('keeps nothing, and fills nothing in, while the archive is off', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false } })
+        _resetArchiveBackground()
+        for (const action of ARCHIVE_PAGE_ACTIONS) {
+            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual({ ok: false, error: 'off' })
+        }
+        expect(await kept()).toBe(0)
+    })
+})
+
+describe("where a tab goes is noted only in this browser's own identity", () => {
+    // Whose tab moves, what else the browser says of it, whether this is Chrome's
+    // incognito copy, and whether its move is noted. The first row shows a note
+    // would be seen.
+    const moves = [
+        ['a regular window', {}, false, true],
+        ['a Firefox private window', { incognito: true }, false, false],
+        ['a Firefox container tab', { cookieStoreId: 'firefox-container-1' }, false, false],
+        ["Chrome's incognito copy", {}, true, false],
+    ]
+    it.each(moves)('%s', async (_, tab, incognitoCopy, noted) => {
+        const session = {}
+        browserMock.storage.session = makeStorageArea(() => session)
+        chrome.extension.inIncognitoContext = incognitoCopy
+        background.tabMoved(5, WWW + THREAD, tab)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(Object.keys(session)).toEqual(noted ? ['personal_archive_tab_posts'] : [])
+    })
+})
+
+describe("a tab's comments go under its own threads", () => {
+    const save = (comments, url) => background.send({ action: 'archive-save', comments }, tabSender(url))
+
+    it("drops a comment naming a post the tab didn't show, and keeps the rest of its batch", async () => {
+        expect(await save([record('t1_a'), record('t1_b', OTHER_POST)], WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a', 't1_b'] }, tabSender(WWW + THREAD))).toMatchObject({
+            copies: [expect.objectContaining({ id: 't1_a' })],
+        })
+    })
+
+    it('refuses a save that would move a kept comment to another post', async () => {
+        await save([record('t1_a')], WWW + THREAD)
+        expect(await save([record('t1_a', OTHER_POST, { html: '<p>Forged</p>', seen: NOW })], WWW + OTHER_THREAD)).toEqual({
+            ok: true,
+            kept: 0,
+        })
+        const { copies } = await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
+        expect(copies).toEqual([expect.objectContaining({ html: '<p>Words</p>' })])
+    })
+
+    it('shows and drops copies only under the thread the tab shows now', async () => {
+        await save([record('t1_a')], WWW + THREAD)
+        const fromOther = tabSender(WWW + OTHER_THREAD)
+        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(FORBIDDEN)
+        expect(await background.send({ action: 'archive-drop', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(FORBIDDEN)
+        expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toMatchObject({
+            copies: [],
+        })
+        expect(await background.send({ action: 'archive-drop', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toEqual({
+            ok: true,
+            dropped: 0,
+        })
+        expect(await kept()).toBe(1)
+    })
+
+    const lateBatch = async ({ restart }) => {
+        await background.send({ action: 'archive-state' }, tabSender(WWW + THREAD))
+        background.tabMoved(5, WWW + OTHER_THREAD)
+        // The worker stops between events, not inside one
+        await new Promise(resolve => setTimeout(resolve, 0))
+        if (restart) _resetArchiveBackground()
+        return save([record('t1_a')], WWW + OTHER_THREAD)
+    }
+
+    it("lands a late batch from the thread just left, after Chrome's worker restarts", async () => {
+        const session = {}
+        browserMock.storage.session = makeStorageArea(() => session)
+        expect(await lateBatch({ restart: true })).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('lands a late batch from the thread just left on Firefox, which keeps it in memory', async () => {
+        expect(browserMock.storage.session).toBeUndefined()
+        expect(await lateBatch({ restart: false })).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('lands a late batch even when its message comes before the tab’s move is heard', async () => {
+        await background.send({ action: 'archive-state' }, tabSender(WWW + THREAD))
+        expect(await save([record('t1_a')], WWW + OTHER_THREAD)).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('drops a batch from the thread left more than a minute ago', async () => {
+        const realNow = Date.now
+        try {
+            await background.send({ action: 'archive-state' }, tabSender(WWW + THREAD))
+            background.tabMoved(5, WWW + OTHER_THREAD)
+            Date.now = () => realNow() + 61 * 1000
+            expect(await save([record('t1_a')], WWW + OTHER_THREAD)).toEqual({ ok: true, kept: 0 })
+        } finally {
+            Date.now = realNow
+        }
+    })
+
+    it('drops what a page read before the archive was last turned off or cleared', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: NOW } })
+        _resetArchiveBackground()
+        expect(await save([record('t1_a', POST, { seen: NOW - 1 }), record('t1_b')], WWW + THREAD)).toEqual({
+            ok: true,
+            kept: 0,
+        })
+        expect(await save([record('t1_c', POST, { seen: NOW + 1 })], WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('keeps under the size cap between the daily prunes, the longest unvisited thread going first', async () => {
+        const realNow = Date.now
+        const cap = _archiveLimits.capBytes
+        try {
+            await save([record('t1_a')], WWW + THREAD)
+            const { bytes } = await archiveUsage()
+            _archiveLimits.capBytes = Math.ceil(bytes * 1.5)
+            // A minute on, a second thread's comment takes it over the cap
+            Date.now = () => realNow() + 61 * 1000
+            expect(await save([record('t1_b', OTHER_POST, { seen: Date.now() })], WWW + OTHER_THREAD)).toEqual({ ok: true, kept: 1 })
+            expect(await kept()).toBe(1)
+            const { copies } = await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] }, tabSender(WWW + OTHER_THREAD))
+            expect(copies).toEqual([expect.objectContaining({ id: 't1_b' })])
+        } finally {
+            Date.now = realNow
+            _archiveLimits.capBytes = cap
+        }
+    })
+
+    it('refuses a batch of the wrong shape or size whole', async () => {
+        const tooMany = Array.from({ length: 101 }, (_, i) => record(`t1_x${i.toString(36)}`))
+        for (const comments of [tooMany, [{ ...record('t1_a'), id: 'x' }], [{ ...record('t1_a'), html: 'x'.repeat(40001) }], 'x']) {
+            expect(await save(comments, WWW + THREAD)).toEqual(FORBIDDEN)
+        }
+        expect(await kept()).toBe(0)
+    })
+})

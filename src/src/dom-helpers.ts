@@ -66,26 +66,55 @@ const isWebAddress = (value: string) => {
     }
 }
 
-// New nodes made of only what markdown makes: another tag gives way to its
-// words, links and images keep only web addresses, and no other attribute
-// (onerror, style) comes along
-function markdownNodes(parent: Node): Node[] {
+// How a spoiler reads in markdown's HTML. New reddit draws its own element
+// instead, which keeping words alone would turn into plain text.
+export const SPOILER_CLASS = 'md-spoiler-text'
+const NEW_REDDIT_SPOILER = 'shreddit-spoiler'
+
+// New nodes in doc made of only what markdown makes: another tag gives way to
+// its words, links and images keep only web addresses, and no other attribute
+// (onerror, style) comes along. Keeping a comment (keep) also turns its images
+// into links, so showing it later fetches nothing, keeps new reddit's spoilers,
+// and drops the page's own classes.
+function markdownNodes(parent: Node, doc: Document = document, keep = false, inLink = false): Node[] {
     return Array.from(parent.childNodes).flatMap((node): Node[] => {
-        if (node.nodeType === node.TEXT_NODE) return [document.createTextNode(node.textContent || '')]
+        if (node.nodeType === node.TEXT_NODE) return [doc.createTextNode(node.textContent || '')]
         if (node.nodeType !== node.ELEMENT_NODE) return []
         const el = node as Element
         if (el.namespaceURI !== HTML_NS || DROPPED_TAGS.has(el.localName)) return []
-        const children = markdownNodes(el)
-        if (!MARKDOWN_TAGS.has(el.localName)) return children
-        const copy = document.createElement(el.localName)
+        const isLink = inLink || el.localName === 'a'
+        if (keep && el.localName === 'img') {
+            const src = el.getAttribute('src') || ''
+            if (inLink || !isWebAddress(src)) return [doc.createTextNode('[image]')]
+            const link = doc.createElement('a')
+            link.setAttribute('href', src)
+            link.textContent = '[image]'
+            return [link]
+        }
+        const children = markdownNodes(el, doc, keep, isLink)
+        const spoiler = keep && el.localName === NEW_REDDIT_SPOILER
+        if (!spoiler && !MARKDOWN_TAGS.has(el.localName)) return children
+        const copy = doc.createElement(spoiler ? 'span' : el.localName)
         for (const { name, value } of Array.from(el.attributes)) {
-            if (!MARKDOWN_ATTRIBUTES.has(name)) continue
+            if (!MARKDOWN_ATTRIBUTES.has(name) || (keep && name === 'class')) continue
             if ((name === 'href' || name === 'src') && !isWebAddress(value)) continue
             copy.setAttribute(name, value)
         }
+        if (spoiler || (keep && el.classList.contains(SPOILER_CLASS))) copy.setAttribute('class', SPOILER_CLASS)
         copy.append(...children)
         return [copy]
     })
+}
+
+// A comment's words as the page shows them, reduced to what markdown makes, in
+// a document of their own: one with no window, so an image there fetches
+// nothing and nothing runs. For keeping, so the reduced HTML is a string.
+let inert: Document | undefined
+export function keptCommentHTML(source: Element): string {
+    inert ??= new DOMParser().parseFromString('', 'text/html')
+    const box = inert.createElement('div')
+    box.append(...markdownNodes(source, inert, true))
+    return box.innerHTML
 }
 
 // A comment's HTML as Reddit rendered it (its feeds, old pages and JSON).

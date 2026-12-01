@@ -21,15 +21,8 @@ export const test = base.extend({
 })
 
 // Reddit's own pages turn headless browsers away, so these pages are stand-ins
-// with the shape of real ones (read 2026-11-04). The content script can't tell.
-export const POST = 't3_abc123'
-export const THREAD = '/r/pics/comments/abc123/a_title/'
-// The title is why a post's own words must not count
-export const postElement = (id, { banner, author = 'someone' } = {}) =>
-    `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/">` +
-    `<h1 slot="title">Why was my post removed by moderators?</h1>` +
-    (banner ? `<div slot="post-removed-banner"><span>${banner}</span></div>` : '') +
-    `</shreddit-post>`
+// with the shape of real ones (../reddit-markup.js). The content script can't tell.
+export * from '../reddit-markup.js'
 export const open = async (context, url, html) => {
     await context.route(url, route => route.fulfill({ contentType: 'text/html', body: html }))
     const page = await context.newPage()

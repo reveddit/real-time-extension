@@ -24,6 +24,7 @@
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
@@ -51,6 +52,8 @@ import {
     keepPageText,
     markIDsAsSeenIfSubscribed,
     PAGE_WRITE,
+    ARCHIVE_SETTINGS_KEY,
+    setArchiveSettings,
 } from '../../src/src/storage'
 import { noteCapabilityRefused, noteCapabilityWorked, dropRetiredRests } from '../../src/src/request-gates'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
@@ -519,6 +522,32 @@ const overlaps = [
             const state = __getLocalStorage()[WWW_ROUTE_STATE_KEY]
             expect(state.profile?.served?.route).toBeDefined()
             expect(state.page?.served?.route).toBeDefined()
+        },
+    },
+
+    // personal_archive (storage.ts setArchiveSettings): the options page's
+    // controls, the invites on the popup and the what's-new page, and the
+    // background's Clear
+    {
+        name: "the archive turned on from the popup's invite while the options page picks how long it keeps copies",
+        local: { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: 0 } },
+        keys: ARCHIVE_SETTINGS_KEY,
+        page: '../../src/src/storage',
+        first: () => setArchiveSettings({ days: 7 }),
+        second: ({ page }) => page.setArchiveSettings({ on: true }),
+        expect: () => expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toEqual({ on: true, days: 7, resetAt: 0 }),
+    },
+    {
+        name: "the archive's copies cleared from the options page while another options page picks the days",
+        local: { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 90, resetAt: 0 } },
+        keys: ARCHIVE_SETTINGS_KEY,
+        page: '../../src/src/storage',
+        first: () => background.send({ action: 'archive-clear' }, { url: 'chrome-extension://fakeid/src/options.html' }),
+        second: ({ page }) => page.setArchiveSettings({ days: 7 }),
+        expect: () => {
+            const settings = __getLocalStorage()[ARCHIVE_SETTINGS_KEY]
+            expect(settings).toMatchObject({ on: true, days: 7 })
+            expect(settings.resetAt).toBeGreaterThan(0)
         },
     },
 ]

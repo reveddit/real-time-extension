@@ -1,8 +1,9 @@
-Reveddit real-time watches the posts and comments you make on reddit, plus any others you subscribe to, and tells you when one is removed, locked, reapproved or unlocked. It can't show what other people's removed comments or posts said, except ones you subscribed to before they were removed.
+Reveddit real-time watches the posts and comments you make on reddit, plus any others you subscribe to, and tells you when one is removed, locked, reapproved or unlocked. If you turn it on, it also keeps a private copy of the comments you read, only in your browser, and on new reddit shows yours in place of one a moderator removes later.
 
 Features:
 
 ★ Automatic notification of mod-removed, reapproved, locked or unlocked reddit content
+★ Optional: a private copy of the comments you read, kept only in your browser, shown on new reddit in place of ones moderators remove later
 ★ Monitor your own account, plus any comments and posts you choose
 ★ Works with both new and old reddit layouts
 ★ Highlight your removed or locked comments and posts on your profile and in threads

@@ -11,8 +11,9 @@ import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
 import { tokens } from './ui/tokens'
-import { Note, DiagActions, sendMessageAny, runtimeAny } from './options-shared'
+import { Note, DiagActions, Field, FieldStack, CheckField, sendMessageAny, runtimeAny } from './options-shared'
 import { SecondAccount } from './options-second-account'
+import { PersonalArchive } from './options-archive'
 
 const Page = styled.div`
   width: 380px;
@@ -32,45 +33,6 @@ const Title = styled.h1`
   margin: 0;
   font-size: 18px;
 `
-
-const Field = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: ${tokens.space.md};
-  padding: ${tokens.space.sm} 0;
-  border-bottom: 1px solid var(--border);
-  &:last-child {
-    border-bottom: 0;
-  }
-  & > label {
-    color: var(--text-primary);
-    flex: 1;
-  }
-  & > input[type='text'],
-  & > input[type='number'],
-  & > select {
-    width: 90px;
-    text-align: right;
-  }
-`
-
-const FieldStack = styled.div``
-
-const CheckField = ({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string
-  checked: boolean
-  onChange: (checked: boolean) => void
-}) => (
-  <Field>
-    <label>{label}</label>
-    <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
-  </Field>
-)
 
 const Hint = styled.div`
   font-size: 0.8em;
@@ -276,6 +238,8 @@ function Options() {
       </FieldStack>
 
       <SecondAccount />
+
+      <PersonalArchive />
 
       <SectionHeader>Tracking &amp; notification</SectionHeader>
       <FieldStack>

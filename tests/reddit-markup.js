@@ -1,0 +1,114 @@
+// Stand-ins for Reddit's thread pages, for the integration tests (linkedom) and
+// the end-to-end ones (Playwright) alike, so it imports neither. Their shape is
+// Reddit's as read 2026-11-04, and on the pages saved 2026-11-27
+// (~/Desktop/revddit/archive-phase0/). Attribute names are lowercase, as a
+// browser reads them, since linkedom keeps them as written.
+
+export const POST = 't3_abc123'
+export const SUBREDDIT = 'pics'
+export const THREAD = '/r/pics/comments/abc123/a_title/'
+export const OTHER_POST = 't3_def456'
+export const OTHER_THREAD = '/r/pics/comments/def456/another_title/'
+export const CREATED = '2026-11-27T07:52:53.242000+0000'
+export const CREATED_MS = Date.UTC(2026, 10, 27, 7, 52, 53, 242)
+
+const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/comment/${id.slice(3)}/`
+
+// The title is why a post's own words must not count
+export const postElement = (id, { banner, author = 'someone' } = {}) =>
+    `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/" ` +
+    `subreddit-prefixed-name="r/${SUBREDDIT}">` +
+    `<h1 slot="title">Why was my post removed by moderators?</h1>` +
+    (banner ? `<div slot="post-removed-banner"><span>${banner}</span></div>` : '') +
+    `</shreddit-post>`
+
+// A new reddit comment: its parts inside <details>, its words in its own
+// [slot="comment"], its buttons in [slot="actionRow"] and its replies in
+// #comment-children. kind 'removed' is a moderator's tombstone, kept for its
+// replies: author [deleted], no words of its own, its post and permalink
+// kept. kind 'deleted' is its author's deletion: marked is-comment-deleted,
+// without its post or permalink. Both start collapsed.
+export const comment = (
+    id,
+    {
+        author = 'someone',
+        parent,
+        text = 'Words',
+        html,
+        replies = '',
+        post = POST,
+        kind = 'live',
+        created = CREATED,
+        collapsed = false,
+        attributes = '',
+    } = {},
+) => {
+    const tombstone = kind !== 'live'
+    const shown = tombstone ? '[deleted]' : author
+    const own =
+        `thingid="${id}" author="${shown}" created="${created}" depth="${parent ? 1 : 0}"` +
+        (parent ? ` parentid="${parent}"` : '') +
+        (kind === 'deleted' ? ' is-comment-deleted is-author-deleted' : ` postid="${post}" permalink="${permalinkOf(post, id)}"`) +
+        (kind === 'removed' ? ' is-author-deleted' : '') +
+        (tombstone || collapsed ? ' collapsed' : '') +
+        (attributes ? ` ${attributes}` : '')
+    const words = tombstone
+        ? `<div class="md"><div><p class="text-neutral-content-weak">Comment ${
+              kind === 'removed' ? 'removed by moderator' : 'deleted by user'
+          }</p></div></div>`
+        : `<div id="${id}-comment-rtjson-content" slot="comment"><div id="${id}-post-rtjson-content">${
+              html ?? `<p>${text}</p>`
+          }</div></div>`
+    return (
+        `<shreddit-comment ${own}>` +
+        `<details role="article"${tombstone || collapsed ? '' : ' open'}><summary>` +
+        `<div slot="commentMeta"><span>${shown}</span>` +
+        `<faceplate-timeago ts="${created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')}"><time>1h ago</time></faceplate-timeago>` +
+        `</div></summary><div class="grid"><div class="col-start-2">${words}</div>` +
+        `<div class="col-start-2"><div slot="actionRow"></div></div>` +
+        `<div id="comment-children">${replies}</div></div></details></shreddit-comment>`
+    )
+}
+
+// A comment tree, naming its post
+export const commentTree = (comments, { post = POST } = {}) =>
+    `<shreddit-comment-tree id="comment-tree" post-id="${post}">${[].concat(comments).join('')}</shreddit-comment-tree>`
+
+// A thread page's post and comment tree
+export const thread = (comments, { post = POST } = {}) =>
+    postElement(post, { author: 'op' }) + commentTree(comments, { post })
+
+// A new reddit page as served: the comment tree packed in a <template>, which
+// Reddit's script unpacks after the page loads
+export const packedThread = (comments, { post = POST } = {}) =>
+    postElement(post, { author: 'op' }) +
+    `<template id="deferred-comments"><shreddit-comment-tree id="comment-tree" post-id="${post}">${[]
+        .concat(comments)
+        .join('')}</shreddit-comment-tree></template>`
+
+// An old reddit comment, as old reddit marks it up. Its tombstone has no
+// author or fullname, takes its id from data-permalink, and shows "[removed]"
+// for a moderator's removal and "[deleted]" for its author's deletion.
+export const oldComment = (id, { author = 'someone', text = 'Words', replies = '', post = POST, kind = 'live' } = {}) => {
+    const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
+    const live = kind === 'live'
+    return (
+        `<div class=" thing ${live ? `id-${id} noncollapsed` : 'collapsed deleted'} comment "` +
+        (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
+        ` data-type="comment" data-subreddit="${SUBREDDIT}" data-permalink="${permalink}">` +
+        `<p class="parent"></p><div class="entry unvoted"><p class="tagline">` +
+        `<a href="javascript:void(0)" class="expand">${live ? '[–]' : '[+]'}</a>` +
+        (live ? `<a href="/user/${author}" class="author">${author}</a>` : '<em>[deleted]</em>') +
+        ` <time datetime="2026-11-27T07:52:53+00:00" class="live-timestamp">1 hour ago</time></p>` +
+        `<form class="usertext"><div class="usertext-body may-blank-within md-container "><div class="md">` +
+        `<p>${live ? text : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
+        `<ul class="flat-list buttons"></ul></div>` +
+        `<div class="child">${replies ? `<div class="sitetable listing">${replies}</div>` : ''}</div></div>`
+    )
+}
+
+export const oldThread = (comments, { post = POST } = {}) =>
+    `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
+    `<div class=" thing id-${post} link self" data-fullname="${post}" data-subreddit="${SUBREDDIT}" ` +
+    `data-subreddit-type="public" data-nsfw="false"></div></div>` +
+    `<div class="commentarea"><div class="sitetable nestedlisting">${[].concat(comments).join('')}</div></div></div>`

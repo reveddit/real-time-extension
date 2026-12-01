@@ -1,11 +1,14 @@
-import { ReactNode } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import styled from '@emotion/styled'
+import browser from 'webextension-polyfill'
 import { ActionBtn, SecondaryActionBtn, MessageBanner, Card } from './ui/components'
 import { tokens } from './ui/tokens'
 import { markdownToHTML } from './ui/markdown'
 import { LOGIN_WALL_INFO_URL } from './report'
-import { isSignedInViewer } from './viewer'
+import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage } from './news'
+import { getArchiveSettings, setArchiveSettings } from './storage'
+import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 
 const NewsCard = styled(Card)`
   padding: ${tokens.space.sm} ${tokens.space.md};
@@ -86,6 +89,44 @@ export function UpdateNotice({ version, onDismiss }: { version: string; onDismis
         <a href="https://www.reveddit.com/update-help" target="_blank" rel="noopener noreferrer">
           Still stuck?
         </a>
+      </div>
+    </NewsCard>
+  )
+}
+
+// The personal archive's one-click invite (archive-*.ts), the same one the
+// what's-new page has, until it's turned on or the invite dismissed. Not in a
+// private window, which keeps no copies.
+const ARCHIVE_INVITE_DISMISSED = 'dismissed_archive_invite'
+export function ArchiveInvite() {
+  const [shown, setShown] = useState<'invite' | 'on' | null>(null)
+  useEffect(() => {
+    if (inIncognitoContext()) return
+    Promise.all([getArchiveSettings(), browser.storage.local.get({ [ARCHIVE_INVITE_DISMISSED]: false })]).then(
+      ([settings, stored]) => {
+        if (!settings.on && !(stored as Record<string, unknown>)[ARCHIVE_INVITE_DISMISSED]) setShown('invite')
+      },
+      () => {},
+    )
+  }, [])
+  if (!shown) return null
+  const dismiss = () => {
+    setShown(null)
+    browser.storage.local.set({ [ARCHIVE_INVITE_DISMISSED]: true }).catch(() => {})
+  }
+  return (
+    <NewsCard className="archive-invite">
+      <button className="dismiss" onClick={dismiss} aria-label="Dismiss">
+        &times;
+      </button>
+      <h4>Keep a private copy of comments you read?</h4>
+      <div className="md-body">
+        {ARCHIVE_INVITE_TEXT}{' '}
+        {shown === 'on' ? (
+          <strong>It&apos;s on.</strong>
+        ) : (
+          <ActionBtn onClick={() => setArchiveSettings({ on: true }).then(() => setShown('on'))}>Turn it on</ActionBtn>
+        )}
       </div>
     </NewsCard>
   )

@@ -1,0 +1,159 @@
+// The personal archive's store (archive-store.ts), on a fake IndexedDB: what a
+// save keeps, what a later read of the same comment changes, and what pruning
+// by age and by size, showing, dropping and clearing leave behind.
+import 'fake-indexeddb/auto'
+import { describe, it, expect, beforeEach } from 'vitest'
+import {
+    keepComments,
+    showCopies,
+    dropCopies,
+    archiveUsage,
+    clearArchive,
+    pruneArchive,
+    seenSince,
+    closeArchiveStore,
+} from '../../src/src/archive-store'
+
+const DAY = 24 * 60 * 60 * 1000
+const NOW = Date.UTC(2026, 10, 30, 12)
+
+const comment = (id, changes = {}) => ({
+    id,
+    post: 't3_post',
+    parent: 't3_post',
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - 2 * DAY,
+    html: '<p>Words</p>',
+    seen: NOW - DAY,
+    ...changes,
+})
+
+// Everything in the comments store, as a test reads it
+const stored = async () => {
+    const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open('personal-archive')
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = () => reject(r.error)
+    })
+    const all = await new Promise(resolve => {
+        const r = db.transaction('comments').objectStore('comments').getAll()
+        r.onsuccess = () => resolve(r.result)
+    })
+    db.close()
+    return Object.fromEntries(all.map(record => [record.id, record]))
+}
+
+beforeEach(async () => {
+    closeArchiveStore()
+    await new Promise(resolve => {
+        const r = indexedDB.deleteDatabase('personal-archive')
+        r.onsuccess = r.onerror = r.onblocked = resolve
+    })
+})
+
+describe('the personal archive store', () => {
+    it('keeps what a thread page showed, with the totals the usage line adds up', async () => {
+        expect(await keepComments([comment('t1_a'), comment('t1_b', { post: 't3_other' })])).toBe(2)
+        const kept = await stored()
+        expect(kept.t1_a).toMatchObject({
+            post: 't3_post',
+            parent: 't3_post',
+            subreddit: 'pics',
+            author: 'someone',
+            html: '<p>Words</p>',
+            firstSeen: NOW - DAY,
+            readAt: NOW - DAY,
+            lastSeen: NOW - DAY,
+        })
+        expect(kept.t1_a.bytes).toBeGreaterThan(100)
+        expect(kept.t1_a).not.toHaveProperty('seen')
+        expect(await archiveUsage()).toEqual({ comments: 2, bytes: kept.t1_a.bytes + kept.t1_b.bytes })
+    })
+
+    it('takes a later read’s words, keeps when it was first seen, and keeps a parent it knew', async () => {
+        await keepComments([comment('t1_a')])
+        await keepComments([comment('t1_a', { html: '<p>Edited</p>', parent: '', seen: NOW })])
+        const { t1_a } = await stored()
+        expect(t1_a).toMatchObject({ html: '<p>Edited</p>', parent: 't3_post', firstSeen: NOW - DAY, readAt: NOW })
+        expect((await archiveUsage()).comments).toBe(1)
+    })
+
+    it('keeps the newer words when an older read arrives late', async () => {
+        await keepComments([comment('t1_a', { html: '<p>Edited</p>', seen: NOW })])
+        await keepComments([comment('t1_a', { html: '<p>Words</p>', seen: NOW - DAY })])
+        expect((await stored()).t1_a).toMatchObject({ html: '<p>Edited</p>', firstSeen: NOW - DAY, readAt: NOW })
+    })
+
+    it('never moves a comment to another post', async () => {
+        await keepComments([comment('t1_a')])
+        expect(await keepComments([comment('t1_a', { post: 't3_other', html: '<p>Forged</p>', seen: NOW })])).toBe(0)
+        expect((await stored()).t1_a).toMatchObject({ post: 't3_post', html: '<p>Words</p>' })
+    })
+
+    it('shows a copy only under its own post, counting from then for its age and noting when', async () => {
+        await keepComments([comment('t1_a')])
+        expect(await showCopies('t3_other', ['t1_a'], NOW)).toEqual([])
+        const [shown] = await showCopies('t3_post', ['t1_a', 't1_missing'], NOW)
+        expect(shown).toMatchObject({ id: 't1_a', readAt: NOW - DAY, lastSeen: NOW, removedAt: NOW })
+        await showCopies('t3_post', ['t1_a'], NOW + DAY)
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, lastSeen: NOW + DAY })
+        // Read live again after that: reinstated
+        await keepComments([comment('t1_a', { seen: NOW + 2 * DAY })])
+        expect((await stored()).t1_a).not.toHaveProperty('removedAt')
+    })
+
+    it('drops copies only under their own post', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b')])
+        expect(await dropCopies('t3_other', ['t1_a'])).toBe(0)
+        expect(await dropCopies('t3_post', ['t1_a'])).toBe(1)
+        expect(Object.keys(await stored())).toEqual(['t1_b'])
+        expect((await archiveUsage()).comments).toBe(1)
+        await dropCopies('t3_post', ['t1_b'])
+        expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+    })
+
+    it('prunes comments not seen for the days chosen, and threads left empty', async () => {
+        await keepComments([
+            comment('t1_old', { seen: NOW - 31 * DAY }),
+            comment('t1_new', { seen: NOW - 29 * DAY }),
+            comment('t1_gone', { post: 't3_other', seen: NOW - 40 * DAY }),
+        ])
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 2, bySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t1_new'])
+        expect((await archiveUsage()).comments).toBe(1)
+        // Shown in place since then counts as seen
+        await keepComments([comment('t1_shown', { seen: NOW - 20 * DAY })])
+        await showCopies('t3_post', ['t1_shown'], NOW)
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t1_shown'])
+    })
+
+    it('prunes the longest unvisited threads first, until the rest fit', async () => {
+        await keepComments([comment('t1_a1', { post: 't3_a', seen: NOW - 3 * DAY })])
+        await keepComments([comment('t1_b1', { post: 't3_b', seen: NOW - 2 * DAY })])
+        await keepComments([
+            comment('t1_c1', { post: 't3_c', seen: NOW - DAY }),
+            comment('t1_c2', { post: 't3_c', seen: NOW - DAY }),
+        ])
+        const { bytes } = await archiveUsage()
+        const each = bytes / 4
+        expect(await pruneArchive(30, Math.ceil(bytes - each), NOW)).toEqual({ byAge: 0, bySize: 1 })
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_b1', 't1_c1', 't1_c2'])
+        expect(await pruneArchive(30, Math.ceil(2.5 * each), NOW)).toEqual({ byAge: 0, bySize: 1 })
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_c1', 't1_c2'])
+        expect((await archiveUsage()).comments).toBe(2)
+    })
+
+    it('counts the comments read or shown since a time, for the daily line', async () => {
+        await keepComments([comment('t1_a', { seen: NOW - 2 * DAY }), comment('t1_b', { seen: NOW })])
+        expect(await seenSince(NOW - DAY)).toBe(1)
+    })
+
+    it('clears both stores', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { post: 't3_other' })])
+        await clearArchive()
+        expect(await stored()).toEqual({})
+        expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+    })
+})

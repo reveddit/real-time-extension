@@ -66,6 +66,14 @@ import { getRateLimitBackoffRemainingMs, getSyncUsageLine } from './src/storage'
 import { installWebRequestHeaders, installDnrHeaderRules } from './src/header-rules'
 import { installPublicCookies } from './src/public-cookies'
 import { installDevLog, createDevActionHandler, installReplayInstall } from './src/background-dev'
+import {
+    isArchiveAction,
+    handleArchiveMessage,
+    archiveSettingsChanged,
+    noteTabAddress,
+    forgetTab,
+    pruneArchiveDaily,
+} from './src/archive-background'
 
 // The background context is the diagnostic log's single writer — see diaglog.ts.
 initDiagPersistence()
@@ -203,6 +211,7 @@ chrome.cookies.onChanged.addListener(async changeInfo => {
 // Firefox reports writes that change nothing.
 browser.storage.onChanged.addListener((changes, area) => {
     countStorageWrites(changes)
+    if (area === 'local') archiveSettingsChanged(changes)
     const changed = (key: string) =>
         key in changes && JSON.stringify(changes[key].oldValue) !== JSON.stringify(changes[key].newValue)
     const news = {
@@ -262,6 +271,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             })
             .catch(() => {})
     }
+})
+// The personal archive takes a tab's comments only for the thread it shows,
+// or the one it just left (archive-background.ts)
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url) noteTabAddress({ ...tab, id: tabId }, changeInfo.url).catch(() => {})
+})
+chrome.tabs.onRemoved.addListener(tabId => {
+    forgetTab(tabId).catch(() => {})
 })
 chrome.tabs.onRemoved.addListener(tabId => {
     isLoginTab(tabId)
@@ -340,6 +357,9 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
                   ? cancelViewerConnect('cancelled').then(() => ({ ok: true }))
                   : disconnectViewer().then(() => ({ ok: true }))
         run.then(sendResponse, (e: any) => sendResponse({ ok: false, error: String(e?.message || e) }))
+        return true
+    } else if (isArchiveAction(request.action)) {
+        handleArchiveMessage(request, sender).then(sendResponse, () => sendResponse({ ok: false, error: 'failed' }))
         return true
     } else if (request.action === PAGE_WRITE) {
         // A Firefox private window's page marks nothing seen: nothing a private
@@ -856,6 +876,8 @@ if (!chrome.extension.inIncognitoContext) {
             fetchNews()
                 .then(requestStoreUpdateIfBehind)
                 .catch(() => {})
+            // And the personal archive's daily prune, which keeps its own day
+            pruneArchiveDaily().catch(() => {})
         }
     })
 }

@@ -1,0 +1,320 @@
+// The personal archive in the background: the one door to its store
+// (archive-store.ts). Every archive message passes one guard first. A Reddit
+// tab may save the comments of the threads it showed, ask about tombstones
+// under the thread it shows now, and drop copies its page shows deleted. The
+// extension's own pages read the usage line and clear. Nothing from
+// reveddit.com reaches here: it sends only the bridge's messages.
+import browser from 'webextension-polyfill'
+import { getFullIDsFromURL, isOtherIdentity } from './common'
+import { isSupportedRedditTab } from './www-fetcher'
+import { workerSession, isFresh } from './logged-in-fetch'
+import { isMechanismDisabled } from './request-gates'
+import { MECHANISM_ARCHIVE_FILL } from './news'
+import { dlog } from './diaglog'
+import {
+    ARCHIVE_SETTINGS_KEY,
+    ArchiveSettings,
+    archiveSettingsOf,
+    getArchiveSettings,
+    setArchiveSettings,
+} from './storage'
+import {
+    ARCHIVE_STATE,
+    ARCHIVE_SAVE,
+    ARCHIVE_SHOW,
+    ARCHIVE_DROP,
+    ARCHIVE_USAGE,
+    ARCHIVE_CLEAR,
+    ARCHIVE_CHANGED,
+    ARCHIVE_ACTIONS,
+    MAX_SAVE_BATCH,
+    MAX_ASKED,
+    PageComment,
+    ShownCopy,
+} from './archive-messages'
+import {
+    keepComments,
+    showCopies,
+    dropCopies,
+    archiveUsage,
+    clearArchive,
+    pruneArchive,
+    seenSince,
+} from './archive-store'
+
+const MINUTE_MS = 60 * 1000
+const DAY_MS = 24 * 60 * MINUTE_MS
+// The most the copies may take; a test lowers it
+export const _archiveLimits = { capBytes: 250 * 1024 * 1024 }
+// A tab's late batch from the thread it just left still lands for this long
+const PREVIOUS_POST_MS = MINUTE_MS
+// Tombstones a tab may ask about in a minute
+export const ASKED_PER_MINUTE = 60
+const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
+const PRUNED_AT_KEY = 'personal_archive_pruned_at'
+
+export const isArchiveAction = (action: unknown) => ARCHIVE_ACTIONS.includes(action as string)
+
+// --- Who's asking ---
+
+// A Reddit tab's top frame in this browser's own identity, or one of the
+// extension's own pages, with or without a tab (Firefox's inline options page
+// comes with the add-ons tab, Android's with its own). Not Chrome's incognito
+// copy, whose database is its own and empty, nor a Firefox private window or
+// container, which share this background and its database.
+type Sender = { tab: chrome.tabs.Tab & { id: number } } | { extensionPage: true }
+const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | undefined => {
+    if (chrome.extension?.inIncognitoContext) return undefined
+    if (String(sender?.url || '').startsWith(chrome.runtime.getURL(''))) return { extensionPage: true }
+    const tab = sender?.tab
+    if (tab?.id === undefined || sender?.frameId !== 0 || !isSupportedRedditTab(tab) || isOtherIdentity(tab)) {
+        return undefined
+    }
+    return { tab: tab as chrome.tabs.Tab & { id: number } }
+}
+
+// --- The tabs' threads ---
+
+// Each tab's post now, and the one it showed before, with when it moved. Fed
+// by tabs.onUpdated and by each message's tab. Chrome's worker stops between
+// events, so it's kept in session storage there too. Firefox's background
+// page keeps its memory, and it has none.
+const TAB_POSTS_KEY = 'personal_archive_tab_posts'
+type TabPost = { post: string; previous?: string; movedAt?: number }
+let tabPosts: Record<string, TabPost> = {}
+let tabPostsLoaded: Promise<void> | undefined
+const loadTabPosts = () =>
+    (tabPostsLoaded ??= (async () => {
+        const stored: Record<string, any> | undefined = await workerSession()
+            ?.get(TAB_POSTS_KEY)
+            .catch(() => undefined)
+        tabPosts = { ...(stored?.[TAB_POSTS_KEY] as Record<string, TabPost> | undefined), ...tabPosts }
+    })())
+const keepTabPosts = () =>
+    workerSession()
+        ?.set({ [TAB_POSTS_KEY]: tabPosts })
+        .catch(() => {})
+// The post a www or old reddit address shows
+const postOf = (url: string | undefined) => (isSupportedRedditTab({ url }) && getFullIDsFromURL(url!)[0]) || ''
+
+// Only for a tab whose messages the guard takes: nothing is noted about where a
+// Firefox private window's or container's tab goes, and nothing at all in
+// Chrome's incognito copy, whose session storage would hold it
+export const noteTabAddress = async (tab: chrome.tabs.Tab | undefined, url: string | undefined, now = Date.now()) => {
+    const tabId = tab?.id
+    if (tabId === undefined || chrome.extension?.inIncognitoContext || isOtherIdentity(tab)) return
+    // Nothing to bind while the archive is off, as it is by default
+    if (!(await currentSettings()).on) return
+    await loadTabPosts()
+    const post = postOf(url)
+    const was = tabPosts[tabId]
+    if (!was ? !post : was.post === post) return
+    tabPosts[tabId] = { post, ...(was?.post && { previous: was.post, movedAt: now }) }
+    keepTabPosts()
+}
+export const forgetTab = async (tabId: number) => {
+    asked.delete(tabId)
+    await loadTabPosts()
+    if (!(tabId in tabPosts)) return
+    delete tabPosts[tabId]
+    keepTabPosts()
+}
+// The thread a tab shows, and the one it just left
+const threadsOf = (tab: chrome.tabs.Tab & { id: number }, now: number): string[] => {
+    const { post, previous, movedAt } = tabPosts[tab.id] || { post: postOf(tab.url) }
+    return [post, ...(previous && isFresh(movedAt || 0, PREVIOUS_POST_MS, now) ? [previous] : [])].filter(Boolean)
+}
+
+// --- The switch ---
+
+// Read once, then kept up by the background's own storage listener: a
+// content script has none.
+let settings: Promise<ArchiveSettings> | undefined
+const currentSettings = () =>
+    (settings ??= getArchiveSettings().catch(() => {
+        settings = undefined
+        return archiveSettingsOf(undefined)
+    }))
+
+// Reddit tabs hear of a change as they hear of the bells' (BELLS_CHANGED):
+// their savers stop when it's turned off or cleared, and start when it's on
+export const archiveSettingsChanged = (changes: Record<string, chrome.storage.StorageChange>) => {
+    if (!(ARCHIVE_SETTINGS_KEY in changes)) return
+    const was = archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].oldValue)
+    const now = archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].newValue)
+    settings = Promise.resolve(now)
+    if (was.on === now.on && was.resetAt === now.resetAt) return
+    const message = { action: ARCHIVE_CHANGED, on: now.on, reset: now.resetAt !== was.resetAt }
+    browser.tabs.query({ url: '*://*.reddit.com/*' }).then(
+        tabs => tabs.forEach(tab => tab.id !== undefined && browser.tabs.sendMessage(tab.id, message).catch(() => {})),
+        () => {},
+    )
+}
+
+// --- What a page may send ---
+
+const ID = /^t1_[a-z0-9]{1,20}$/
+const POST = /^t3_[a-z0-9]{1,20}$/
+const NAME = /^[\w-]{1,32}$/
+const isTime = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t) && t >= 0
+const isPageComment = (c: any): c is PageComment =>
+    !!c &&
+    typeof c === 'object' &&
+    ID.test(c.id) &&
+    POST.test(c.post) &&
+    (c.parent === '' || ID.test(c.parent) || POST.test(c.parent)) &&
+    NAME.test(c.subreddit) &&
+    NAME.test(c.author) &&
+    isTime(c.created) &&
+    isTime(c.seen) &&
+    typeof c.html === 'string' &&
+    c.html.length <= 40000
+const isIds = (ids: unknown): ids is string[] =>
+    Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
+
+// Tombstones asked about, per tab, in the minute so far. Kept in memory: a
+// worker that stops only starts a tab's minute over.
+const asked = new Map<number, { since: number; count: number }>()
+const takeAsks = (tabId: number, wanted: number, now: number) => {
+    let minute = asked.get(tabId)
+    if (!minute || !isFresh(minute.since, MINUTE_MS, now)) asked.set(tabId, (minute = { since: now, count: 0 }))
+    const granted = Math.max(0, Math.min(wanted, ASKED_PER_MINUTE - minute.count))
+    minute.count += granted
+    return granted
+}
+
+// The store's writes, one after another, so a save asked for after a Clear
+// reads the time of the Clear before it writes
+let storeTurn: Promise<unknown> = Promise.resolve()
+const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = storeTurn.then(task)
+    storeTurn = run.catch(() => {})
+    return run
+}
+
+const isQuotaError = (e: any) => e?.name === 'QuotaExceededError'
+
+// A full disk, or the browser's share of it: the oldest fifth goes
+const makeRoom = async () => {
+    const { bytes } = await archiveUsage()
+    const { days } = await currentSettings()
+    await pruneArchive(days, Math.floor(bytes * 0.8), Date.now())
+}
+
+// The cap holds between the daily prunes too: a page can send large comments
+// faster than a day. Checked from the stored totals, at most once a minute.
+let capCheckedAt = -Infinity
+const keepUnderCap = async (now: number) => {
+    if (isFresh(capCheckedAt, MINUTE_MS, now)) return
+    capCheckedAt = now
+    if ((await archiveUsage()).bytes > _archiveLimits.capBytes) {
+        await pruneArchive((await currentSettings()).days, _archiveLimits.capBytes, now)
+    }
+}
+
+const FORBIDDEN = { ok: false, error: 'forbidden' }
+
+export const handleArchiveMessage = async (request: any, rawSender: chrome.runtime.MessageSender | undefined) => {
+    const sender = senderOf(rawSender)
+    const action = request?.action
+    if (!sender) {
+        // The options page of Chrome's incognito copy says the copies live in normal windows
+        return action === ARCHIVE_USAGE && chrome.extension?.inIncognitoContext
+            ? { ok: false, incognito: true }
+            : FORBIDDEN
+    }
+    if ('extensionPage' in sender) {
+        if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
+        if (action === ARCHIVE_CLEAR) {
+            await inTurn(async () => {
+                await setArchiveSettings({ cleared: true })
+                await (settings = getArchiveSettings())
+                await clearArchive()
+            })
+            dlog('ui', '[reveddit] personal archive cleared from the options page')
+            return { ok: true }
+        }
+        return FORBIDDEN
+    }
+    const { tab } = sender
+    const now = Date.now()
+    // Each message says where its tab is, in case tabs.onUpdated hasn't yet
+    await noteTabAddress(tab, tab.url, now)
+    if (!(await currentSettings()).on) return { ok: false, error: 'off' }
+    if (action === ARCHIVE_STATE) return { ok: true, on: true }
+    if (action === ARCHIVE_SAVE) {
+        const comments = request.comments
+        if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH || !comments.every(isPageComment)) {
+            return FORBIDDEN
+        }
+        const threads = threadsOf(tab, now)
+        try {
+            const kept = await inTurn(async () => {
+                const { on, resetAt } = await currentSettings()
+                // Read before it was last turned off or cleared, or claiming a
+                // later time than now, or of a thread this tab didn't show: dropped
+                const fit = comments.filter(
+                    c => on && threads.includes(c.post) && c.seen >= resetAt && c.seen <= now + MINUTE_MS,
+                )
+                if (!fit.length) return 0
+                const saved = await keepComments(fit)
+                await keepUnderCap(now)
+                return saved
+            })
+            return { ok: true, kept }
+        } catch (e) {
+            if (isQuotaError(e)) await inTurn(makeRoom).catch(() => {})
+            console.log('[reveddit] personal archive: a save failed', String((e as any)?.name || e))
+            return { ok: false, error: 'not saved' }
+        }
+    }
+    if (action === ARCHIVE_SHOW || action === ARCHIVE_DROP) {
+        const { post, ids } = request
+        // Only the thread the tab shows now, never the one it left
+        if (!POST.test(post) || !isIds(ids) || post !== postOf(tab.url)) return FORBIDDEN
+        if (action === ARCHIVE_DROP) return { ok: true, dropped: await inTurn(() => dropCopies(post, ids)) }
+        if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
+            return { ok: true, copies: [], later: [] }
+        }
+        const granted = takeAsks(tab.id, ids.length, now)
+        const copies: ShownCopy[] = (await inTurn(() => showCopies(post, ids.slice(0, granted), now))).map(
+            ({ id, author, html, readAt }) => ({ id, author, html, readAt }),
+        )
+        return { ok: true, copies, later: ids.slice(granted) }
+    }
+    return FORBIDDEN
+}
+
+// Once a day, on the monitoring alarm: comments past their days and over the
+// cap go. The day's start is kept before the prune runs, so a prune that
+// fails or stops the worker isn't tried again at every tick. Its line holds
+// counts only, since the log goes into public issues.
+export const pruneArchiveDaily = async (now = Date.now()) => {
+    const { on, days, resetAt } = await currentSettings()
+    // Never turned on: nothing to prune, and no database to make
+    if (!on && !resetAt) return
+    const stored: any = await browser.storage.local.get({ [PRUNED_AT_KEY]: 0 })
+    const prunedAt = Number(stored[PRUNED_AT_KEY]) || 0
+    if (isFresh(prunedAt, DAY_MS, now)) return
+    await browser.storage.local.set({ [PRUNED_AT_KEY]: now })
+    try {
+        const { byAge, bySize } = await inTurn(() => pruneArchive(days, _archiveLimits.capBytes, now))
+        const [{ comments, bytes }, seen] = await Promise.all([archiveUsage(), seenSince(prunedAt || now - DAY_MS)])
+        dlog(
+            'cycle',
+            `[reveddit] personal archive: ${seen} comments read or shown since the last prune, ${comments} kept ` +
+                `(about ${Math.round(bytes / 1024 / 1024)} MB), ${byAge} past ${days} days and ${bySize} over the cap removed`,
+        )
+    } catch (e) {
+        dlog('cycle', `[reveddit] personal archive: the daily prune failed (${String((e as any)?.name || e)})`)
+    }
+}
+
+export const _resetArchiveBackground = () => {
+    tabPosts = {}
+    tabPostsLoaded = undefined
+    settings = undefined
+    asked.clear()
+    storeTurn = Promise.resolve()
+    capCheckedAt = -Infinity
+}

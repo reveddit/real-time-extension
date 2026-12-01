@@ -1,0 +1,260 @@
+// E2E tests: the personal archive in the real built extension (Chromium). It
+// keeps the comments a routed stand-in thread shows, and shows a kept copy in
+// place of a moderator's tombstone the next time. The copy sits in a closed
+// shadow root that the page can't open, so these tests read it through the
+// browser's DevTools protocol, and check that it's rendered, which linkedom
+// can't (tests/integration/archive_page.test.js).
+// Prerequisites: run `yarn build-chrome-dev` before running these tests.
+
+import {
+    test,
+    expect,
+    POST,
+    THREAD,
+    OTHER_POST,
+    OTHER_THREAD,
+    comment,
+    commentTree,
+    thread,
+    packedThread,
+    postElement,
+    openNewReddit,
+    settle,
+    startRouter,
+    visit,
+} from './reddit.js'
+
+const KEPT = '.rev-kept-copy'
+const WORDS = 'The words I read before they went'
+
+// The archive on, as the options page's switch leaves it
+const turnOn = worker =>
+    worker.evaluate(() => chrome.storage.local.set({ personal_archive: { on: true, days: 30, resetAt: 0 } }))
+
+// What the background kept, read from its own IndexedDB. Never opened before
+// the extension makes it, which would make it with no stores.
+const kept = worker =>
+    worker.evaluate(async () => {
+        if (!(await indexedDB.databases()).some(db => db.name === 'personal-archive')) return {}
+        const db = await new Promise((resolve, reject) => {
+            const r = indexedDB.open('personal-archive')
+            r.onsuccess = () => resolve(r.result)
+            r.onerror = () => reject(r.error)
+        })
+        const all = await new Promise(resolve => {
+            const r = db.transaction('comments').objectStore('comments').getAll()
+            r.onsuccess = () => resolve(r.result)
+        })
+        db.close()
+        return Object.fromEntries(all.map(c => [c.id, c.post]))
+    })
+// Batches go every few seconds
+const SAVED = { timeout: 15000 }
+
+// The words inside each kept copy's closed shadow root, and its kind of root,
+// as DevTools sees them
+const keptCopies = async page => {
+    const cdp = await page.context().newCDPSession(page)
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true })
+    await cdp.detach()
+    const copies = []
+    const textOf = node =>
+        (node.nodeType === 3 ? node.nodeValue : '') +
+        [...(node.children || []), ...(node.shadowRoots || [])].map(textOf).join('')
+    const walk = node => {
+        const attributes = node.attributes || []
+        const at = attributes.indexOf('class')
+        if (at >= 0 && attributes[at + 1].split(' ').includes(KEPT.slice(1))) {
+            copies.push({ type: node.shadowRoots?.[0]?.shadowRootType, text: textOf(node).replace(/\s+/g, ' ') })
+        }
+        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(walk)
+    }
+    walk(root)
+    return copies
+}
+
+const A = 't1_aaa'
+const B = 't1_bbb'
+const REPLY = 't1_reply'
+
+// Reads a thread with A live, so A is kept, and closes it
+const readFirst = async (context, worker, comments = [comment(A, { text: WORDS })]) => {
+    const page = await openNewReddit(context, THREAD, thread(comments))
+    await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST })
+    await page.close()
+}
+
+test.describe('the personal archive', () => {
+    test('keeps a comment from a thread, and shows it in place of its tombstone the next time', async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { kind: 'removed', replies: comment(REPLY, { parent: A, text: 'A reply' }) })]),
+        )
+        await expect(page.locator(KEPT)).toBeVisible()
+        const [copy] = await keptCopies(page)
+        expect(copy.type).toBe('closed')
+        expect(copy.text).toContain(WORDS)
+        expect(copy.text).toContain('Reveddit Real-Time kept this copy in this browser when you read it on')
+        expect(copy.text).not.toMatch(/reveddit\.com/i)
+        // The page's own scripts get nothing through it
+        expect(await page.evaluate(sel => document.querySelector(sel).shadowRoot, KEPT)).toBeNull()
+        // Under the tombstone's notice, which stays, and above its reply
+        await expect(page.getByText('Comment removed by moderator')).toBeVisible()
+        await expect(page.getByText('A reply')).toBeVisible()
+    })
+
+    test("shows nothing for an author's deletion, and lets the copy go", async ({ context, worker }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'deleted' })]))
+        await expect.poll(() => kept(worker), SAVED).toEqual({})
+        expect(await keptCopies(page)).toEqual([])
+    })
+
+    test('lets the copy go when its author erases the comment by an edit', async ({ context, worker }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { text: '[deleted]' })]))
+        await expect.poll(() => kept(worker), SAVED).toEqual({})
+        expect(await keptCopies(page)).toEqual([])
+    })
+
+    test('keeps nothing while it is off', async ({ context, worker }) => {
+        const page = await openNewReddit(context, THREAD, thread([comment(A)]))
+        await page.waitForTimeout(4000)
+        expect(await kept(worker)).toEqual({})
+    })
+
+    test('keeps each thread’s comments under it through moves within the page and back, and fills only its own', async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
+        await expect(page.locator(KEPT)).toHaveCount(1)
+        await startRouter(page)
+        // Thread B shows its own comment, and a tombstone claiming A's id under B
+        await visit(
+            page,
+            OTHER_THREAD,
+            postElement(OTHER_POST),
+            commentTree([comment(B, { post: OTHER_POST }), comment(A, { kind: 'removed', post: OTHER_POST })], {
+                post: OTHER_POST,
+            }),
+        )
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [B]: OTHER_POST })
+        await settle(page)
+        await expect(page.locator(KEPT)).toHaveCount(0)
+        // Back: Reddit puts thread A's elements back, its copy still in place, once
+        await page.goBack()
+        await expect(page.locator(KEPT)).toHaveCount(1)
+        await page.waitForTimeout(4000)
+        await expect(page.locator(KEPT)).toHaveCount(1)
+        expect((await keptCopies(page)).map(copy => copy.text)).toEqual([expect.stringContaining(WORDS)])
+    })
+
+    test('reads a tree Reddit unpacks from its template after the page loads', async ({ context, worker }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            packedThread([comment(B, { text: 'Unpacked words' }), comment(A, { kind: 'removed' })]),
+        )
+        await settle(page)
+        await expect(page.locator(KEPT)).toHaveCount(0)
+        await page.evaluate(() => {
+            const packed = document.querySelector('template#deferred-comments')
+            packed.replaceWith(packed.content.cloneNode(true))
+        })
+        await expect(page.locator(KEPT)).toBeVisible()
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [B]: POST })
+    })
+
+    test('fills a tombstone in a batch of comments that loads later', async ({ context, worker }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await settle(page)
+        await page.evaluate(late => {
+            const box = document.createElement('div')
+            box.innerHTML = late
+            document.querySelector('shreddit-comment-tree').append(...box.childNodes)
+        }, comment(A, { kind: 'removed' }) + comment('t1_ccc'))
+        await expect(page.locator(KEPT)).toBeVisible()
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [B]: POST, t1_ccc: POST })
+    })
+
+    test('the options page turns it on and sets its days at once, and clears only after asking', async ({
+        worker,
+        openPage,
+        installed,
+    }) => {
+        const options = await installed()
+        const page = await openPage('options.html')
+        const settings = () => worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive))
+        // The page's rows don't tie a label to its control, so each is found by its row
+        const row = label => page.locator('label', { hasText: label }).locator('..')
+        const box = row('Keep a private copy of comments you read').locator('input[type="checkbox"]')
+        await expect(box).not.toBeChecked()
+        await box.check()
+        await expect.poll(settings).toMatchObject({ on: true, days: 30 })
+        await row('keep each copy for').locator('select').selectOption('7')
+        await expect.poll(settings).toMatchObject({ on: true, days: 7 })
+        // Not with the page's save, which writes the synced options whole
+        expect(await worker.evaluate(() => chrome.storage.sync.get('options').then(r => r.options))).toEqual(options)
+        await expect(page.getByText('No comments kept yet.')).toBeVisible()
+        await page.getByRole('button', { name: 'clear saved comments' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Clear saved comments' })
+        await expect(dialog).toBeVisible()
+        await dialog.getByRole('button', { name: 'cancel' }).click()
+        expect((await settings()).resetAt).toBe(0)
+        await page.getByRole('button', { name: 'clear saved comments' }).click()
+        await dialog.getByRole('button', { name: 'clear', exact: true }).click()
+        await expect.poll(async () => (await settings()).resetAt).toBeGreaterThan(0)
+    })
+
+    test('reads a 5,000-comment thread without a long task, keeping its cap, while the page scrolls', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(90000)
+        await turnOn(worker)
+        const many = Array.from({ length: 5000 }, (_, i) =>
+            comment(`t1_p${i.toString(36)}`, { text: `Comment ${i}: ${'some words, '.repeat(12)}` }),
+        )
+        // Long tasks once the page has loaded: the archive's reading would be among them
+        await context.addInitScript(() => {
+            window.__longTasks = []
+            new PerformanceObserver(list => {
+                for (const entry of list.getEntries()) window.__longTasks.push(entry)
+            }).observe({ type: 'longtask', buffered: true })
+        })
+        const page = await openNewReddit(context, THREAD, thread(many))
+        await page.waitForLoadState('load')
+        const loadedAt = await page.evaluate(() => performance.now())
+        for (let i = 0; i < 20; i++) {
+            await page.mouse.wheel(0, 1500)
+            await page.waitForTimeout(100)
+        }
+        await expect.poll(async () => Object.keys(await kept(worker)).length, { timeout: 60000 }).toBe(3000)
+        const [before, late] = await page.evaluate(
+            after => [
+                window.__longTasks.filter(t => t.startTime <= after).length,
+                window.__longTasks.filter(t => t.startTime > after).map(t => Math.round(t.duration)),
+            ],
+            loadedAt + 500,
+        )
+        // The page's own parse is one, so the watch on long tasks works
+        expect(before).toBeGreaterThan(0)
+        expect(late).toEqual([])
+        expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    })
+})

@@ -101,6 +101,16 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 
 ---
 
+## Personal archive (comments you read)
+
+- [ ] A fresh install has "Keep a private copy of comments you read" off; the popup's card and the what's-new page's "Turn it on" tick it in options at once, without saving the page
+- [ ] With it on, open a new reddit and an old reddit thread, wait 5 seconds, and the options page's usage line counts their comments, your own left out
+- [ ] A Firefox private window, a Firefox container tab and a Chrome incognito window add nothing to the count
+- [ ] A comment you read that a moderator then removes shows your copy under "Comment removed by moderator" on new reddit, labelled as kept by Reveddit Real-Time in this browser, with no reveddit.com link; one its author deleted shows nothing, and leaves the count
+- [ ] "clear saved comments" asks first, then the usage line says none are kept; turning it off stops saving in open tabs without a reload
+
+---
+
 ## Cross-Browser
 
 - [ ] Firefox: load extension via `about:debugging` → all above features work

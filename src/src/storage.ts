@@ -233,6 +233,38 @@ const updateLocal = <T>(key: string, empty: T, update: (value: T) => T | void): 
         await browser.storage.local.set({ [key]: update(value) ?? value })
     })
 
+// The personal archive's switch and how many days it keeps copies (archive-*.ts).
+// Kept in this browser only, apart from the synced options, which the options
+// page saves whole. This is its one writer: the options page writes it the
+// moment a control changes, and the invites turn it on. resetAt is when it
+// was last turned off or cleared, so a batch read before then is dropped.
+export const ARCHIVE_SETTINGS_KEY = 'personal_archive'
+export const ARCHIVE_DAYS = [7, 30, 90]
+export interface ArchiveSettings {
+    on: boolean
+    days: number
+    resetAt: number
+}
+const ARCHIVE_DEFAULTS: ArchiveSettings = { on: false, days: 30, resetAt: 0 }
+export const archiveSettingsOf = (stored: any): ArchiveSettings => ({
+    on: stored?.on === true,
+    days: ARCHIVE_DAYS.includes(stored?.days) ? stored.days : ARCHIVE_DEFAULTS.days,
+    resetAt: Number(stored?.resetAt) || 0,
+})
+export const getArchiveSettings = (): Promise<ArchiveSettings> =>
+    readLocal(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, archiveSettingsOf)
+export const setArchiveSettings = (changes: { on?: boolean; days?: number; cleared?: boolean }): Promise<void> =>
+    updateLocal<ArchiveSettings>(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, stored => {
+        const settings = archiveSettingsOf(stored)
+        const off = (changes.on === false && settings.on) || changes.cleared
+        return archiveSettingsOf({
+            ...settings,
+            ...('on' in changes && { on: changes.on }),
+            ...('days' in changes && { days: changes.days }),
+            ...(off && { resetAt: Date.now() }),
+        })
+    })
+
 // chrome.storage.sync as the writers below have long used it, as a promise: a
 // read that fails answers undefined, and a write calls back even when refused
 const syncGet = (keys: any) => new Promise<Record<string, any>>(resolve => chrome.storage.sync.get(keys, resolve))

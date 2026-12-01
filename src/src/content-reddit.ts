@@ -10,10 +10,12 @@ import { element, observe, findByText } from './dom-helpers'
 import browser from 'webextension-polyfill'
 import { subscribeUser, MAX_SUBSCRIPTIONS } from './storage'
 import { initOwnProfileStatus, initOwnThreadStatus, loadOwnRemovedSets, stopWatchingOwnItems } from './own-status'
-import { commentIdOf, ownPart } from './comment-dom'
+import { commentIdOf, ownPart, REVEDDIT_LINK } from './comment-dom'
 import { classifyPostPage } from './parse_html/new'
 import { getMarkupConfig } from './markup-config'
 import { applyRemoteConfig } from './news'
+import { startArchive } from './archive-page'
+import { KEPT_COPY } from './archive-fill'
 
 const USER_DELETED = 'rev-user-deleted'
 const MOD_REMOVED = 'rev-mod-removed'
@@ -41,6 +43,7 @@ export const redditModifications = async (
         const [postID, , user, subreddit] = getFullIDsFromPath(window.location.pathname)
         if (postID && subreddit) initOwnThreadStatus(isNewReddit)
         if (user) initOwnProfileStatus(user, isNewReddit)
+        startArchive(isNewReddit)
     }
     startPageFeatures()
     // Reddit moves between its pages without loading a new document. The address
@@ -80,10 +83,13 @@ export const redditModifications = async (
 }
 
 const removedByModeratorText = REMOVED_BY_MODERATOR_TEXT
-const directLink_class = 'RevedditLink'
+const directLink_class = REVEDDIT_LINK
 const addDirectLinks_newReddit_comments = () => {
     const processList = (elements: Element[]) => {
         for (const el of elements) {
+            // Not beside the reader's own copy, which reveddit.com never had
+            const comment = el.closest('shreddit-comment')
+            if (comment && ownPart(comment, `.${KEPT_COPY}`)) continue
             const closest_div_ancestor = el.closest('div')
             if (!closest_div_ancestor) continue
             const parent = closest_div_ancestor.parentElement

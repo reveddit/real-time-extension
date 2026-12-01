@@ -66,8 +66,10 @@ interface RemoteOptions {
     // Extra names for the page classifiers (markup-config.ts):
     // { comment_id_attributes: string[], post_id_attributes: string[],
     // post_banner_slots: string[], comment_button_slots: string[],
-    // post_button_slots: string[] }. Added to the built-in names; stored in
-    // camelCase.
+    // post_button_slots: string[], comment_text_slots: string[],
+    // author_deleted_attributes: string[], comment_post_attributes: string[],
+    // comment_permalink_attributes: string[] }. Added to the built-in names;
+    // stored in camelCase.
     markup?: Partial<MarkupConfig>
     // Names of reddit's login cookie, for the bridge's and grace mode's
     // logged-in check (viewer.ts hasRedditLoginCookie), in case reddit
@@ -98,6 +100,11 @@ export const MECHANISM_ABSENT_UNVERIFIED_UNKNOWN = 'absentUnverifiedIsUnknown'
 // them: the reads then go out without cookies, as they used to, and the
 // kept ones are dropped.
 export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
+// The personal archive's copies shown in place of a moderator's tombstone
+// (archive-background.ts). On by default. Flip to 'off' if reddit's markup
+// ever makes an author's deletion look like a removal: copies are still kept,
+// and none is shown.
+export const MECHANISM_ARCHIVE_FILL = 'archiveFill'
 
 interface NewsFeed {
     messages: NewsMessage[]

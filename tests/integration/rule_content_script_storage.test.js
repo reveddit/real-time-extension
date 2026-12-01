@@ -1,0 +1,111 @@
+// A content script runs in every Reddit tab, in reddit.com's origin:
+// - It never listens to storage. The browser would hand it every write the
+//   extension makes, old and new values, in every tab (the 2026 lag reports
+//   came from per-tab work on Reddit's pages). The background tells tabs of a
+//   change instead (BELLS_CHANGED, ARCHIVE_CHANGED).
+// - Its writes go through the background. It can't share the extension's
+//   locks (storage.ts byBackground), and IndexedDB there would be reddit.com's,
+//   which Reddit's own scripts can read: the personal archive's store is the
+//   background's alone.
+// The first rows read every module the content scripts are built from; add a
+// module only by importing it, and the rows find it. The last row runs the
+// archive's page code with every storage write watched.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { readFileSync, existsSync } from 'node:fs'
+import { parseHTML, DOMParser } from 'linkedom'
+import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import { THREAD, comment, thread } from '../reddit-markup.js'
+
+const SRC = new URL('../../src/src/', import.meta.url)
+const ENTRIES = ['content.ts', 'content-revddit-start.ts']
+
+// Every module an entry imports, as webpack bundles it
+const moduleGraph = entries => {
+    const seen = new Set()
+    const visit = url => {
+        if (seen.has(url.href)) return
+        seen.add(url.href)
+        const code = readFileSync(url, 'utf8')
+        for (const [, path] of code.matchAll(/^import[^'"]*['"](\.{1,2}\/[^'"]+)['"]/gm)) {
+            const found = ['.ts', '.tsx', '/index.ts'].map(end => new URL(path + end, url)).find(existsSync)
+            if (found) visit(found)
+        }
+    }
+    entries.forEach(entry => visit(new URL(entry, SRC)))
+    return [...seen].map(href => new URL(href))
+}
+// Code, without its comments, which may name what the code mustn't do
+const codeOf = url =>
+    readFileSync(url, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+const offending = pattern =>
+    moduleGraph(ENTRIES)
+        .filter(url => pattern.test(codeOf(url)))
+        .map(url => url.pathname.split('/src/').pop())
+
+describe("the content scripts' modules", () => {
+    it('are all read, the archive’s among them', () => {
+        const names = moduleGraph(ENTRIES).map(url => url.pathname.split('/').pop())
+        expect(names).toEqual(expect.arrayContaining(['content-reddit.ts', 'archive-page.ts', 'archive-fill.ts']))
+        expect(names).not.toContain('archive-store.ts')
+        expect(names).not.toContain('archive-background.ts')
+    })
+
+    it('never listen to storage', () => {
+        expect(offending(/storage\s*\.\s*onChanged|onChanged\s*\.\s*addListener/)).toEqual([])
+    })
+
+    it('never open IndexedDB', () => {
+        expect(offending(/indexedDB|IDBKeyRange/)).toEqual([])
+    })
+
+    it('the checks see each way of breaking them', () => {
+        const listens = /storage\s*\.\s*onChanged|onChanged\s*\.\s*addListener/
+        expect(listens.test('browser.storage.onChanged.addListener(f)')).toBe(true)
+        expect(listens.test('chrome.storage .onChanged')).toBe(true)
+        expect(/indexedDB/.test('const r = indexedDB.open(name)')).toBe(true)
+    })
+})
+
+describe("the archive's page code", () => {
+    afterEach(async () => {
+        const { _resetArchivePage } = await import('../../src/src/archive-page')
+        _resetArchivePage()
+    })
+
+    it('writes nothing itself: what it keeps goes to the background as messages', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const { document, window } = parseHTML(
+            `<html device="desktop"><body><main>${thread([comment('t1_a'), comment('t1_r', { kind: 'removed' }), comment('t1_d', { kind: 'deleted' })])}</main></body></html>`,
+            { location: { pathname: THREAD } },
+        )
+        for (const [name, value] of Object.entries({ window, document, DOMParser, MutationObserver: window.MutationObserver, Node: window.Node })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            return message.action === 'archive-state' ? { ok: true } : { ok: true, copies: [], later: [] }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+        await startArchive(true)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
+        expect(sent).toEqual(['archive-state', 'archive-save', 'archive-drop', 'archive-show'])
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
+})

@@ -1,0 +1,49 @@
+// The personal archive's messages. A Reddit tab's content script
+// (archive-page.ts) sends the comments it reads and asks about tombstones; the
+// options page asks for the usage line and clears. The background
+// (archive-background.ts) answers each only after its guard. No imports, so the
+// content script carries none of the background's code.
+
+// From a Reddit tab
+export const ARCHIVE_STATE = 'archive-state'
+export const ARCHIVE_SAVE = 'archive-save'
+export const ARCHIVE_SHOW = 'archive-show'
+export const ARCHIVE_DROP = 'archive-drop'
+// From the extension's own pages
+export const ARCHIVE_USAGE = 'archive-usage'
+export const ARCHIVE_CLEAR = 'archive-clear'
+export const ARCHIVE_PAGE_ACTIONS = [ARCHIVE_STATE, ARCHIVE_SAVE, ARCHIVE_SHOW, ARCHIVE_DROP]
+export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
+// To Reddit tabs, when the switch changes or the copies are cleared
+export const ARCHIVE_CHANGED = 'archive-changed'
+
+// What the invites on the popup and the what's-new page say
+export const ARCHIVE_INVITE_TEXT =
+    'When a moderator removes a comment you read on a Reddit thread, your copy shows in its place on new ' +
+    'reddit, marked as yours. Copies are kept only in this browser, and you can clear them in options.'
+
+// Most comments in one save, and most tombstones in one question
+export const MAX_SAVE_BATCH = 100
+export const MAX_ASKED = 50
+
+// A comment as a thread page shows it. seen is when it was read there.
+export interface PageComment {
+    id: string
+    post: string
+    // '' where the page doesn't show it: the top of a single comment's thread
+    parent: string
+    subreddit: string
+    author: string
+    created: number
+    html: string
+    seen: number
+}
+
+// What a tab gets back for a moderator's tombstone: the words, who wrote them,
+// and when the copy was last read live
+export interface ShownCopy {
+    id: string
+    author: string
+    html: string
+    readAt: number
+}

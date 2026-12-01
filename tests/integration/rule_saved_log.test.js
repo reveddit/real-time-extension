@@ -11,6 +11,7 @@
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
@@ -24,6 +25,9 @@ import { LOGGED_IN_VIEW_UNAVAILABLE } from '../../src/src/reddit-auth'
 import { INTERVAL_DEFAULT } from '../../src/src/storage'
 import { ALARM_NAME } from '../../src/src/common'
 import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 
 // The cycle, whose misses are the record
 vi.mock('../../src/src/monitoring', async importOriginal => ({ ...(await importOriginal()), checkForChanges: vi.fn() }))
@@ -367,5 +371,86 @@ describe('what repeats while it finds no login writes to the saved log no more o
         }
         expect(looked()).toBeGreaterThan(0)
         expect((await savedLines()).length).toBeLessThanOrEqual(oneLook * CYCLES)
+    })
+})
+
+// The personal archive (archive-background.ts) hears from every Reddit tab
+// every few seconds. Its saved lines are one a day and one per Clear, with
+// counts only: the log goes into public issues, and what a person read is
+// theirs. Each row is one thing it does over and over; a row passes when that
+// writes no saved line and the day's line names nothing that was read.
+describe('the personal archive writes no line per batch, and nothing it keeps', () => {
+    const THREAD_URL = 'https://www.reddit.com/r/secretsub/comments/abc123/a_title/'
+    const tab = { tab: { id: 4, url: THREAD_URL }, frameId: 0, url: THREAD_URL }
+    const read = i => ({
+        id: `t1_read${i.toString(36)}`,
+        post: 't3_abc123',
+        parent: 't3_abc123',
+        subreddit: 'secretsub',
+        author: 'someauthor',
+        created: Date.now() - 60000,
+        html: '<p>Words someone read</p>',
+        seen: Date.now(),
+    })
+    const NAMED = /t1_|t3_|abc123|secretsub|someauthor|comments\//
+    // A store that refuses every write, as a full disk does
+    const fullDisk = () => {
+        closeArchiveStore()
+        vi.stubGlobal('indexedDB', {
+            open: () => {
+                const request = {}
+                setTimeout(() => {
+                    request.error = new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+                    request.onerror?.()
+                })
+                return request
+            },
+        })
+    }
+    const rows = [
+        ['a batch of comments every 3 seconds', i => background.send({ action: 'archive-save', comments: [read(i), read(i + 1000)] }, tab)],
+        ['a question about tombstones every 3 seconds', i => background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(i).id] }, tab)],
+        ["a deletion's drop every 3 seconds", i => background.send({ action: 'archive-drop', post: 't3_abc123', ids: [read(i).id] }, tab)],
+        [
+            'a batch every 3 seconds that a full disk refuses',
+            i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
+            fullDisk,
+        ],
+    ]
+
+    beforeEach(async () => {
+        __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = { on: true, days: 30, resetAt: 0 }
+        _resetArchiveBackground()
+        await clearArchive()
+    })
+    afterEach(() => closeArchiveStore())
+
+    it.each(rows)('%s, for ten minutes', async (_, repeat, setup) => {
+        setup?.()
+        const before = (await savedLines()).length
+        for (let i = 0; i < TEN_MINUTES / 3000; i++) await repeat(i)
+        expect((await savedLines()).length).toBe(before)
+    })
+
+    it("the day's line, with the monitoring alarm ringing all day, is one line of counts", async () => {
+        // Not setImmediate, which the fake IndexedDB runs on
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+        vi.setSystemTime(nextStart())
+        vi.stubGlobal('fetch', vi.fn(async () => res(503, '')))
+        await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
+        for (let minute = 0; minute < 24 * 60; minute += 10) {
+            alarmRang(ALARM_NAME)
+            await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+        }
+        const lines = (await savedLines()).filter(line => line.includes('personal archive'))
+        expect(lines).toEqual([expect.stringMatching(/^\[reveddit\] personal archive: 2 comments read or shown/)])
+        expect(lines[0]).not.toMatch(NAMED)
+    })
+
+    it('a Clear from the options page is one line, naming nothing', async () => {
+        await background.send({ action: 'archive-save', comments: [read(1)] }, tab)
+        await background.send({ action: 'archive-clear' }, { url: 'chrome-extension://fakeid/src/options.html' })
+        const lines = (await savedLines()).filter(line => line.includes('personal archive'))
+        expect(lines).toEqual(['[reveddit] personal archive cleared from the options page'])
     })
 })

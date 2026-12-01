@@ -77,5 +77,8 @@ export const loadBackground = async () => {
         storageChanged: (changes, area) => storageChanges.forEach(listener => listener(changes, area)),
         pageLoaded: (tabId, url) =>
             tabUpdates.forEach(listener => listener(tabId, { status: 'complete' }, { id: tabId, url })),
+        // A tab's address changing, as Reddit's own moves between pages do
+        tabMoved: (tabId, url, tab = {}) =>
+            tabUpdates.forEach(listener => listener(tabId, { url }, { id: tabId, url, ...tab })),
     }
 }

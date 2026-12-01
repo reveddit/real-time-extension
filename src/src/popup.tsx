@@ -20,7 +20,7 @@ import { VIEWER_KEY } from './viewer'
 import { WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { UnseenRow, ToggleSwitch, CurrentUserSection } from './popup-rows'
-import { NewsBanner, UpdateNotice, ReleaseNotice, ErrorNotice } from './popup-notices'
+import { NewsBanner, UpdateNotice, ReleaseNotice, ErrorNotice, ArchiveInvite } from './popup-notices'
 import { reportProblem } from './popup-report'
 
 declare const __LATEST_RELEASE__: { version: string; description: string } | null
@@ -505,6 +505,8 @@ function Popup() {
       )}
 
       {newsMessage && <NewsBanner message={newsMessage} onDismiss={handleDismissNews} />}
+
+      <ArchiveInvite />
 
       {/* A notice waits until the popup knows whether a tab is open, rather
           than offer one and take it back */}

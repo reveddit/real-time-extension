@@ -1,0 +1,105 @@
+// Nothing from the personal archive ever reaches reveddit.com (the user's rule,
+// 2026-11-23): what a person read is theirs, kept in this browser, and the
+// website mustn't seem to have archived it. A reveddit.com page reaches the
+// extension two ways: externally_connectable in Chrome and Edge, and the
+// content script's relay in Firefox. Each row is one message such a page can
+// send, and none may read the archive's store. Add a row for any new message
+// the background answers on either path.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { __resetStorage } from '../mocks/webextension-polyfill.js'
+import { loadBackground } from '../mocks/background.js'
+import { ARCHIVE_ACTIONS } from '../../src/src/archive-messages'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { POST } from '../reddit-markup.js'
+
+// Every way into the store, watched
+vi.mock('../../src/src/archive-store', async importOriginal => {
+    const store = await importOriginal()
+    return Object.fromEntries(
+        Object.entries(store).map(([name, value]) => [name, typeof value === 'function' ? vi.fn(value) : value]),
+    )
+})
+const store = await import('../../src/src/archive-store')
+const storeCalls = () =>
+    Object.entries(store)
+        .filter(([name, value]) => vi.isMockFunction(value) && name !== 'closeArchiveStore')
+        .flatMap(([name, value]) => (value.mock.calls.length ? [name] : []))
+
+// Answer every request at once, so the bridge reaches its own checks
+Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    get: () => async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }),
+    set() {},
+})
+// Chrome's path, which loadBackground doesn't keep
+const external = []
+Object.defineProperty(chrome.runtime, 'onMessageExternal', {
+    configurable: true,
+    get: () => ({ addListener: fn => external.push(fn), removeListener() {}, hasListener: () => false }),
+    set() {},
+})
+const SITE = 'https://www.reveddit.com/v/pics/comments/abc123/a_title/'
+const fromSiteInChrome = message =>
+    new Promise(resolve => external.forEach(listener => listener(message, { url: SITE }, resolve)))
+const fromSiteInFirefox = message => background.send(message, { tab: { id: 9, url: SITE }, frameId: 0, url: SITE })
+
+// What each archive message carries, so it would pass the background's other checks
+const ARCHIVE_MESSAGE = {
+    'archive-save': { comments: [] },
+    'archive-show': { post: POST, ids: ['t1_a'] },
+    'archive-drop': { post: POST, ids: ['t1_a'] },
+}
+const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
+const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
+
+// The page's messages: everything externally_connectable takes, and what the
+// Firefox relay forwards (content.ts), which is the bridge's fetch alone
+const rows = [
+    ['the version, in Chrome', () => fromSiteInChrome({ action: 'version' })],
+    ["the bridge's fetch, in Chrome", () => fromSiteInChrome(BRIDGE)],
+    ["the bridge's fetch, through Firefox's relay", () => fromSiteInFirefox(BRIDGE)],
+    ['a dev action, in Chrome', () => fromSiteInChrome({ action: 'dev-get-state' })],
+    ['an unknown action, in Chrome', () => fromSiteInChrome({ action: 'something-else' })],
+    ...ARCHIVE_ACTIONS.flatMap(action => [
+        [`${action}, in Chrome`, () => fromSiteInChrome(withArchive(action))],
+        [`${action}, as if from the relay`, () => fromSiteInFirefox(withArchive(action))],
+    ]),
+]
+
+let background
+beforeAll(async () => {
+    background = await loadBackground()
+})
+
+beforeEach(() => {
+    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+    for (const value of Object.values(store)) if (vi.isMockFunction(value)) value.mockClear()
+})
+
+describe('what reveddit.com can ask the extension', () => {
+    it.each(rows)('%s reads nothing of the archive', async (_, send) => {
+        const answer = await send()
+        expect(storeCalls()).toEqual([])
+        expect(JSON.stringify(answer ?? null)).not.toMatch(/t1_a|Words|readAt|copies/)
+    })
+
+    // So the rows can't pass with a store nobody can reach
+    it('while a Reddit tab does reach it', async () => {
+        const url = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
+        await background.send(withArchive('archive-show'), { tab: { id: 5, url }, frameId: 0, url })
+        expect(storeCalls()).toEqual(['showCopies'])
+    })
+
+    it("lists only www.reveddit.com in the manifest, and the bridge's code never imports the archive", () => {
+        const manifest = JSON.parse(readFileSync(new URL('../../src/manifest.json', import.meta.url), 'utf8'))
+        expect(manifest.externally_connectable.matches).toEqual(['https://www.reveddit.com/*'])
+        const bridge = readFileSync(new URL('../../src/src/bridge.ts', import.meta.url), 'utf8')
+        expect(bridge).not.toMatch(/from '\.\/archive-/)
+    })
+})

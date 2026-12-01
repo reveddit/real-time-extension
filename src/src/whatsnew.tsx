@@ -1,5 +1,9 @@
+import { useEffect, useState } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
+import { getArchiveSettings, setArchiveSettings } from './storage'
+import { ARCHIVE_INVITE_TEXT } from './archive-messages'
+import { inIncognitoContext } from './viewer'
 import { Card, CardBody, SectionHeader, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
 
@@ -50,6 +54,31 @@ const Footer = styled.div`
   font-size: 0.9em;
 `
 
+// The personal archive's one-click invite, the same as the popup's
+function ArchiveFeature() {
+  const [on, setOn] = useState<boolean | null>(null)
+  useEffect(() => {
+    getArchiveSettings().then(settings => setOn(settings.on), () => setOn(false))
+  }, [])
+  return (
+    <Feature>
+      <h3>Keep a private copy of comments you read</h3>
+      <p>{ARCHIVE_INVITE_TEXT}</p>
+      {inIncognitoContext() ? (
+        <p>Private windows keep no copies. Turn it on from a normal window.</p>
+      ) : on === false ? (
+        <p>
+          <Button variant="primary" onClick={() => setArchiveSettings({ on: true }).then(() => setOn(true))}>
+            Turn it on
+          </Button>
+        </p>
+      ) : on ? (
+        <p>It&apos;s on. You can turn it off in options.</p>
+      ) : null}
+    </Feature>
+  )
+}
+
 function WhatsNew() {
   const version = (() => {
     try {
@@ -71,10 +100,18 @@ function WhatsNew() {
     <Page>
       <Hero>
         <Title>What's new in reveddit real-time</Title>
-        <Subtitle>A redesign to match reveddit.com {version ? `· v${version}` : ''}</Subtitle>
+        <Subtitle>{version ? `Version ${version}` : ''}</Subtitle>
       </Hero>
 
-      <SectionHeader>Highlights</SectionHeader>
+      <SectionHeader>New</SectionHeader>
+
+      <Card>
+        <CardBody>
+          <ArchiveFeature />
+        </CardBody>
+      </Card>
+
+      <SectionHeader>Earlier highlights</SectionHeader>
 
       <Card>
         <CardBody>

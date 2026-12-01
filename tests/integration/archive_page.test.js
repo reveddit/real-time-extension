@@ -1,0 +1,476 @@
+// The personal archive on Reddit's thread pages (archive-page.ts), on pages
+// built like Reddit's (../reddit-markup.js): what it sends the background for
+// each kind of comment and tombstone, and where a kept copy goes. linkedom has
+// no layout, so the end-to-end tests (tests/e2e/archive.test.js) check that a
+// copy shows.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { parseHTML, DOMParser } from 'linkedom'
+import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import {
+    POST,
+    THREAD,
+    OTHER_POST,
+    CREATED_MS,
+    comment,
+    thread,
+    packedThread,
+    oldComment,
+    oldThread,
+} from '../reddit-markup.js'
+import { setMarkupConfig } from '../../src/src/markup-config'
+import { ARCHIVE_CHANGED } from '../../src/src/archive-messages'
+
+const { startArchive, _resetArchivePage, MAX_PER_ARRIVAL, SEND_EVERY_MS, utcMs } = await import(
+    '../../src/src/archive-page'
+)
+const { KEPT_COPY, keptCopyLabel } = await import('../../src/src/archive-fill')
+
+// What the content script sent, and what the background answers
+let sent, answers, tabListeners
+const sentOf = action => sent.filter(m => m.action === action)
+const saved = () => sentOf('archive-save').flatMap(m => m.comments)
+const savedIds = () => saved().map(c => c.id)
+
+let window, document
+const open = async (path, body, { newReddit = true } = {}) => {
+    ;({ window, document } = parseHTML(
+        `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`,
+        { location: { pathname: path } },
+    ))
+    for (const [name, value] of Object.entries({
+        window,
+        document,
+        MutationObserver: window.MutationObserver,
+        Node: window.Node,
+        DOMParser,
+    })) {
+        vi.stubGlobal(name, value)
+    }
+    await startArchive(newReddit)
+    await settle()
+}
+// Long enough for the slices of reading and the next send
+const settle = async () => {
+    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+}
+const tombstone = id => document.querySelector(`shreddit-comment[thingid="${id}"]`)
+// Comments Reddit adds to the page later, made in the page's own document
+const addToTree = html => {
+    const box = document.createElement('div')
+    box.innerHTML = html
+    document.querySelector('shreddit-comment-tree').append(...box.childNodes)
+}
+const keptCopyOf = id => tombstone(id).querySelector(`.${KEPT_COPY}`)
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: CREATED_MS + 60 * 60 * 1000 })
+    __resetStorage({}, { last_logged_in_user: 'me' })
+    sent = []
+    tabListeners = []
+    answers = { 'archive-state': { ok: true, on: true } }
+    browserMock.runtime.sendMessage = async message => {
+        sent.push(structuredClone(message))
+        const answer = answers[message.action]
+        return typeof answer === 'function' ? answer(message) : answer
+    }
+    browserMock.runtime.onMessage = { addListener: listener => tabListeners.push(listener) }
+})
+
+afterEach(() => {
+    _resetArchivePage()
+    setMarkupConfig({})
+})
+
+describe('saving what a new reddit thread shows', () => {
+    it('sends each comment with its post, parent, subreddit, author, time and words', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_a', { replies: comment('t1_b', { parent: 't1_a', author: 'replier', text: 'A reply' }) }),
+            ]),
+        )
+        expect(saved()).toEqual([
+            {
+                id: 't1_a',
+                post: POST,
+                parent: POST,
+                subreddit: 'pics',
+                author: 'someone',
+                created: CREATED_MS,
+                html: '<div><p>Words</p></div>',
+                seen: expect.any(Number),
+            },
+            expect.objectContaining({ id: 't1_b', parent: 't1_a', author: 'replier', html: '<div><p>A reply</p></div>' }),
+        ])
+    })
+
+    it('leaves out the reader’s own comments, tombstones, and Reddit’s stand-ins, which drop nothing either', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_mine', { author: 'Me' }),
+                comment('t1_removed', { kind: 'removed' }),
+                comment('t1_blocked', { author: '[unavailable]' }),
+                comment('t1_standin', { text: '[ Removed by Reddit ]' }),
+                comment('t1_standin2', { text: '[ Removed by Reddit on account of violating the content policy. ]' }),
+                comment('t1_kept'),
+            ]),
+        )
+        expect(savedIds()).toEqual(['t1_kept'])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('drops the copy of a comment its author erased by an edit, as a deletion does (the user, 11-30)', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_deleted', { text: '[deleted]' }),
+                comment('t1_removed', { text: '[removed]' }),
+                comment('t1_shouted', { text: ' [Deleted] ' }),
+                comment('t1_nothing', { html: '<p> </p><div></div>' }),
+                comment('t1_picture', { html: '<p><img src="https://i.redd.it/x.gif"></p>' }),
+                comment('t1_quoting', { text: 'it said [deleted] before' }),
+            ]),
+        )
+        expect(sentOf('archive-drop')).toEqual([
+            { action: 'archive-drop', post: POST, ids: ['t1_deleted', 't1_removed', 't1_shouted', 't1_nothing'] },
+        ])
+        // A picture left alone isn't nothing, and words around a stand-in are words
+        expect(savedIds()).toEqual(['t1_picture', 't1_quoting'])
+    })
+
+    it('keeps a collapsed comment, whose words are still on the page', async () => {
+        await open(THREAD, thread([comment('t1_a', { collapsed: true })]))
+        expect(savedIds()).toEqual(['t1_a'])
+    })
+
+    it('takes a comment without postid as of its tree’s post, and none of another thread', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_bare', { attributes: '' }).replace(/ postid="[^"]*"/, ''),
+                comment('t1_elsewhere', { post: OTHER_POST }),
+            ]),
+        )
+        expect(saved().map(c => [c.id, c.post])).toEqual([['t1_bare', POST]])
+    })
+
+    it('saves no parent for the top comment of a single comment’s thread', async () => {
+        await open(`${THREAD}comment/a/`, thread([comment('t1_a', { replies: comment('t1_b', { parent: 't1_a' }) })]))
+        expect(saved().map(c => [c.id, c.parent])).toEqual([
+            ['t1_a', ''],
+            ['t1_b', 't1_a'],
+        ])
+    })
+
+    it('picks up comments as Reddit unpacks them, and later batches', async () => {
+        await open(THREAD, packedThread([comment('t1_a')]))
+        expect(savedIds()).toEqual([])
+        const template = document.querySelector('template#deferred-comments')
+        template.replaceWith(template.content.cloneNode(true))
+        await settle()
+        expect(savedIds()).toEqual(['t1_a'])
+        addToTree(comment('t1_late'))
+        await settle()
+        expect(savedIds()).toEqual(['t1_a', 't1_late'])
+    })
+
+    it('reads past Reddit’s loaders, and the comments they bring once they load', async () => {
+        // Today's loaders (2026-11-27): replies behind a partial, and the rest of the top level
+        const replies =
+            '<faceplate-partial class="more-comments-partial" method="post" slot="children" src="/svc/shreddit/more-comments/pics/t3_abc123?top-level=0">' +
+            '<input type="hidden" name="cursor" value="Y29tbWVudHRyZWU6"></faceplate-partial>'
+        const topLevel =
+            '<faceplate-partial id="top-level-more-comments-partial" loading="lazy" src="/svc/shreddit/more-comments/pics/t3_abc123?top-level=1">' +
+            '<span>View more comments</span></faceplate-partial>'
+        await open(THREAD, thread([comment('t1_a', { replies }), topLevel]))
+        expect(savedIds()).toEqual(['t1_a'])
+        // Reddit puts what each loader held in its place
+        document.querySelector('.more-comments-partial').replaceWith(...(() => {
+            const box = document.createElement('div')
+            box.innerHTML = comment('t1_b', { parent: 't1_a' })
+            return box.childNodes
+        })())
+        document.querySelector('#top-level-more-comments-partial').remove()
+        addToTree(comment('t1_c'))
+        await settle()
+        expect(saved().map(c => [c.id, c.parent])).toEqual([
+            ['t1_a', POST],
+            ['t1_b', 't1_a'],
+            ['t1_c', POST],
+        ])
+    })
+
+    it('sends each comment once per page arrival, and again at the next one', async () => {
+        await open(THREAD, thread([comment('t1_a')]))
+        const kept = document.querySelector('shreddit-comment')
+        kept.remove()
+        document.querySelector('shreddit-comment-tree').append(kept)
+        await settle()
+        expect(savedIds()).toEqual(['t1_a'])
+    })
+
+    it('keeps at most a set number per page arrival', async () => {
+        const many = Array.from({ length: MAX_PER_ARRIVAL + 5 }, (_, i) => comment(`t1_c${i.toString(36)}`))
+        // Past the cap, an erasure is still caught
+        await open(THREAD, thread([...many, comment('t1_erasedlate', { text: '[deleted]' })]))
+        await vi.advanceTimersByTimeAsync(30 * 1000)
+        expect(saved()).toHaveLength(MAX_PER_ARRIVAL)
+        expect(Math.max(...sentOf('archive-save').map(m => m.comments.length))).toBeLessThanOrEqual(100)
+        expect(sentOf('archive-drop').flatMap(m => m.ids)).toEqual(['t1_erasedlate'])
+    })
+
+    it('reads a 5,000-comment thread in slices of about 10 ms, keeping its cap', async () => {
+        // An idle callback that has plenty of time, and how long each slice took
+        const slices = []
+        vi.stubGlobal('requestIdleCallback', task =>
+            setTimeout(() => {
+                const start = performance.now()
+                task({ timeRemaining: () => 50, didTimeout: false })
+                slices.push(performance.now() - start)
+            }, 0),
+        )
+        const many = Array.from({ length: 5000 }, (_, i) => comment(`t1_p${i.toString(36)}`, { text: 'Words '.repeat(30) }))
+        await open(THREAD, thread(many))
+        for (let i = 0; i < 400 && saved().length < MAX_PER_ARRIVAL; i++) await vi.advanceTimersByTimeAsync(SEND_EVERY_MS)
+        expect(saved()).toHaveLength(MAX_PER_ARRIVAL)
+        expect(slices.length).toBeGreaterThan(1)
+        // The slice's budget, and the one comment read past it
+        expect(Math.max(...slices)).toBeLessThan(25)
+    })
+
+    it('reduces the words to what markdown makes, links images, and keeps spoilers as spoilers', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_a', {
+                    html:
+                        '<p class="big">See <a href="https://example.com/" onclick="x()">this</a> ' +
+                        '<img src="https://i.redd.it/x.gif" alt="gif"> and <shreddit-spoiler>the end</shreddit-spoiler></p>' +
+                        '<script>alert(1)</script><a href="javascript:alert(1)">bad</a>',
+                }),
+            ]),
+        )
+        expect(saved()[0].html).toBe(
+            '<div><p>See <a href="https://example.com/">this</a> <a href="https://i.redd.it/x.gif">[image]</a> ' +
+                'and <span class="md-spoiler-text">the end</span></p><a>bad</a></div>',
+        )
+    })
+
+    it('sends nothing while the background says the archive is off', async () => {
+        answers['archive-state'] = { ok: false, error: 'off' }
+        await open(THREAD, thread([comment('t1_a')]))
+        expect(sent.map(m => m.action)).toEqual(['archive-state'])
+    })
+
+    it('saves nothing on a profile or a listing', async () => {
+        await open('/user/someone/', thread([comment('t1_a')]))
+        await open('/r/pics/', thread([comment('t1_a')]))
+        expect(sent).toEqual([])
+    })
+})
+
+describe('tombstones on new reddit', () => {
+    const copy = { id: 't1_removed', author: 'someone', html: '<p>The removed words</p>', readAt: CREATED_MS }
+    const withCopy = () => {
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.includes(copy.id) ? [copy] : [], later: [] })
+    }
+
+    it('asks about a moderator’s tombstone under the thread’s post, and fills it in', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed', replies: comment('t1_reply', { parent: 't1_removed' }) })]))
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_removed'] }])
+        const host = keptCopyOf('t1_removed')
+        expect(host).toBeTruthy()
+        // Inside the tombstone, above its buttons, not below its replies
+        expect(host.nextElementSibling.getAttribute('slot')).toBe('actionRow')
+        // Closed: the page's scripts get no root through it
+        expect(host.shadowRoot).toBeNull()
+        expect(tombstone('t1_removed').querySelector('details').hasAttribute('open')).toBe(true)
+    })
+
+    it('fills in nothing for an author’s deletion, and drops its copy', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'deleted' })]))
+        expect(sentOf('archive-show')).toEqual([])
+        expect(sentOf('archive-drop')).toEqual([{ action: 'archive-drop', post: POST, ids: ['t1_removed'] }])
+        expect(keptCopyOf('t1_removed')).toBeNull()
+    })
+
+    it.each([
+        ['without its post', c => c.replace(/ postid="[^"]*"/, '')],
+        ['without its permalink', c => c.replace(/ permalink="[^"]*"/, '')],
+        ['with words of its own', c => c.replace('<div class="md">', '<div slot="comment"><p>x</p></div><div class="md">')],
+    ])('reads a tombstone %s as unknown: nothing asked, filled or dropped', async (_, change) => {
+        withCopy()
+        await open(THREAD, thread([change(comment('t1_removed', { kind: 'removed' }))]))
+        expect(sent.filter(m => m.action !== 'archive-state')).toEqual([])
+    })
+
+    it('fills nothing once the feed names a new mark of an author’s deletion', async () => {
+        setMarkupConfig({ authorDeletedAttributes: ['is-gone'] })
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed', attributes: 'is-gone' })]))
+        expect(sentOf('archive-show')).toEqual([])
+        expect(sentOf('archive-drop')).toHaveLength(1)
+    })
+
+    it('fills only the tombstone reported, still on the page, under the answer’s post', async () => {
+        withCopy()
+        let answer
+        answers['archive-show'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        // The page moved its tombstone out, and put a forged one in its place
+        const real = tombstone('t1_removed')
+        real.remove()
+        addToTree(comment('t1_removed', { kind: 'removed' }))
+        answer({ ok: true, copies: [copy], later: [] })
+        await settle()
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(0)
+    })
+
+    it('fills nothing after the tab moved to another thread', async () => {
+        let answer
+        answers['archive-show'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        window.location.pathname = '/r/pics/comments/def456/another_title/'
+        answer({ ok: true, copies: [copy], later: [] })
+        await settle()
+        expect(keptCopyOf('t1_removed')).toBeNull()
+    })
+
+    it('asks again a minute later about tombstones the background had no turn for', async () => {
+        let asked = 0
+        answers['archive-show'] = ({ ids }) => (++asked === 1 ? { ok: true, copies: [], later: ids } : { ok: true, copies: [copy], later: [] })
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        expect(keptCopyOf('t1_removed')).toBeNull()
+        await vi.advanceTimersByTimeAsync(30 * 1000)
+        expect(asked).toBe(1)
+        await vi.advanceTimersByTimeAsync(35 * 1000)
+        expect(asked).toBe(2)
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+    })
+
+    it('never fills a tombstone twice, as when the page puts it back', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        const { fillTombstone } = await import('../../src/src/archive-fill')
+        expect(fillTombstone(tombstone('t1_removed'), copy)).toBe(false)
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(1)
+    })
+
+    it('labels the copy with the extension, this browser and the day it was read, with no link to reveddit.com', () => {
+        expect(keptCopyLabel(Date.UTC(2026, 10, 23, 12))).toBe(
+            'Reveddit Real-Time kept this copy in this browser when you read it on Nov 23. Moderators removed it after that.',
+        )
+        expect(keptCopyLabel(Date.UTC(2024, 0, 5, 12))).toContain('on Jan 5, 2024.')
+    })
+
+    it('removes a "view on Reveddit" link from a tombstone it fills', async () => {
+        withCopy()
+        const linked = comment('t1_removed', { kind: 'removed' }).replace(
+            '<div class="col-start-2"><div slot="actionRow">',
+            '<div class="RevedditLink"><a href="https://www.reveddit.com/">view on Reveddit</a></div><div class="col-start-2"><div slot="actionRow">',
+        )
+        await open(THREAD, thread([linked]))
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+        expect(tombstone('t1_removed').querySelector('.RevedditLink')).toBeNull()
+    })
+})
+
+describe('old reddit', () => {
+    it('saves its comments, and fills in none of its tombstones', async () => {
+        answers['archive-show'] = () => {
+            throw new Error('asked')
+        }
+        await open(
+            THREAD,
+            oldThread([
+                oldComment('t1_a', { replies: oldComment('t1_b', { author: 'replier' }) }),
+                oldComment('t1_removed', { kind: 'removed' }),
+                oldComment('t1_mine', { author: 'me' }),
+            ]),
+            { newReddit: false },
+        )
+        expect(saved()).toEqual([
+            expect.objectContaining({ id: 't1_a', post: POST, parent: POST, subreddit: 'pics', created: Date.UTC(2026, 10, 27, 7, 52, 53) }),
+            expect.objectContaining({ id: 't1_b', parent: 't1_a', author: 'replier', html: '<p>Words</p>' }),
+        ])
+        expect(sentOf('archive-show')).toEqual([])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('drops the copy of a comment its page shows deleted, or its author erased by an edit', async () => {
+        await open(
+            THREAD,
+            oldThread([oldComment('t1_deleted', { kind: 'deleted' }), oldComment('t1_erased', { text: '[removed]' })]),
+            { newReddit: false },
+        )
+        expect(sentOf('archive-drop')).toEqual([{ action: 'archive-drop', post: POST, ids: ['t1_deleted', 't1_erased'] }])
+        expect(savedIds()).toEqual([])
+    })
+
+    it('saves no parent for the top comment of a single comment’s thread', async () => {
+        await open(`${THREAD}a/`, oldThread([oldComment('t1_a')]), { newReddit: false })
+        expect(saved().map(c => [c.id, c.parent])).toEqual([['t1_a', '']])
+    })
+
+    it('skips a copy the extension placed, which has no author', async () => {
+        await open(
+            THREAD,
+            oldThread([
+                '<div class="thing comment rev-inserted-comment" data-fullname="t1_placed"><div class="rev-rec-entry">x</div></div>',
+            ]),
+            { newReddit: false },
+        )
+        expect(sent.filter(m => m.action !== 'archive-state')).toEqual([])
+    })
+})
+
+describe('the background’s word', () => {
+    it('stops at once when the archive is turned off, and starts when it’s turned on', async () => {
+        await open(THREAD, thread([comment('t1_a')]))
+        sent = []
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: false, reset: true }))
+        addToTree(comment('t1_late'))
+        await settle()
+        expect(sent).toEqual([])
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: true, reset: false }))
+        await settle()
+        expect(savedIds()).toEqual(['t1_a', 't1_late'])
+    })
+
+    it('drops what it read but hadn’t sent when the copies are cleared', async () => {
+        await open(THREAD, thread([]))
+        addToTree(comment('t1_a'))
+        await vi.advanceTimersByTimeAsync(50)
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: true, reset: true }))
+        await settle()
+        expect(savedIds()).toEqual([])
+    })
+
+    it('sends what it read at once when the tab is hidden', async () => {
+        await open(THREAD, thread([]))
+        addToTree(comment('t1_a'))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(savedIds()).toEqual([])
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        document.dispatchEvent(new window.Event('visibilitychange'))
+        expect(savedIds()).toEqual(['t1_a'])
+    })
+})
+
+describe('Reddit’s times', () => {
+    it('read the same in every engine, by a pattern', () => {
+        expect(utcMs('2026-04-01T07:52:53.242000+0000')).toBe(Date.UTC(2026, 3, 1, 7, 52, 53, 242))
+        expect(utcMs('2026-04-01T08:19:32.758Z')).toBe(Date.UTC(2026, 3, 1, 8, 19, 32, 758))
+        expect(utcMs('2021-01-28T22:46:58+00:00')).toBe(Date.UTC(2021, 0, 28, 22, 46, 58))
+        expect(utcMs('2021-01-28T22:46:58+05:00')).toBe(0)
+        expect(utcMs('yesterday')).toBe(0)
+    })
+})

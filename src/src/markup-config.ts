@@ -22,6 +22,17 @@ export interface MarkupConfig {
     commentButtonSlots: string[]
     // Slots inside <shreddit-post>, the first of which takes the subscribe button
     postButtonSlots: string[]
+    // What the personal archive (archive-page.ts) reads a moderator's tombstone
+    // from, on <shreddit-comment>: the slot holding a comment's own words, which
+    // a tombstone lacks; the attributes marking its author's deletion, which a
+    // moderator's removal lacks; and its post and its permalink, which only a
+    // moderator's removal keeps. A name added here makes a tombstone harder to
+    // fill, except the last two, so filling also has a remote off switch
+    // (news.ts MECHANISM_ARCHIVE_FILL).
+    commentTextSlots: string[]
+    authorDeletedAttributes: string[]
+    commentPostAttributes: string[]
+    commentPermalinkAttributes: string[]
 }
 
 const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
@@ -30,17 +41,37 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     postBannerSlots: ['post-removed-banner'],
     commentButtonSlots: ['comment-share'],
     postButtonSlots: ['action-row-whitespace'],
+    commentTextSlots: ['comment'],
+    authorDeletedAttributes: ['is-comment-deleted'],
+    commentPostAttributes: ['postId'],
+    commentPermalinkAttributes: ['permalink'],
 }
+
+// Each list's name in the feed
+const FEED_NAMES: Record<keyof MarkupConfig, string> = {
+    commentIdAttributes: 'comment_id_attributes',
+    postIdAttributes: 'post_id_attributes',
+    postBannerSlots: 'post_banner_slots',
+    commentButtonSlots: 'comment_button_slots',
+    postButtonSlots: 'post_button_slots',
+    commentTextSlots: 'comment_text_slots',
+    authorDeletedAttributes: 'author_deleted_attributes',
+    commentPostAttributes: 'comment_post_attributes',
+    commentPermalinkAttributes: 'comment_permalink_attributes',
+}
+const FIELDS = Object.keys(FEED_NAMES) as (keyof MarkupConfig)[]
 
 const ATTRIBUTE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
 
-let current: MarkupConfig = {
-    commentIdAttributes: [...DEFAULT_MARKUP_CONFIG.commentIdAttributes],
-    postIdAttributes: [...DEFAULT_MARKUP_CONFIG.postIdAttributes],
-    postBannerSlots: [...DEFAULT_MARKUP_CONFIG.postBannerSlots],
-    commentButtonSlots: [...DEFAULT_MARKUP_CONFIG.commentButtonSlots],
-    postButtonSlots: [...DEFAULT_MARKUP_CONFIG.postButtonSlots],
-}
+const withDefaults = (partial: Partial<MarkupConfig>): MarkupConfig =>
+    Object.fromEntries(
+        FIELDS.map(field => {
+            const extra = partial[field] || []
+            return [field, [...extra, ...DEFAULT_MARKUP_CONFIG[field].filter(name => !extra.includes(name))]]
+        }),
+    ) as unknown as MarkupConfig
+
+let current: MarkupConfig = withDefaults({})
 
 export const getMarkupConfig = (): MarkupConfig => current
 
@@ -48,32 +79,15 @@ export const getMarkupConfig = (): MarkupConfig => current
 // field. Stored in camelCase.
 export const sanitizeMarkupConfig = (raw: any): Partial<MarkupConfig> => {
     const out: Partial<MarkupConfig> = {}
-    const names = (value: unknown): string[] => sanitizeNameList(value, ATTRIBUTE_NAME, 8)
     if (raw && typeof raw === 'object') {
-        const comment = names(raw.comment_id_attributes ?? raw.commentIdAttributes)
-        const post = names(raw.post_id_attributes ?? raw.postIdAttributes)
-        const banner = names(raw.post_banner_slots ?? raw.postBannerSlots)
-        const button = names(raw.comment_button_slots ?? raw.commentButtonSlots)
-        const postButton = names(raw.post_button_slots ?? raw.postButtonSlots)
-        if (comment.length) out.commentIdAttributes = comment
-        if (post.length) out.postIdAttributes = post
-        if (banner.length) out.postBannerSlots = banner
-        if (button.length) out.commentButtonSlots = button
-        if (postButton.length) out.postButtonSlots = postButton
+        for (const field of FIELDS) {
+            const names = sanitizeNameList(raw[FEED_NAMES[field]] ?? raw[field], ATTRIBUTE_NAME, 8)
+            if (names.length) out[field] = names
+        }
     }
     return out
 }
 
 export const setMarkupConfig = (partial: Partial<MarkupConfig>) => {
-    const withDefaults = (extra: string[] | undefined, defaults: string[]) => [
-        ...(extra || []),
-        ...defaults.filter(name => !(extra || []).includes(name)),
-    ]
-    current = {
-        commentIdAttributes: withDefaults(partial.commentIdAttributes, DEFAULT_MARKUP_CONFIG.commentIdAttributes),
-        postIdAttributes: withDefaults(partial.postIdAttributes, DEFAULT_MARKUP_CONFIG.postIdAttributes),
-        postBannerSlots: withDefaults(partial.postBannerSlots, DEFAULT_MARKUP_CONFIG.postBannerSlots),
-        commentButtonSlots: withDefaults(partial.commentButtonSlots, DEFAULT_MARKUP_CONFIG.commentButtonSlots),
-        postButtonSlots: withDefaults(partial.postButtonSlots, DEFAULT_MARKUP_CONFIG.postButtonSlots),
-    }
+    current = withDefaults(partial)
 }

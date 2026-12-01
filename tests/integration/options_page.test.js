@@ -68,3 +68,32 @@ describe('a save', () => {
         expect(sync.options).toEqual(stored)
     })
 })
+
+// The personal archive's controls are kept in this browser, apart from the
+// synced options: each writes the moment it changes, not with the page's save,
+// and the section follows a change made elsewhere, such as an invite. Its
+// controls need a real browser (tests/e2e/archive.test.js).
+describe("the personal archive's section", () => {
+    const openArchive = async local => {
+        const page = await openPage(() => import('../../src/src/options.tsx'), { options: { interval: 1 } }, local)
+        const { document } = page
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Comments you read'))
+        const control = (label, tag) =>
+            Array.from(document.querySelectorAll('label'))
+                .find(el => el.textContent.startsWith(label))
+                .parentElement.querySelector(tag)
+        return { ...page, control }
+    }
+
+    it('follows a change made elsewhere', async () => {
+        const { control, storageChanged } = await openArchive()
+        expect(control('Keep a private copy', 'input').hasAttribute('checked')).toBe(false)
+        storageChanged({ personal_archive: { newValue: { on: true, days: 90 } } }, 'local')
+        await vi.waitFor(() => expect(control('keep each copy for', 'select').value).toBe('90'))
+    })
+
+    it('says what clearing history leaves', async () => {
+        const { document } = await openArchive({ personal_archive: { on: true } })
+        expect(document.body.textContent).toContain("Clearing the browser's history or site data doesn't remove them")
+    })
+})
