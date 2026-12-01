@@ -100,10 +100,12 @@ export const MECHANISM_ABSENT_UNVERIFIED_UNKNOWN = 'absentUnverifiedIsUnknown'
 // them: the reads then go out without cookies, as they used to, and the
 // kept ones are dropped.
 export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
-// The personal archive's copies shown in place of a moderator's tombstone
-// (archive-background.ts). On by default. Flip to 'off' if reddit's markup
-// ever makes an author's deletion look like a removal: copies are still kept,
-// and none is shown.
+// What a page's tombstones lead the personal archive to do
+// (archive-background.ts): show a copy in place of a moderator's tombstone,
+// and drop the copy of a comment its author deleted or erased. On by default.
+// Flip to 'off' if reddit's markup ever makes a deletion look like a removal,
+// or a removal like a deletion: copies are still kept, and none is shown or
+// dropped.
 export const MECHANISM_ARCHIVE_FILL = 'archiveFill'
 
 interface NewsFeed {

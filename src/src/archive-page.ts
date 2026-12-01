@@ -16,8 +16,8 @@ import {
     ownPart,
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
-import { keptCommentHTML, observe } from './dom-helpers'
-import { fillTombstone } from './archive-fill'
+import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
+import { fillTombstone, removeKeptCopies } from './archive-fill'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -25,8 +25,10 @@ import {
     ARCHIVE_SHOW,
     ARCHIVE_DROP,
     ARCHIVE_CHANGED,
+    ARCHIVE_DROPPED,
     MAX_SAVE_BATCH,
     MAX_ASKED,
+    MAX_KEPT_HTML,
     PageComment,
     ShownCopy,
 } from './archive-messages'
@@ -77,16 +79,18 @@ const isOwn = (author: string, { me }: PageContext) => !!me && author.toLowerCas
 // Not the reader's own, which monitoring has, nor one Reddit hides from them
 const isKeepable = (author: string, ctx: PageContext) => !!author && author !== VIEWER_BLOCKED && !isOwn(author, ctx)
 // A comment read for keeping, or found erased. Past the cap only an erasure
-// is looked for, which costs no reduction of the words.
+// is looked for, which costs no reduction of the words. Words whose reduced
+// HTML runs too long, such as a big table, are kept as their words alone.
 type Read = PageComment | 'erased' | undefined
-const wordsOf = (words: Element | null | undefined, keep: boolean): string | 'erased' | undefined =>
-    !words
-        ? undefined
-        : isErased(words)
-          ? 'erased'
-          : !keep || isRedditStandIn((words.textContent || '').trim())
-            ? undefined
-            : keptCommentHTML(words)
+const wordsOf = (words: Element | null | undefined, keep: boolean): string | 'erased' | undefined => {
+    if (!words) return undefined
+    if (isErased(words)) return 'erased'
+    if (!keep || isRedditStandIn((words.textContent || '').trim())) return undefined
+    const html = keptCommentHTML(words)
+    if (html.length <= MAX_KEPT_HTML) return html
+    const text = keptCommentText(words)
+    return text.length <= MAX_KEPT_HTML ? text : undefined
+}
 
 function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boolean): Read {
     const markup = getMarkupConfig()
@@ -149,6 +153,12 @@ const whenIdle = (task: (deadline: Deadline) => void) => {
     else setTimeout(() => task({ timeRemaining: () => SLICE_MS }), 0)
 }
 
+// Every comment element a watch in this document took in. Back puts a left
+// page's very nodes back, so one met before shows the page as it was then, not
+// a new read: its old words mustn't replace newer ones, nor bring back a copy
+// dropped since. A new element, as when the sort changes, is read again.
+let met = new WeakSet<Element>()
+
 // One page arrival's watch: comments are read in idle slices as they reach the
 // page, and what's read goes to the background every few seconds, and at once
 // when the tab is hidden or the next arrival starts.
@@ -157,8 +167,6 @@ class Arrival {
     stopped = false
     // Elements to read, with when each was seen
     private queue = new Map<Element, number>()
-    // Ids read in this arrival
-    private read = new Set<string>()
     private kept = 0
     private toSave: PageComment[] = []
     // Moderators' tombstones, by id: to ask about, and asked about
@@ -177,15 +185,20 @@ class Arrival {
         presentSeen: number,
     ) {
         const selector = isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT
-        document.querySelectorAll(selector).forEach(el => this.queue.set(el, presentSeen))
+        document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
         this.watch = observe(document, selector, el => {
-            if (this.stopped || this.queue.has(el)) return
-            this.queue.set(el, Date.now())
-            this.readSoon()
+            if (!this.stopped && this.take(el, Date.now())) this.readSoon()
         })
         document.addEventListener('visibilitychange', this.whenHidden)
         window.addEventListener('pagehide', this.whenLeft)
         this.readSoon()
+    }
+
+    private take(el: Element, seen: number) {
+        if (met.has(el)) return false
+        met.add(el)
+        this.queue.set(el, seen)
+        return true
     }
 
     private whenHidden = () => {
@@ -212,25 +225,20 @@ class Arrival {
 
     private look(el: Element, seen: number) {
         const id = this.isNewReddit ? commentIdOf(el) : oldRedditCommentId(el)
-        if (!ID.test(id) || this.read.has(id)) return
+        if (!ID.test(id)) return
         if (this.isNewReddit) {
             const tombstone = newRedditTombstone(el)
             if (tombstone === 'removed') this.toAsk.set(id, el)
             if (tombstone === 'deleted' && this.isOfThisThread(el)) this.toDrop.add(id)
-            if (tombstone || el.getAttribute('author') === '[deleted]') {
-                this.read.add(id)
-                return
-            }
+            if (tombstone || el.getAttribute('author') === '[deleted]') return
         } else if (!el.hasAttribute('data-author')) {
             // A tombstone, or a copy the extension placed. Old reddit's
             // "[removed]" could be a removal its author then deleted, so it
             // isn't filled in (Phase 2 checks it on the comment's own page).
             const [post] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
             if (oldRedditTombstone(el) === 'deleted' && post === this.ctx.post) this.toDrop.add(id)
-            this.read.add(id)
             return
         }
-        this.read.add(id)
         const keep = this.kept < MAX_PER_ARRIVAL
         const comment = (this.isNewReddit ? newRedditComment : oldRedditComment)(el, this.ctx, seen, keep)
         // An edit that erased it, under this thread's post: its copy goes
@@ -260,7 +268,7 @@ class Arrival {
             return
         }
         while (this.toSave.length) message({ action: ARCHIVE_SAVE, comments: this.toSave.splice(0, MAX_SAVE_BATCH) })
-        if (this.toDrop.size) {
+        while (this.toDrop.size) {
             const ids = [...this.toDrop].slice(0, MAX_ASKED)
             ids.forEach(id => this.toDrop.delete(id))
             message({ action: ARCHIVE_DROP, post: this.ctx.post, ids })
@@ -285,7 +293,8 @@ class Arrival {
         for (const id of ids) {
             const tombstone = this.asking.get(id)
             this.asking.delete(id)
-            if (tombstone && answer?.later?.includes(id)) this.toAsk.set(id, tombstone)
+            // Asked again later, unless Reddit has drawn it anew meanwhile, which waits already
+            if (tombstone && answer?.later?.includes(id) && !this.toAsk.has(id)) this.toAsk.set(id, tombstone)
         }
         if (answer?.later?.length) {
             this.askAfter = Date.now() + ASK_AGAIN_MS
@@ -339,9 +348,25 @@ export const stopArchive = (sendFirst = true) => {
     current = undefined
 }
 
+// A page Chrome prerenders may never be shown: nothing on it is read until it is
+let awaitingShow = false
+
 // At each page arrival (content-reddit.ts). The same page keeps its watch.
 export async function startArchive(isNewReddit: boolean) {
     listen(isNewReddit)
+    if ((document as { prerendering?: boolean }).prerendering) {
+        if (awaitingShow) return
+        awaitingShow = true
+        document.addEventListener(
+            'prerenderingchange',
+            () => {
+                awaitingShow = false
+                startArchive(isNewReddit)
+            },
+            { once: true },
+        )
+        return
+    }
     if (current && !current.stopped && current.path === window.location.pathname) return
     stopArchive()
     const presentSeen = firstArrival ? Math.floor(performance.timeOrigin) : Date.now()
@@ -369,10 +394,19 @@ function listen(isNewReddit: boolean) {
     listening = true
     // No storage listener here: the background tells Reddit tabs
     browser.runtime.onMessage.addListener((request: any) => {
+        // Copies dropped, in this tab or another: no page goes on showing one
+        if (request?.action === ARCHIVE_DROPPED) {
+            if (Array.isArray(request.ids)) removeKeptCopies(request.ids.map(String))
+            return
+        }
         if (request?.action !== ARCHIVE_CHANGED) return
-        if (!request.on || request.reset) stopArchive(false)
-        // Cleared while on: the copies on this page went too, so saving starts again at the next page
-        else startArchive(isNewReddit)
+        if (!request.on || request.reset) {
+            // Off, or cleared: what this page read goes unsaved, and its copies
+            // come off the page and out of what Back puts back. Cleared while
+            // on, saving starts again at the next page.
+            stopArchive(false)
+            removeKeptCopies()
+        } else startArchive(isNewReddit)
     })
 }
 
@@ -380,4 +414,6 @@ export const _resetArchivePage = () => {
     stopArchive(false)
     firstArrival = true
     listening = false
+    awaitingShow = false
+    met = new WeakSet()
 }

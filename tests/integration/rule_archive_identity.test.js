@@ -15,13 +15,13 @@
 import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
 
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { THREAD, OTHER_THREAD, POST, OTHER_POST } from '../reddit-markup.js'
-import { ARCHIVE_PAGE_ACTIONS } from '../../src/src/archive-messages'
+import { ARCHIVE_PAGE_ACTIONS, MAX_KEPT_HTML } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { _resetArchiveBackground, _archiveLimits } from '../../src/src/archive-background'
+import { _resetArchiveBackground, _archiveLimits, noteTabAddress } from '../../src/src/archive-background'
 import { archiveUsage, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 
 const WWW = 'https://www.reddit.com'
@@ -94,6 +94,32 @@ describe('who may reach the personal archive', () => {
         }
     })
 
+    // Chrome's own frame for a page being left or put in the back/forward
+    // cache: another frameId, and a tab that may show the next site already
+    const leaving = (documentLifecycle, url = WWW + THREAD) => ({
+        tab: { id: 5, url: 'https://example.com/', incognito: false, cookieStoreId: 'firefox-default' },
+        frameId: 2,
+        frameType: 'outermost_frame',
+        documentLifecycle,
+        url,
+    })
+
+    it.each(['pending_deletion', 'cached'])('takes the last batch of a Reddit page left for another site (%s)', async lifecycle => {
+        expect(await background.send(MESSAGES['archive-save'], leaving(lifecycle))).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('refuses a page Chrome is prerendering, a frame inside a page, and another site being left', async () => {
+        const senders = [
+            leaving('prerender'),
+            { ...tabSender(WWW + THREAD, {}, 3), frameType: 'sub_frame', documentLifecycle: 'active' },
+            leaving('pending_deletion', 'https://example.com' + THREAD),
+        ]
+        for (const sender of senders) {
+            for (const action of ARCHIVE_PAGE_ACTIONS) expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
+        }
+        expect(await kept()).toBe(0)
+    })
+
     it('answers the options page with and without a tab, as Firefox and Android send it', async () => {
         await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
         for (const sender of [{ url: OPTIONS_PAGE }, { url: OPTIONS_PAGE, tab: { id: 2, url: 'about:addons' } }]) {
@@ -102,6 +128,17 @@ describe('who may reach the personal archive', () => {
         expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE, tab: { id: 2 } })).toEqual({
             ok: true,
         })
+        expect(await kept()).toBe(0)
+    })
+
+    it('clears the copies even when the setting can’t be written, and says the clear failed', async () => {
+        await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+        const set = vi.spyOn(browserMock.storage.local, 'set').mockRejectedValueOnce(new Error('disk'))
+        try {
+            expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE })).toMatchObject({ ok: false })
+        } finally {
+            set.mockRestore()
+        }
         expect(await kept()).toBe(0)
     })
 
@@ -178,17 +215,50 @@ describe("a tab's comments go under its own threads", () => {
         expect(copies).toEqual([expect.objectContaining({ html: '<p>Words</p>' })])
     })
 
-    it('shows and drops copies only under the thread the tab shows now', async () => {
+    it('shows copies only under the thread the page shows', async () => {
         await save([record('t1_a')], WWW + THREAD)
         const fromOther = tabSender(WWW + OTHER_THREAD)
         expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(FORBIDDEN)
-        expect(await background.send({ action: 'archive-drop', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(FORBIDDEN)
         expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toMatchObject({
             copies: [],
         })
         expect(await background.send({ action: 'archive-drop', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toEqual({
             ok: true,
             dropped: 0,
+        })
+        expect(await kept()).toBe(1)
+    })
+
+    it('answers a page whose own address lags its move within the page, by the tab’s', async () => {
+        await save([record('t1_b', OTHER_POST)], WWW + OTHER_THREAD)
+        const stale = { ...tabSender(WWW + OTHER_THREAD), url: WWW + THREAD }
+        expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] }, stale)).toMatchObject({
+            copies: [expect.objectContaining({ id: 't1_b' })],
+        })
+    })
+
+    it('drops copies under the thread the page shows or its tab just left, and no other', async () => {
+        await save([record('t1_a'), record('t1_b')], WWW + THREAD)
+        const drop = sender => background.send({ action: 'archive-drop', post: POST, ids: ['t1_a'] }, sender)
+        // A tab that never showed the thread
+        expect(await drop(tabSender(WWW + OTHER_THREAD, { id: 6 }))).toEqual(FORBIDDEN)
+        // This tab, moved on: its page's last drops still land
+        expect(await drop(tabSender(WWW + OTHER_THREAD))).toEqual({ ok: true, dropped: 1 })
+        expect(await kept()).toBe(1)
+    })
+
+    it('drops nothing, and shows nothing, while the remote switch is off', async () => {
+        await save([record('t1_a')], WWW + THREAD)
+        await browserMock.storage.local.set({ dev_disable_archive_fill: true })
+        const fromThread = tabSender(WWW + THREAD)
+        expect(await background.send({ action: 'archive-drop', post: POST, ids: ['t1_a'] }, fromThread)).toEqual({
+            ok: true,
+            dropped: 0,
+        })
+        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromThread)).toEqual({
+            ok: true,
+            copies: [],
+            later: [],
         })
         expect(await kept()).toBe(1)
     })
@@ -211,6 +281,14 @@ describe("a tab's comments go under its own threads", () => {
     it('lands a late batch from the thread just left on Firefox, which keeps it in memory', async () => {
         expect(browserMock.storage.session).toBeUndefined()
         expect(await lateBatch({ restart: false })).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('lands a late batch when the move is heard after the batch’s clock was read', async () => {
+        await background.send({ action: 'archive-state' }, tabSender(WWW + THREAD))
+        // Heard while the batch's message waited on storage
+        const tab = tabSender(WWW + OTHER_THREAD).tab
+        await noteTabAddress(tab, tab.url, Date.now() + 5000)
+        expect(await save([record('t1_a')], WWW + OTHER_THREAD)).toEqual({ ok: true, kept: 1 })
     })
 
     it('lands a late batch even when its message comes before the tab’s move is heard', async () => {
@@ -259,11 +337,22 @@ describe("a tab's comments go under its own threads", () => {
         }
     })
 
-    it('refuses a batch of the wrong shape or size whole', async () => {
+    it('refuses a batch of the wrong shape whole', async () => {
         const tooMany = Array.from({ length: 101 }, (_, i) => record(`t1_x${i.toString(36)}`))
-        for (const comments of [tooMany, [{ ...record('t1_a'), id: 'x' }], [{ ...record('t1_a'), html: 'x'.repeat(40001) }], 'x']) {
+        for (const comments of [tooMany, 'x', { 0: record('t1_a') }]) {
             expect(await save(comments, WWW + THREAD)).toEqual(FORBIDDEN)
         }
         expect(await kept()).toBe(0)
+    })
+
+    it('keeps the rest of a batch when a comment in it is the wrong shape or too long', async () => {
+        const wrong = [
+            { ...record('t1_b'), id: 'x' },
+            { ...record('t1_c'), html: 'x'.repeat(MAX_KEPT_HTML + 1) },
+            { ...record('t1_d'), id: ['t1_d'] },
+            null,
+        ]
+        expect(await save([record('t1_a'), ...wrong], WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+        expect(await kept()).toBe(1)
     })
 })

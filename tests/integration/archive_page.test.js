@@ -14,15 +14,17 @@ import {
     POST,
     THREAD,
     OTHER_POST,
+    OTHER_THREAD,
     CREATED_MS,
     comment,
+    commentTree,
     thread,
     packedThread,
     oldComment,
     oldThread,
 } from '../reddit-markup.js'
 import { setMarkupConfig } from '../../src/src/markup-config'
-import { ARCHIVE_CHANGED } from '../../src/src/archive-messages'
+import { ARCHIVE_CHANGED, ARCHIVE_DROPPED, MAX_KEPT_HTML } from '../../src/src/archive-messages'
 
 const { startArchive, _resetArchivePage, MAX_PER_ARRIVAL, SEND_EVERY_MS, utcMs } = await import(
     '../../src/src/archive-page'
@@ -36,11 +38,12 @@ const saved = () => sentOf('archive-save').flatMap(m => m.comments)
 const savedIds = () => saved().map(c => c.id)
 
 let window, document
-const open = async (path, body, { newReddit = true } = {}) => {
+const open = async (path, body, { newReddit = true, prerendering = false } = {}) => {
     ;({ window, document } = parseHTML(
         `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`,
         { location: { pathname: path } },
     ))
+    if (prerendering) Object.defineProperty(document, 'prerendering', { value: true, configurable: true })
     for (const [name, value] of Object.entries({
         window,
         document,
@@ -206,13 +209,34 @@ describe('saving what a new reddit thread shows', () => {
         ])
     })
 
-    it('sends each comment once per page arrival, and again at the next one', async () => {
+    it('sends each comment once, though the page moves it', async () => {
         await open(THREAD, thread([comment('t1_a')]))
         const kept = document.querySelector('shreddit-comment')
         kept.remove()
         document.querySelector('shreddit-comment-tree').append(kept)
         await settle()
         expect(savedIds()).toEqual(['t1_a'])
+    })
+
+    it('reads nothing again from the nodes Back puts back, which show the page as it was', async () => {
+        await open(THREAD, thread([comment('t1_a')]))
+        // Reddit moves to another thread within the page, then Back puts the
+        // very same nodes back: their words may be older than a later read's
+        const main = document.querySelector('main')
+        const left = [...main.childNodes]
+        left.forEach(node => node.remove())
+        window.location.pathname = OTHER_THREAD
+        await startArchive(true)
+        await settle()
+        window.location.pathname = THREAD
+        main.append(...left)
+        await startArchive(true)
+        await settle()
+        expect(savedIds()).toEqual(['t1_a'])
+        // A comment Reddit draws anew is read again
+        addToTree(comment('t1_a', { text: 'Drawn anew' }))
+        await settle()
+        expect(saved().map(c => c.html)).toEqual(['<div><p>Words</p></div>', '<div><p>Drawn anew</p></div>'])
     })
 
     it('keeps at most a set number per page arrival', async () => {
@@ -260,6 +284,39 @@ describe('saving what a new reddit thread shows', () => {
             '<div><p>See <a href="https://example.com/">this</a> <a href="https://i.redd.it/x.gif">[image]</a> ' +
                 'and <span class="md-spoiler-text">the end</span></p><a>bad</a></div>',
         )
+    })
+
+    it('keeps a comment too long once reduced, such as a big table, as its words alone', async () => {
+        const rows = Array.from({ length: 1200 }, (_, i) => `<tr><td align="center">${i}</td> <td align="center">x</td></tr>`)
+        await open(THREAD, thread([comment('t1_table', { html: `<table>${rows.join('\n')}</table>` }), comment('t1_next')]))
+        const [table, next] = saved()
+        expect(table.html.length).toBeLessThanOrEqual(MAX_KEPT_HTML)
+        expect(table.html).toMatch(/^<p>0 x 1 x 2 x /)
+        expect(next.id).toBe('t1_next')
+    })
+
+    it('keeps a GIF or a video as a link that says so, since Reddit plays it with no words', async () => {
+        const gif =
+            '<div><a href="https://external-preview.redd.it/a.gif?auto=webp" rel="noopener ugc"><div>' +
+            '<shreddit-async-loader><shreddit-player src="https://external-preview.redd.it/a.gif?format=mp4" gif>' +
+            '<source src="https://external-preview.redd.it/a.gif?format=mp4"></shreddit-player></shreddit-async-loader>' +
+            '</div></a></div>'
+        const video = '<p>Look <shreddit-player src="https://v.redd.it/x/HLS.m3u8"></shreddit-player></p>'
+        await open(THREAD, thread([comment('t1_gif', { html: gif }), comment('t1_video', { html: video })]))
+        const [kept, played] = saved()
+        expect(kept.html).toContain('href="https://external-preview.redd.it/a.gif?auto=webp"')
+        expect(kept.html).toContain('[gif]')
+        expect(played.html).toContain('<a href="https://v.redd.it/x/HLS.m3u8">[video]</a>')
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('reads nothing on a page Chrome prerendered until it’s shown', async () => {
+        await open(THREAD, thread([comment('t1_a')]), { prerendering: true })
+        expect(sent).toEqual([])
+        Object.defineProperty(document, 'prerendering', { value: false, configurable: true })
+        document.dispatchEvent(new window.Event('prerenderingchange'))
+        await settle()
+        expect(savedIds()).toEqual(['t1_a'])
     })
 
     it('sends nothing while the background says the archive is off', async () => {
@@ -371,6 +428,45 @@ describe('tombstones on new reddit', () => {
         expect(keptCopyLabel(Date.UTC(2024, 0, 5, 12))).toContain('on Jan 5, 2024.')
     })
 
+    it('fills a tombstone Reddit draws anew on the same page, as when the sort changes', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+        // The new sort's tree takes the old one's place, at the same address
+        const fresh = document.createElement('div')
+        fresh.innerHTML = commentTree([comment('t1_removed', { kind: 'removed' })])
+        document.querySelector('shreddit-comment-tree').replaceWith(...fresh.childNodes)
+        expect(keptCopyOf('t1_removed')).toBeNull()
+        await settle()
+        expect(sentOf('archive-show')).toHaveLength(2)
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+    })
+
+    it.each([
+        ['turned off', { on: false, reset: true }],
+        ['cleared', { on: true, reset: true }],
+    ])('takes shown copies down when the archive is %s, from the nodes Back would put back too', async (_, change) => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        // Reddit has moved on within the page, keeping this thread's nodes for Back
+        const main = document.querySelector('main')
+        const left = [...main.childNodes]
+        left.forEach(node => node.remove())
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, ...change }))
+        main.append(...left)
+        expect(tombstone('t1_removed')).toBeTruthy()
+        expect(keptCopyOf('t1_removed')).toBeNull()
+    })
+
+    it('takes down only the copies another tab dropped', async () => {
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => ({ ...copy, id })), later: [] })
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' }), comment('t1_kept', { kind: 'removed' })]))
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(2)
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_DROPPED, ids: ['t1_removed'] }))
+        expect(keptCopyOf('t1_removed')).toBeNull()
+        expect(keptCopyOf('t1_kept')).toBeTruthy()
+    })
+
     it('removes a "view on Reveddit" link from a tombstone it fills', async () => {
         withCopy()
         const linked = comment('t1_removed', { kind: 'removed' }).replace(
@@ -433,7 +529,7 @@ describe('old reddit', () => {
 })
 
 describe('the background’s word', () => {
-    it('stops at once when the archive is turned off, and starts when it’s turned on', async () => {
+    it('stops at once when the archive is turned off, and on again reads what it hadn’t', async () => {
         await open(THREAD, thread([comment('t1_a')]))
         sent = []
         tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: false, reset: true }))
@@ -442,7 +538,21 @@ describe('the background’s word', () => {
         expect(sent).toEqual([])
         tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: true, reset: false }))
         await settle()
-        expect(savedIds()).toEqual(['t1_a', 't1_late'])
+        // t1_a was read and sent before: read again, it would stamp the page's old words as new
+        expect(savedIds()).toEqual(['t1_late'])
+    })
+
+    it('sends every drop when the page is left, however many', async () => {
+        await open(THREAD, thread([]))
+        addToTree(Array.from({ length: 120 }, (_, i) => comment(`t1_d${i.toString(36)}`, { kind: 'deleted' })).join(''))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-drop')).toEqual([])
+        // The next page arrival sends what this one read, all of it
+        window.location.pathname = OTHER_THREAD
+        await startArchive(true)
+        const drops = sentOf('archive-drop')
+        expect(new Set(drops.flatMap(m => m.ids)).size).toBe(120)
+        expect(drops.every(m => m.post === POST && m.ids.length <= 50)).toBe(true)
     })
 
     it('drops what it read but hadn’t sent when the copies are cleared', async () => {

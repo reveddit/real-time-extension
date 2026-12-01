@@ -43,8 +43,9 @@ const request = <T>(r: IDBRequest<T>): Promise<T> =>
     })
 
 let opened: Promise<IDBDatabase> | undefined
-const open = () =>
-    (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+const open = (): Promise<IDBDatabase> => {
+    if (opened) return opened
+    const opening: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
         const r = indexedDB.open(DB_NAME, 1)
         r.onupgradeneeded = () => {
             const comments = r.result.createObjectStore(COMMENTS, { keyPath: 'id' })
@@ -54,13 +55,33 @@ const open = () =>
         }
         r.onsuccess = () => {
             r.result.onversionchange = () => closeArchiveStore()
+            // Closed under it, as when the extension's data is cleared or a
+            // write fails on disk: the next transaction opens it again
+            r.result.onclose = () => {
+                if (opened === opening) opened = undefined
+            }
             resolve(r.result)
         }
         r.onerror = () => reject(r.error)
     }).catch(e => {
-        opened = undefined
+        if (opened === opening) opened = undefined
         throw e
-    }))
+    })
+    opened = opening
+    return opening
+}
+
+// A connection closing under it before its close event says so: once more,
+// with a new one
+const transaction = async (mode: IDBTransactionMode) => {
+    try {
+        return (await open()).transaction([COMMENTS, THREADS], mode)
+    } catch (e) {
+        if ((e as Error)?.name !== 'InvalidStateError') throw e
+        closeArchiveStore()
+        return (await open()).transaction([COMMENTS, THREADS], mode)
+    }
+}
 
 export const closeArchiveStore = () => {
     const was = opened
@@ -74,7 +95,7 @@ const inTransaction = async <T>(
     mode: IDBTransactionMode,
     run: (comments: IDBObjectStore, threads: IDBObjectStore) => Promise<T>,
 ): Promise<T> => {
-    const tx = (await open()).transaction([COMMENTS, THREADS], mode)
+    const tx = await transaction(mode)
     const done = new Promise<void>((resolve, reject) => {
         tx.oncomplete = () => resolve()
         tx.onabort = () => reject(tx.error || new Error('aborted'))
@@ -89,7 +110,9 @@ const inTransaction = async <T>(
             /* already over */
         }
         await done.catch(() => {})
-        throw e
+        // A write that failed (a full disk, say) ended it: that's the cause,
+        // not the AbortError a later request got. An abort of ours has none.
+        throw tx.error || e
     }
     await done
     return result

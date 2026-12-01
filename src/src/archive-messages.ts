@@ -14,8 +14,10 @@ export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
 export const ARCHIVE_PAGE_ACTIONS = [ARCHIVE_STATE, ARCHIVE_SAVE, ARCHIVE_SHOW, ARCHIVE_DROP]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
-// To Reddit tabs, when the switch changes or the copies are cleared
+// To Reddit tabs, when the switch changes or the copies are cleared, and when
+// copies are dropped, so no page goes on showing one
 export const ARCHIVE_CHANGED = 'archive-changed'
+export const ARCHIVE_DROPPED = 'archive-dropped'
 
 // What the invites on the popup and the what's-new page say
 export const ARCHIVE_INVITE_TEXT =
@@ -25,6 +27,9 @@ export const ARCHIVE_INVITE_TEXT =
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 export const MAX_ASKED = 50
+// The longest a comment's kept words may be. A big table or list can reduce to
+// more, under Reddit's 10,000 characters of markdown: its words alone are kept.
+export const MAX_KEPT_HTML = 40000
 
 // A comment as a thread page shows it. seen is when it was read there.
 export interface PageComment {

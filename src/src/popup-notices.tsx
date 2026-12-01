@@ -95,7 +95,8 @@ export function UpdateNotice({ version, onDismiss }: { version: string; onDismis
 }
 
 // The personal archive's one-click invite (archive-*.ts), the same one the
-// what's-new page has, until it's turned on or the invite dismissed. Not in a
+// what's-new page has, until it's turned on or the invite dismissed. Not after
+// it was turned off or cleared (resetAt), which is an answer too, nor in a
 // private window, which keeps no copies.
 const ARCHIVE_INVITE_DISMISSED = 'dismissed_archive_invite'
 export function ArchiveInvite() {
@@ -104,7 +105,9 @@ export function ArchiveInvite() {
     if (inIncognitoContext()) return
     Promise.all([getArchiveSettings(), browser.storage.local.get({ [ARCHIVE_INVITE_DISMISSED]: false })]).then(
       ([settings, stored]) => {
-        if (!settings.on && !(stored as Record<string, unknown>)[ARCHIVE_INVITE_DISMISSED]) setShown('invite')
+        if (!settings.on && !settings.resetAt && !(stored as Record<string, unknown>)[ARCHIVE_INVITE_DISMISSED]) {
+          setShown('invite')
+        }
       },
       () => {},
     )

@@ -26,9 +26,11 @@ import {
     ARCHIVE_USAGE,
     ARCHIVE_CLEAR,
     ARCHIVE_CHANGED,
+    ARCHIVE_DROPPED,
     ARCHIVE_ACTIONS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
+    MAX_KEPT_HTML,
     PageComment,
     ShownCopy,
 } from './archive-messages'
@@ -52,25 +54,31 @@ const PREVIOUS_POST_MS = MINUTE_MS
 export const ASKED_PER_MINUTE = 60
 const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
 const PRUNED_AT_KEY = 'personal_archive_pruned_at'
+const ROOM_MADE_KEY = 'personal_archive_room_made'
 
 export const isArchiveAction = (action: unknown) => ARCHIVE_ACTIONS.includes(action as string)
 
 // --- Who's asking ---
 
-// A Reddit tab's top frame in this browser's own identity, or one of the
-// extension's own pages, with or without a tab (Firefox's inline options page
-// comes with the add-ons tab, Android's with its own). Not Chrome's incognito
-// copy, whose database is its own and empty, nor a Firefox private window or
-// container, which share this background and its database.
-type Sender = { tab: chrome.tabs.Tab & { id: number } } | { extensionPage: true }
+// A www or old reddit page in a tab's top frame, in this browser's own
+// identity, judged by the page's own address: in Chrome a page being left, or
+// put in the back/forward cache, sends its last batch with another frameId,
+// while its tab may show the next site already. A prerendered page waits until
+// it's shown (archive-page.ts). Or one of the extension's own pages, with or
+// without a tab (Firefox's inline options page comes with the add-ons tab,
+// Android's with its own). Not Chrome's incognito copy, whose database is its
+// own and empty, nor a Firefox private window or container, which share this
+// background and its database.
+type Sender = { tab: chrome.tabs.Tab & { id: number }; url: string } | { extensionPage: true }
 const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | undefined => {
     if (chrome.extension?.inIncognitoContext) return undefined
-    if (String(sender?.url || '').startsWith(chrome.runtime.getURL(''))) return { extensionPage: true }
+    const url = String(sender?.url || '')
+    if (url.startsWith(chrome.runtime.getURL(''))) return { extensionPage: true }
     const tab = sender?.tab
-    if (tab?.id === undefined || sender?.frameId !== 0 || !isSupportedRedditTab(tab) || isOtherIdentity(tab)) {
-        return undefined
-    }
-    return { tab: tab as chrome.tabs.Tab & { id: number } }
+    const { frameType, documentLifecycle } = (sender || {}) as { frameType?: string; documentLifecycle?: string }
+    const pageFrame = sender?.frameId === 0 || (frameType === 'outermost_frame' && documentLifecycle !== 'prerender')
+    if (tab?.id === undefined || !pageFrame || !isSupportedRedditTab({ url }) || isOtherIdentity(tab)) return undefined
+    return { tab: tab as chrome.tabs.Tab & { id: number }, url }
 }
 
 // --- The tabs' threads ---
@@ -119,11 +127,19 @@ export const forgetTab = async (tabId: number) => {
     delete tabPosts[tabId]
     keepTabPosts()
 }
-// The thread a tab shows, and the one it just left
+// The thread a tab shows, and the one it just left. A move heard after now was
+// read, as one heard while a message waited on storage, is as fresh as can be.
 const threadsOf = (tab: chrome.tabs.Tab & { id: number }, now: number): string[] => {
-    const { post, previous, movedAt } = tabPosts[tab.id] || { post: postOf(tab.url) }
-    return [post, ...(previous && isFresh(movedAt || 0, PREVIOUS_POST_MS, now) ? [previous] : [])].filter(Boolean)
+    const { post, previous, movedAt = 0 } = tabPosts[tab.id] || { post: postOf(tab.url) }
+    return [post, ...(previous && isFresh(movedAt, PREVIOUS_POST_MS, Math.max(now, movedAt)) ? [previous] : [])].filter(
+        Boolean,
+    )
 }
+// The threads a page's message may name: the one the page shows, and those its
+// tab shows and just left, for a page Reddit moved on from within the document
+const threadsFor = (tab: chrome.tabs.Tab & { id: number }, url: string, now: number): string[] => [
+    ...new Set([postOf(url), ...threadsOf(tab, now)].filter(Boolean)),
+]
 
 // --- The switch ---
 
@@ -156,6 +172,7 @@ const isTime = (t: unknown): t is number => typeof t === 'number' && Number.isFi
 const isPageComment = (c: any): c is PageComment =>
     !!c &&
     typeof c === 'object' &&
+    [c.id, c.post, c.parent, c.subreddit, c.author, c.html].every(value => typeof value === 'string') &&
     ID.test(c.id) &&
     POST.test(c.post) &&
     (c.parent === '' || ID.test(c.parent) || POST.test(c.parent)) &&
@@ -163,8 +180,7 @@ const isPageComment = (c: any): c is PageComment =>
     NAME.test(c.author) &&
     isTime(c.created) &&
     isTime(c.seen) &&
-    typeof c.html === 'string' &&
-    c.html.length <= 40000
+    c.html.length <= MAX_KEPT_HTML
 const isIds = (ids: unknown): ids is string[] =>
     Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
 
@@ -190,11 +206,29 @@ const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
 
 const isQuotaError = (e: any) => e?.name === 'QuotaExceededError'
 
-// A full disk, or the browser's share of it: the oldest fifth goes
-const makeRoom = async () => {
+// A full disk, or the browser's share of it: the oldest fifth goes, once. Until
+// a save gets through again, a later failure makes no more room, since the
+// disk is full for other reasons and pruning again would only empty the archive.
+// Kept in storage, as the worker stops between saves.
+let roomMade: Promise<boolean> | undefined
+const wasRoomMade = () =>
+    (roomMade ??= browser.storage.local.get({ [ROOM_MADE_KEY]: false }).then(
+        stored => (stored as Record<string, unknown>)[ROOM_MADE_KEY] === true,
+        () => false,
+    ))
+const makeRoomOnce = async (): Promise<boolean> => {
+    if (await wasRoomMade()) return false
+    roomMade = Promise.resolve(true)
+    await browser.storage.local.set({ [ROOM_MADE_KEY]: true }).catch(() => {})
     const { bytes } = await archiveUsage()
     const { days } = await currentSettings()
     await pruneArchive(days, Math.floor(bytes * 0.8), Date.now())
+    return true
+}
+const roomFound = async () => {
+    if (!(await wasRoomMade())) return
+    roomMade = Promise.resolve(false)
+    await browser.storage.local.remove(ROOM_MADE_KEY).catch(() => {})
 }
 
 // The cap holds between the daily prunes too: a page can send large comments
@@ -223,16 +257,21 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
         if (action === ARCHIVE_CLEAR) {
             await inTurn(async () => {
-                await setArchiveSettings({ cleared: true })
-                await (settings = getArchiveSettings())
-                await clearArchive()
+                try {
+                    await setArchiveSettings({ cleared: true })
+                } finally {
+                    // The copies go even if the setting's write failed, and the
+                    // setting is read afresh through currentSettings
+                    settings = undefined
+                    await clearArchive()
+                }
             })
             dlog('ui', '[reveddit] personal archive cleared from the options page')
             return { ok: true }
         }
         return FORBIDDEN
     }
-    const { tab } = sender
+    const { tab, url } = sender
     const now = Date.now()
     // Each message says where its tab is, in case tabs.onUpdated hasn't yet
     await noteTabAddress(tab, tab.url, now)
@@ -240,37 +279,58 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     if (action === ARCHIVE_STATE) return { ok: true, on: true }
     if (action === ARCHIVE_SAVE) {
         const comments = request.comments
-        if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH || !comments.every(isPageComment)) {
-            return FORBIDDEN
-        }
-        const threads = threadsOf(tab, now)
-        try {
-            const kept = await inTurn(async () => {
+        if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
+        const at = Date.now()
+        const threads = threadsFor(tab, url, at)
+        const save = () =>
+            inTurn(async () => {
                 const { on, resetAt } = await currentSettings()
-                // Read before it was last turned off or cleared, or claiming a
-                // later time than now, or of a thread this tab didn't show: dropped
+                // Not a comment's shape, or of a thread this page or tab didn't
+                // show, or read before it was last turned off or cleared, or
+                // claiming a later time than now: dropped, and the rest kept
                 const fit = comments.filter(
-                    c => on && threads.includes(c.post) && c.seen >= resetAt && c.seen <= now + MINUTE_MS,
+                    c => on && isPageComment(c) && threads.includes(c.post) && c.seen >= resetAt && c.seen <= at + MINUTE_MS,
                 )
                 if (!fit.length) return 0
                 const saved = await keepComments(fit)
-                await keepUnderCap(now)
+                await keepUnderCap(at)
                 return saved
             })
+        try {
+            const kept = await save().catch(async e => {
+                // Out of room: room is made once, and the batch tried again
+                if (!isQuotaError(e) || !(await inTurn(makeRoomOnce).catch(() => false))) throw e
+                return save()
+            })
+            roomFound().catch(() => {})
             return { ok: true, kept }
         } catch (e) {
-            if (isQuotaError(e)) await inTurn(makeRoom).catch(() => {})
             console.log('[reveddit] personal archive: a save failed', String((e as any)?.name || e))
             return { ok: false, error: 'not saved' }
         }
     }
     if (action === ARCHIVE_SHOW || action === ARCHIVE_DROP) {
         const { post, ids } = request
-        // Only the thread the tab shows now, never the one it left
-        if (!POST.test(post) || !isIds(ids) || post !== postOf(tab.url)) return FORBIDDEN
-        if (action === ARCHIVE_DROP) return { ok: true, dropped: await inTurn(() => dropCopies(post, ids)) }
+        if (!POST.test(post) || !isIds(ids)) return FORBIDDEN
+        // A tombstone is asked about by its own thread's page: the one the tab
+        // shows, or the page's own address, which a browser may not move along
+        // with Reddit's moves within the page. Copies are dropped by the page
+        // of their thread, or one Reddit moved on from.
+        const own =
+            action === ARCHIVE_SHOW
+                ? post === postOf(tab.url) || post === postOf(url)
+                : threadsFor(tab, url, Date.now()).includes(post)
+        if (!own) return FORBIDDEN
+        // The remote switch stops all a page's tombstones lead to: fills, and
+        // drops, so a change in Reddit's markup can't delete the copies
         if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
-            return { ok: true, copies: [], later: [] }
+            return action === ARCHIVE_DROP ? { ok: true, dropped: 0 } : { ok: true, copies: [], later: [] }
+        }
+        if (action === ARCHIVE_DROP) {
+            const dropped = await inTurn(() => dropCopies(post, ids))
+            // A page showing one of them, in any tab, takes it down
+            if (dropped) messageRedditTabs({ action: ARCHIVE_DROPPED, ids })
+            return { ok: true, dropped }
         }
         const granted = takeAsks(tab.id, ids.length, now)
         const copies: ShownCopy[] = (await inTurn(() => showCopies(post, ids.slice(0, granted), now))).map(
@@ -313,4 +373,5 @@ export const _resetArchiveBackground = () => {
     asked.clear()
     storeTurn = Promise.resolve()
     capCheckedAt = -Infinity
+    roomMade = undefined
 }

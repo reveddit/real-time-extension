@@ -26,9 +26,11 @@ export interface MarkupConfig {
     // from, on <shreddit-comment>: the slot holding a comment's own words, which
     // a tombstone lacks; the attributes marking its author's deletion, which a
     // moderator's removal lacks; and its post and its permalink, which only a
-    // moderator's removal keeps. A name added here makes a tombstone harder to
-    // fill, except the last two, so filling also has a remote off switch
-    // (news.ts MECHANISM_ARCHIVE_FILL).
+    // moderator's removal keeps. An added text slot makes a tombstone harder to
+    // fill, and an added post or permalink name easier. An added deletion name
+    // reads every tombstone carrying it as the author's deletion, which drops
+    // its copy. So fills and drops alike have a remote off switch (news.ts
+    // MECHANISM_ARCHIVE_FILL).
     commentTextSlots: string[]
     authorDeletedAttributes: string[]
     commentPostAttributes: string[]

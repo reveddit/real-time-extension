@@ -437,7 +437,8 @@ describe('the news message', () => {
 })
 
 // The personal archive is off until the person turns it on: the popup asks
-// once, with one click to turn it on, until it's on or the invite is dismissed
+// once, with one click to turn it on, until it's on, the invite is dismissed,
+// or it was turned off again
 describe("the personal archive's invite", () => {
     const invite = document => document.querySelector('.archive-invite')
     const button = (document, text) => Array.from(invite(document).querySelectorAll('button')).find(b => b.textContent === text)
@@ -462,5 +463,12 @@ describe("the personal archive's invite", () => {
             await new Promise(resolve => setTimeout(resolve, 50))
             expect(invite(again.document)).toBeNull()
         }
+    })
+
+    it('asks no more once the archive was turned off or cleared, which is an answer too', async () => {
+        const page = await openPopup({ local: { personal_archive: { on: false, days: 30, resetAt: Date.now() - 1000 } } })
+        await vi.waitFor(() => expect(page.document.querySelector('h1, h2, button')).toBeTruthy())
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(invite(page.document)).toBeNull()
     })
 })

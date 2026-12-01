@@ -2,7 +2,7 @@
 // save keeps, what a later read of the same comment changes, and what pruning
 // by age and by size, showing, dropping and clearing leave behind.
 import 'fake-indexeddb/auto'
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
     keepComments,
     showCopies,
@@ -155,5 +155,33 @@ describe('the personal archive store', () => {
         await clearArchive()
         expect(await stored()).toEqual({})
         expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+    })
+})
+
+describe('a connection the browser closes under the store', () => {
+    // Each connection the store opens, as the browser hands it over
+    const connections = []
+    beforeEach(() => {
+        connections.length = 0
+        const realOpen = indexedDB.open.bind(indexedDB)
+        vi.spyOn(indexedDB, 'open').mockImplementation((...args) => {
+            const r = realOpen(...args)
+            r.addEventListener('success', () => connections.push(r.result))
+            return r
+        })
+        closeArchiveStore()
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    it('opens the database again, whether or not its close event came yet', async () => {
+        await keepComments([comment('t1_a')])
+        // Closed with no event yet, as Chrome closes it when its data is cleared
+        connections.at(-1).close()
+        expect((await archiveUsage()).comments).toBe(1)
+        // Closed with its event
+        connections.at(-1).close()
+        connections.at(-1).onclose(new Event('close'))
+        expect((await archiveUsage()).comments).toBe(1)
+        expect(connections).toHaveLength(3)
     })
 })

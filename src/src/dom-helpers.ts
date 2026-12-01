@@ -71,11 +71,23 @@ const isWebAddress = (value: string) => {
 export const SPOILER_CLASS = 'md-spoiler-text'
 const NEW_REDDIT_SPOILER = 'shreddit-spoiler'
 
+// What stands in for a picture, a GIF or a video in a kept comment. New reddit
+// plays a comment's GIF in a shreddit-player that holds its address and no
+// words, so keeping words alone would leave nothing.
+const mediaLabel = (el: Element) =>
+    el.localName === 'img'
+        ? '[image]'
+        : el.localName === 'shreddit-player' || el.localName === 'video'
+          ? el.hasAttribute('gif')
+              ? '[gif]'
+              : '[video]'
+          : undefined
+
 // New nodes in doc made of only what markdown makes: another tag gives way to
 // its words, links and images keep only web addresses, and no other attribute
-// (onerror, style) comes along. Keeping a comment (keep) also turns its images
-// into links, so showing it later fetches nothing, keeps new reddit's spoilers,
-// and drops the page's own classes.
+// (onerror, style) comes along. Keeping a comment (keep) also turns its images,
+// GIFs and videos into links, so showing it later fetches nothing, keeps new
+// reddit's spoilers, and drops the page's own classes.
 function markdownNodes(parent: Node, doc: Document = document, keep = false, inLink = false): Node[] {
     return Array.from(parent.childNodes).flatMap((node): Node[] => {
         if (node.nodeType === node.TEXT_NODE) return [doc.createTextNode(node.textContent || '')]
@@ -83,12 +95,13 @@ function markdownNodes(parent: Node, doc: Document = document, keep = false, inL
         const el = node as Element
         if (el.namespaceURI !== HTML_NS || DROPPED_TAGS.has(el.localName)) return []
         const isLink = inLink || el.localName === 'a'
-        if (keep && el.localName === 'img') {
+        const label = keep ? mediaLabel(el) : undefined
+        if (label) {
             const src = el.getAttribute('src') || ''
-            if (inLink || !isWebAddress(src)) return [doc.createTextNode('[image]')]
+            if (inLink || !isWebAddress(src)) return [doc.createTextNode(label)]
             const link = doc.createElement('a')
             link.setAttribute('href', src)
-            link.textContent = '[image]'
+            link.textContent = label
             return [link]
         }
         const children = markdownNodes(el, doc, keep, isLink)
@@ -110,10 +123,19 @@ function markdownNodes(parent: Node, doc: Document = document, keep = false, inL
 // a document of their own: one with no window, so an image there fetches
 // nothing and nothing runs. For keeping, so the reduced HTML is a string.
 let inert: Document | undefined
+const inertBox = () => (inert ??= new DOMParser().parseFromString('', 'text/html')).createElement('div')
 export function keptCommentHTML(source: Element): string {
-    inert ??= new DOMParser().parseFromString('', 'text/html')
-    const box = inert.createElement('div')
-    box.append(...markdownNodes(source, inert, true))
+    const box = inertBox()
+    box.append(...markdownNodes(source, box.ownerDocument, true))
+    return box.innerHTML
+}
+// Its words alone, in one paragraph: for a comment whose reduced HTML runs too
+// long, such as a big table
+export function keptCommentText(source: Element): string {
+    const box = inertBox()
+    const words = box.ownerDocument.createElement('p')
+    words.textContent = (source.textContent || '').replace(/\s+/g, ' ').trim()
+    box.append(words)
     return box.innerHTML
 }
 

@@ -27,6 +27,7 @@ export function PersonalArchive() {
   const [settings, setSettings] = useState<ArchiveSettings | null>(null)
   const [usage, setUsage] = useState('')
   const [confirmFrom, setConfirmFrom] = useState<HTMLElement | null>(null)
+  const [clearFailed, setClearFailed] = useState(false)
 
   const loadUsage = () =>
     sendMessageAny({ action: ARCHIVE_USAGE }, (resp: { ok?: boolean; comments: number; bytes: number }) => {
@@ -84,6 +85,7 @@ export function PersonalArchive() {
             seen its comment for the days chosen above, and if the disk gets nearly full the browser may remove them.
           </Note>
           {usage && <Note>{usage}</Note>}
+          {clearFailed && <Note>Clearing didn&apos;t finish. Try again.</Note>}
           <DiagActions>
             <Button variant="secondary" onClick={e => setConfirmFrom(e.currentTarget)}>
               clear saved comments
@@ -96,8 +98,9 @@ export function PersonalArchive() {
             confirmLabel="clear"
             onConfirm={() => {
               setConfirmFrom(null)
-              sendMessageAny({ action: ARCHIVE_CLEAR }, () => {
+              sendMessageAny({ action: ARCHIVE_CLEAR }, (resp: { ok?: boolean } | undefined) => {
                 void runtimeAny.lastError
+                setClearFailed(!resp?.ok)
                 loadUsage()
               })
             }}

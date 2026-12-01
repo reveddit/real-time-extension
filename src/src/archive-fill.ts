@@ -79,14 +79,35 @@ export function keptCopyHost(copy: ShownCopy): HTMLElement {
     return host
 }
 
+// Every copy placed in this document, on the page or not: Reddit keeps a left
+// page's nodes, copies included, to put back on Back. Held weakly, so a page
+// Reddit lets go of isn't kept alive.
+let placed: { id: string; host: WeakRef<HTMLElement> }[] = []
+
 // Puts the copy under the tombstone's notice. False when it's there already, or
 // the tombstone has no place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
-    if (!addUnderComment(tombstone, keptCopyHost(copy))) return false
+    const host = keptCopyHost(copy)
+    if (!addUnderComment(tombstone, host)) return false
+    placed.push({ id: copy.id, host: new WeakRef(host) })
     // Nothing beside the copy suggests reveddit.com had it
     tombstone.querySelectorAll(`.${REVEDDIT_LINK}`).forEach(link => {
         if (link.closest('shreddit-comment') === tombstone) link.remove()
     })
     return true
+}
+
+// Takes copies down, from the page and from the nodes Back would put back: all
+// of them when the archive is turned off or cleared, or those of the comments
+// whose copies were dropped. The tombstone's own link returns with the next
+// page's links (content-reddit.ts).
+export function removeKeptCopies(ids?: string[]) {
+    placed = placed.filter(({ id, host }) => {
+        const el = host.deref()
+        if (!el) return false
+        if (ids && !ids.includes(id)) return true
+        el.remove()
+        return false
+    })
 }
