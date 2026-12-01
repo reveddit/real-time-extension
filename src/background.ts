@@ -16,7 +16,7 @@ import { storeRedditCookies } from './src/reddit-cookies'
 import { countCookieChange, countStorageWrites } from './src/activity-counts'
 import { isFresh } from './src/logged-in-fetch'
 import { getItemsCheckStatus, getPublicViewUncheckedLine } from './src/lookup-status'
-import { getLoginWallLine } from './src/www-fetcher'
+import { getLoginWallLine, messageRedditTabs } from './src/www-fetcher'
 import {
     initStorage,
     INTERVAL_DEFAULT,
@@ -223,15 +223,7 @@ browser.storage.onChanged.addListener((changes, area) => {
             : {}),
     }
     if (!Object.keys(news).length) return
-    browser.tabs.query({ url: '*://*.reddit.com/*' }).then(
-        tabs => {
-            for (const tab of tabs) {
-                if (tab.id !== undefined)
-                    browser.tabs.sendMessage(tab.id, { action: BELLS_CHANGED, ...news }).catch(() => {})
-            }
-        },
-        () => {},
-    )
+    messageRedditTabs({ action: BELLS_CHANGED, ...news })
 })
 
 // The second account (viewer.ts): who the browser is logged in as when its

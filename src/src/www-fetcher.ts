@@ -75,6 +75,17 @@ export const canTabAnswer = (tab: { discarded?: boolean; frozen?: boolean }): bo
 
 // A tab on www.reddit.com or old.reddit.com, the subdomains user monitoring
 // supports. Not one whose address is missing or won't parse.
+// Tells every open Reddit tab's content script; a tab without one ignores it
+export const messageRedditTabs = (message: object): Promise<void> =>
+    browser.tabs.query({ url: '*://*.reddit.com/*' }).then(
+        tabs => {
+            for (const tab of tabs) {
+                if (tab.id !== undefined) browser.tabs.sendMessage(tab.id, message).catch(() => {})
+            }
+        },
+        () => {},
+    )
+
 export const isSupportedRedditTab = (tab: { url?: string }): boolean => {
     try {
         const { hostname } = new URL(tab.url!)

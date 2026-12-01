@@ -6,7 +6,7 @@
 // reveddit.com reaches here: it sends only the bridge's messages.
 import browser from 'webextension-polyfill'
 import { getFullIDsFromURL, isOtherIdentity } from './common'
-import { isSupportedRedditTab } from './www-fetcher'
+import { isSupportedRedditTab, messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { isMechanismDisabled } from './request-gates'
 import { MECHANISM_ARCHIVE_FILL } from './news'
@@ -144,11 +144,7 @@ export const archiveSettingsChanged = (changes: Record<string, chrome.storage.St
     const now = archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].newValue)
     settings = Promise.resolve(now)
     if (was.on === now.on && was.resetAt === now.resetAt) return
-    const message = { action: ARCHIVE_CHANGED, on: now.on, reset: now.resetAt !== was.resetAt }
-    browser.tabs.query({ url: '*://*.reddit.com/*' }).then(
-        tabs => tabs.forEach(tab => tab.id !== undefined && browser.tabs.sendMessage(tab.id, message).catch(() => {})),
-        () => {},
-    )
+    messageRedditTabs({ action: ARCHIVE_CHANGED, on: now.on, reset: now.resetAt !== was.resetAt })
 }
 
 // --- What a page may send ---
