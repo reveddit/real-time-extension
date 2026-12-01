@@ -4,7 +4,7 @@ import browser from 'webextension-polyfill'
 import { ActionBtn, SecondaryActionBtn, MessageBanner, Card } from './ui/components'
 import { tokens } from './ui/tokens'
 import { markdownToHTML } from './ui/markdown'
-import { LOGIN_WALL_INFO_URL, RELEASES_URL } from './report'
+import { LOGIN_WALL_INFO_URL, releaseUrl } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
@@ -73,7 +73,7 @@ export function NewsBanner({ message, onDismiss }: { message: NewsMessage; onDis
 }
 
 // fromFolder: this copy was loaded from a folder, which no store updates, so
-// the new version comes from the GitHub release
+// the new version comes from its GitHub release
 export function UpdateNotice({
   version,
   fromFolder = false,
@@ -89,7 +89,7 @@ export function UpdateNotice({
       'If reveddit real-time then shows under Available Updates, press Install.'
     : 'Open chrome://extensions, turn on Developer mode (top right), and press Update.'
   const release = (
-    <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+    <a href={releaseUrl(version)} target="_blank" rel="noopener noreferrer">
       {firefox ? `Install v${version}` : `Download v${version}`}
     </a>
   )

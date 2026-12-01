@@ -5,18 +5,18 @@
       "scripts/shared-files.test.mjs": "d2f3437b7f75063e34e161c8a46c4c51ff67d657808f201ebbacc5230cbce7a8"
     },
     "publish": {
-      "INSTALL.md": "f1aaeda72d80fbb6c31840f17d1c91714d063219bf0920662f6e47981abd5236",
+      "INSTALL.md": "b28b4ce66c969a15577728617b9309ef40c35cd75b6539bf163a62b829b1e0c5",
       "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
-      "scripts/publishing/__tests__/publish.test.mjs": "2af64076055cacbb0e6376360faaf0afc7820263b19f75711d59eaa1459ecb1b",
-      "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
-      "scripts/publishing/publish-all.mjs": "8567991515015c33df967bc6ae147b9b1d0bd56aea126e4e977cef3f22709fd1",
+      "scripts/publishing/__tests__/publish.test.mjs": "62be9a83ea289fbd19b9cb7ad93ec7a4964db62bf15a9d71a3d542a7f72724bf",
+      "scripts/publishing/common.mjs": "3f44c7a750764542d7b8c70ebde97662e162edc5991b5a8e9889d458f920a625",
+      "scripts/publishing/publish-all.mjs": "b0efeab9dabe67237a7e8ed174e5eaa6e63605aea6a5243751de5abf87fe8e37",
       "scripts/publishing/publish-chrome.mjs": "25ad848cf8bdafd117d91b38e0aa385793fc960fb0afd202be8e03d0944965ed",
       "scripts/publishing/publish-edge.mjs": "9689a2ed4d677e151ff13b937f431bb99258cf55c036dbcdcb96a509d91c2116",
       "scripts/publishing/publish-firefox.mjs": "692d5eee22dc39fd94bc609a4b4299265ee6aff8f79ddfce0186958e0cb55795",
-      "scripts/publishing/publish-log.mjs": "f177848c1b4338180ef0a4e9b2843bfb35153d3aaf5360147df7a26c5e8dc16b",
-      "scripts/publishing/publish-release.mjs": "95277aebf1eecd10da79313534893e07f65e32133b08817f64a1236bfdc90884",
+      "scripts/publishing/publish-log.mjs": "c1633058ef22fe46969fc090dc1a2fd41d104663b7ce6a020a6968947104311d",
+      "scripts/publishing/publish-release.mjs": "c04ebbe0c749dbb0f9d5a3c62f29823e49b17cf228611ab8b15a84ca8d384b1f",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
-      "scripts/publishing/settings.mjs": "41ea51f6468f8e0677f4d1da5c64fce35b4346c16be186ffe3c894cf1bbe9380"
+      "scripts/publishing/settings.mjs": "1e1ddf00b7d6a77ae68553b31e33848c7ed83e4502b9d913ef652efff3404c2e"
     }
   }
 }

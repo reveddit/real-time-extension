@@ -5,7 +5,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
-import { RELEASES_URL } from '../../src/src/report'
+import { releaseUrl } from '../../src/src/report'
 import { openPage } from '../mocks/extension-page.js'
 
 const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
@@ -509,7 +509,7 @@ describe('the update notice', () => {
         await vi.waitFor(() => expect(notice(document)).toBeTruthy())
         expect(notice(document).querySelector('h4').textContent).toBe('Update available: v0.0.5.40')
         expect(notice(document).textContent).toContain('loaded from a folder')
-        expect(notice(document).querySelector('a').getAttribute('href')).toBe(RELEASES_URL)
+        expect(notice(document).querySelector('a').getAttribute('href')).toBe(releaseUrl('0.0.5.40'))
         expect(chrome.runtime.requestUpdateCheck).not.toHaveBeenCalled()
     })
 

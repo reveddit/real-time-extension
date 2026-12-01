@@ -40,6 +40,7 @@ const detail = e =>
         e.published ? `published: ${e.published.join(', ') || 'none'}` : '',
         e.failed ? `failed: ${e.failed.join(', ')}` : '',
         e.unconfirmed ? `unconfirmed: ${e.unconfirmed.join(', ')}` : '',
+        e.waiting ? `waiting for: ${e.waiting.join(', ')}` : '',
         e.url || '',
         e.note || '',
     ]
@@ -53,4 +54,8 @@ console.log(line(header))
 console.log(line(widths.map(w => '-'.repeat(w))))
 for (const r of rows) console.log(line(r))
 console.log('\npublished = the store accepted the submission; it may still be in review (Edge certification takes days).')
+console.log(
+    'github: prereleased or waiting = a pre-release, since not every store serves the version yet ' +
+        '(yarn publish:release makes it a release once they do); released = a release.',
+)
 if (SETTINGS.storeCheck) console.log(`What each store serves now: ${SETTINGS.storeCheck}`)
