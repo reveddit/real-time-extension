@@ -92,10 +92,12 @@ export const oldRedditCommentId = (el: Element): string =>
 // place of the comment's: "[deleted]" when its author deleted it. "[removed]"
 // can also be a removal its author then deleted (t1_n67nggh), so it's neither.
 export function oldRedditTombstone(el: Element): 'deleted' | undefined {
-    if (el.hasAttribute('data-author') || el.hasAttribute('data-fullname')) return undefined
-    const words = el.querySelector(':scope > .entry .usertext-body .md')?.textContent?.trim()
-    return words === DELETED_AUTHOR ? 'deleted' : undefined
+    return oldRedditTombstoneWords(el) === DELETED_AUTHOR ? 'deleted' : undefined
 }
+const oldRedditTombstoneWords = (el: Element) =>
+    el.hasAttribute('data-author') || el.hasAttribute('data-fullname')
+        ? undefined
+        : el.querySelector(':scope > .entry .usertext-body .md')?.textContent?.trim()
 
 export function expandComment(el: Element) {
     if (!el.classList.contains('collapsed')) return

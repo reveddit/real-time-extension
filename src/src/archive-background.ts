@@ -135,6 +135,9 @@ const threadsOf = (tab: chrome.tabs.Tab & { id: number }, now: number): string[]
         Boolean,
     )
 }
+// The thread a page shows: the one its tab shows, or the page's own address,
+// which a browser may not move along with Reddit's moves within the page
+const showsPost = (tab: chrome.tabs.Tab, url: string, post: string) => post === postOf(tab.url) || post === postOf(url)
 // The threads a page's message may name: the one the page shows, and those its
 // tab shows and just left, for a page Reddit moved on from within the document
 const threadsFor = (tab: chrome.tabs.Tab & { id: number }, url: string, now: number): string[] => [
@@ -312,14 +315,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     if (action === ARCHIVE_SHOW || action === ARCHIVE_DROP) {
         const { post, ids } = request
         if (!POST.test(post) || !isIds(ids)) return FORBIDDEN
-        // A tombstone is asked about by its own thread's page: the one the tab
-        // shows, or the page's own address, which a browser may not move along
-        // with Reddit's moves within the page. Copies are dropped by the page
-        // of their thread, or one Reddit moved on from.
-        const own =
-            action === ARCHIVE_SHOW
-                ? post === postOf(tab.url) || post === postOf(url)
-                : threadsFor(tab, url, Date.now()).includes(post)
+        // A tombstone is asked about by its own thread's page. Copies are
+        // dropped by the page of their thread, or one Reddit moved on from.
+        const own = action === ARCHIVE_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
         if (!own) return FORBIDDEN
         // The remote switch stops all a page's tombstones lead to: fills, and
         // drops, so a change in Reddit's markup can't delete the copies
