@@ -213,7 +213,8 @@ export const showCopies = (post: string, ids: string[], now: number): Promise<Ke
             store.put(kept)
             shown.push(kept)
         }
-        if (shown.length) await applyChanges(threads, new Map([[post, { subreddit: '', lastVisit: now, count: 0, bytes: 0 }]]))
+        if (shown.length)
+            await applyChanges(threads, new Map([[post, { subreddit: '', lastVisit: now, count: 0, bytes: 0 }]]))
         return shown
     })
 
