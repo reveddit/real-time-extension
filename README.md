@@ -14,7 +14,7 @@ This extension can be installed directly via [Chrome](https://chrome.google.com/
 
 ## Install from GitHub
 
-When a store doesn't offer it, or not its newest version yet, the [latest release](https://github.com/reveddit/real-time-extension/releases/latest) has the same files the stores got: Firefox's, signed by Mozilla, and zips to load in Chrome or Edge. [INSTALL.md](INSTALL.md) has the steps.
+When a store doesn't offer it, or not its newest version yet, the [latest release](https://github.com/reveddit/real-time-extension/releases/latest) has the same files the stores got: [firefox.xpi](https://github.com/reveddit/real-time-extension/releases/latest/download/firefox.xpi), signed by Mozilla, and [chrome.zip](https://github.com/reveddit/real-time-extension/releases/latest/download/chrome.zip) or [edge.zip](https://github.com/reveddit/real-time-extension/releases/latest/download/edge.zip) to load in Chrome or Edge. These links always download the latest release's files. [INSTALL.md](INSTALL.md) has the steps.
 
 ## Dev: Hot reloading
 

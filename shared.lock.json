@@ -5,7 +5,7 @@
       "scripts/shared-files.test.mjs": "d2f3437b7f75063e34e161c8a46c4c51ff67d657808f201ebbacc5230cbce7a8"
     },
     "publish": {
-      "INSTALL.md": "f1aaeda72d80fbb6c31840f17d1c91714d063219bf0920662f6e47981abd5236",
+      "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
       "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
       "scripts/publishing/__tests__/publish.test.mjs": "2af64076055cacbb0e6376360faaf0afc7820263b19f75711d59eaa1459ecb1b",
       "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
