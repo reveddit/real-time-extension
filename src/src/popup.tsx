@@ -15,7 +15,7 @@ import {
   getTestNotificationMessage,
 } from './storage'
 import { setCurrentStateForId } from './monitoring'
-import { fetchNews, getUnreadMessages, getPendingUpdateVersion, markNewsRead, NewsMessage } from './news'
+import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessage, PendingUpdate } from './news'
 import { VIEWER_KEY } from './viewer'
 import { WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
@@ -215,7 +215,7 @@ function Popup() {
     return () => window.clearInterval(timer)
   }, [])
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
-  const [pendingUpdate, setPendingUpdate] = useState<string | null>(null)
+  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [showRelease, setShowRelease] = useState(false)
 
@@ -283,12 +283,15 @@ function Popup() {
         setNewsMessage(unread[0] || null)
       })
       // Update notice: the feed says a newer version has been out for days
-      // but this browser hasn't applied it (the 0.0.5.14 stuck-cohort case).
-      getPendingUpdateVersion().then(latest => {
-        if (!latest) return
+      // but this browser hasn't applied it (the 0.0.5.14 stuck-cohort case),
+      // or this copy, loaded from a folder, can't get it by itself.
+      getPendingUpdate().then(update => {
+        if (!update) return
         chrome.storage.local.get(['dismissed_update_notice_version'], result => {
-          if (result.dismissed_update_notice_version !== latest) {
-            setPendingUpdate(latest)
+          if (result.dismissed_update_notice_version !== update.version) {
+            setPendingUpdate(update)
+            // No store updates a copy loaded from a folder
+            if (update.fromFolder) return
             // Nudge the browser to fetch the update; if it downloads, the
             // background onUpdateAvailable listener applies it immediately.
             try {
@@ -359,7 +362,7 @@ function Popup() {
 
   const handleDismissUpdateNotice = () => {
     if (pendingUpdate) {
-      chrome.storage.local.set({ dismissed_update_notice_version: pendingUpdate })
+      chrome.storage.local.set({ dismissed_update_notice_version: pendingUpdate.version })
     }
     setPendingUpdate(null)
   }
@@ -498,7 +501,13 @@ function Popup() {
       </TopRow>
       {diagStatus && <StatusLine>{diagStatus}</StatusLine>}
 
-      {pendingUpdate && <UpdateNotice version={pendingUpdate} onDismiss={handleDismissUpdateNotice} />}
+      {pendingUpdate && (
+        <UpdateNotice
+          version={pendingUpdate.version}
+          fromFolder={pendingUpdate.fromFolder}
+          onDismiss={handleDismissUpdateNotice}
+        />
+      )}
 
       {showRelease && __LATEST_RELEASE__ && (
         <ReleaseNotice release={__LATEST_RELEASE__} onDismiss={handleDismissRelease} />

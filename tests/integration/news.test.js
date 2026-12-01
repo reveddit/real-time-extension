@@ -7,6 +7,7 @@ import {
     compareVersions,
     filterMessagesForVersion,
     shouldShowUpdateNotice,
+    shouldShowFolderUpdateNotice,
     UPDATE_NOTICE_GRACE_MS,
 } from '../../src/src/news'
 
@@ -113,5 +114,22 @@ describe('shouldShowUpdateNotice', () => {
     it('honors a custom grace window', () => {
         expect(shouldShowUpdateNotice('0.0.5.14', '0.0.5.19', now - 2 * DAY, now, DAY)).toBe(true)
         expect(shouldShowUpdateNotice('0.0.5.14', '0.0.5.19', now - 2 * DAY, now, 3 * DAY)).toBe(false)
+    })
+})
+
+// A copy loaded from a folder never updates itself, so it hears of a newer
+// version at once: the feed names one only after every store serves it.
+describe('shouldShowFolderUpdateNotice', () => {
+    it('alerts as soon as the feed names a newer version, with or without its date', () => {
+        expect(shouldShowFolderUpdateNotice('0.0.5.39', '0.0.5.40')).toBe(true)
+        expect(shouldShowFolderUpdateNotice('0.0.5.9', '0.0.5.10')).toBe(true)
+    })
+
+    it('stays quiet when current, ahead, or without a valid version', () => {
+        expect(shouldShowFolderUpdateNotice('0.0.5.40', '0.0.5.40')).toBe(false)
+        expect(shouldShowFolderUpdateNotice('0.0.5.41', '0.0.5.40')).toBe(false)
+        expect(shouldShowFolderUpdateNotice('0.0.5.39', '')).toBe(false)
+        expect(shouldShowFolderUpdateNotice('0.0.5.39', undefined)).toBe(false)
+        expect(shouldShowFolderUpdateNotice('0.0.5.39', 'not-a-version')).toBe(false)
     })
 })

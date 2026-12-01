@@ -1,5 +1,6 @@
 // The popup's notice that an update hasn't arrived (popup-notices.tsx): each
-// store's build says how its browser checks for updates.
+// store's build says how its browser checks for updates, and a copy loaded from
+// a folder, which no store updates, where the new version is.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -9,10 +10,11 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { UpdateNotice } from '../../src/src/popup-notices'
+import { RELEASES_URL } from '../../src/src/report'
 
-const notice = store => {
+const notice = (store, fromFolder = false) => {
     globalThis.__STORE__ = store
-    return renderToStaticMarkup(createElement(UpdateNotice, { version: '1.2', onDismiss() {} }))
+    return renderToStaticMarkup(createElement(UpdateNotice, { version: '1.2', fromFolder, onDismiss() {} }))
 }
 
 afterEach(() => {
@@ -36,5 +38,25 @@ describe('the update notice', () => {
     it('links to the full steps in every build', () => {
         expect(notice('firefox')).toContain('https://www.reveddit.com/update-help')
         expect(notice('chrome')).toContain('https://www.reveddit.com/update-help')
+    })
+
+    it.each(['chrome', 'edge'])("sends the %s build's copy loaded from a folder to GitHub's latest release", store => {
+        const text = notice(store, true)
+        expect(RELEASES_URL).toBe('https://github.com/reveddit/real-time-extension/releases/latest')
+        expect(text).toContain(`href="${RELEASES_URL}"`)
+        expect(text).toContain('Download v1.2')
+        expect(text).toContain('loaded from a folder')
+        expect(text).toContain('chrome://extensions')
+        expect(text).not.toContain('update-help')
+        expect(text).not.toContain('Developer mode')
+    })
+
+    it("sends Firefox's temporary add-on to the signed file in GitHub's latest release", () => {
+        const text = notice('firefox', true)
+        expect(text).toContain(`href="${RELEASES_URL}"`)
+        expect(text).toContain('Install v1.2')
+        expect(text).toContain('temporary add-on')
+        expect(text).not.toContain('about:addons')
+        expect(text).not.toContain('update-help')
     })
 })
