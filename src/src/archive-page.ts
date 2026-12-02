@@ -5,20 +5,22 @@
 // Reddit for nothing. The next arrival stops it, as own-status.ts's watch
 // stops, and the background tells it when the archive is turned off or cleared.
 import browser from 'webextension-polyfill'
-import { getFullIDsFromPath, isPlaceholderText, VIEWER_BLOCKED } from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath, isPlaceholderText, VIEWER_BLOCKED } from './common'
 import {
     attributeOf,
     commentIdOf,
     commentSelector,
+    newRedditCommentEl,
     newRedditTombstone,
     oldRedditCommentId,
     oldRedditTombstone,
     ownPart,
+    PLACED,
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
-import { fillTombstone, removeKeptCopies } from './archive-fill'
-import { MissingComments, message } from './archive-missing'
+import { fillTombstone, removeKeptCopies, KEPT_COPY } from './archive-fill'
+import { MissingComments, message, NOTE } from './archive-missing'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -66,16 +68,19 @@ const isErased = (words: Element) => {
     return ERASED.test(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
 }
 // Reddit's own stand-in for words it took away, such as "[ Removed by Reddit ]",
-// or a tombstone's notice, should one ever sit where a comment's words go:
-// neither replaces a copy nor drops it
+// which neither replaces a copy nor drops it
+const isRedditStandIn = (text: string) => isPlaceholderText(text) && !ERASED.test(text)
+// A tombstone's notice, should one ever sit where the words of an account
+// deleted since go: Reddit's, not the author's, so the same
 const NOTICE = /^comment (?:removed by (?:moderator|reddit)|deleted by user)$/i
-const isRedditStandIn = (text: string) => (isPlaceholderText(text) && !ERASED.test(text)) || NOTICE.test(text)
 
 interface PageContext {
     post: string
     subreddit: string
     // A single comment's thread, whose top comment's parent isn't on the page
     single: boolean
+    // The comment it focuses on
+    focus: string
     me: string
 }
 const isOwn = (author: string, { me }: PageContext) => !!me && author.toLowerCase() === me.toLowerCase()
@@ -85,10 +90,12 @@ const isKeepable = (author: string, ctx: PageContext) => !!author && author !== 
 // is looked for, which costs no reduction of the words. Words whose reduced
 // HTML runs too long, such as a big table, are kept as their words alone.
 type Read = PageComment | 'erased' | undefined
-const wordsOf = (words: Element | null | undefined, keep: boolean): string | 'erased' | undefined => {
+const wordsOf = (words: Element | null | undefined, keep: boolean, author: string): string | 'erased' | undefined => {
     if (!words) return undefined
+    const shown = (words.textContent || '').trim()
+    if (author === DELETED_AUTHOR && NOTICE.test(shown)) return undefined
     if (isErased(words)) return 'erased'
-    if (!keep || isRedditStandIn((words.textContent || '').trim())) return undefined
+    if (!keep || isRedditStandIn(shown)) return undefined
     const html = keptCommentHTML(words)
     if (html.length <= MAX_KEPT_HTML) return html
     const text = keptCommentText(words)
@@ -107,7 +114,11 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     const [linkPost, , , linkSubreddit] = getFullIDsFromPath(permalink)
     // Only a comment of this thread, by its own attributes
     if (post !== ctx.post || (permalink && linkPost !== post)) return undefined
-    const html = wordsOf(markup.commentTextSlots.map(slot => ownPart(el, `[slot="${slot}"]`)).find(Boolean), keep)
+    const html = wordsOf(
+        markup.commentTextSlots.map(slot => ownPart(el, `[slot="${slot}"]`)).find(Boolean),
+        keep,
+        author,
+    )
     if (html === undefined || html === 'erased') return html
     const meta = ownPart(el, '[slot="commentMeta"]')
     return {
@@ -116,7 +127,7 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
         parent:
             el.getAttribute('parentid') ||
             commentIdOf(el.parentElement?.closest('shreddit-comment')) ||
-            (ctx.single ? '' : post),
+            topLevelParent(el, ctx),
         subreddit: linkSubreddit || ctx.subreddit,
         author,
         created:
@@ -126,12 +137,24 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     }
 }
 
+// A comment at the top of the page: the post's, except on a single comment's
+// page, where the focused comment, or one holding it for context, has a parent
+// that isn't shown. The rest of the top level, which such a page loads below
+// the focused comment, is the post's.
+const topLevelParent = (el: Element, ctx: PageContext) => {
+    if (!ctx.single) return ctx.post
+    const focused = newRedditCommentEl(ctx.focus)
+    return focused && !el.contains(focused) ? ctx.post : ''
+}
+
 function oldRedditComment(el: Element, ctx: PageContext, seen: number, keep: boolean): Read {
-    const author = el.getAttribute('data-author') || ''
+    // A comment with its fullname and words but no author is one whose account
+    // was deleted since
+    const author = el.getAttribute('data-author') || DELETED_AUTHOR
     if (!isKeepable(author, ctx)) return undefined
     const [linkPost, , , linkSubreddit] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
     if ((linkPost || ctx.post) !== ctx.post) return undefined
-    const html = wordsOf(el.querySelector(':scope > .entry .usertext-body .md'), keep)
+    const html = wordsOf(el.querySelector(':scope > .entry .usertext-body .md'), keep, author)
     if (html === undefined || html === 'erased') return html
     const parent = el.parentElement?.closest(OLD_REDDIT_COMMENT)
     return {
@@ -185,7 +208,7 @@ class Arrival {
         private ctx: PageContext,
         presentSeen: number,
     ) {
-        this.missing = new MissingComments(isNewReddit, ctx.post, ctx.single)
+        this.missing = new MissingComments(isNewReddit, ctx.post, ctx.focus)
         const selector = isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT
         document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
         this.watch = observe(document, selector, el => {
@@ -194,6 +217,14 @@ class Arrival {
         document.addEventListener('visibilitychange', this.whenHidden)
         window.addEventListener('pagehide', this.whenLeft)
         this.readSoon()
+        // Counted from the arrival too: a thread whose kept comments are all
+        // gone may show none to read, and Back puts back nodes met before
+        this.missing.soon()
+    }
+
+    // Reddit drew a tree anew on the same page: what it leaves out may differ
+    recount() {
+        if (!this.stopped) this.missing.soon()
     }
 
     private take(el: Element, seen: number) {
@@ -236,8 +267,8 @@ class Arrival {
             // Anything else is kept, even by an account deleted since, whose
             // comments Reddit still shows, by "[deleted]"
             if (tombstone) return
-        } else if (!el.hasAttribute('data-author')) {
-            // A tombstone, or a copy the extension placed. Old reddit's
+        } else if (!el.hasAttribute('data-author') && !el.hasAttribute('data-fullname')) {
+            // A tombstone, with no author or fullname. Old reddit's
             // "[removed]" could be a removal its author then deleted, so it
             // isn't filled in (Phase 2 checks it on the comment's own page).
             const [post] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
@@ -373,7 +404,11 @@ export async function startArchive(isNewReddit: boolean) {
         )
         return
     }
-    if (current && !current.stopped && current.path === window.location.pathname) return
+    clearEarlierRuns()
+    if (current && !current.stopped && current.path === window.location.pathname) {
+        current.recount()
+        return
+    }
     stopArchive()
     const presentSeen = firstArrival ? Math.floor(performance.timeOrigin) : Date.now()
     firstArrival = false
@@ -389,9 +424,19 @@ export async function startArchive(isNewReddit: boolean) {
     if (start !== starts || !state?.ok || window.location.pathname !== path) return
     current = new Arrival(
         isNewReddit,
-        { post, subreddit, single: !!comment, me: String(stored.last_logged_in_user || '') },
+        { post, subreddit, single: !!comment, focus: comment || '', me: String(stored.last_logged_in_user || '') },
         presentSeen,
     )
+}
+
+// What an earlier run of this script left on the page, as when an update
+// injects it again (background.ts): its note, and the copies it filled or
+// placed, which only it could take down. This run shows its own.
+let earlierRunsCleared = false
+const clearEarlierRuns = () => {
+    if (earlierRunsCleared) return
+    earlierRunsCleared = true
+    document.querySelectorAll(`.${NOTE}, .${PLACED}, .${KEPT_COPY}`).forEach(el => el.remove())
 }
 
 let listening = false
@@ -421,5 +466,6 @@ export const _resetArchivePage = () => {
     firstArrival = true
     listening = false
     awaitingShow = false
+    earlierRunsCleared = false
     met = new WeakSet()
 }

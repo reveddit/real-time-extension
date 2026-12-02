@@ -52,46 +52,43 @@ const kept = worker =>
 // Batches go every few seconds
 const SAVED = { timeout: 15000 }
 
-// The words inside each kept copy's closed shadow root, and its kind of root,
-// as DevTools sees them
-const keptCopies = async page => {
+// The page's document as DevTools sees it, closed shadow roots included: no
+// locator reaches into a closed root
+const pierced = async page => {
     const cdp = await page.context().newCDPSession(page)
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true })
-    await cdp.detach()
-    const copies = []
-    const textOf = node =>
-        (node.nodeType === 3 ? node.nodeValue : '') +
-        [...(node.children || []), ...(node.shadowRoots || [])].map(textOf).join('')
-    const walk = node => {
-        const attributes = node.attributes || []
-        const at = attributes.indexOf('class')
-        if (at >= 0 && attributes[at + 1].split(' ').includes(KEPT.slice(1))) {
-            copies.push({ type: node.shadowRoots?.[0]?.shadowRootType, text: textOf(node).replace(/\s+/g, ' ') })
-        }
-        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(walk)
-    }
-    walk(root)
-    return copies
+    return { cdp, root }
+}
+const childrenOf = node => [...(node.children || []), ...(node.shadowRoots || [])]
+const textOf = node => (node.nodeType === 3 ? node.nodeValue : '') + childrenOf(node).map(textOf).join('')
+// Every node from one down, shadow roots included, that passes the test
+const nodesWhere = (node, test, found = []) => {
+    if (test(node)) found.push(node)
+    childrenOf(node).forEach(child => nodesWhere(child, test, found))
+    return found
+}
+const hasClass = name => node => {
+    const attributes = node.attributes || []
+    const at = attributes.indexOf('class')
+    return at >= 0 && attributes[at + 1].split(' ').includes(name)
 }
 
-// The words of the note above a thread (archive-missing.ts), from its closed
-// shadow root, and a click on its button where it shows, as a person clicks:
-// no locator reaches into a closed root
-const noteNode = async page => {
-    const cdp = await page.context().newCDPSession(page)
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true })
-    let note
-    const walk = node => {
-        const attributes = node.attributes || []
-        const at = attributes.indexOf('class')
-        if (at >= 0 && attributes[at + 1] === 'rev-archive-note') note = node
-        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(walk)
-    }
-    walk(root)
-    return { cdp, note }
+// The words inside each kept copy's closed shadow root, and its kind of root
+const keptCopies = async page => {
+    const { cdp, root } = await pierced(page)
+    await cdp.detach()
+    return nodesWhere(root, hasClass(KEPT.slice(1))).map(node => ({
+        type: node.shadowRoots?.[0]?.shadowRootType,
+        text: textOf(node).replace(/\s+/g, ' '),
+    }))
 }
-const textOf = node =>
-    (node.nodeType === 3 ? node.nodeValue : '') + [...(node.children || []), ...(node.shadowRoots || [])].map(textOf).join('')
+
+// The words of the note above a thread (archive-missing.ts), and a click on its
+// button where it shows, as a person clicks
+const noteNode = async page => {
+    const { cdp, root } = await pierced(page)
+    return { cdp, note: nodesWhere(root, hasClass('rev-archive-note'))[0] }
+}
 const noteText = async page => {
     const { cdp, note } = await noteNode(page)
     await cdp.detach()
@@ -99,12 +96,7 @@ const noteText = async page => {
 }
 const pressCheck = async page => {
     const { cdp, note } = await noteNode(page)
-    let button
-    const find = node => {
-        if (node.nodeName === 'BUTTON') button = node
-        ;[...(node.children || []), ...(node.shadowRoots || [])].forEach(find)
-    }
-    find(note)
+    const [button] = nodesWhere(note, node => node.nodeName === 'BUTTON')
     const { model } = await cdp.send('DOM.getBoxModel', { backendNodeId: button.backendNodeId })
     await cdp.detach()
     const [x1, y1, , , x3, y3] = model.content

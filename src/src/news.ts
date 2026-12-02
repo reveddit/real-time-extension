@@ -105,7 +105,7 @@ export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
 // and drop the copy of a comment its author deleted or erased. On by default.
 // Flip to 'off' if reddit's markup ever makes a deletion look like a removal,
 // or a removal like a deletion: copies are still kept, and none is shown or
-// dropped.
+// dropped, by a fill or by a clicked check, which this turns off too.
 export const MECHANISM_ARCHIVE_FILL = 'archiveFill'
 // The personal archive's clicked checks of comments a thread no longer shows
 // (archive-check.ts), each a signed-out read of the comment's own page. On by

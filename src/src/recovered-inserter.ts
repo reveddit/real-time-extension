@@ -13,18 +13,23 @@
 // - a copy placed before, by another click or before Back, counts as placed,
 //   and its replies go under it.
 import { getFullIDsFromPath } from './common'
-import { findOldRedditCommentEl, newRedditCommentEl, openComment, ownPart } from './comment-dom'
+import { findOldRedditCommentEl, newRedditCommentEl, openComment, ownPart, PLACED } from './comment-dom'
 import { keptCopyHost, noteShownCopy } from './archive-fill'
-import { ShownCopy } from './archive-messages'
+import { CheckVerdict, ShownCopy } from './archive-messages'
 
-export const PLACED = 'rev-inserted-comment'
 const CHILDREN = 'rev-rec-children'
+
+// A copy placed on the page, by any inserter of this run or an earlier one
+export const placedCopy = (id: string): HTMLElement | undefined =>
+    document.querySelector<HTMLElement>(`.${PLACED}[data-rev-id="${id}"]`) || undefined
+export const placedIds = (): string[] =>
+    Array.from(document.querySelectorAll(`.${PLACED}[data-rev-id]`), el => el.getAttribute('data-rev-id') || '')
 
 export interface CheckedCopy extends ShownCopy {
     post: string
     parent: string
     // What the comment's own page showed
-    verdict: 'removed' | 'deleted' | 'unknown'
+    verdict: CheckVerdict
 }
 
 // A container's direct child of a class, made when it isn't there yet
@@ -75,9 +80,13 @@ export class RecoveredCommentInserter {
     }
 
     private onPage = (id: string) => !!(this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))
-    // Placed by this inserter, or by another before it
-    private placedCopy = (id: string): HTMLElement | undefined =>
-        this.placed.get(id) || document.querySelector<HTMLElement>(`.${PLACED}[data-rev-id="${id}"]`) || undefined
+    // Placed by this inserter while still on the page, or by another before
+    // it. Reddit drawing the tree anew, as when the sort changes, takes the
+    // copies with the old one, and the next check places them again.
+    private placedCopy = (id: string): HTMLElement | undefined => {
+        const el = this.placed.get(id)
+        return el?.isConnected ? el : placedCopy(id)
+    }
 
     // Where a copy with this parent goes: under a copy placed before, under the
     // parent on the page, or at the top of the thread, ahead of its comments

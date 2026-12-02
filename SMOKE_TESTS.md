@@ -113,6 +113,10 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] "check" puts back a comment a moderator removed under its parent, a removed reply under it too; one its author deleted leaves the count and the usage line
 - [ ] Old reddit: a "[removed]" you read gets the same note, and a confirmed removal shows your copy under it
 - [ ] While a second account signs in, "check" reads nothing and says to try again; the same right after Reddit refuses with a 429
+- [ ] A thread whose every comment you read was removed, so it shows none, gets the note too, and so does a thread you come back to with Back
+- [ ] A check's reads come from the extension's background (about:debugging, Inspect, Network), with no Cookie header and no `rv_public` in the address, never through an open Reddit tab
+- [ ] A thread in a private or 18+ community: "check" says Reddit's page didn't say, and nothing there is offered again for a day
+- [ ] A single comment's page opened from a notification, with context: the note counts only that comment's missing replies, not its parent's other replies
 
 ---
 

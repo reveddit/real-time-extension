@@ -10,7 +10,8 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, vi } from 'vitest'
 import { parseHTML, DOMParser } from 'linkedom'
 import { POST, THREAD, comment, thread, oldComment, oldThread } from '../reddit-markup.js'
-import { RecoveredCommentInserter, PLACED } from '../../src/src/recovered-inserter'
+import { RecoveredCommentInserter } from '../../src/src/recovered-inserter'
+import { PLACED } from '../../src/src/comment-dom'
 import { KEPT_COPY } from '../../src/src/archive-fill'
 
 let document

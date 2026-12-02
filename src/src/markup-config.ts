@@ -22,8 +22,9 @@ export interface MarkupConfig {
     commentButtonSlots: string[]
     // Slots inside <shreddit-post>, the first of which takes the subscribe button
     postButtonSlots: string[]
-    // What the personal archive (archive-page.ts) reads a moderator's tombstone
-    // from, on <shreddit-comment>: the slot holding a comment's own words, which
+    // What the personal archive (archive-page.ts, and a clicked check's read of
+    // a comment's own page in parse_html/new.ts ownCommentVerdict) reads a
+    // moderator's tombstone from, on <shreddit-comment>: the slot holding a comment's own words, which
     // a tombstone lacks; the attributes marking its author's deletion, which a
     // moderator's removal lacks; and its post and its permalink, which only a
     // moderator's removal keeps. An added text slot makes a tombstone harder to

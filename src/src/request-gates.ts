@@ -130,10 +130,13 @@ export const noteCapabilityWorked = (capability: RestingCapability) =>
 // support triage stop calling it rate limiting.
 const RATE_LIMIT_STATUSES = new Set([429])
 
+// The HTTP status a failed request's message names ('request failed: 403'), or 0
+export const failedStatus = (err: unknown): number =>
+    Number(/request failed: (\d+)/.exec(String((err as Error)?.message ?? err ?? ''))?.[1]) || 0
+
 export const flagIfRateLimited = (err: Error) => {
-    const m = err.message.match(/request failed: (\d+)/)
-    if (!m) return
-    const status = Number(m[1])
+    const status = failedStatus(err)
+    if (!status) return
     if (RATE_LIMIT_STATUSES.has(status)) {
         setWarningBadge('rate_limited')
     } else if (status === 403) {

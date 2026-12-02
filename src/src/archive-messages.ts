@@ -41,6 +41,8 @@ export const MAX_ASKED = 50
 // Comments one click checks, each a read of its own page; the rest wait for
 // the next click
 export const MAX_CHECKED_PER_CLICK = 10
+// How long a comment whose check came back unknown isn't asked about again
+export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
 // What a check finds on a comment's own page
 export type CheckVerdict = 'removed' | 'deleted' | 'unknown'
 // A comment kept for a thread, as its page compares them with what it shows

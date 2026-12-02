@@ -26,6 +26,7 @@ import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
 import { DELETED_AUTHOR } from '../common'
+import { CheckVerdict } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
 interface PublicItem {
@@ -430,7 +431,6 @@ export const classifyCommentPage = (
 // removal. Anything else is unknown: a page without the comment, a live one, a
 // challenge, a gate or a login wall. Never removed from absence, unlike
 // classifyCommentPage.
-export type OwnCommentVerdict = 'removed' | 'deleted' | 'unknown'
 // A bare attribute (is-comment-deleted), outside any quoted value
 const QUOTED_VALUE_REGEX = /"[^"]*"/g
 const hasBareAttr = (tagAttrs: string, name: string): boolean =>
@@ -439,7 +439,7 @@ const hasBareAttr = (tagAttrs: string, name: string): boolean =>
     )
 // Where a comment's own part ends: its first reply, or its end
 const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
-export const ownCommentVerdict = (html: string, commentId: string): OwnCommentVerdict => {
+export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict => {
     const markup = getMarkupConfig()
     for (const m of html.matchAll(COMMENT_TAG_REGEX)) {
         // HTML's attribute names have no case: thingId, postId

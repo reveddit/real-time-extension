@@ -144,6 +144,36 @@ describe('saving what a new reddit thread shows', () => {
         expect(sentOf('archive-drop')).toEqual([])
     })
 
+    it('takes a live author’s words even when they read like a tombstone’s notice', async () => {
+        await open(THREAD, thread([comment('t1_a', { text: 'Comment deleted by user' })]))
+        expect(savedIds()).toEqual(['t1_a'])
+    })
+
+    it('keeps an old reddit comment whose account was deleted since, with its fullname and words but no author', async () => {
+        const gone = oldComment('t1_gone').replace(/ data-author="[^"]*"/, '')
+        await open(THREAD, oldThread([gone, oldComment('t1_live')]), { newReddit: false })
+        expect(saved()).toEqual([
+            expect.objectContaining({ id: 't1_gone', author: '[deleted]' }),
+            expect.objectContaining({ id: 't1_live', author: 'someone' }),
+        ])
+    })
+
+    it('gives the post as parent to the rest of the top level a single comment’s page loads, and none to the focused one', async () => {
+        await open(`${THREAD}f/`, thread([comment('t1_f'), comment('t1_other')]))
+        expect(saved()).toEqual([
+            expect.objectContaining({ id: 't1_f', parent: '' }),
+            expect.objectContaining({ id: 't1_other', parent: POST }),
+        ])
+    })
+
+    it('gives no parent to a comment shown above the focused one for context', async () => {
+        await open(`${THREAD}f/`, thread([comment('t1_p', { replies: comment('t1_f', { parent: 't1_p' }) })]))
+        expect(saved()).toEqual([
+            expect.objectContaining({ id: 't1_p', parent: '' }),
+            expect.objectContaining({ id: 't1_f', parent: 't1_p' }),
+        ])
+    })
+
     it('drops the copy of a comment its author erased by an edit, as a deletion does (the user, 11-30)', async () => {
         await open(
             THREAD,
@@ -607,11 +637,12 @@ describe('Reddit’s times', () => {
 // Phase 2 (archive-missing.ts): which comments read here the thread leaves out,
 // where nothing on the page could still hide them, ancestors first
 describe('what the page leaves out, as counted', () => {
-    const page = ({ on = [], loaded = true, complete = [], single = false, toCheck = [] } = {}) => ({
+    const page = ({ on = [], loaded = true, complete = [], single = false, focus = [], toCheck = [] } = {}) => ({
         has: id => on.includes(id),
         showsAllReplies: id => complete.includes(id),
         topLevelLoaded: loaded,
         single,
+        underFocus: id => focus.includes(id),
         toCheck,
     })
     const NOW = CREATED_MS + 60 * 60 * 1000
@@ -634,6 +665,21 @@ describe('what the page leaves out, as counted', () => {
             ['t1_b', 't1_c'],
         ],
         ['old reddit’s "[removed]", which is on the page', [{ id: 't1_rem', parent: POST }], { on: ['t1_rem'], toCheck: ['t1_rem'] }, ['t1_rem']],
+        [
+            'in a single comment’s view, only under the focused comment, not under a parent shown for context',
+            [
+                { id: 't1_s', parent: 't1_p' },
+                { id: 't1_m', parent: 't1_f' },
+            ],
+            { on: ['t1_p', 't1_f'], complete: ['t1_p', 't1_f'], single: true, focus: ['t1_f'] },
+            ['t1_m'],
+        ],
+        [
+            'a comment marked unknown at a time to come, as after the clock went back, as the background reads it',
+            [{ id: 't1_b', parent: 't1_a', checkedAt: CREATED_MS + 2 * 60 * 60 * 1000 }],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            ['t1_b'],
+        ],
     ])('%s', (_, kept, view, candidates) => {
         expect(missingCandidates(kept, page(view), NOW)).toEqual(candidates)
     })
@@ -742,6 +788,97 @@ describe('the note, and a click’s check (Phase 2)', () => {
         expect(sentOf('archive-check')[0].ids).toEqual(['t1_rem'])
         const tombstone = document.querySelector('.thing.comment.deleted')
         expect(tombstone.querySelector(':scope > .entry > .rev-kept-copy')).toBeTruthy()
+        // Filled, it shows the copy: nothing more is offered, nor read again
+        expect(noteText()).toContain('1 comment put back below')
+        expect(note().querySelector('button')).toBeNull()
+    })
+
+    it('counts what a thread leaves out though it shows no comment at all, on new and old reddit', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        await open(THREAD, thread([]))
+        await settled()
+        expect(noteText()).toContain('1 comment you read here isn')
+        _resetArchivePage()
+        await open(THREAD, oldThread([]), { newReddit: false })
+        await settled()
+        expect(noteText()).toContain('1 comment you read here isn')
+    })
+
+    it('counts again after Back, though every comment the page puts back was met before', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(note()).toBeDefined()
+        window.location.pathname = OTHER_THREAD
+        await startArchive(true)
+        expect(note()).toBeUndefined()
+        window.location.pathname = THREAD
+        await startArchive(true)
+        await settled()
+        expect(noteText()).toContain('1 comment you read here isn')
+    })
+
+    it('asks nothing from a note whose page moved on', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        const button = note().querySelector('button')
+        window.location.pathname = OTHER_THREAD
+        await startArchive(true)
+        button.click()
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-check')).toEqual([])
+    })
+
+    it('takes down what an earlier run of the script left, as after an update injects it again', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        const leftovers = '<div class="rev-archive-note"></div><div class="rev-inserted-comment" data-rev-id="t1_old"></div>'
+        await open(THREAD, leftovers + thread([comment('t1_a')]))
+        expect(document.querySelector('[data-rev-id="t1_old"]')).toBeNull()
+        await settled()
+        expect(document.querySelectorAll('.rev-archive-note')).toHaveLength(1)
+    })
+
+    it('puts a copy back again after Reddit draws the tree anew at the same address', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        answers['archive-check'] = removedAll
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await pressCheck()
+        expect(placed('t1_gone')).toBeTruthy()
+        const fresh = document.createElement('div')
+        fresh.innerHTML = commentTree([comment('t1_a')])
+        document.querySelector('shreddit-comment-tree').replaceWith(...fresh.childNodes)
+        await startArchive(true)
+        await settled()
+        expect(placed('t1_gone')).toBeNull()
+        await pressCheck()
+        expect(placed('t1_gone')).toBeTruthy()
+    })
+
+    it('fills a tombstone though a check put one of its replies back under it first', async () => {
+        keptHere({ id: 't1_r', parent: 't1_t' })
+        answers['archive-check'] = removedAll
+        let answerShow
+        answers['archive-show'] = () => new Promise(resolve => (answerShow = resolve))
+        await open(THREAD, thread([comment('t1_t', { kind: 'removed', replies: comment('t1_live', { parent: 't1_t' }) })]))
+        await settled()
+        await pressCheck()
+        expect(placed('t1_r')).toBeTruthy()
+        answerShow({ ok: true, copies: [{ id: 't1_t', author: 'someone', html: '<p>Mine</p>', readAt: CREATED_MS }], later: [] })
+        await vi.advanceTimersByTimeAsync(50)
+        // The reply's copy, and the tombstone's own
+        expect(tombstone('t1_t').querySelectorAll('.rev-kept-copy')).toHaveLength(2)
+    })
+
+    it('counts only the focused comment’s own missing replies in a single comment’s thread', async () => {
+        keptHere({ id: 't1_s', parent: 't1_p' }, { id: 't1_m', parent: 't1_f' })
+        answers['archive-check'] = removedAll
+        await open(`${THREAD}f/`, thread([comment('t1_p', { replies: comment('t1_f', { parent: 't1_p' }) })]))
+        await settled()
+        expect(noteText()).toContain('1 comment you read here isn')
+        await pressCheck()
+        expect(sentOf('archive-check')[0].ids).toEqual(['t1_m'])
     })
 
     it('names a copy’s author as Reddit does, "[deleted]" for an account deleted since', async () => {

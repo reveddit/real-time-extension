@@ -524,6 +524,24 @@ const overlaps = [
             expect(state.page?.served?.route).toBeDefined()
         },
     },
+    // ... and two fetchers at once: a lookup's, and a clicked check's
+    // (archive-check.ts), each saving inside oneAtATime
+    {
+        name: "the www route memory keeps what a lookup and a clicked check, saving at once, each learned",
+        setup: async context => {
+            vi.stubGlobal('fetch', async () => res(200, '<html><body>a page</body></html>'))
+            context.lookup = await getWwwHtmlFetcher()
+            context.check = await getWwwHtmlFetcher({ kind: 'archive' })
+        },
+        keys: WWW_ROUTE_STATE_KEY,
+        first: context => context.lookup.fetchHtml('https://www.reddit.com/user/alice/comments/'),
+        second: context => context.check.fetchHtml('https://www.reddit.com/r/pics/comments/abc/comment/def/'),
+        expect: () => {
+            const state = __getLocalStorage()[WWW_ROUTE_STATE_KEY]
+            expect(state.profile?.served?.route).toBeDefined()
+            expect(state.archive?.served?.route).toBeDefined()
+        },
+    },
 
     // personal_archive (storage.ts setArchiveSettings): the options page's
     // controls, the invites on the popup and the what's-new page, and the
@@ -641,7 +659,9 @@ describe('the same two writes one after the other', () => {
 // What only the background's checks keep: the www route memory, the page
 // verdicts, the failure streaks, the profile control, the second account's
 // verdicts and its sign-in, and the cookie snapshot. One check runs at a time
-// (rule_check_cycles), so each is written in sequence. The logged-out reads'
+// (rule_check_cycles), so each is written in sequence, except the www route
+// memory, which a clicked check's fetcher saves too, one save at a time (the
+// row above). The logged-out reads'
 // cookies are the background's alone too: it holds them in memory and saves
 // them, and a page only reads their marker (public-cookies.ts).
 const BACKGROUND_ONLY = [

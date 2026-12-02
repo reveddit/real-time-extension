@@ -14,6 +14,7 @@ import { getRemoteWwwRouteOrder } from './news'
 import { dlog } from './diaglog'
 import { WWW_FETCH_TIMEOUT_MS, withDeadline, isFresh } from './logged-in-fetch'
 import { publicViewMarking, publicCookiesSettled, requestPublicCookiesStartOver } from './public-cookies'
+import { oneAtATime } from './one-at-a-time'
 
 declare const content: { fetch?: typeof fetch } | undefined
 
@@ -239,7 +240,14 @@ export const _fetchViaExecuteScript = async (
 // rests monitoring's page reads.
 const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
 
-export type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
+type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
+
+// The archive's checks read other people's comments the person read: with no
+// cookies at all, not the logged-out jar's, which also reads the person's own
+// profile, and never through a tab, whose page and address are the person's.
+// So no read ties their account to what they read. A login page there is that
+// thread's own gate, not a wall on every page of the kind.
+const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 
 export const wwwPageKind = (url: string): WwwPageKind => {
     const path = url.replace(/^https?:\/\/[^/]+/, '')
@@ -457,9 +465,10 @@ interface WwwHtmlFetcher {
 
 // kind: one kind of page for every fetch, rather than each URL's own
 export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind } = {}): Promise<WwwHtmlFetcher> => {
+    const unlinked = !!ownKind && UNLINKED_KINDS.has(ownKind)
     let tabs: any[] = []
     try {
-        if (typeof chrome !== 'undefined' && chrome.tabs) {
+        if (!unlinked && typeof chrome !== 'undefined' && chrome.tabs) {
             tabs = await browser.tabs.query({ url: ['https://www.reddit.com/*'] })
         }
     } catch {
@@ -484,19 +493,23 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     // Every route's request carries the logged-out cookie jar's marker, so
     // reddit gets back the cookies it set (public-cookies.ts). A fault there
     // never stops a lookup: its requests then go out as they used to.
-    const mark = await publicViewMarking().catch(() => (url: string) => url)
+    const mark = unlinked ? (url: string) => url : await publicViewMarking().catch(() => (url: string) => url)
     let dirty = false
+    // One fetcher's save at a time: a check's fetcher and monitoring's can
+    // save at once, and the later write would put back the other's stale copy
     const saveState = async () => {
         if (!dirty) {
             return
         }
         dirty = false
         try {
-            const stored = ((await browser.storage.local.get({ [WWW_ROUTE_STATE_KEY]: null })) as any)[
-                WWW_ROUTE_STATE_KEY
-            ]
-            mergeRouteState(state, readRouteState(stored, Date.now()))
-            await browser.storage.local.set({ [WWW_ROUTE_STATE_KEY]: state })
+            await oneAtATime(WWW_ROUTE_STATE_KEY, async () => {
+                const stored = ((await browser.storage.local.get({ [WWW_ROUTE_STATE_KEY]: null })) as any)[
+                    WWW_ROUTE_STATE_KEY
+                ]
+                mergeRouteState(state, readRouteState(stored, Date.now()))
+                await browser.storage.local.set({ [WWW_ROUTE_STATE_KEY]: state })
+            })
         } catch {
             /* ignored */
         }
@@ -618,6 +631,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         }
     }
     const noteLoginWall = (kind: WwwPageKind, route: WwwRoute, err: RouteError) => {
+        if (unlinked) return
         const own = kindState(kind)
         const now = Date.now()
         const ongoing = loginWallOf(own)

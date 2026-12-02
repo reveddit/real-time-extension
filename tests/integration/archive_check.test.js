@@ -10,7 +10,7 @@ import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
-import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { res } from '../mocks/responses.js'
 import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment } from '../reddit-markup.js'
@@ -239,6 +239,113 @@ describe('the background’s check', () => {
         expect(await check(['t1_a'])).toEqual({ ok: false, error: 'off' })
         expect(await background.send({ action: 'archive-kept', post: POST }, fromThread)).toMatchObject({ checks: false })
         expect(requests).toEqual([])
+    })
+
+    it('checks nothing while the fills’ remote switch is off, since a check shows and drops copies too', async () => {
+        await keepComments([record('t1_a')])
+        pages = { t1_a: commentPage('t1_a', { kind: 'deleted' }) }
+        await browserMock.storage.local.set({ dev_disable_archive_fill: true })
+        expect(await check(['t1_a'])).toEqual({ ok: false, error: 'off' })
+        expect(await background.send({ action: 'archive-kept', post: POST }, fromThread)).toMatchObject({ checks: false })
+        expect(requests).toEqual([])
+        expect(await keptOfPost(POST)).toHaveLength(1)
+    })
+
+    it('reads with no cookies and no marker, and never through a tab, so nothing ties it to the account', async () => {
+        await keepComments([record('t1_rem')])
+        pages = { t1_rem: commentPage('t1_rem', { kind: 'removed' }) }
+        const toTabs = []
+        const [query, sendMessage] = [browserMock.tabs.query, browserMock.tabs.sendMessage]
+        browserMock.tabs.query = async () => [{ id: 7, url: `${WWW}/user/someone/` }]
+        browserMock.tabs.sendMessage = async (...args) => toTabs.push(args)
+        try {
+            expect(await check(['t1_rem'])).toMatchObject({ ok: true, verdicts: { t1_rem: 'removed' } })
+        } finally {
+            Object.assign(browserMock.tabs, { query, sendMessage })
+        }
+        expect(toTabs).toEqual([])
+        expect(requests).toEqual([expect.objectContaining({ credentials: 'omit' })])
+        expect(requests[0].url).not.toContain('rv_public')
+    })
+
+    it('reads a thread kept from signed-out readers as unknown, every comment the click asked about', async () => {
+        await keepComments([record('t1_a'), record('t1_b'), record('t1_c')])
+        globalThis.fetch = vi.fn(async url => {
+            requests.push({ url: String(url) })
+            return res(403, 'forbidden')
+        })
+        expect(await check(['t1_a', 't1_b', 't1_c'])).toMatchObject({
+            ok: true,
+            verdicts: { t1_a: 'unknown', t1_b: 'unknown', t1_c: 'unknown' },
+            later: [],
+        })
+        expect((await keptOfPost(POST)).every(ref => ref.checkedAt)).toBe(true)
+        // Not asked again for a day, and nothing read for the comments after the first
+        const reads = requests.length
+        expect(await check(['t1_a', 't1_b', 't1_c'])).toMatchObject({ ok: true, verdicts: {} })
+        expect(requests).toHaveLength(reads)
+        expect(requests.every(r => r.url.includes('/comment/a/'))).toBe(true)
+    })
+
+    it('reads a comment whose page is gone as unknown, and goes on to the next', async () => {
+        await keepComments([record('t1_gone'), record('t1_rem')])
+        pages = { t1_rem: commentPage('t1_rem', { kind: 'removed' }) }
+        expect(await check(['t1_gone', 't1_rem'])).toMatchObject({
+            ok: true,
+            verdicts: { t1_gone: 'unknown', t1_rem: 'removed' },
+            later: [],
+        })
+    })
+
+    it('asks its gates right before each read, after the gap', async () => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        _checkPace.gapMs = 60
+        pages = {
+            t1_a: () => {
+                // A second account starts signing in while the check waits out its gap
+                setTimeout(() => browserMock.storage.local.set({ [VIEWER_CONNECT_KEY]: { started: Date.now(), main: [] } }), 10)
+                return res(200, commentPage('t1_a'), 'text/html; charset=utf-8')
+            },
+            t1_b: commentPage('t1_b'),
+        }
+        expect(await check(['t1_a', 't1_b'])).toMatchObject({ verdicts: { t1_a: 'unknown' }, later: ['t1_b'], stopped: 'busy' })
+        expect(requests).toHaveLength(1)
+        await browserMock.storage.local.remove(VIEWER_CONNECT_KEY)
+    })
+
+    it('stops, and changes nothing, once the archive is turned off during a check', async () => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        _checkPace.gapMs = 20
+        const turnedOff = { on: false, days: 30, resetAt: Date.now() }
+        pages = {
+            t1_a: async () => {
+                await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: turnedOff })
+                background.storageChanged(
+                    { [ARCHIVE_SETTINGS_KEY]: { oldValue: { on: true, days: 30, resetAt: 0 }, newValue: turnedOff } },
+                    'local',
+                )
+                return res(200, commentPage('t1_a', { kind: 'removed' }), 'text/html; charset=utf-8')
+            },
+            t1_b: commentPage('t1_b', { kind: 'deleted' }),
+        }
+        expect(await check(['t1_a', 't1_b'])).toEqual({ ok: false, error: 'off' })
+        expect(requests).toHaveLength(1)
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_a', parent: POST },
+            { id: 't1_b', parent: POST },
+        ])
+    })
+
+    it('waits no longer than the gap between reads, even after the clock went back', async () => {
+        await keepComments([record('t1_a')])
+        pages = { t1_a: commentPage('t1_a') }
+        _checkPace.gapMs = 40
+        const session = {}
+        browserMock.storage.session = makeStorageArea(() => session)
+        session.personal_archive_check_read_at = Date.now() + 60 * 60 * 1000
+        const started = Date.now()
+        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'unknown' } })
+        expect(Date.now() - started).toBeLessThan(1000)
     })
 
     it('checks only for the thread the page shows', async () => {

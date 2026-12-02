@@ -18,11 +18,19 @@ import {
 } from './comment-dom'
 import { getFullIDsFromPath } from './common'
 import { element } from './dom-helpers'
-import { fillOldRedditTombstone } from './archive-fill'
-import { RecoveredCommentInserter, PLACED } from './recovered-inserter'
-import { ARCHIVE_KEPT, ARCHIVE_CHECK, MAX_ASKED, KeptRef, ShownCopy, CheckVerdict } from './archive-messages'
+import { isFresh } from './logged-in-fetch'
+import { fillOldRedditTombstone, KEPT_COPY } from './archive-fill'
+import { RecoveredCommentInserter, placedCopy, placedIds } from './recovered-inserter'
+import {
+    ARCHIVE_KEPT,
+    ARCHIVE_CHECK,
+    MAX_ASKED,
+    UNKNOWN_CHECK_MS,
+    KeptRef,
+    ShownCopy,
+    CheckVerdict,
+} from './archive-messages'
 
-const DAY_MS = 24 * 60 * 60 * 1000
 // How long the page must stay as it is before what it leaves out is counted
 export const STABLE_MS = 3000
 // What says more is still to load. New reddit: a comment's hidden replies, an
@@ -33,12 +41,12 @@ const MORE_REPLIES_COUNT = 'a[slot="more-comments-permalink"]'
 const TOP_LEVEL_LOADERS = '#top-level-more-comments-partial, template#deferred-comments'
 const OLD_MORE_REPLIES = ':scope > .child .morechildren, :scope > .child .deepthread'
 const OLD_TOP_LEVEL_MORE = '.commentarea > .sitetable > .morechildren'
-const NOTE = 'rev-archive-note'
+export const NOTE = 'rev-archive-note'
 
 export const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
 
 // What the page shows, as the count of what it leaves out reads it
-export interface PageView {
+interface PageView {
     // A comment on the page, its tombstone, or a copy placed there
     has: (id: string) => boolean
     // Whether nothing more of a comment's replies is still to load
@@ -47,6 +55,8 @@ export interface PageView {
     topLevelLoaded: boolean
     // A single comment's thread, which shows only that comment's replies
     single: boolean
+    // There, whether a comment, or a copy placed, is the focused one or inside it
+    underFocus: (id: string) => boolean
     // On the page, but to be checked anyway: old reddit's "[removed]"
     toCheck: string[]
 }
@@ -55,10 +65,12 @@ export interface PageView {
 // them: each one, with every missing kept ancestor between it and the nearest
 // comment on the page or the post, ancestors first. A chain any of whose
 // members came back unknown in the last day is left out whole, since its
-// members below that one couldn't be placed.
+// members below that one couldn't be placed. In a single comment's thread,
+// only the focused comment's own missing replies count: a parent shown for
+// context shows none of its other replies.
 export function missingCandidates(kept: KeptRef[], page: PageView, now: number): string[] {
     const byId = new Map(kept.map(ref => [ref.id, ref]))
-    const checkedLately = (ref: KeptRef) => !!ref.checkedAt && now - ref.checkedAt < DAY_MS
+    const checkedLately = (ref: KeptRef) => !!ref.checkedAt && isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now)
     const candidates: string[] = []
     const taken = new Set<string>()
     const take = (id: string) => {
@@ -85,7 +97,7 @@ export function missingCandidates(kept: KeptRef[], page: PageView, now: number):
         if (!anchor || chain.some(checkedLately)) continue
         const nothingHides = anchor.startsWith('t3_')
             ? page.topLevelLoaded && !page.single
-            : page.showsAllReplies(anchor)
+            : page.showsAllReplies(anchor) && (!page.single || page.underFocus(anchor))
         if (nothingHides) chain.forEach(member => take(member.id))
     }
     for (const id of page.toCheck) {
@@ -95,12 +107,12 @@ export function missingCandidates(kept: KeptRef[], page: PageView, now: number):
     return candidates
 }
 
-const placedCopy = (id: string) => document.querySelector(`.${PLACED}[data-rev-id="${id}"]`)
+const within = (focused: Element | null | undefined, el: Element | null | undefined) =>
+    !!focused && !!el && focused.contains(el)
 
-const newRedditView = (post: string, single: boolean): PageView => {
-    const ids = new Set<string>()
+const newRedditView = (post: string, focus: string): PageView => {
+    const ids = new Set<string>(placedIds())
     document.querySelectorAll(commentSelector()).forEach(el => ids.add(commentIdOf(el)))
-    document.querySelectorAll(`.${PLACED}[data-rev-id]`).forEach(el => ids.add(el.getAttribute('data-rev-id') || ''))
     const tree = Array.from(document.querySelectorAll('shreddit-comment-tree')).some(
         el => el.getAttribute('post-id') === post,
     )
@@ -112,22 +124,24 @@ const newRedditView = (post: string, single: boolean): PageView => {
             return !!el && !ownPart(el, MORE_REPLIES) && !/\d/.test(ownPart(el, MORE_REPLIES_COUNT)?.textContent || '')
         },
         topLevelLoaded: tree && !document.querySelector(TOP_LEVEL_LOADERS),
-        single,
+        single: !!focus,
+        underFocus: id => within(newRedditCommentEl(focus), newRedditCommentEl(id) || placedCopy(id)),
         toCheck: [],
     }
 }
 
-const oldRedditView = (post: string, single: boolean): PageView => {
-    const ids = new Set<string>()
+const oldRedditView = (post: string, focus: string): PageView => {
+    const ids = new Set<string>(placedIds())
     const toCheck: string[] = []
     document.querySelectorAll('.thing.comment').forEach(el => {
         const id = oldRedditCommentId(el)
         if (!id) return
         ids.add(id)
         const [ofPost] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
-        if (isOldRedditRemoval(el) && ofPost === post) toCheck.push(id)
+        // A "[removed]" a check filled in already shows the copy
+        const filled = el.querySelector(`:scope > .entry > .${KEPT_COPY}`)
+        if (isOldRedditRemoval(el) && ofPost === post && !filled) toCheck.push(id)
     })
-    document.querySelectorAll(`.${PLACED}[data-rev-id]`).forEach(el => ids.add(el.getAttribute('data-rev-id') || ''))
     return {
         has: id => ids.has(id),
         showsAllReplies: id => {
@@ -136,7 +150,8 @@ const oldRedditView = (post: string, single: boolean): PageView => {
             return !!el && !el.querySelector(OLD_MORE_REPLIES)
         },
         topLevelLoaded: !document.querySelector(OLD_TOP_LEVEL_MORE),
-        single,
+        single: !!focus,
+        underFocus: id => within(findOldRedditCommentEl(focus), findOldRedditCommentEl(id) || placedCopy(id)),
         toCheck,
     }
 }
@@ -201,7 +216,8 @@ export class MissingComments {
     constructor(
         private isNewReddit: boolean,
         private post: string,
-        private single: boolean,
+        // The comment a single comment's thread focuses on, or none
+        private focus: string,
     ) {
         this.inserter = new RecoveredCommentInserter(isNewReddit, post)
     }
@@ -218,13 +234,14 @@ export class MissingComments {
         const answer = await message({ action: ARCHIVE_KEPT, post: this.post })
         if (this.stopped) return
         this.kept = answer?.ok && answer.checks ? answer.kept : []
-        const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.single)
+        const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
         this.candidates = missingCandidates(this.kept, page, Date.now())
         this.render()
     }
 
     private async check() {
-        if (this.checking || !this.candidates.length) return
+        // A note left behind on the page, as Back puts one back, asks nothing
+        if (this.stopped || this.checking || !this.candidates.length) return
         this.checking = true
         this.render()
         const asked = this.candidates.slice(0, MAX_ASKED)
@@ -261,6 +278,8 @@ export class MissingComments {
     }
 
     private render() {
+        // One note a page: another, as Back or an update leaves, goes
+        document.querySelectorAll(`.${NOTE}`).forEach(el => el !== this.host && el.remove())
         const offer = this.candidates.length
         if (!offer && !this.told) {
             this.host?.remove()

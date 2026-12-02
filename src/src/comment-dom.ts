@@ -3,10 +3,14 @@ import { DELETED_AUTHOR, getFullIDsFromPath } from './common'
 
 // A comment's replies sit inside it, so a plain lookup can land on a reply's part
 export function ownPart(comment: Element, selector: string): HTMLElement | undefined {
-    return Array.from(comment.querySelectorAll(selector)).find(el => el.closest('shreddit-comment') === comment) as
+    return Array.from(comment.querySelectorAll(selector)).find(el => el.closest(NESTED) === comment) as
         | HTMLElement
         | undefined
 }
+// A copy the personal archive put back under a comment (recovered-inserter.ts)
+// is a reply too, so its parts aren't the comment's own
+export const PLACED = 'rev-inserted-comment'
+const NESTED = `shreddit-comment, .${PLACED}`
 
 // Reddit has spelled this thingId and thing-id. Attribute names on a page read lowercase.
 const commentIdAttributes = () => getMarkupConfig().commentIdAttributes.map(name => name.toLowerCase())
