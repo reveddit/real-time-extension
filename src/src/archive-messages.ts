@@ -16,7 +16,14 @@ export const ARCHIVE_CHECK = 'archive-check'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
-export const ARCHIVE_PAGE_ACTIONS = [ARCHIVE_STATE, ARCHIVE_SAVE, ARCHIVE_SHOW, ARCHIVE_DROP, ARCHIVE_KEPT, ARCHIVE_CHECK]
+export const ARCHIVE_PAGE_ACTIONS = [
+    ARCHIVE_STATE,
+    ARCHIVE_SAVE,
+    ARCHIVE_SHOW,
+    ARCHIVE_DROP,
+    ARCHIVE_KEPT,
+    ARCHIVE_CHECK,
+]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one

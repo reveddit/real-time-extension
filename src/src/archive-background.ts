@@ -333,7 +333,8 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         if (!POST.test(post) || !isIds(ids)) return FORBIDDEN
         // A tombstone is asked about by its own thread's page. Copies are
         // dropped by the page of their thread, or one Reddit moved on from.
-        const own = action === ARCHIVE_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
+        const own =
+            action === ARCHIVE_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
         if (!own) return FORBIDDEN
         // The remote switch stops all a page's tombstones lead to: fills, and
         // drops, so a change in Reddit's markup can't delete the copies

@@ -434,7 +434,9 @@ export type OwnCommentVerdict = 'removed' | 'deleted' | 'unknown'
 // A bare attribute (is-comment-deleted), outside any quoted value
 const QUOTED_VALUE_REGEX = /"[^"]*"/g
 const hasBareAttr = (tagAttrs: string, name: string): boolean =>
-    new RegExp(`(?:^|\\s)${name.replace(/[^\w-]/g, '')}(?=[\\s=/]|$)`, 'i').test(tagAttrs.replace(QUOTED_VALUE_REGEX, '""'))
+    new RegExp(`(?:^|\\s)${name.replace(/[^\w-]/g, '')}(?=[\\s=/]|$)`, 'i').test(
+        tagAttrs.replace(QUOTED_VALUE_REGEX, '""'),
+    )
 // Where a comment's own part ends: its first reply, or its end
 const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
 export const ownCommentVerdict = (html: string, commentId: string): OwnCommentVerdict => {

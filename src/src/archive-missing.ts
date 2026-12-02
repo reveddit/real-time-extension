@@ -83,7 +83,9 @@ export function missingCandidates(kept: KeptRef[], page: PageView, now: number):
             member = above
         }
         if (!anchor || chain.some(checkedLately)) continue
-        const nothingHides = anchor.startsWith('t3_') ? page.topLevelLoaded && !page.single : page.showsAllReplies(anchor)
+        const nothingHides = anchor.startsWith('t3_')
+            ? page.topLevelLoaded && !page.single
+            : page.showsAllReplies(anchor)
         if (nothingHides) chain.forEach(member => take(member.id))
     }
     for (const id of page.toCheck) {
@@ -107,9 +109,7 @@ const newRedditView = (post: string, single: boolean): PageView => {
         showsAllReplies: id => {
             if (placedCopy(id)) return true
             const el = newRedditCommentEl(id)
-            return (
-                !!el && !ownPart(el, MORE_REPLIES) && !/\d/.test(ownPart(el, MORE_REPLIES_COUNT)?.textContent || '')
-            )
+            return !!el && !ownPart(el, MORE_REPLIES) && !/\d/.test(ownPart(el, MORE_REPLIES_COUNT)?.textContent || '')
         },
         topLevelLoaded: tree && !document.querySelector(TOP_LEVEL_LOADERS),
         single,

@@ -9,7 +9,13 @@
 // cycle runs (as the bridge waits for one), one check at a time, a fixed gap
 // between reads.
 import { getWwwHtmlFetcher } from './www-fetcher'
-import { buildCommentThreadUrl, classifyCommentPage, FetchHtml, ownCommentVerdict, solveChallenge } from './parse_html/new'
+import {
+    buildCommentThreadUrl,
+    classifyCommentPage,
+    FetchHtml,
+    ownCommentVerdict,
+    solveChallenge,
+} from './parse_html/new'
 import { isViewerConnecting } from './viewer'
 import { isRateLimitedNow, noteRateLimited } from './request-gates'
 import { workerSession } from './logged-in-fetch'
@@ -27,7 +33,12 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // One comment's own page, and what its element says. A page served for
 // another comment, or none, moves the fetcher to its next route.
-const readOwnPage = async (fetchHtml: FetchHtml, id: string, post: string, subreddit: string): Promise<CheckVerdict> => {
+const readOwnPage = async (
+    fetchHtml: FetchHtml,
+    id: string,
+    post: string,
+    subreddit: string,
+): Promise<CheckVerdict> => {
     const url = buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
     if (!url) return 'unknown'
     const servedForComment = (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
@@ -40,7 +51,9 @@ const readOwnPage = async (fetchHtml: FetchHtml, id: string, post: string, subre
 }
 
 export type CheckStop = 'busy' | 'resting' | 'failed'
-export type OwnPagesRead = { verdicts: Record<string, CheckVerdict>; later: string[]; stopped?: CheckStop } | { error: 'busy' }
+export type OwnPagesRead =
+    | { verdicts: Record<string, CheckVerdict>; later: string[]; stopped?: CheckStop }
+    | { error: 'busy' }
 
 // Reads each comment's own page in turn. A second account's sign-in, a rest or
 // a monitoring cycle that begins during a click stops it before its next read, and what's left
