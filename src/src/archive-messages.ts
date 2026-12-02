@@ -32,8 +32,8 @@ export const ARCHIVE_DROPPED = 'archive-dropped'
 
 // What the invites on the popup and the what's-new page say
 export const ARCHIVE_INVITE_TEXT =
-    'When a moderator removes a comment you read on a Reddit thread, your copy shows in its place on new ' +
-    'reddit, marked as yours. Copies are kept only in this browser, and you can clear them in options.'
+    'When a moderator removes a comment you read on a Reddit thread, your copy can show in its place, marked ' +
+    'as yours. Copies are kept only in this browser, and you can clear them in options.'
 
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100

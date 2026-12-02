@@ -80,7 +80,9 @@ export function PersonalArchive() {
           </FieldStack>
           <Note>
             When a moderator removes a comment you read on a Reddit thread, your copy shows in its place on new
-            reddit, marked as yours. Copies never leave this browser, and private windows keep none. Clearing the browser&apos;s
+            reddit, marked as yours. Where a thread no longer shows one, or old reddit shows &quot;[removed]&quot;, a
+            note above the comments offers a check, which reads each one&apos;s own page on Reddit, signed out, only
+            when you click it. Copies never leave this browser, and private windows keep none. Clearing the browser&apos;s
             history or site data doesn&apos;t remove them, so use the button below. A copy goes once you haven&apos;t
             seen its comment for the days chosen above, and if the disk gets nearly full the browser may remove them.
           </Note>
