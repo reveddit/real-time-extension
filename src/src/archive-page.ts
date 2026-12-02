@@ -66,8 +66,10 @@ const isErased = (words: Element) => {
     return ERASED.test(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
 }
 // Reddit's own stand-in for words it took away, such as "[ Removed by Reddit ]",
-// which neither replaces a copy nor drops it
-const isRedditStandIn = (text: string) => isPlaceholderText(text) && !ERASED.test(text)
+// or a tombstone's notice, should one ever sit where a comment's words go:
+// neither replaces a copy nor drops it
+const NOTICE = /^comment (?:removed by (?:moderator|reddit)|deleted by user)$/i
+const isRedditStandIn = (text: string) => (isPlaceholderText(text) && !ERASED.test(text)) || NOTICE.test(text)
 
 interface PageContext {
     post: string
@@ -231,7 +233,9 @@ class Arrival {
             const tombstone = newRedditTombstone(el)
             if (tombstone === 'removed') this.toAsk.set(id, el)
             if (tombstone === 'deleted' && this.isOfThisThread(el)) this.toDrop.add(id)
-            if (tombstone || el.getAttribute('author') === '[deleted]') return
+            // Anything else is kept, even by an account deleted since, whose
+            // comments Reddit still shows, by "[deleted]"
+            if (tombstone) return
         } else if (!el.hasAttribute('data-author')) {
             // A tombstone, or a copy the extension placed. Old reddit's
             // "[removed]" could be a removal its author then deleted, so it

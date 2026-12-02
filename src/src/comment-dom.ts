@@ -1,5 +1,5 @@
 import { getMarkupConfig } from './markup-config'
-import { getFullIDsFromPath } from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath } from './common'
 
 // A comment's replies sit inside it, so a plain lookup can land on a reply's part
 export function ownPart(comment: Element, selector: string): HTMLElement | undefined {
@@ -32,8 +32,6 @@ export const REVEDDIT_LINK = 'RevedditLink'
 // The first of an element's attributes, by any of its names, that has a value
 export const attributeOf = (el: Element, names: string[]): string =>
     names.map(name => el.getAttribute(name.toLowerCase())).find(Boolean) || ''
-
-export const DELETED_AUTHOR = '[deleted]'
 
 // What a new reddit tombstone shows, read from its markup alone, since its
 // words may follow the page's language (2026-11-27 pages):

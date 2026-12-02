@@ -88,6 +88,14 @@ describe('the personal archive store', () => {
         expect((await stored()).t1_a).toMatchObject({ html: '<p>Edited</p>', firstSeen: NOW - DAY, readAt: NOW })
     })
 
+    it('keeps the words when a later read shows the account deleted, taking away only the name', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { author: '[deleted]', html: '<p>Still here</p>' })])
+        await keepComments([comment('t1_a', { author: '[deleted]', html: '<p>Comment removed by moderator</p>', seen: NOW })])
+        const { t1_a, t1_b } = await stored()
+        expect(t1_a).toMatchObject({ author: '[deleted]', html: '<p>Words</p>', readAt: NOW })
+        expect(t1_b).toMatchObject({ author: '[deleted]', html: '<p>Still here</p>' })
+    })
+
     it('never moves a comment to another post', async () => {
         await keepComments([comment('t1_a')])
         expect(await keepComments([comment('t1_a', { post: 't3_other', html: '<p>Forged</p>', seen: NOW })])).toBe(0)

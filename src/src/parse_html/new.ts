@@ -25,7 +25,7 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
-import { DELETED_AUTHOR } from '../comment-dom'
+import { DELETED_AUTHOR } from '../common'
 import { isLoginWallMessage } from '../login-wall-config'
 
 interface PublicItem {

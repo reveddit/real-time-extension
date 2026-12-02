@@ -217,6 +217,9 @@ export const VIEWER_BLOCKED = '[unavailable]'
 export const isViewerBlockedItem = (item: any): boolean =>
     Boolean(item) &&
     (item.author === VIEWER_BLOCKED || item.body === VIEWER_BLOCKED || item.selftext === VIEWER_BLOCKED)
+// The author Reddit shows on a comment deleted or removed, and on every
+// comment of an account deleted since
+export const DELETED_AUTHOR = '[deleted]'
 // The text reddit shows in place of an item's own: [removed], [deleted], or its
 // own "[ Removed by Reddit ]", which may give a reason and a link. Text that goes
 // on past its closing bracket is a person's own.

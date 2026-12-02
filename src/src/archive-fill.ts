@@ -4,6 +4,7 @@
 // carries its own styles. The label names the extension and this browser, and
 // nothing in it links to reveddit.com: the copy is the reader's, not the site's.
 import { ShownCopy } from './archive-messages'
+import { DELETED_AUTHOR } from './common'
 import { addUnderComment, ownPart, REVEDDIT_LINK } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
@@ -65,7 +66,8 @@ export function keptCopyHost(copy: ShownCopy): HTMLElement {
             'div',
             'copy',
             element('p', 'label', keptCopyLabel(copy.readAt)),
-            element('p', 'author', `u/${copy.author}`),
+            // As Reddit names an account deleted since: no u/
+            element('p', 'author', copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`),
             body,
         ),
     )

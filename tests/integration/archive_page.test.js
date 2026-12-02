@@ -129,6 +129,21 @@ describe('saving what a new reddit thread shows', () => {
         expect(sentOf('archive-drop')).toEqual([])
     })
 
+    it('keeps a comment whose account was deleted since, by "[deleted]", but never a tombstone’s notice as words', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_gone', { author: '[deleted]', text: 'Still shown' }),
+                comment('t1_notice', { author: '[deleted]', text: 'Comment removed by moderator' }),
+                comment('t1_notice2', { author: '[deleted]', text: 'Comment deleted by user' }),
+            ]),
+        )
+        expect(saved()).toEqual([
+            expect.objectContaining({ id: 't1_gone', author: '[deleted]', html: '<div><p>Still shown</p></div>' }),
+        ])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
     it('drops the copy of a comment its author erased by an edit, as a deletion does (the user, 11-30)', async () => {
         await open(
             THREAD,
@@ -361,13 +376,16 @@ describe('tombstones on new reddit', () => {
     })
 
     it.each([
-        ['without its post', c => c.replace(/ postid="[^"]*"/, '')],
-        ['without its permalink', c => c.replace(/ permalink="[^"]*"/, '')],
-        ['with words of its own', c => c.replace('<div class="md">', '<div slot="comment"><p>x</p></div><div class="md">')],
-    ])('reads a tombstone %s as unknown: nothing asked, filled or dropped', async (_, change) => {
+        ['without its post', c => c.replace(/ postid="[^"]*"/, ''), []],
+        ['without its permalink', c => c.replace(/ permalink="[^"]*"/, ''), []],
+        // As an account deleted since leaves its comments, so it's kept, though
+        // its words never replace a copy's (archive-store.ts)
+        ['with words of its own', c => c.replace('<div class="md">', '<div slot="comment"><p>x</p></div><div class="md">'), ['t1_removed']],
+    ])('reads a tombstone %s as unknown: nothing asked, filled or dropped', async (_, change, kept) => {
         withCopy()
         await open(THREAD, thread([change(comment('t1_removed', { kind: 'removed' }))]))
-        expect(sent.filter(m => !['archive-state', 'archive-kept'].includes(m.action))).toEqual([])
+        expect(sent.filter(m => !['archive-state', 'archive-kept', 'archive-save'].includes(m.action))).toEqual([])
+        expect(savedIds()).toEqual(kept)
     })
 
     it('fills nothing once the feed names a new mark of an author’s deletion', async () => {
@@ -724,6 +742,19 @@ describe('the note, and a click’s check (Phase 2)', () => {
         expect(sentOf('archive-check')[0].ids).toEqual(['t1_rem'])
         const tombstone = document.querySelector('.thing.comment.deleted')
         expect(tombstone.querySelector(':scope > .entry > .rev-kept-copy')).toBeTruthy()
+    })
+
+    it('names a copy’s author as Reddit does, "[deleted]" for an account deleted since', async () => {
+        const copies = [
+            { id: 't1_named', author: 'someone', html: '<p>Words</p>', readAt: CREATED_MS },
+            { id: 't1_gone', author: '[deleted]', html: '<p>Words</p>', readAt: CREATED_MS },
+        ]
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: copies.filter(c => ids.includes(c.id)), later: [] })
+        const removed = (id, reply) => comment(id, { kind: 'removed', replies: comment(reply, { parent: id }) })
+        await open(THREAD, thread([removed('t1_named', 't1_r1'), removed('t1_gone', 't1_r2')]))
+        const authorOf = id => roots.get(keptCopyOf(id)).querySelector('.author').textContent
+        expect(authorOf('t1_named')).toBe('u/someone')
+        expect(authorOf('t1_gone')).toBe('[deleted]')
     })
 
     it('takes the note away when the page moves on', async () => {

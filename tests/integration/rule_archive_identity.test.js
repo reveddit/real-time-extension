@@ -363,4 +363,13 @@ describe("a tab's comments go under its own threads", () => {
         const comments = [record('t1_a', POST, { subreddit: 'a:t5_k1hhx' }), record('t1_b', POST, { subreddit: 'a:pics' })]
         expect(await save(comments, WWW + byId)).toEqual({ ok: true, kept: 1 })
     })
+
+    it('keeps a comment by an account deleted since, as "[deleted]", and no other author in brackets', async () => {
+        const comments = [
+            record('t1_a', POST, { author: '[deleted]' }),
+            record('t1_b', POST, { author: '[removed]' }),
+            record('t1_c', POST, { author: '[unavailable]' }),
+        ]
+        expect(await save(comments, WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+    })
 })

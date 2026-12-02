@@ -7,6 +7,7 @@
 //   size, the cap and the usage line add up those totals instead of reading
 //   every comment. Sizes are the records' JSON in UTF-8: approximate.
 import { PageComment } from './archive-messages'
+import { DELETED_AUTHOR } from './common'
 
 const DB_NAME = 'personal-archive'
 const COMMENTS = 'comments'
@@ -173,13 +174,17 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
         for (const { seen, ...comment } of comments) {
             const was: KeptComment | undefined = await request(store.get(comment.id))
             if (was && was.post !== comment.post) continue
-            const words = !was || seen >= was.readAt ? comment : was
+            const newer = !was || seen >= was.readAt
+            // A deleted account's comment can't change, so a later read by
+            // "[deleted]" takes away the author's name and keeps the words: what
+            // it shows in their place, as a tombstone's notice might, isn't theirs
+            const words = !was || (newer && comment.author !== DELETED_AUTHOR) ? comment : was
             const record: KeptComment = {
                 id: comment.id,
                 post: comment.post,
                 parent: was?.parent || comment.parent,
                 subreddit: words.subreddit,
-                author: words.author,
+                author: newer ? comment.author : words.author,
                 created: words.created || was?.created || comment.created,
                 html: words.html,
                 firstSeen: Math.min(was?.firstSeen ?? seen, seen),
