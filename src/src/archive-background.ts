@@ -182,6 +182,8 @@ export const archiveSettingsChanged = (changes: Record<string, chrome.storage.St
 const ID = /^t1_[a-z0-9]{1,20}$/
 const POST = /^t3_[a-z0-9]{1,20}$/
 const NAME = /^[\w-]{1,32}$/
+// Or a community's id, where Reddit shows that for its name (r/a:t5_k1hhx, 2026-12-01)
+const SUBREDDIT = /^(?:[\w-]{1,32}|a:t5_[a-z0-9]{1,20})$/
 const isTime = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t) && t >= 0
 const isPageComment = (c: any): c is PageComment =>
     !!c &&
@@ -190,7 +192,7 @@ const isPageComment = (c: any): c is PageComment =>
     ID.test(c.id) &&
     POST.test(c.post) &&
     (c.parent === '' || ID.test(c.parent) || POST.test(c.parent)) &&
-    NAME.test(c.subreddit) &&
+    SUBREDDIT.test(c.subreddit) &&
     NAME.test(c.author) &&
     isTime(c.created) &&
     isTime(c.seen) &&

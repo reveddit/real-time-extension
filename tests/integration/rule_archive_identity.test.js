@@ -357,4 +357,10 @@ describe("a tab's comments go under its own threads", () => {
         expect(await save([record('t1_a'), ...wrong], WWW + THREAD)).toEqual({ ok: true, kept: 1 })
         expect(await kept()).toBe(1)
     })
+
+    it('keeps the comments of a community Reddit shows by its id, and no other name with a colon', async () => {
+        const byId = `/r/a:t5_k1hhx/comments/${POST.slice(3)}/a_title/`
+        const comments = [record('t1_a', POST, { subreddit: 'a:t5_k1hhx' }), record('t1_b', POST, { subreddit: 'a:pics' })]
+        expect(await save(comments, WWW + byId)).toEqual({ ok: true, kept: 1 })
+    })
 })
