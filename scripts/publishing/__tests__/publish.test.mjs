@@ -61,7 +61,8 @@ echo "open $*" >> "$FAKE_LOG"
 `
 
 // gh, with GitHub's side kept in $FAKE_GH_STATE: { tags: { name: sha }, releases:
-// [{ tag, draft, target, title, notes, latest, assets }] }. FAKE_GH_PUSHED=no: the
+// [{ tag, draft, prerelease, target, title, notes, latest, assets }] }. Like
+// GitHub, it refuses to make a draft or a pre-release Latest. FAKE_GH_PUSHED=no: the
 // commit isn't on GitHub. FAKE_GH_PERMISSION: the account's permission (ADMIN).
 // FAKE_GH_FAIL=upload: making a release leaves a draft with no files, as a failed
 // upload does. FAKE_GH_FAIL=workflow: a release naming a target commit is refused,
@@ -86,7 +87,7 @@ for (let i = 2; i < args.length; i++) {
     const a = args[i]
     if (!a.startsWith('--')) positional.push(a)
     else if (a.includes('=')) flags[a.slice(0, a.indexOf('='))] = a.slice(a.indexOf('=') + 1)
-    else if (['--draft', '--clobber', '--latest'].includes(a)) flags[a] = 'true'
+    else if (['--draft', '--clobber', '--latest', '--prerelease'].includes(a)) flags[a] = 'true'
     else flags[a] = args[++i]
 }
 const asset = f => {
@@ -107,14 +108,14 @@ if (area === 'repo' && command === 'view') {
 } else if (area === 'release' && command === 'view') {
     const r = find(positional[0])
     if (!r) fail('release not found')
-    print({ isDraft: r.draft, url: r.url, assets: r.assets })
+    print({ isDraft: r.draft, isPrerelease: !!r.prerelease, url: r.url, assets: r.assets })
 } else if (area === 'release' && command === 'list') {
-    print(state.releases.map(r => ({ tagName: r.tag, isDraft: r.draft })))
+    print(state.releases.map(r => ({ tagName: r.tag, isDraft: r.draft, isPrerelease: !!r.prerelease })))
 } else if (area === 'release' && command === 'create') {
     const [tag, ...files] = positional
     if (find(tag)) fail('a release with the same tag name already exists: ' + tag)
     if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to create release, "workflow" scope may be required.')
-    const r = { tag, draft: flags['--draft'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
+    const r = { tag, draft: flags['--draft'] === 'true', prerelease: flags['--prerelease'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
     state.releases.push(r)
     if (process.env.FAKE_GH_FAIL === 'upload') {
         save()
@@ -134,8 +135,10 @@ if (area === 'repo' && command === 'view') {
     if (!r) fail('release not found')
     if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to update release, "workflow" scope may be required.')
     if (flags['--draft']) r.draft = flags['--draft'] === 'true'
+    if (flags['--prerelease']) r.prerelease = flags['--prerelease'] === 'true'
     if (flags['--target']) r.target = flags['--target']
     if (flags['--notes-file']) r.notes = fs.readFileSync(flags['--notes-file'], 'utf8')
+    if (flags['--latest'] === 'true' && (r.draft || r.prerelease)) fail('Drafts and prereleases cannot be set as latest')
     if (flags['--latest']) r.latest = flags['--latest'] === 'true'
     if (!r.draft && !state.tags[r.tag]) state.tags[r.tag] = r.target
     save()
@@ -1032,6 +1035,14 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(changed.code).toBe(1)
             expect(changed.out).toContain(`isn't the package ${NAMES[store]} got`)
             expect(ghWrites(changed.calls)).toEqual([])
+            // A kept file with no record of what the store took can't be checked
+            const unrecorded = status()
+            delete unrecorded.uploads[store]
+            write('.publish-status.json', JSON.stringify(unrecorded))
+            const unchecked = run('publish-release.mjs')
+            expect(unchecked.code).toBe(1)
+            expect(unchecked.out).toContain(`no record of the package ${NAMES[store]} got`)
+            expect(unchecked.out).not.toContain('changed after')
 
             fs.rmSync(path.join(repo, kept(store)))
             write('src/main.ts', 'export const main = 2\n')
@@ -1118,6 +1129,13 @@ describe.each(CASES)('publishing with $name', kase => {
             fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { 'v9.9.9': newer.target }, releases: [newer] }))
             expect(run('publish-all.mjs').code).toBe(0)
             expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, latest: false })
+        })
+
+        it('takes Latest from a newer version pulled back to a pre-release after a store refused it', SLOW, () => {
+            const pulled = { tag: 'v9.9.9', draft: false, prerelease: true, target: 'a'.repeat(40), assets: [] }
+            fs.writeFileSync(path.join(tmp, 'gh.json'), JSON.stringify({ tags: { 'v9.9.9': pulled.target }, releases: [pulled] }))
+            expect(run('publish-all.mjs').code).toBe(0)
+            expect(gh().releases.find(r => r.tag === TAG)).toMatchObject({ draft: false, prerelease: false, latest: true })
         })
     })
 

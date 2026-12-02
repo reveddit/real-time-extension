@@ -303,7 +303,12 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                 // show, or read before it was last turned off or cleared, or
                 // claiming a later time than now: dropped, and the rest kept
                 const fit = comments.filter(
-                    c => on && isPageComment(c) && threads.includes(c.post) && c.seen >= resetAt && c.seen <= at + MINUTE_MS,
+                    c =>
+                        on &&
+                        isPageComment(c) &&
+                        threads.includes(c.post) &&
+                        c.seen >= resetAt &&
+                        c.seen <= at + MINUTE_MS,
                 )
                 if (!fit.length) return 0
                 const saved = await keepComments(fit)

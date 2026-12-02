@@ -10,7 +10,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { UpdateNotice } from '../../src/src/popup-notices'
-import { RELEASES_URL } from '../../src/src/report'
+import { releaseUrl } from '../../src/src/report'
 
 const notice = (store, fromFolder = false) => {
     globalThis.__STORE__ = store
@@ -40,10 +40,11 @@ describe('the update notice', () => {
         expect(notice('chrome')).toContain('https://www.reveddit.com/update-help')
     })
 
-    it.each(['chrome', 'edge'])("sends the %s build's copy loaded from a folder to GitHub's latest release", store => {
+    // The version's own release: GitHub's latest release can be an older version
+    it.each(['chrome', 'edge'])("sends the %s build's copy loaded from a folder to that version's GitHub release", store => {
         const text = notice(store, true)
-        expect(RELEASES_URL).toBe('https://github.com/reveddit/real-time-extension/releases/latest')
-        expect(text).toContain(`href="${RELEASES_URL}"`)
+        expect(releaseUrl('1.2')).toBe('https://github.com/reveddit/real-time-extension/releases/tag/v1.2')
+        expect(text).toContain(`href="${releaseUrl('1.2')}"`)
         expect(text).toContain('Download v1.2')
         expect(text).toContain('loaded from a folder')
         expect(text).toContain('chrome://extensions')
@@ -51,9 +52,9 @@ describe('the update notice', () => {
         expect(text).not.toContain('Developer mode')
     })
 
-    it("sends Firefox's temporary add-on to the signed file in GitHub's latest release", () => {
+    it("sends Firefox's temporary add-on to the signed file in that version's GitHub release", () => {
         const text = notice('firefox', true)
-        expect(text).toContain(`href="${RELEASES_URL}"`)
+        expect(text).toContain(`href="${releaseUrl('1.2')}"`)
         expect(text).toContain('Install v1.2')
         expect(text).toContain('temporary add-on')
         expect(text).not.toContain('about:addons')

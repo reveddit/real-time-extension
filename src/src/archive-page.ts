@@ -105,10 +105,7 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     const [linkPost, , , linkSubreddit] = getFullIDsFromPath(permalink)
     // Only a comment of this thread, by its own attributes
     if (post !== ctx.post || (permalink && linkPost !== post)) return undefined
-    const html = wordsOf(
-        markup.commentTextSlots.map(slot => ownPart(el, `[slot="${slot}"]`)).find(Boolean),
-        keep,
-    )
+    const html = wordsOf(markup.commentTextSlots.map(slot => ownPart(el, `[slot="${slot}"]`)).find(Boolean), keep)
     if (html === undefined || html === 'erased') return html
     const meta = ownPart(el, '[slot="commentMeta"]')
     return {
@@ -120,7 +117,8 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
             (ctx.single ? '' : post),
         subreddit: linkSubreddit || ctx.subreddit,
         author,
-        created: utcMs(el.getAttribute('created')) || utcMs(meta?.querySelector('faceplate-timeago')?.getAttribute('ts')),
+        created:
+            utcMs(el.getAttribute('created')) || utcMs(meta?.querySelector('faceplate-timeago')?.getAttribute('ts')),
         html,
         seen,
     }

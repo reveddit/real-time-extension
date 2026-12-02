@@ -7,9 +7,12 @@
 // waits until every store has the version, and tags the commit they got once
 // that commit is on GitHub's default branch: it never pushes. The release is made
 // as a draft, its files checked on GitHub, then published, so the latest release
-// always has every file. publish:all runs it last. `--dry-run` makes every check
-// and prints the release, but changes nothing on GitHub. Through the gh CLI,
-// signed in to an account that can write to the repo.
+// always has every file. It's the latest at once, while a store may still be
+// reviewing the version: one a store refuses is pulled back by hand, by making
+// its release a pre-release, which GitHub never makes the latest, or deleting it.
+// publish:all runs it last. `--dry-run` makes every check and prints the release,
+// but changes nothing on GitHub. Through the gh CLI, signed in to an account that
+// can write to the repo.
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -71,9 +74,11 @@ function storePackage(store, status, commit) {
         const bytes = fs.readFileSync(file)
         if (kept && sha256(bytes) === kept.sha256) return { store, file, bytes }
         stop(
-            `${path.relative(ROOT, file)} isn't the package ${name(store)} got: it changed after the store took it.`,
+            kept
+                ? `${path.relative(ROOT, file)} isn't the package ${name(store)} got: it changed after the store took it.`
+                : `${path.relative(ROOT, file)} can't be checked: .publish-status.json has no record of the package ${name(store)} got.`,
             "Delete it: the release then rebuilds it, while the extension's code is the one the stores got.",
-            'kept package changed',
+            kept ? 'kept package changed' : 'kept package not recorded',
         )
     }
     if (extensionChangedSince(commit)) {
@@ -253,9 +258,15 @@ async function main() {
     const noteIn = text => releaseNote(text, version, SETTINGS.versionLine)
     const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`))
     const text = releaseText(note, files, commit, branch)
-    const releases = ghJson(['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft', '--limit', '100'], `Can't list ${REPO}'s releases`)
-    // A release of a newer version keeps Latest
-    const latest = !releases.some(r => !r.isDraft && /^v\d+(\.\d+)*$/.test(r.tagName) && compareVersions(r.tagName.slice(1), version) > 0)
+    const releases = ghJson(
+        ['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease', '--limit', '100'],
+        `Can't list ${REPO}'s releases`,
+    )
+    // A release of a newer version keeps Latest. A pre-release (a version pulled
+    // back after a store refused it) doesn't: GitHub never makes one the latest.
+    const latest = !releases.some(
+        r => !r.isDraft && !r.isPrerelease && /^v\d+(\.\d+)*$/.test(r.tagName) && compareVersions(r.tagName.slice(1), version) > 0,
+    )
 
     console.log(`\n${c.bold(tag)} at ${commit} (on ${branch})${latest ? ', marked Latest' : ''}:`)
     for (const f of files) console.log(`  ${RELEASE_FILES[f.store].padEnd(12)} ${String(f.bytes.length).padStart(9)} bytes  sha256 ${sha256(f.bytes)}`)

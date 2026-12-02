@@ -10,8 +10,12 @@
 
 const REPO_URL = 'https://github.com/reveddit/real-time-extension'
 export const ISSUES_URL = `${REPO_URL}/issues`
-// Each version's release holds the files the stores got, for a copy loaded from a folder
-export const RELEASES_URL = `${REPO_URL}/releases/latest`
+// A version's GitHub release, which holds the files the stores got, for a copy
+// loaded from a folder. Its own page rather than releases/latest, so the download
+// is the version the card names: the feed names a version once every store
+// serves it, and by then the latest release can be a newer one, or an older one
+// when a store refused the newest and its release was pulled back.
+export const releaseUrl = (version: string) => `${REPO_URL}/releases/tag/v${version}`
 export const ISSUE_FORM = 'problem.yml'
 // GitHub turns away an issue whose text passes 65,536 characters. This leaves
 // room for the form's other fields.
