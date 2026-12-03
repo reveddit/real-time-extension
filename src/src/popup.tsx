@@ -20,7 +20,15 @@ import { VIEWER_KEY } from './viewer'
 import { WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { UnseenRow, ToggleSwitch, CurrentUserSection } from './popup-rows'
-import { NewsBanner, UpdateNotice, ReleaseNotice, ErrorNotice, ArchiveInvite } from './popup-notices'
+import {
+  NewsBanner,
+  UpdateNotice,
+  ReleaseNotice,
+  ErrorNotice,
+  ArchiveInvite,
+  ARCHIVE_RELEASE,
+  useArchiveInvite,
+} from './popup-notices'
 import { reportProblem } from './popup-report'
 
 declare const __LATEST_RELEASE__: { version: string; description: string } | null
@@ -217,7 +225,8 @@ function Popup() {
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
-  const [showRelease, setShowRelease] = useState(false)
+  // undefined until the popup knows, so the invite knows where it goes (archiveRelease)
+  const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
 
   const loadData = useCallback(() => {
     setUserData(null)
@@ -329,9 +338,7 @@ function Popup() {
   useEffect(() => {
     if (__LATEST_RELEASE__) {
       chrome.storage.local.get(['dismissed_release_version'], result => {
-        if (result.dismissed_release_version !== __LATEST_RELEASE__!.version) {
-          setShowRelease(true)
-        }
+        setShowRelease(result?.dismissed_release_version !== __LATEST_RELEASE__!.version)
       })
     }
   }, [])
@@ -342,12 +349,20 @@ function Popup() {
     setThemeMode(next)
   }
 
-  const handleDismissRelease = () => {
-    setShowRelease(false)
+  const markReleaseSeen = () => {
     if (__LATEST_RELEASE__) {
       chrome.storage.local.set({ dismissed_release_version: __LATEST_RELEASE__.version })
     }
   }
+  const handleDismissRelease = () => {
+    setShowRelease(false)
+    markReleaseSeen()
+  }
+
+  const [invite, setInvite] = useArchiveInvite()
+  // The archive's own release, whose card is the invite while it shows
+  const archiveRelease =
+    showRelease && __LATEST_RELEASE__?.version === ARCHIVE_RELEASE ? __LATEST_RELEASE__.version : undefined
 
   const handleClearNotifications = () => {
     markEverythingAsSeen().then(() => loadData())
@@ -509,13 +524,24 @@ function Popup() {
         />
       )}
 
-      {showRelease && __LATEST_RELEASE__ && (
-        <ReleaseNotice release={__LATEST_RELEASE__} onDismiss={handleDismissRelease} />
-      )}
+      {/* The archive's release card waits while it isn't known whether the
+          invite takes its place */}
+      {showRelease &&
+        __LATEST_RELEASE__ &&
+        (archiveRelease && invite !== null ? (
+          <ArchiveInvite
+            state={invite}
+            setState={setInvite}
+            release={archiveRelease}
+            onRelease={answer => (answer === 'dismissed' ? handleDismissRelease() : markReleaseSeen())}
+          />
+        ) : (
+          <ReleaseNotice release={__LATEST_RELEASE__} onDismiss={handleDismissRelease} />
+        ))}
 
       {newsMessage && <NewsBanner message={newsMessage} onDismiss={handleDismissNews} />}
 
-      <ArchiveInvite />
+      {showRelease !== undefined && !archiveRelease && <ArchiveInvite state={invite} setState={setInvite} />}
 
       {/* A notice waits until the popup knows whether a tab is open, rather
           than offer one and take it back */}

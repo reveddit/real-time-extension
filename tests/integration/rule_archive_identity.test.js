@@ -16,7 +16,7 @@ import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
-import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getLocalStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { THREAD, OTHER_THREAD, POST, OTHER_POST } from '../reddit-markup.js'
 import { ARCHIVE_PAGE_ACTIONS, MAX_KEPT_HTML } from '../../src/src/archive-messages'
@@ -44,6 +44,7 @@ const MESSAGES = {
     'archive-drop': { action: 'archive-drop', post: POST, ids: ['t1_a'] },
     'archive-kept': { action: 'archive-kept', post: POST },
     'archive-check': { action: 'archive-check', post: POST, ids: ['t1_a'] },
+    'archive-invite': { action: 'archive-invite', answer: 'no' },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 
@@ -169,11 +170,15 @@ describe('who may reach the personal archive', () => {
         expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE })).toEqual(FORBIDDEN)
     })
 
+    // Its state says only whether a thread offers it, and the offer's answer is taken
     it('keeps nothing, and fills nothing in, while the archive is off', async () => {
         __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false } })
         _resetArchiveBackground()
+        const offering = { 'archive-state': { ok: false, error: 'off', invite: true }, 'archive-invite': { ok: true } }
         for (const action of ARCHIVE_PAGE_ACTIONS) {
-            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual({ ok: false, error: 'off' })
+            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual(
+                offering[action] || { ok: false, error: 'off' },
+            )
         }
         expect(await kept()).toBe(0)
     })
@@ -387,5 +392,42 @@ describe("a tab's comments go under its own threads", () => {
             record('t1_c', POST, { author: '[unavailable]' }),
         ]
         expect(await save(comments, WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+    })
+})
+
+// While it's off, as it starts, a thread showing a moderator's removal offers
+// it (archive-invite.ts): the state's answer says so until it was turned off
+// or cleared, which is an answer too, or a person closed the offer
+describe('the offer of the archive on a thread', () => {
+    const sender = tabSender(WWW + THREAD)
+    const state = () => background.send(MESSAGES['archive-state'], sender)
+    const from = (settings, local = {}) => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { days: 30, ...settings }, ...local })
+        _resetArchiveBackground()
+    }
+
+    it('says to offer it while it’s off as it starts, and not once turned off or cleared, or the offer closed', async () => {
+        from({ on: false, resetAt: 0 })
+        expect(await state()).toEqual({ ok: false, error: 'off', invite: true })
+        from({ on: false, resetAt: NOW })
+        expect(await state()).toEqual({ ok: false, error: 'off' })
+        from({ on: false, resetAt: 0 }, { archive_thread_invite_closed: true })
+        expect(await state()).toEqual({ ok: false, error: 'off' })
+    })
+
+    it('turns it on by the offer’s answer, and closes the offer for good by its ×', async () => {
+        from({ on: false, resetAt: 0 })
+        expect(await background.send({ action: 'archive-invite', answer: 'on' }, sender)).toEqual({ ok: true })
+        expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toMatchObject({ on: true })
+        from({ on: false, resetAt: 0 })
+        expect(await background.send({ action: 'archive-invite', answer: 'no' }, sender)).toEqual({ ok: true })
+        expect(await state()).toEqual({ ok: false, error: 'off' })
+        expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toMatchObject({ on: false })
+    })
+
+    it('takes no other answer', async () => {
+        from({ on: false, resetAt: 0 })
+        expect(await background.send({ action: 'archive-invite', answer: 'yes' }, sender)).toEqual(FORBIDDEN)
+        expect(await state()).toEqual({ ok: false, error: 'off', invite: true })
     })
 })

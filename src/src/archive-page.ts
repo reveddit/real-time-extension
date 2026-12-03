@@ -25,6 +25,7 @@ import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
 import { dropKeptCopies, fillTombstone, removeKeptCopies, KEPT_COPY } from './archive-fill'
 import { MissingComments, message, NOTE } from './archive-missing'
+import { INVITE, ThreadInvite } from './archive-invite'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -376,6 +377,13 @@ class Arrival {
 }
 
 let current: Arrival | undefined
+// The thread's offer of the archive while it's off (archive-invite.ts), which
+// stays on its thread's page
+let invite: ThreadInvite | undefined
+const dropInvite = () => {
+    invite?.stop()
+    invite = undefined
+}
 // Each start's number, so a start the next one overtook starts nothing
 let starts = 0
 // The document's first page: what's on it was read when it loaded, which for a
@@ -408,6 +416,7 @@ export async function startArchive(isNewReddit: boolean) {
         return
     }
     clearEarlierRuns()
+    if (invite && invite.path !== window.location.pathname) dropInvite()
     if (current && !current.stopped && current.path === window.location.pathname) {
         current.recount()
         return
@@ -424,7 +433,16 @@ export async function startArchive(isNewReddit: boolean) {
         message({ action: ARCHIVE_STATE }),
         browser.storage.local.get({ last_logged_in_user: '' }).catch(() => ({}) as any),
     ])
-    if (start !== starts || !state?.ok || window.location.pathname !== path) return
+    if (start !== starts || window.location.pathname !== path) return
+    if (!state?.ok) {
+        // Off: a thread showing a moderator's removal offers it, if the background says to
+        if (!state?.invite) dropInvite()
+        else if (invite) invite.recount()
+        else invite = new ThreadInvite(isNewReddit, post)
+        return
+    }
+    // On: an offer still asking goes, and one its person answered here stays, saying it's on
+    if (!invite?.turnedOnHere) dropInvite()
     current = new Arrival(
         isNewReddit,
         { post, subreddit, single: !!comment, focus: comment || '', me: String(stored.last_logged_in_user || '') },
@@ -440,7 +458,9 @@ let earlierRunsCleared = false
 const clearEarlierRuns = () => {
     if (earlierRunsCleared) return
     earlierRunsCleared = true
-    document.querySelectorAll(`.${NOTE}, .${PLACED}, .${PLACED_CHILDREN}, .${KEPT_COPY}`).forEach(el => el.remove())
+    document
+        .querySelectorAll(`.${NOTE}, .${PLACED}, .${PLACED_CHILDREN}, .${KEPT_COPY}, .${INVITE}`)
+        .forEach(el => el.remove())
 }
 
 let listening = false
@@ -461,15 +481,18 @@ function listen(isNewReddit: boolean) {
         if (!request.on || request.reset) {
             // Off, or cleared: what this page read goes unsaved, and its copies
             // come off the page and out of what Back puts back. Cleared while
-            // on, saving starts again at the next page.
+            // on, saving starts again at the next page. Turned off is an answer
+            // to an offer too.
             stopArchive(false)
             removeKeptCopies()
+            dropInvite()
         } else startArchive(isNewReddit)
     })
 }
 
 export const _resetArchivePage = () => {
     stopArchive(false)
+    dropInvite()
     firstArrival = true
     listening = false
     awaitingShow = false

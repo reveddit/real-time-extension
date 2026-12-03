@@ -73,3 +73,29 @@ describe('the history page', () => {
         await vi.waitFor(() => expect(bodies()).toEqual(['words I follow', 'words of mine']))
     })
 })
+
+// The post-install landing page (?welcome=1) offers the personal archive too
+// (the user, 12-03), with one click to turn it on
+describe('the welcome banner', () => {
+    const openWelcome = local =>
+        openPage(
+            () => {
+                globalThis.window.location = { search: '?welcome=1' }
+                vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+                return import('../../src/src/history.tsx')
+            },
+            { user_subscriptions: {}, other_subscriptions: {} },
+            local,
+        )
+    const invite = document => document.querySelector('.archive-invite')
+
+    it('offers the archive, and turns it on with one click', async () => {
+        const page = await openWelcome()
+        await vi.waitFor(() => expect(invite(page.document)).toBeTruthy())
+        expect(invite(page.document).querySelector('h3').textContent).toBe('Keep a private copy of comments you read?')
+        ;[...invite(page.document).querySelectorAll('button')].find(b => b.textContent === 'Turn it on').click()
+        await vi.waitFor(() => expect(page.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
+        page.storageChanged({ personal_archive: { newValue: page.__getLocalStorage().personal_archive } }, 'local')
+        await vi.waitFor(() => expect(invite(page.document).textContent).toContain("It's on."))
+    })
+})

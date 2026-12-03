@@ -17,6 +17,9 @@ export const ARCHIVE_DROP = 'archive-drop'
 // asked: true, when its person asks about one
 export const ARCHIVE_KEPT = 'archive-kept'
 export const ARCHIVE_CHECK = 'archive-check'
+// While the archive is off: a person's answer to the note that offers it on a
+// thread showing a moderator's removal (archive-invite.ts), 'on' or 'no'
+export const ARCHIVE_INVITE = 'archive-invite'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -27,6 +30,7 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_DROP,
     ARCHIVE_KEPT,
     ARCHIVE_CHECK,
+    ARCHIVE_INVITE,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -34,10 +38,12 @@ export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_
 export const ARCHIVE_CHANGED = 'archive-changed'
 export const ARCHIVE_DROPPED = 'archive-dropped'
 
-// What the invites on the popup and the what's-new page say
+// What the invites on the popup and the welcome banner say
 export const ARCHIVE_INVITE_TEXT =
     'When a moderator removes a comment you read on a Reddit thread, your copy can show in its place, marked ' +
     'as yours. Copies are kept only in this browser, and you can clear them in options.'
+// Set when a person closes a thread's invite by its ×: no thread offers it again
+export const THREAD_INVITE_CLOSED = 'archive_thread_invite_closed'
 
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100

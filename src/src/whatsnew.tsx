@@ -1,11 +1,19 @@
-import { useEffect, useState } from 'react'
+// The page an update opens when its first three version numbers change
+// (background.ts). For 0.0.6.0 it's the personal archive's: what a person gets,
+// its one-click switch near the top, a picture of a kept copy in a thread, and
+// where its copies stay (the user, 12-03). Earlier versions' notes are on the
+// news page's version history, not here.
+import { useEffect, useRef } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
-import { getArchiveSettings, setArchiveSettings } from './storage'
-import { ARCHIVE_INVITE_TEXT } from './archive-messages'
+import { setArchiveSettings } from './storage'
+import { useArchiveOn } from './archive-on'
 import { inIncognitoContext } from './viewer'
-import { Card, CardBody, SectionHeader, Button, BlueLink } from './ui/components'
+import { keptCopyHost } from './archive-fill'
+import { Card, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
+
+const HOUR_MS = 60 * 60 * 1000
 
 const Page = styled.div`
   max-width: 720px;
@@ -15,33 +23,108 @@ const Page = styled.div`
 
 const Hero = styled.div`
   text-align: center;
-  padding: ${tokens.space.xl} 0;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: ${tokens.space.xl};
+  padding: ${tokens.space.xl} 0 ${tokens.space.lg};
+`
+
+const Kicker = styled.p`
+  margin: 0 0 ${tokens.space.sm} 0;
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
 `
 
 const Title = styled.h1`
-  font-size: 28px;
-  margin: 0 0 ${tokens.space.sm} 0;
+  font-size: 30px;
+  line-height: 1.25;
+  margin: 0 0 ${tokens.space.md} 0;
 `
 
-const Subtitle = styled.p`
-  color: var(--text-secondary);
-  margin: 0;
+const Lead = styled.p`
+  max-width: 560px;
+  margin: 0 auto;
   font-size: 1.1em;
+  line-height: 1.55;
+  color: var(--text-secondary);
 `
 
-const Feature = styled.div`
-  margin-bottom: ${tokens.space.lg};
-  & > h3 {
-    display: flex;
-    align-items: center;
-    gap: ${tokens.space.sm};
-    margin-bottom: ${tokens.space.xs};
-  }
-  & > p {
+// The switch: the same height whether it asks or says it's on, so nothing below moves
+const Switch = styled.div`
+  min-height: 92px;
+  margin-top: ${tokens.space.xl};
+  & .on {
     margin: 0;
+    font-size: 1.1em;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+`
+
+const BigButton = styled(Button)`
+  font-size: 1.15em;
+  padding: 12px 36px;
+  border-radius: ${tokens.radius.lg};
+`
+
+const Small = styled.p`
+  margin: ${tokens.space.sm} 0 0 0;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+`
+
+const Heading = styled.h2`
+  font-size: 1.05em;
+  margin: ${tokens.space.xl} 0 ${tokens.space.sm} 0;
+`
+
+// A thread as Reddit draws one, with made-up people
+const Thread = styled(Card)`
+  padding: ${tokens.space.lg};
+  font-size: 14px;
+  line-height: 1.45;
+  & .comment {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    column-gap: ${tokens.space.sm};
+  }
+  & .avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--bg-surface-hover);
+    border: 1px solid var(--border);
+  }
+  & .meta {
+    font-size: 12px;
     color: var(--text-secondary);
+  }
+  & .meta strong {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+  & .words {
+    margin: 2px 0 0 0;
+  }
+  & .replies {
+    margin: ${tokens.space.sm} 0 0 11px;
+    padding-left: 20px;
+    border-left: 2px solid var(--border);
+  }
+  & .gone {
+    margin: 2px 0 0 0;
+    font-style: italic;
+    color: var(--text-secondary);
+  }
+`
+
+const Points = styled.ul`
+  margin: 0;
+  padding-left: 1.3em;
+  line-height: 1.6;
+  color: var(--text-primary);
+  & li {
+    margin: ${tokens.space.xs} 0;
   }
 `
 
@@ -52,30 +135,92 @@ const Footer = styled.div`
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.9em;
+  line-height: 1.8;
 `
 
-// The personal archive's one-click invite, the same as the popup's
-function ArchiveFeature() {
-  const [on, setOn] = useState<boolean | null>(null)
+const optionsUrl = () => chrome.runtime.getURL('src/options.html#personal-archive')
+
+// Turns it on with one click, and says so once it's on, as when it's turned on
+// from the popup while this page is open. A private window keeps no copies.
+function ArchiveSwitch() {
+  const on = useArchiveOn()
+  const options = (
+    <BlueLink href={optionsUrl()} target="_blank" rel="noreferrer">
+      options
+    </BlueLink>
+  )
+  if (inIncognitoContext()) {
+    return (
+      <Switch>
+        <p className="on">Private windows keep no copies. Turn it on from a normal window.</p>
+      </Switch>
+    )
+  }
+  return (
+    <Switch>
+      {on === false && (
+        <>
+          <BigButton variant="primary" onClick={() => setArchiveSettings({ on: true })}>
+            Turn it on
+          </BigButton>
+          <Small>Copies are kept only in this browser. You can clear them or turn this off in {options}.</Small>
+        </>
+      )}
+      {on && (
+        <>
+          <p className="on">✓ It&apos;s on. The comments you read from now on are kept in this browser.</p>
+          <Small>You can clear them or turn this off in {options}.</Small>
+        </>
+      )}
+    </Switch>
+  )
+}
+
+// A kept copy as a thread shows it, drawn by the same code the thread uses
+// (archive-fill.ts), under a moderator's tombstone
+function KeptCopyPicture() {
+  const place = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    getArchiveSettings().then(settings => setOn(settings.on), () => setOn(false))
+    const now = Date.now()
+    const host = keptCopyHost({
+      id: 't1_example',
+      author: 'marmot_tuesday',
+      html:
+        '<p>Same here, plus a cheap alarm clock. The trick is buying one before you need it, ' +
+        'or you just end up back on the phone.</p>',
+      readAt: now - 4 * HOUR_MS,
+      created: now - 5 * HOUR_MS,
+      score: 41,
+      removedAt: now - 2 * HOUR_MS,
+    })
+    place.current?.replaceChildren(host)
   }, [])
   return (
-    <Feature>
-      <h3>Keep a private copy of comments you read</h3>
-      <p>{ARCHIVE_INVITE_TEXT}</p>
-      {inIncognitoContext() ? (
-        <p>Private windows keep no copies. Turn it on from a normal window.</p>
-      ) : on === false ? (
-        <p>
-          <Button variant="primary" onClick={() => setArchiveSettings({ on: true }).then(() => setOn(true))}>
-            Turn it on
-          </Button>
-        </p>
-      ) : on ? (
-        <p>It&apos;s on. You can turn it off in options.</p>
-      ) : null}
-    </Feature>
+    <Thread aria-label="A thread with a kept copy">
+      <div className="comment">
+        <div className="avatar" />
+        <div>
+          <div className="meta">
+            <strong>u/plum_lantern</strong> · 6 hr. ago
+          </div>
+          <p className="words">
+            Putting my phone in another room at night. I sleep better, and I don&apos;t start the day scrolling.
+          </p>
+          <div className="replies">
+            <div className="comment">
+              <div className="avatar" />
+              <div>
+                <div className="meta">
+                  <strong>[deleted]</strong> · 5 hr. ago
+                </div>
+                <p className="gone">Comment removed by moderator</p>
+                <div ref={place} />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Thread>
   )
 }
 
@@ -88,66 +233,42 @@ function WhatsNew() {
     }
   })()
 
-  const openHistory = () => {
-    try {
-      chrome.tabs.create({ url: chrome.runtime.getURL('src/history.html') })
-    } catch (e) {
-      console.log('openHistory failed:', e)
-    }
-  }
-
   return (
     <Page>
       <Hero>
-        <Title>What's new in reveddit real-time</Title>
-        <Subtitle>{version ? `Version ${version}` : ''}</Subtitle>
+        {version && <Kicker>New in version {version}</Kicker>}
+        <Title>See comments moderators removed after you read them</Title>
+        <Lead>
+          Turn this on, and the extension keeps a private copy of the comments you read on Reddit. If a moderator
+          removes one later, your copy shows in its place, marked as yours.
+        </Lead>
+        <ArchiveSwitch />
       </Hero>
 
-      <SectionHeader>New</SectionHeader>
+      <Heading>What it looks like in a thread</Heading>
+      <KeptCopyPicture />
 
-      <Card>
-        <CardBody>
-          <ArchiveFeature />
-        </CardBody>
-      </Card>
-
-      <SectionHeader>Earlier highlights</SectionHeader>
-
-      <Card>
-        <CardBody>
-          <Feature>
-            <h3>Fresh look, dark by default</h3>
-            <p>
-              The popup, options, and history pages have been rebuilt to match the
-              revddit.com design. Dark is the default, with a light mode you can pick
-              from the options page.
-            </p>
-          </Feature>
-
-          <Feature>
-            <h3>History shows real comments and posts</h3>
-            <p>
-              Each removal, deletion, or lock now renders as a Reddit-style card with
-              the full markdown body — no more truncated link labels. Filter and sort
-              from the top of the page.
-            </p>
-          </Feature>
-
-          <Feature>
-            <h3>Same settings, clearer layout</h3>
-            <p>
-              All of your existing options and subscriptions carry over unchanged.
-              The options page is now grouped into sections so nothing gets lost.
-            </p>
-          </Feature>
-        </CardBody>
-      </Card>
+      <Heading>How it works</Heading>
+      <Points>
+        <li>It keeps the comments you read on new and old Reddit, not your own, which the extension already watches.</li>
+        <li>
+          Each copy stays for 30 days after you last see its comment. You can choose 7 or 90 days in options.
+        </li>
+        <li>
+          When a thread stops showing a comment you read, the extension reads that comment&apos;s page on Reddit to
+          tell a moderator&apos;s removal from its author&apos;s deletion. If its author deleted it, your copy goes too.
+        </li>
+        <li>Copies never leave this browser, and private windows keep none.</li>
+      </Points>
 
       <Footer>
-        <Button variant="primary" onClick={openHistory}>
-          Open history
-        </Button>
-        <div style={{ marginTop: 16 }}>
+        <div>
+          What changed in each version:{' '}
+          <BlueLink href={chrome.runtime.getURL('src/news-page.html#versions')} target="_blank" rel="noreferrer">
+            version history
+          </BlueLink>
+        </div>
+        <div>
           Questions or feedback?{' '}
           <BlueLink href="https://github.com/reveddit/real-time-extension/issues" target="_blank" rel="noreferrer">
             GitHub issues

@@ -126,41 +126,70 @@ export function UpdateNotice({
 }
 
 // The personal archive's one-click invite (archive-*.ts), the same one the
-// what's-new page has, until it's turned on or the invite dismissed. Not after
-// it was turned off or cleared (resetAt), which is an answer too, nor in a
-// private window, which keeps no copies.
+// what's-new page has, until it's turned on or the invite dismissed, through
+// later versions too (the user, 12-03). Not after it was turned off or cleared
+// (resetAt), which is an answer too, nor in a private window, which keeps no
+// copies.
 const ARCHIVE_INVITE_DISMISSED = 'dismissed_archive_invite'
-export function ArchiveInvite() {
-  const [shown, setShown] = useState<'invite' | 'on' | null>(null)
+// The release that brought the archive. While its card would show, the invite
+// is that card, so the popup doesn't say the same thing twice.
+export const ARCHIVE_RELEASE = '0.0.6.0'
+
+// Whether the invite shows: undefined until that's known, then null for no
+export type InviteState = 'invite' | 'on' | null | undefined
+export function useArchiveInvite() {
+  const [state, setState] = useState<InviteState>(() => (inIncognitoContext() ? null : undefined))
   useEffect(() => {
     if (inIncognitoContext()) return
     Promise.all([getArchiveSettings(), browser.storage.local.get({ [ARCHIVE_INVITE_DISMISSED]: false })]).then(
-      ([settings, stored]) => {
-        if (!settings.on && !settings.resetAt && !(stored as Record<string, unknown>)[ARCHIVE_INVITE_DISMISSED]) {
-          setShown('invite')
-        }
-      },
-      () => {},
+      ([settings, stored]) =>
+        setState(
+          !settings.on && !settings.resetAt && !(stored as Record<string, unknown>)[ARCHIVE_INVITE_DISMISSED]
+            ? 'invite'
+            : null,
+        ),
+      () => setState(null),
     )
   }, [])
-  if (!shown) return null
+  return [state, setState] as const
+}
+
+// release: the archive's release, whose card this is (ARCHIVE_RELEASE). Its
+// answer answers the release too: × dismisses both, and turning it on marks
+// the release seen while the card stays to say it's on.
+export function ArchiveInvite({
+  state,
+  setState,
+  release,
+  onRelease,
+}: {
+  state: InviteState
+  setState: (state: InviteState) => void
+  release?: string
+  onRelease?: (answer: 'dismissed' | 'on') => void
+}) {
+  if (!state) return null
   const dismiss = () => {
-    setShown(null)
+    setState(null)
     browser.storage.local.set({ [ARCHIVE_INVITE_DISMISSED]: true }).catch(() => {})
+    if (release) onRelease?.('dismissed')
   }
+  const turnOn = () =>
+    setArchiveSettings({ on: true }).then(() => {
+      setState('on')
+      if (release) onRelease?.('on')
+    })
   return (
     <NewsCard className="archive-invite">
       <button className="dismiss" onClick={dismiss} aria-label="Dismiss">
         &times;
       </button>
-      <h4>Keep a private copy of comments you read?</h4>
+      <h4>
+        {release ? `New in v${release}: keep a private copy of comments you read?` : 'Keep a private copy of comments you read?'}
+      </h4>
       <div className="md-body">
         {ARCHIVE_INVITE_TEXT}{' '}
-        {shown === 'on' ? (
-          <strong>It&apos;s on.</strong>
-        ) : (
-          <ActionBtn onClick={() => setArchiveSettings({ on: true }).then(() => setShown('on'))}>Turn it on</ActionBtn>
-        )}
+        {state === 'on' ? <strong>It&apos;s on.</strong> : <ActionBtn onClick={turnOn}>Turn it on</ActionBtn>}
       </div>
     </NewsCard>
   )

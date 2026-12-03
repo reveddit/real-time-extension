@@ -14,10 +14,10 @@ const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
 // storage has answered, or a promise of them for a query that answers later
 // still. active: the address of the tab the popup was opened over. fakes: run
 // over the extension's APIs before the popup loads.
-const openPopup = ({ sync = {}, local = {}, tabs = [], active, fakes = () => {} } = {}) =>
+const openPopup = ({ sync = {}, local = {}, tabs = [], active, release = null, fakes = () => {} } = {}) =>
     openPage(
         () => {
-            vi.stubGlobal('__LATEST_RELEASE__', null)
+            vi.stubGlobal('__LATEST_RELEASE__', release)
             vi.stubGlobal('fetch', () => new Promise(() => {}))
             chrome.tabs.query = (query, callback) =>
                 query.active ? callback(active ? [{ url: active }] : []) : Promise.resolve(tabs).then(callback)
@@ -471,6 +471,64 @@ describe("the personal archive's invite", () => {
         await vi.waitFor(() => expect(page.document.querySelector('h1, h2, button')).toBeTruthy())
         await new Promise(resolve => setTimeout(resolve, 50))
         expect(invite(page.document)).toBeNull()
+    })
+})
+
+// The release that brought the archive has one card, the invite with its
+// version, and the invite stays through later versions until it's answered
+// (the user, 12-03)
+describe("the personal archive's release card", () => {
+    const ARCHIVE = {
+        version: '0.0.6.0',
+        description: 'optional private copies of comments you read, shown after moderators remove them',
+    }
+    const LATER = { version: '0.0.6.1', description: 'Words of the next version' }
+    const headings = document => [...document.querySelectorAll('h4')].map(h => h.textContent)
+    const invite = document => document.querySelector('.archive-invite')
+    const button = (document, text) => [...invite(document).querySelectorAll('button')].find(b => b.textContent === text)
+    // Both reads have answered, so any card would be up by now
+    const reopened = async local => {
+        const page = await openPopup({ release: ARCHIVE, local })
+        await vi.waitFor(() => expect(page.document.querySelector('h1, h2, button')).toBeTruthy())
+        await new Promise(resolve => setTimeout(resolve, 50))
+        return page
+    }
+
+    it('is the invite, with its version, in place of the release card', async () => {
+        const { document } = await reopened()
+        expect(headings(document)).toEqual(['New in v0.0.6.0: keep a private copy of comments you read?'])
+        expect(button(document, 'Turn it on')).toBeTruthy()
+    })
+
+    it('answers both by its ×, so neither shows, then or again', async () => {
+        const page = await reopened()
+        button(page.document, '×').click()
+        await vi.waitFor(() => expect(invite(page.document)).toBeNull())
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(headings(page.document)).toEqual([])
+        expect(headings((await reopened(page.__getLocalStorage())).document)).toEqual([])
+    })
+
+    it('turns it on, which marks the release seen, so the next popup shows neither', async () => {
+        const page = await reopened()
+        button(page.document, 'Turn it on').click()
+        await vi.waitFor(() => expect(invite(page.document).textContent).toContain("It's on."))
+        expect(headings(page.document)).toEqual(['New in v0.0.6.0: keep a private copy of comments you read?'])
+        expect(headings((await reopened(page.__getLocalStorage())).document)).toEqual([])
+    })
+
+    it('is the plain release card while the archive is on, or once the invite was dismissed', async () => {
+        for (const local of [{ personal_archive: { on: true } }, { dismissed_archive_invite: true }]) {
+            const { document } = await reopened(local)
+            expect(headings(document)).toEqual(['v0.0.6.0 released'])
+        }
+    })
+
+    it('leaves a later release its own card, with the invite below it until it’s answered', async () => {
+        const { document } = await openPopup({ release: LATER })
+        await vi.waitFor(() => expect(invite(document)).toBeTruthy())
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(headings(document)).toEqual(['v0.0.6.1 released', 'Keep a private copy of comments you read?'])
     })
 })
 

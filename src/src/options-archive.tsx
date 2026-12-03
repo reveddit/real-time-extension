@@ -47,6 +47,15 @@ export function PersonalArchive() {
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
 
+  // A link to this section (#personal-archive), as the what's-new page has,
+  // once the section is drawn
+  const drawn = !!settings
+  useEffect(() => {
+    if (drawn && window.location.hash === '#personal-archive') {
+      setTimeout(() => document.getElementById('personal-archive')?.scrollIntoView(), 0)
+    }
+  }, [drawn])
+
   // Shown at once, then written: the write's storage event confirms it
   const change = (changes: { on?: boolean; days?: number }) => {
     setSettings(was => was && { ...was, ...changes })

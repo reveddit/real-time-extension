@@ -27,6 +27,8 @@ import {
     ARCHIVE_DROP,
     ARCHIVE_KEPT,
     ARCHIVE_CHECK,
+    ARCHIVE_INVITE,
+    THREAD_INVITE_CLOSED,
     ARCHIVE_USAGE,
     ARCHIVE_CLEAR,
     ARCHIVE_CHANGED,
@@ -282,6 +284,28 @@ const keepUnderCap = async (now: number) => {
 
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 
+// Whether a thread showing a moderator's removal offers the archive
+// (archive-invite.ts): while it's off as it starts, never turned off or
+// cleared, which is an answer too, and until a person closes the offer
+const threadInvites = async (settings: ArchiveSettings) => {
+    if (settings.on || settings.resetAt) return false
+    const stored = await browser.storage.local.get({ [THREAD_INVITE_CLOSED]: false }).catch(() => undefined)
+    return stored?.[THREAD_INVITE_CLOSED] === false
+}
+// A person's answer to it, by a click on the note: 'on' turns the archive on,
+// as the popup's invite does, and 'no' closes the offer for good
+const answerInvite = async (answer: unknown) => {
+    if (answer === 'no') {
+        await browser.storage.local.set({ [THREAD_INVITE_CLOSED]: true })
+        return { ok: true }
+    }
+    if (answer !== 'on') return FORBIDDEN
+    if ((await currentSettings()).on) return { ok: true }
+    await setArchiveSettings({ on: true })
+    dlog('ui', '[reveddit] personal archive turned on from a thread')
+    return { ok: true }
+}
+
 export const handleArchiveMessage = async (request: any, rawSender: chrome.runtime.MessageSender | undefined) => {
     const sender = senderOf(rawSender)
     const action = request?.action
@@ -313,7 +337,13 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     const now = Date.now()
     // Each message says where its tab is, in case tabs.onUpdated hasn't yet
     await noteTabAddress(tab, tab.url, now)
-    if (!(await currentSettings()).on) return { ok: false, error: 'off' }
+    if (action === ARCHIVE_INVITE) return answerInvite(request.answer)
+    const settingsNow = await currentSettings()
+    if (!settingsNow.on) {
+        return action === ARCHIVE_STATE && (await threadInvites(settingsNow))
+            ? { ok: false, error: 'off', invite: true }
+            : { ok: false, error: 'off' }
+    }
     if (action === ARCHIVE_STATE) return { ok: true, on: true }
     if (action === ARCHIVE_SAVE) {
         const comments = request.comments

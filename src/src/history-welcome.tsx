@@ -1,6 +1,10 @@
 import styled from '@emotion/styled'
 import { Card, BlueLink, Button } from './ui/components'
 import { tokens } from './ui/tokens'
+import { setArchiveSettings } from './storage'
+import { useArchiveOn } from './archive-on'
+import { ARCHIVE_INVITE_TEXT } from './archive-messages'
+import { inIncognitoContext } from './viewer'
 
 const WelcomeBanner = styled(Card)`
   margin-bottom: ${tokens.space.lg};
@@ -20,6 +24,38 @@ const WelcomeBanner = styled(Card)`
     color: var(--text-primary);
   }
 `
+
+// The personal archive's invite, for a new install (the user, 12-03), apart
+// from what monitoring does
+const ArchivePart = styled.div`
+  margin-top: ${tokens.space.md};
+  padding-top: ${tokens.space.md};
+  border-top: 1px solid var(--border);
+  & h3 {
+    margin: 0 0 ${tokens.space.xs} 0;
+    font-size: 1em;
+  }
+`
+
+function ArchiveInvite() {
+  const on = useArchiveOn()
+  if (on === null || inIncognitoContext()) return null
+  return (
+    <ArchivePart className="archive-invite">
+      <h3>Keep a private copy of comments you read?</h3>
+      <p>{ARCHIVE_INVITE_TEXT}</p>
+      {on ? (
+        <p>
+          <strong>It&apos;s on.</strong>
+        </p>
+      ) : (
+        <Button variant="primary" onClick={() => setArchiveSettings({ on: true })}>
+          Turn it on
+        </Button>
+      )}
+    </ArchivePart>
+  )
+}
 
 const BannerActions = styled.div`
   display: flex;
@@ -62,6 +98,7 @@ export function FullWelcomeBanner({ currentUser, onDismiss }: { currentUser: str
           , which marks the removed comments and posts the extension finds.
         </p>
       )}
+      <ArchiveInvite />
       <BannerActions>
         <Button variant="secondary" onClick={onDismiss}>
           Got it

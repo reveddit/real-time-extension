@@ -171,6 +171,28 @@ const noteText = async page => {
     const [note] = nodesWhere(root, hasClass('rev-archive-note'))
     return note ? textOf(note).replace(/\s+/g, ' ') : ''
 }
+// The offer of the archive above a thread while it's off (archive-invite.ts):
+// its words, a part's own function run on it, and a person's click on a part,
+// at its middle, which a script's click isn't
+const INVITE = '.rev-archive-invite'
+const onInvite = (page, part, fn) => onCopy(page, part, fn, root => nodesWhere(root, hasClass(INVITE.slice(1)))[0])
+const inviteText = async page => {
+    const { cdp, root } = await pierced(page)
+    await cdp.detach()
+    const [invite] = nodesWhere(root, hasClass(INVITE.slice(1)))
+    return invite ? textOf(invite).replace(/\s+/g, ' ') : ''
+}
+const rectOfThis = function () {
+    const { x, y, width, height } = this.getBoundingClientRect()
+    return { x, y, width, height }
+}
+const clickInvite = async (page, part) => {
+    const { x, y, width, height } = await onInvite(page, part, rectOfThis)
+    await page.mouse.click(x + width / 2, y + height / 2)
+}
+const archiveOn = worker =>
+    worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => !!r.personal_archive?.on))
+
 const A = 't1_aaa'
 const B = 't1_bbb'
 const REPLY = 't1_reply'
@@ -245,6 +267,43 @@ test.describe('the personal archive', () => {
         const page = await openNewReddit(context, THREAD, thread([comment(A)]))
         await page.waitForTimeout(4000)
         expect(await kept(worker)).toEqual({})
+    })
+
+    // While it's off, a thread showing a moderator's removal offers it in a
+    // note above its comments (archive-invite.ts), and only a person's own
+    // click, a trusted one, answers it
+    test('offers itself on a thread with a moderator’s removal while it’s off, and a person’s click turns it on', async ({
+        context,
+        worker,
+    }) => {
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { text: WORDS }), comment(B, { kind: 'removed' })]))
+        await expect(page.locator(INVITE)).toBeVisible()
+        expect(await inviteText(page)).toContain('Reveddit Real-Time note')
+        expect(await inviteText(page)).toContain('Keep a copy of the comments you read?')
+        expect(await page.evaluate(sel => document.querySelector(sel).nextElementSibling.tagName, INVITE)).toBe(
+            'SHREDDIT-COMMENT-TREE',
+        )
+        // A click a script makes does nothing
+        await onInvite(page, 'turn-on', press)
+        await page.waitForTimeout(500)
+        expect(await archiveOn(worker)).toBe(false)
+        await clickInvite(page, 'turn-on')
+        await expect.poll(() => archiveOn(worker)).toBe(true)
+        await expect.poll(() => inviteText(page)).toContain('Copies of the comments you read are on')
+        // And the thread's comments are kept from then on
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST })
+    })
+
+    test('closes its offer for good by a person’s click on its ×', async ({ context, worker }) => {
+        const removed = thread([comment(A), comment(B, { kind: 'removed' })])
+        const page = await openNewReddit(context, THREAD, removed)
+        await expect(page.locator(INVITE)).toBeVisible()
+        await clickInvite(page, 'close')
+        await expect(page.locator(INVITE)).toHaveCount(0)
+        const again = await openNewReddit(context, THREAD, removed)
+        await again.waitForTimeout(2000)
+        await expect(again.locator(INVITE)).toHaveCount(0)
+        expect(await archiveOn(worker)).toBe(false)
     })
 
     test('keeps each thread’s comments under it through moves within the page and back, and fills only its own', async ({
