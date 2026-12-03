@@ -392,7 +392,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
 // What a page gets of the copies it shows, filled or placed
 const shownCopies = async (post: string, ids: string[], now: number, removal = true): Promise<ShownCopy[]> =>
     (await inTurn(() => showCopies(post, ids, now, removal))).map(
-        ({ id, author, html, readAt, created, score, removedAt }) => ({
+        ({ id, author, html, readAt, created, score, removedAt, deletedAt }) => ({
             id,
             author,
             html,
@@ -400,10 +400,12 @@ const shownCopies = async (post: string, ids: string[], now: number, removal = t
             ...(created && { created }),
             ...(score !== undefined && { score }),
             ...(removedAt && { removedAt }),
+            ...(deletedAt && { deleted: true as const }),
         }),
     )
 
-// Drops the copies, and a page showing one of them, in any tab, takes it down
+// Drops the copies, and a page showing one of them, in any tab, leaves a
+// tombstone in its place or takes it down (archive-fill.ts dropKeptCopies)
 const dropAndTell = async (post: string, ids: string[]) => {
     const dropped = await inTurn(() => dropCopies(post, ids))
     if (dropped) messageRedditTabs({ action: ARCHIVE_DROPPED, ids })
@@ -419,7 +421,8 @@ const checksOff = async () =>
 
 // A check (archive-check.ts), on its own as a thread settles or one its person
 // asked for, and what each verdict does: a moderator's removal is marked, and
-// never read again on its own; its author's deletion drops the copy; an
+// never read again on its own; its author's deletion drops the copy, a bare
+// record left while copies under it hold it up (dropCopies); an
 // unknown isn't read again on its own for a day (dueForCheck). A person's
 // own check reads whatever they asked about. A thread kept from signed-out
 // readers leaves every comment asked about unknown, and the answer says so:

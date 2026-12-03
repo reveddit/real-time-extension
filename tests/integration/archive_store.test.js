@@ -130,11 +130,72 @@ describe('the personal archive store', () => {
     it('drops copies only under their own post', async () => {
         await keepComments([comment('t1_a'), comment('t1_b')])
         expect(await dropCopies('t3_other', ['t1_a'])).toBe(0)
-        expect(await dropCopies('t3_post', ['t1_a'])).toBe(1)
+        // Once, though asked about twice
+        expect(await dropCopies('t3_post', ['t1_a', 't1_a'])).toBe(1)
         expect(Object.keys(await stored())).toEqual(['t1_b'])
         expect((await archiveUsage()).comments).toBe(1)
         await dropCopies('t3_post', ['t1_b'])
         expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+    })
+
+    it("keeps a bare record of a comment its author deleted while a copy under it holds it up, with nothing it said or who said it", async () => {
+        await keepComments([
+            comment('t1_a', { score: 7 }),
+            comment('t1_b', { parent: 't1_a' }),
+            comment('t1_c', { parent: 't1_b' }),
+            comment('t1_d'),
+            comment('t1_x'),
+            comment('t1_y', { parent: 't1_x' }),
+        ])
+        expect(await dropCopies('t3_post', ['t1_a', 't1_d'], NOW)).toBe(2)
+        const { t1_a: bare, ...rest } = await stored()
+        expect(bare).toMatchObject({ id: 't1_a', parent: 't3_post', created: NOW - 2 * DAY, score: 7, deletedAt: NOW, author: '', html: '' })
+        expect(JSON.stringify(bare)).not.toMatch(/Words|someone/)
+        // One with nothing under it goes, as before
+        expect(Object.keys(rest)).toEqual(['t1_b', 't1_c', 't1_x', 't1_y'])
+        expect((await archiveUsage()).comments).toBe(4)
+        expect(await keptOfPost('t3_post')).toContainEqual({ id: 't1_a', parent: 't3_post', deleted: true })
+        // No check reads it, no moderator's tombstone is filled with it, and
+        // a thread's missing copies get it as their tombstone
+        expect((await keptUnder('t3_post', ['t1_a', 't1_b'])).map(c => c.id)).toEqual(['t1_b'])
+        await markChecked('t3_post', ['t1_a'], NOW)
+        expect((await stored()).t1_a).not.toHaveProperty('checkedAt')
+        expect(await showCopies('t3_post', ['t1_a'], NOW)).toEqual([])
+        const [shown] = await showCopies('t3_post', ['t1_a'], NOW + DAY, false)
+        expect(shown).toMatchObject({ id: 't1_a', deletedAt: NOW, lastSeen: NOW + DAY })
+        expect(shown).not.toHaveProperty('removedAt')
+        // Dropped again, as Reddit's own tombstone shows: nothing more
+        expect(await dropCopies('t3_post', ['t1_a'], NOW + DAY)).toBe(0)
+        expect((await stored()).t1_a).toMatchObject({ deletedAt: NOW })
+        // Dropped with all it holds up: a chain stays while one copy under it
+        // does, and goes with the last
+        expect(await dropCopies('t3_post', ['t1_b'], NOW)).toBe(1)
+        expect((await stored()).t1_b).toMatchObject({ deletedAt: NOW })
+        expect(await dropCopies('t3_post', ['t1_x', 't1_y'], NOW)).toBe(2)
+        expect(Object.keys(await stored())).toEqual(['t1_a', 't1_b', 't1_c'])
+        expect((await archiveUsage()).comments).toBe(1)
+    })
+
+    it("brings a bare record's comment back when it's read live after its deletion was found, not by an earlier read", async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' })])
+        await dropCopies('t3_post', ['t1_a'], NOW)
+        expect(await keepComments([comment('t1_a', { seen: NOW - 1000 })])).toBe(0)
+        expect((await stored()).t1_a).toMatchObject({ deletedAt: NOW, html: '' })
+        expect(await keepComments([comment('t1_a', { seen: NOW + 1000 })])).toBe(1)
+        const back = (await stored()).t1_a
+        expect(back).toMatchObject({ author: 'someone', html: '<p>Words</p>', readAt: NOW + 1000 })
+        expect(back).not.toHaveProperty('deletedAt')
+        expect((await archiveUsage()).comments).toBe(2)
+    })
+
+    it('prunes a bare record by its age, counted from when its deletion was found, never counting it', async () => {
+        await keepComments([comment('t1_a', { seen: NOW - 40 * DAY }), comment('t1_b', { parent: 't1_a', seen: NOW - DAY })])
+        await dropCopies('t3_post', ['t1_a'], NOW - 29 * DAY)
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t1_a', 't1_b'])
+        expect(await pruneArchive(28, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t1_b'])
+        expect((await archiveUsage()).comments).toBe(1)
     })
 
     it('prunes comments not seen for the days chosen, and threads left empty', async () => {

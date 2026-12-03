@@ -66,6 +66,9 @@ export interface KeptRef {
     checkedAt?: number
     // When it was found removed: by its tombstone, or by a check
     removedAt?: number
+    // A bare record of a comment its author deleted, kept while copies under it
+    // hold it up: shown only as their tombstone, never on its own
+    deleted?: true
 }
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
@@ -88,7 +91,8 @@ export interface PageComment {
 
 // What a tab gets back for a copy it shows: the words, who wrote them and
 // when, its score as last read, when the copy was last read live, and when it
-// was found removed, if it was
+// was found removed, if it was. A bare record's has no author or words, and
+// is drawn as a tombstone.
 export interface ShownCopy {
     id: string
     author: string
@@ -97,4 +101,5 @@ export interface ShownCopy {
     created?: number
     score?: number
     removedAt?: number
+    deleted?: true
 }

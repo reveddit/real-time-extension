@@ -398,6 +398,14 @@ function bury(host: HTMLElement) {
     own.box.querySelector(':scope > .body')?.remove()
 }
 
+// The tombstone of a comment its author deleted, as a later visit draws it
+// from its bare record (archive-store.ts dropCopies), for the copies under it
+export function keptTombstoneHost(copy: ShownCopy): HTMLElement {
+    const host = keptCopyHost({ ...copy, author: '', html: '' }, 'unsettled')
+    bury(host)
+    return host
+}
+
 // Copies dropped as their authors deleted the comments, by a check or a page,
 // in this tab or another: one placed in the thread becomes a tombstone (bury),
 // any other comes down, a filled one leaving Reddit's own tombstone

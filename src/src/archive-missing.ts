@@ -9,8 +9,9 @@
 // comment's own page (archive-check.ts) says which, on its own as the page
 // settles, a few a visit, or when its person asks: a moderator's removal is
 // marked so, and an author's deletion leaves a tombstone, its author and words
-// gone, its replies still under it. The note lists
-// each copy, with a line that scrolls to it.
+// gone, its replies still under it, drawn again on later visits while copies
+// under it need it (archive-store.ts dropCopies). The note lists each copy,
+// with a line that scrolls to it.
 import browser from 'webextension-polyfill'
 import {
     commentIdOf,
@@ -32,6 +33,7 @@ import {
     fromLine,
     KEPT_COPY,
     keptCopyHost,
+    keptTombstoneHost,
     noteShownCopy,
     removeKeptCopies,
     setCopyState,
@@ -108,6 +110,8 @@ interface PageView {
 // "[removed]"; and those with no place known, once the page shows the whole
 // thread. In a single comment's thread, only the focused comment's own missing
 // replies count: a parent shown for context shows none of its other replies.
+// A bare record of a comment its author deleted counts only in a chain, as an
+// ancestor of a copy: never on its own.
 export function missingCandidates(kept: KeptRef[], page: PageView): { inPlace: string[]; orphans: string[] } {
     const byId = new Map(kept.map(ref => [ref.id, ref]))
     const inPlace: string[] = []
@@ -119,7 +123,7 @@ export function missingCandidates(kept: KeptRef[], page: PageView): { inPlace: s
         into.push(id)
     }
     for (const ref of kept) {
-        if (page.has(ref.id)) continue
+        if (ref.deleted || page.has(ref.id)) continue
         const chain = [ref]
         let anchor = ''
         for (let member = ref; ; ) {
@@ -143,7 +147,7 @@ export function missingCandidates(kept: KeptRef[], page: PageView): { inPlace: s
             : page.showsAllReplies(anchor) && (!page.single || page.underFocus(anchor))
         if (nothingHides) chain.forEach(member => take(inPlace, member.id))
     }
-    for (const id of page.removals) if (byId.has(id)) take(inPlace, id)
+    for (const id of page.removals) if (byId.has(id) && !byId.get(id)!.deleted) take(inPlace, id)
     return { inPlace, orphans }
 }
 
@@ -300,8 +304,9 @@ export class MissingComments {
     // Copies a person asked to check, not yet read: read next, before any due
     // on its own
     private asked = new Set<string>()
-    // Placed copies left as tombstones, their authors having deleted them
-    private buried = new Set<string>()
+    // Tombstones of comments their authors deleted, where each one's copy was
+    // placed or its bare record drawn, copies under them
+    private tombstones = new Map<string, HTMLElement>()
     // What the running check reads
     private inCheck = new Set<string>()
     // Reddit resting or not answering, or the thread kept from signed-out
@@ -372,11 +377,13 @@ export class MissingComments {
     // Reddit drew after all comes down.
     private async show(inPlace: string[], orphans: string[], removals: string[]) {
         // A tombstone left for an author's deletion goes once Reddit draws the
-        // comment after all, with its own
-        for (const id of this.buried) {
-            if (!(this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))) continue
-            removeKeptCopies([id])
-            this.buried.delete(id)
+        // comment after all, with its own; one Reddit took with a tree it drew
+        // anew is drawn again while copies under it need it
+        for (const [id, at] of this.tombstones) {
+            if (this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id)) {
+                removeKeptCopies([id])
+                this.tombstones.delete(id)
+            } else if (!at.isConnected) this.tombstones.delete(id)
         }
         for (const [id, entry] of this.shown) {
             const filled = entry.at === entry.host && !entry.inNote
@@ -386,7 +393,7 @@ export class MissingComments {
                 this.told = ''
             } else if (!entry.inNote && !entry.at.isConnected) this.shown.delete(id)
         }
-        const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id))
+        const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id) && !this.tombstones.has(id))
         const copies = new Map<string, ShownCopy>()
         // Old reddit's "[removed]" asked for as the removal it is, as a
         // moderator's tombstone is; the rest shown, not taken for removals
@@ -411,6 +418,13 @@ export class MissingComments {
             const ref = refs.get(id)
             // Dropped meanwhile, by a check here or in another tab
             if (!copy || !ref) continue
+            // A bare record: its tombstone where it was, never in the note
+            if (copy.deleted) {
+                if (orphans.includes(id)) continue
+                const at = this.place(copy, ref.parent || '', keptTombstoneHost(copy))
+                if (at) this.tombstones.set(id, at)
+                continue
+            }
             // Known removed now, as by its tombstone just now: no check of
             // this visit reads it (dueForCheck)
             if (copy.removedAt) ref.removedAt ??= copy.removedAt
@@ -567,11 +581,13 @@ export class MissingComments {
 
     // Copies dropped, as their authors deleted the comments, by a check here
     // or in another tab: one placed in the thread left as a tombstone, its
-    // replies under it, any other taken down. Off the note's list either way.
+    // replies under it, any other taken down. Off the note's list either way,
+    // and out of the comments kept until the next count reads which the store
+    // keeps a bare record of.
     dropped(ids: string[]) {
         for (const id of ids) {
             const entry = this.shown.get(id)
-            if (entry && !entry.inNote && entry.at !== entry.host) this.buried.add(id)
+            if (entry && !entry.inNote && entry.at !== entry.host) this.tombstones.set(id, entry.at)
             this.shown.delete(id)
         }
         dropKeptCopies(ids)
@@ -647,7 +663,7 @@ export class MissingComments {
         this.stopped = true
         clearTimeout(this.timer)
         clearTimeout(this.again)
-        removeKeptCopies([...this.shown.keys()])
+        removeKeptCopies([...this.shown.keys(), ...this.tombstones.keys()])
         this.host?.remove()
     }
 }

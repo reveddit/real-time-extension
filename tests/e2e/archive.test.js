@@ -414,6 +414,64 @@ test.describe('the personal archive', () => {
         expect(await onPlacedCopy(page, A, 'body', display)).toBe('block')
     })
 
+    test("leaves a tombstone where a comment its author deleted was, its reply's copy under it, and again on the next visit", async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(90000)
+        await turnOn(worker)
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { author: 'changed_mind', text: WORDS, replies: comment(REPLY, { parent: A, text: 'A reply' }) }), comment(B)]),
+        )
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [REPLY]: POST, [B]: POST })
+        await first.close()
+        // Its author deleted A, and a moderator removed the reply, so the
+        // thread shows neither; each one's own page says which
+        for (const [id, kind, parent] of [
+            [A, 'deleted'],
+            [REPLY, 'removed', A],
+        ]) {
+            await context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${id.slice(3)}/**`, route =>
+                route.fulfill({ contentType: 'text/html', body: commentPage(id, { kind, parent }) }),
+            )
+        }
+        const tombstoneShows = async page => {
+            const reply = page.locator(`.rev-inserted-comment[data-rev-id="${A}"] .rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`)
+            await expect(reply).toBeVisible({ timeout: 30000 })
+            await expect.poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 }).toBe('Deleted by its author')
+            await expect.poll(() => onPlacedCopy(page, REPLY, 'label', textOfThis), { timeout: 30000 }).toBe('Removed by moderators')
+            const [tombstone, copy] = (await keptCopies(page)).map(shown => shown.text)
+            expect(tombstone).toContain('[deleted]')
+            expect(tombstone).toContain('Your copy is gone with it.')
+            expect(tombstone).not.toMatch(new RegExp(`${WORDS}|changed_mind`))
+            expect(copy).toContain('A reply')
+        }
+        const second = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await tombstoneShows(second)
+        await second.close()
+        // All the store keeps of A: where it was, for its tombstone
+        const bare = await worker.evaluate(async id => {
+            const db = await new Promise((resolve, reject) => {
+                const r = indexedDB.open('personal-archive')
+                r.onsuccess = () => resolve(r.result)
+                r.onerror = () => reject(r.error)
+            })
+            const record = await new Promise(resolve => {
+                const r = db.transaction('comments').objectStore('comments').get(id)
+                r.onsuccess = () => resolve(r.result)
+            })
+            db.close()
+            return record
+        }, A)
+        expect(bare).toMatchObject({ id: A, post: POST, author: '', html: '', deletedAt: expect.any(Number) })
+        expect(JSON.stringify(bare)).not.toMatch(new RegExp(`${WORDS}|changed_mind`))
+        const third = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await tombstoneShows(third)
+        expect(await noteText(third)).toContain("1 comment you read here isn't shown on Reddit now")
+    })
+
     test('keeps and shows copies on sh.reddit.com, new reddit for an account set to old reddit', async ({
         context,
         worker,

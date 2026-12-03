@@ -27,6 +27,9 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     // When a clicked check of its own page last came back unknown: not asked
     // again for a day. A later live read drops it.
     checkedAt?: number
+    // When its author's deletion was found, while a copy under it holds it up:
+    // a bare record, its author and words gone (dropCopies)
+    deletedAt?: number
     bytes: number
 }
 
@@ -173,9 +176,14 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
         for (const { seen, ...comment } of comments) {
             const was: KeptComment | undefined = await request(store.get(comment.id))
             if (was && was.post !== comment.post) continue
+            // A bare record's comment read live after its deletion was found is
+            // back, as one dropped would be kept anew; a read from before that
+            // doesn't bring its words back
+            const bare = !!was?.deletedAt
+            if (bare && seen <= was.deletedAt!) continue
             // Its author's own edits too, made before deleting the account, whose
             // later read names the author "[deleted]" (the user, 11-30)
-            const words = !was || seen >= was.readAt ? comment : was
+            const words = !was || bare || seen >= was.readAt ? comment : was
             // A score once shown stays, should a later read find it hidden
             const score = words.score ?? was?.score ?? comment.score
             const record: KeptComment = {
@@ -199,7 +207,7 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
             addChange(changes, comment.post, {
                 subreddit: comment.subreddit,
                 lastVisit: seen,
-                count: was ? 0 : 1,
+                count: was && !bare ? 0 : 1,
                 bytes: record.bytes - (was?.bytes || 0),
             })
             kept++
@@ -210,13 +218,16 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
 
 // The copies kept under this post of the comments asked about, each now
 // shown: in place of a moderator's tombstone, or once a check found it
-// removed (removal), or where a thread no longer shows it, before any check
+// removed (removal), or where a thread no longer shows it, before any check,
+// a bare record there as its tombstone
 export const showCopies = (post: string, ids: string[], now: number, removal = true): Promise<KeptComment[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const shown: KeptComment[] = []
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept?.post !== post) continue
+            // Nothing to fill a moderator's tombstone with
+            if (removal && kept.deletedAt) continue
             kept.lastSeen = Math.max(kept.lastSeen, now)
             if (removal) kept.removedAt ??= now
             store.put(kept)
@@ -227,43 +238,93 @@ export const showCopies = (post: string, ids: string[], now: number, removal = t
         return shown
     })
 
-// Drops the copies kept under this post of the comments asked about
-export const dropCopies = (post: string, ids: string[]): Promise<number> =>
+// Drops the copies kept under this post of the comments asked about, their
+// authors having deleted them. One that a copy kept under the post answers,
+// or answers through others dropped, leaves a bare record: where it was (its
+// parent, time and score, for its place) and nothing of what it said or who
+// said it, so its page draws a tombstone there with those copies under it, as
+// Reddit leaves one (the user, 12-03). It leaves the count as a copy dropped
+// does. A bare record dropped again, as Reddit's own tombstone shows at each
+// visit, stays as it is. Returns how many copies it dropped.
+export const dropCopies = (post: string, ids: string[], now = Date.now()): Promise<number> =>
     inTransaction('readwrite', async (store, threads) => {
-        const changes = new Map<string, ThreadChange>()
-        for (const id of ids) {
+        const fresh: KeptComment[] = []
+        for (const id of new Set(ids)) {
             const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post !== post) continue
-            store.delete(id)
-            addChange(changes, post, { count: -1, bytes: -kept.bytes })
+            if (kept?.post === post && !kept.deletedAt) fresh.push(kept)
+        }
+        // Most drops are of comments dropped before: the thread is read only
+        // for one dropped now
+        if (!fresh.length) return 0
+        const dropping = new Set(fresh.map(kept => kept.id))
+        const children = new Map<string, KeptComment[]>()
+        for (const kept of (await request(store.index(BY_POST).getAll(post))) as KeptComment[]) {
+            const siblings = children.get(kept.parent)
+            if (siblings) siblings.push(kept)
+            else children.set(kept.parent, [kept])
+        }
+        const holdsUp = (id: string, seen = new Set<string>()): boolean =>
+            (children.get(id) || []).some(child => {
+                if (seen.has(child.id)) return false
+                seen.add(child.id)
+                return (!child.deletedAt && !dropping.has(child.id)) || holdsUp(child.id, seen)
+            })
+        const changes = new Map<string, ThreadChange>()
+        for (const kept of fresh) {
+            const id = kept.id
+            if (!holdsUp(id)) {
+                store.delete(id)
+                addChange(changes, post, { count: -1, bytes: -kept.bytes })
+                continue
+            }
+            const bare: KeptComment = {
+                id,
+                post,
+                parent: kept.parent,
+                subreddit: kept.subreddit,
+                author: '',
+                created: kept.created,
+                ...(kept.score !== undefined && { score: kept.score }),
+                html: '',
+                firstSeen: kept.firstSeen,
+                readAt: kept.readAt,
+                // Seen now, where its page showed it, so it outlives the copies under it
+                lastSeen: Math.max(kept.lastSeen, now),
+                deletedAt: now,
+                bytes: 0,
+            }
+            bare.bytes = sizeOf(bare)
+            store.put(bare)
+            addChange(changes, post, { count: -1, bytes: bare.bytes - kept.bytes })
         }
         await applyChanges(threads, changes)
-        return changes.get(post) ? -changes.get(post)!.count : 0
+        return fresh.length
     })
 
 // The comments kept under a post, for its page to find the ones it no longer
-// shows: their ids and parents, when a check last read them, and when they
-// were found removed
+// shows: their ids and parents, when a check last read them, when they were
+// found removed, and which are bare records of comments their authors deleted
 export const keptOfPost = (post: string): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
         ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
-            ({ id, parent, checkedAt, removedAt }) => ({
+            ({ id, parent, checkedAt, removedAt, deletedAt }) => ({
                 id,
                 parent,
                 ...(checkedAt && { checkedAt }),
                 ...(removedAt && { removedAt }),
+                ...(deletedAt && { deleted: true as const }),
             }),
         ),
     )
 
 // The records of these comments kept under this post, for a check to build
-// each one's own page from
+// each one's own page from. Never a bare record: its deletion is known.
 export const keptUnder = (post: string, ids: string[]): Promise<KeptComment[]> =>
     inTransaction('readonly', async store => {
         const found: KeptComment[] = []
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post === post) found.push(kept)
+            if (kept?.post === post && !kept.deletedAt) found.push(kept)
         }
         return found
     })
@@ -274,7 +335,7 @@ export const markChecked = (post: string, ids: string[], now: number): Promise<v
     inTransaction('readwrite', async store => {
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post === post) store.put({ ...kept, checkedAt: now })
+            if (kept?.post === post && !kept.deletedAt) store.put({ ...kept, checkedAt: now })
         }
     })
 
@@ -307,8 +368,9 @@ export const pruneArchive = (days: number, capBytes: number, now: number) =>
         await walk(store.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(now - days * DAY_MS, true)), cursor => {
             const kept = cursor.value as KeptComment
             cursor.delete()
-            addChange(changes, kept.post, { count: -1, bytes: -kept.bytes })
-            byAge++
+            // A bare record was never counted
+            addChange(changes, kept.post, { count: kept.deletedAt ? 0 : -1, bytes: -kept.bytes })
+            if (!kept.deletedAt) byAge++
         })
         await applyChanges(threads, changes)
         let bytes = ((await request(threads.getAll())) as KeptThread[]).reduce((sum, t) => sum + t.bytes, 0)

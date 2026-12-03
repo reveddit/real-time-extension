@@ -722,6 +722,31 @@ describe('what the page leaves out, as counted', () => {
             { on: ['t1_a'], complete: ['t1_a'] },
             ['t1_b'],
         ],
+        [
+            'a bare record of a comment its author deleted, as the ancestor of a copy, ahead of it',
+            [
+                { id: 't1_r', parent: 't1_d' },
+                { id: 't1_d', parent: POST, deleted: true },
+            ],
+            {},
+            ['t1_d', 't1_r'],
+        ],
+        ['never a bare record on its own', [{ id: 't1_d', parent: POST, deleted: true }], {}, []],
+        [
+            'never a bare record over a reply the page shows',
+            [
+                { id: 't1_d', parent: POST, deleted: true },
+                { id: 't1_r', parent: 't1_d' },
+            ],
+            { on: ['t1_r'] },
+            [],
+        ],
+        [
+            'never a bare record for old reddit’s "[removed]"',
+            [{ id: 't1_d', parent: POST, deleted: true }],
+            { on: ['t1_d'], removals: ['t1_d'] },
+            [],
+        ],
     ])('in place: %s', (_, kept, view, inPlace) => {
         expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [] })
     })
@@ -732,6 +757,15 @@ describe('what the page leaves out, as counted', () => {
     ])('with %s: listed apart once the whole thread shows, and not before', (_, ref) => {
         expect(missingCandidates([ref], page({ whole: true }))).toEqual({ inPlace: [], orphans: ['t1_b'] })
         expect(missingCandidates([ref], page())).toEqual({ inPlace: [], orphans: [] })
+    })
+
+    it('lists a bare record apart with the copy under it, never on its own', () => {
+        const chain = [
+            { id: 't1_d', parent: 't1_nobody', deleted: true },
+            { id: 't1_r', parent: 't1_d' },
+        ]
+        expect(missingCandidates(chain, page({ whole: true }))).toEqual({ inPlace: [], orphans: ['t1_d', 't1_r'] })
+        expect(missingCandidates(chain.slice(0, 1), page({ whole: true }))).toEqual({ inPlace: [], orphans: [] })
     })
 })
 
@@ -923,6 +957,69 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         tabListeners.forEach(listener => listener({ action: ARCHIVE_DROPPED, ids: ['t1_gone'] }))
         expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
         expect(roots.get(hostOf('t1_gone')).querySelector('.body')).toBeNull()
+    })
+
+    // What the background gives for a bare record (archive-store.ts dropCopies)
+    const bareOf = id => ({ id, author: '', html: '', readAt: CREATED_MS, deleted: true })
+
+    it('draws the tombstone on a later visit from its bare record, the copy under it in place, and neither checks nor lists it', async () => {
+        keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a', deleted: true }, { id: 't1_a', parent: POST })
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => (id === 't1_gone' ? bareOf(id) : copyOf(id))), later: [] })
+        answers['archive-check'] = verdictsAll('unknown')
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_gone', 't1_reply'], unsettled: true }])
+        const tombstone = roots.get(hostOf('t1_gone'))
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        expect(tombstone.querySelector('.author').textContent).toBe('[deleted]')
+        expect(tombstone.querySelector('.detail').textContent).toBe('Your copy is gone with it.')
+        expect(tombstone.querySelector('.body')).toBeNull()
+        expect(buttonOf(hostOf('t1_gone')).hidden).toBe(true)
+        expect(placed('t1_gone').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(placed('t1_reply').parentElement.closest('.rev-inserted-comment').dataset.revId).toBe('t1_gone')
+        expect(sentOf('archive-check').flatMap(sent => sent.ids)).toEqual(['t1_reply'])
+        expect(noteText()).toContain("1 comment you read here isn't shown on Reddit now")
+        expect(note().querySelectorAll('.jump')).toHaveLength(1)
+        // Reddit draws the comment after all: its tombstone goes, the copy under it staying in the thread
+        addToTree(comment('t1_gone', { parent: 't1_a', kind: 'deleted' }))
+        await settled()
+        expect(placed('t1_gone')).toBeNull()
+        expect(placed('t1_reply')).toBeTruthy()
+    })
+
+    it('draws nothing for a bare record with no copy under it, and asks for nothing', async () => {
+        keptHere({ id: 't1_gone', parent: POST, deleted: true })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(placed('t1_gone')).toBeNull()
+        expect(sentOf('archive-show')).toEqual([])
+        expect(note()).toBeUndefined()
+    })
+
+    it('draws the tombstone again, the copy under it, when Reddit draws the thread anew after the deletion was found', async () => {
+        keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        const kept = answers['archive-kept']
+        answers['archive-check'] = () => {
+            // The background keeps a bare record, the reply's copy holding it up
+            kept.kept = kept.kept.map(ref => (ref.id === 't1_gone' ? { ...ref, deleted: true } : ref))
+            return { ok: true, verdicts: { t1_gone: 'deleted', t1_reply: 'removed' }, copies: [], later: [] }
+        }
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => (kept.kept.find(ref => ref.id === id)?.deleted ? bareOf(id) : copyOf(id))),
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        // Another sort: the same comments, in a tree drawn anew without the copies
+        document.querySelector('shreddit-comment-tree').replaceChildren()
+        addToTree(comment('t1_a'))
+        await settled()
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        expect(roots.get(hostOf('t1_gone')).querySelector('.body')).toBeNull()
+        expect(placed('t1_reply').parentElement.closest('.rev-inserted-comment').dataset.revId).toBe('t1_gone')
+        expect(note().querySelectorAll('.jump')).toHaveLength(1)
     })
 
     it('leaves the copy marked removed or deleted when Reddit’s page doesn’t say, with a button to check again', async () => {
@@ -1242,6 +1339,19 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         fold.click()
         expect(fold.textContent).toBe('[+]')
         expect(folded(hostOf('t1_gone'))).toBe(true)
+    })
+
+    it('draws a bare record’s tombstone on old reddit too, the copy under it, and folds them by its "[–]"', async () => {
+        keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: POST, deleted: true })
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => (id === 't1_gone' ? bareOf(id) : copyOf(id))), later: [] })
+        await open(THREAD, oldThread([oldComment('t1_a')]), { newReddit: false })
+        await settled()
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        expect(roots.get(hostOf('t1_gone')).querySelector('.author').textContent).toBe('[deleted]')
+        expect(placed('t1_reply').parentElement.closest('.rev-inserted-comment').dataset.revId).toBe('t1_gone')
+        foldOf(hostOf('t1_gone')).click()
+        expect(folded(hostOf('t1_gone'))).toBe(true)
+        expect(placed('t1_gone').querySelector(':scope > .rev-rec-children').style.display).toBe('none')
     })
 
     it('opens a folded copy, and the folded copies it sits under, when its line in the note is clicked', async () => {
