@@ -41,16 +41,20 @@ const STYLES = `
 .row { display: flex; align-items: flex-start; }
 .gutter { flex: none; width: var(--rev-text, 0px); }
 .row > .copy { flex: 1; min-width: 0; }
+/* Its lines start where Reddit's words do, and only its label tells its state.
+   The words kept sit in a quiet grey box, as old reddit boxes a tombstone's
+   "[removed]": no tinted card or colored line down its side, which is how
+   Reddit marks an awarded comment (the user, 12-03). */
 .copy {
-    border-left: 3px solid #ff585b;
-    background: rgba(255, 88, 91, 0.07);
-    border-radius: 4px;
-    padding: 6px 10px;
     font-size: 14px;
     line-height: 1.45;
     overflow-wrap: anywhere;
 }
-.copy.unsettled { border-left-color: #8c8c8c; background: rgba(128, 128, 128, 0.08); }
+.body {
+    background: rgba(128, 128, 128, 0.12);
+    border-radius: 8px;
+    padding: 6px 10px;
+}
 ${FROM_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
 .label {
@@ -96,7 +100,7 @@ ${FROM_STYLES}
     line-height: 1;
 }
 /* In the middle of new reddit's column of avatars, by the copy's first line */
-.gutter .fold.round { margin: 7px 0 0 calc(var(--rev-avatar, 32px) / 2 - 8px); }
+.gutter .fold.round { margin: 1px 0 0 calc(var(--rev-avatar, 32px) / 2 - 8px); }
 .copy.${FOLDED} .body { display: none; }
 .body p { margin: 0 0 8px; }
 .body > :last-child, .body p:last-child { margin-bottom: 0; }
@@ -301,12 +305,29 @@ export const noteShownCopy = (id: string, el: HTMLElement) => {
     shown.push({ id, el: new WeakRef(el) })
 }
 
-// Puts the copy under the tombstone's notice, folding with it. False when it's
-// there already, or the tombstone has no place for it.
+// How far in from the copy's edge the tombstone's notice starts: Reddit
+// indents a comment's words in the column the copy goes in (4px or 8px,
+// by the window's width, on the pages saved 2026-11-27), and the copy's lines
+// start where they do. Read once for the tombstones filled at a time, as each
+// read after a copy goes in lays the page out again.
+let noticeIndent: number | undefined
+const indentOf = (tombstone: Element, host: HTMLElement): number => {
+    if (noticeIndent !== undefined) return noticeIndent
+    const words = ownPart(tombstone, '.md')?.firstElementChild
+    const drawn = !!words && typeof words.getClientRects === 'function' && words.getClientRects().length > 0
+    const indent = drawn ? words.getBoundingClientRect().left - host.getBoundingClientRect().left : 0
+    noticeIndent = Number.isFinite(indent) ? Math.max(0, Math.round(indent * 10) / 10) : 0
+    setTimeout(() => (noticeIndent = undefined))
+    return noticeIndent
+}
+
+// Puts the copy under the tombstone's notice, lined up with it, folding with
+// it. False when it's there already, or the tombstone has no place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
     const host = keptCopyHost(copy)
     if (!addUnderComment(tombstone, host)) return false
+    host.style.setProperty('--rev-text', `${indentOf(tombstone, host)}px`)
     foldsWithComment(host, tombstone, true)
     noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it

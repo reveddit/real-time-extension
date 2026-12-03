@@ -93,13 +93,22 @@ const valueOf = (node, name) => {
     for (let i = 0; i < attributes.length; i += 2) if (attributes[i] === name) return attributes[i + 1]
     return undefined
 }
-const onPlacedCopy = async (page, id, part, fn) => {
-    const { cdp, root } = await pierced(page)
-    try {
+const onPlacedCopy = (page, id, part, fn) =>
+    onCopy(page, part, fn, root => {
         const [placed] = nodesWhere(root, node => hasClass('rev-inserted-comment')(node) && valueOf(node, 'data-rev-id') === id)
         // Its own copy comes before the copies placed under it
-        const [host] = nodesWhere(placed, hasClass(KEPT.slice(1)))
-        const [node] = nodesWhere(host, hasClass(part))
+        return nodesWhere(placed, hasClass(KEPT.slice(1)))[0]
+    })
+// The same, on the copy filled into a comment's tombstone
+const onFilledCopy = (page, id, part, fn) =>
+    onCopy(page, part, fn, root => {
+        const [tombstone] = nodesWhere(root, node => valueOf(node, 'thingid') === id)
+        return nodesWhere(tombstone, hasClass(KEPT.slice(1)))[0]
+    })
+const onCopy = async (page, part, fn, hostIn) => {
+    const { cdp, root } = await pierced(page)
+    try {
+        const [node] = nodesWhere(hostIn(root), hasClass(part))
         const { object } = await cdp.send('DOM.resolveNode', { nodeId: node.nodeId })
         const { result } = await cdp.send('Runtime.callFunctionOn', {
             objectId: object.objectId,
@@ -136,7 +145,7 @@ const NEW_REDDIT_LAYOUT =
     ' details > .grid, #comment-children { display: grid; grid-template-columns: 32px minmax(0, 1fr) }' +
     ' #comment-children { grid-column: 1 / -1 }' +
     ' .col-start-2, #comment-children > shreddit-comment { grid-column-start: 2 }' +
-    ' [slot="comment"] > div { margin: 0 8px }</style>'
+    ' [slot="comment"] > div, .md > div { margin: 0 8px }</style>'
 const OLD_REDDIT_LAYOUT =
     '<style>.thing.comment { margin-left: 10px }' +
     ' .thing.comment > .entry { margin-left: 22px }' +
@@ -194,6 +203,23 @@ test.describe('the personal archive', () => {
         // Under the tombstone's notice, which stays, and above its reply
         await expect(page.getByText('Comment removed by moderator')).toBeVisible()
         await expect(page.getByText('A reply')).toBeVisible()
+    })
+
+    test("lines a filled copy's lines up with its tombstone's notice, which Reddit indents in its column", async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            NEW_REDDIT_LAYOUT + thread([comment(A, { kind: 'removed', replies: comment(REPLY, { parent: A, text: 'A reply' }) })]),
+        )
+        await expect(page.locator(KEPT)).toBeVisible()
+        const notice = await page.locator(`shreddit-comment[thingid="${A}"] .md > div`).first().evaluate(leftOf)
+        expect(await onFilledCopy(page, A, 'copy', leftOf)).toBeCloseTo(notice, 0)
+        expect(notice - (await page.locator(KEPT).evaluate(leftOf))).toBeCloseTo(8, 0)
     })
 
     test("shows nothing for an author's deletion, and lets the copy go", async ({ context, worker }) => {
