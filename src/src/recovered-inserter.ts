@@ -121,17 +121,21 @@ const orderValue = (el: Element, by: By): number | undefined => {
 // from one of them: lead, from where its list's content starts to the
 // comment's edge; text, from that edge to its words; avatar, the width of new
 // reddit's column of avatars; reply, from the edge to where its replies' list
-// starts; line, where the line beside its replies runs, from that list's start
+// starts; line, where the line beside its replies runs, from that list's start;
+// inset, how far its words' column starts left of its words, new reddit's (the
+// column your own removed comment's red line runs down, content.css
+// .rev-removed-highlight)
 interface Layout {
     lead: number
     text: number
     avatar: number
     reply: number
     line: number
+    inset: number
 }
 // For a page with none of Reddit's comments drawn: new reddit's as of 12-03
-const NEW_REDDIT_LAYOUT: Layout = { lead: 0, text: 40, avatar: 32, reply: 0, line: 16 }
-const OLD_REDDIT_LAYOUT: Layout = { lead: 0, text: 0, avatar: 0, reply: 16, line: -1 }
+const NEW_REDDIT_LAYOUT: Layout = { lead: 0, text: 40, avatar: 32, reply: 0, line: 16, inset: 8 }
+const OLD_REDDIT_LAYOUT: Layout = { lead: 0, text: 0, avatar: 0, reply: 16, line: -1, inset: 0 }
 
 const leftOf = (el: Element) => el.getBoundingClientRect().left
 const px = (value: string) => parseFloat(value) || 0
@@ -160,8 +164,8 @@ function layoutOf(comment: Element, isNewReddit: boolean): Layout | undefined {
         if (avatar <= 0) return undefined
         const replies = ownPart(comment, '#comment-children')
         const reply = drawn(replies) ? contentLeft(replies) - edge : 0
-        const text = avatar + px(getComputedStyle(meta).paddingLeft)
-        return sane({ lead, text, avatar, reply, line: avatar / 2 - reply })
+        const inset = px(getComputedStyle(meta).paddingLeft)
+        return sane({ lead, text: avatar + inset, avatar, reply, line: avatar / 2 - reply, inset })
     }
     const entry = comment.querySelector(':scope > .entry')
     if (!drawn(entry)) return undefined
@@ -172,6 +176,7 @@ function layoutOf(comment: Element, isNewReddit: boolean): Layout | undefined {
         avatar: 0,
         reply: drawn(child) ? contentLeft(child) - edge : OLD_REDDIT_LAYOUT.reply,
         line: drawn(child) ? leftOf(child) - contentLeft(child) : OLD_REDDIT_LAYOUT.line,
+        inset: 0,
     })
 }
 

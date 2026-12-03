@@ -245,7 +245,8 @@ describe('where a copy goes among the comments beside it', () => {
 })
 
 describe('lining a copy up with Reddit’s comments', () => {
-    const lengths = el => ['lead', 'text', 'avatar', 'reply', 'line'].map(name => el.style.getPropertyValue(`--rev-${name}`))
+    const lengths = el =>
+        ['lead', 'text', 'avatar', 'reply', 'line', 'inset'].map(name => el.style.getPropertyValue(`--rev-${name}`))
 
     it('sets the lengths it lines up by, Reddit’s own of 12-03 where no comment of the page is drawn', () => {
         // linkedom draws nothing; the end-to-end tests measure a drawn page
@@ -253,11 +254,11 @@ describe('lining a copy up with Reddit’s comments', () => {
         const inserter = new RecoveredCommentInserter(true, POST)
         expect(inserter.add(copy('t1_top', POST))).toBe(true)
         expect(inserter.add(copy('t1_reply', 't1_live'))).toBe(true)
-        expect(lengths(placed('t1_top'))).toEqual(['0px', '40px', '32px', '0px', '16px'])
+        expect(lengths(placed('t1_top'))).toEqual(['0px', '40px', '32px', '0px', '16px', '8px'])
         // A reply starts past its parent's column of avatars
         expect(lengths(placed('t1_reply'))[0]).toBe('32px')
         open(oldThread([oldComment('t1_live')]))
         expect(new RecoveredCommentInserter(false, POST).add(copy('t1_old', POST))).toBe(true)
-        expect(lengths(placed('t1_old'))).toEqual(['0px', '0px', '0px', '16px', '-1px'])
+        expect(lengths(placed('t1_old'))).toEqual(['0px', '0px', '0px', '16px', '-1px', '0px'])
     })
 })

@@ -126,6 +126,9 @@ const press = function () {
 const display = function () {
     return getComputedStyle(this).display
 }
+const textOfThis = function () {
+    return this.textContent
+}
 // On a node of the page as a locator gives it, or inside a copy's root as this
 const leftOf = function (el) {
     return (el || this).getBoundingClientRect().left
@@ -527,5 +530,72 @@ test.describe('the personal archive', () => {
         const beside = page.locator(`.thing.comment[data-fullname="${B}"]`)
         expect(await placed.evaluate(leftOf)).toBeCloseTo(await beside.evaluate(leftOf), 0)
         expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator(':scope > .entry').evaluate(leftOf), 0)
+    })
+
+    test("draws a removed copy's words as your own removed comment's are, the same line and tint down the same column", async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(90000)
+        await turnOn(worker)
+        // Yours, as own-status.ts marks it: its words on new reddit, its entry on old
+        const OWN = 't1_own'
+        const looks = function (el) {
+            const style = getComputedStyle(el || this)
+            return {
+                line: [style.borderLeftStyle, style.borderLeftWidth, style.borderLeftColor],
+                tint: style.backgroundColor,
+                left: (el || this).getBoundingClientRect().left,
+            }
+        }
+        const sameLook = (copy, own) => {
+            expect(copy.line).toEqual(own.line)
+            expect(copy.tint).toBe(own.tint)
+            expect(copy.left).toBeCloseTo(own.left, 0)
+        }
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { text: WORDS, score: 10 }), comment(B, { text: 'Words of B', replies: comment(REPLY, { parent: B }) })]),
+        )
+        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST })
+        await first.close()
+        await answersCheckOfA(context)
+
+        // New reddit: B filled under its tombstone, A put back, once checked
+        const yours = comment(OWN, { author: 'you', score: 5 }).replace('slot="comment">', 'slot="comment" class="rev-removed-highlight">')
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            NEW_REDDIT_LAYOUT + thread([yours, comment(B, { kind: 'removed', replies: comment(REPLY, { parent: B }) })]),
+        )
+        await expect(page.locator(`shreddit-comment[thingid="${B}"] ${KEPT}`)).toBeVisible({ timeout: 30000 })
+        await expect(page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)).toBeVisible({ timeout: 30000 })
+        await expect.poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 }).toBe('Removed by moderators')
+        const own = await page.locator(`shreddit-comment[thingid="${OWN}"] [slot="comment"]`).evaluate(looks)
+        sameLook(await onPlacedCopy(page, A, 'body', looks), own)
+        sameLook(await onFilledCopy(page, B, 'body', looks), own)
+        await page.close()
+
+        // Old reddit: B's "[removed]" filled, A put back, both known removed
+        const old = await open(
+            context,
+            `https://old.reddit.com${THREAD}`,
+            `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread([
+                oldComment(OWN, { author: 'you', score: 5 }).replace('<div class="entry unvoted">', '<div class="entry unvoted rev-removed-highlight">'),
+                oldComment(B, { kind: 'removed' }),
+            ])}</body></html>`,
+        )
+        await expect(old.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)).toBeVisible({ timeout: 30000 })
+        await expect(old.locator(`.thing.comment[data-permalink*="/${B.slice(3)}/"] > .entry > ${KEPT}`)).toBeVisible({ timeout: 30000 })
+        const ownOld = await old.locator(`.thing.comment[data-fullname="${OWN}"] > .entry`).evaluate(looks)
+        sameLook(await onPlacedCopy(old, A, 'body', looks), ownOld)
+        const filled = await onCopy(old, 'body', looks, root => {
+            const [tombstone] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
+            const [entry] = nodesWhere(tombstone, hasClass('entry'))
+            return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
+        })
+        expect(filled.line).toEqual(ownOld.line)
+        expect(filled.tint).toBe(ownOld.tint)
     })
 })

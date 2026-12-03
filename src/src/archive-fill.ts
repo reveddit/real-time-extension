@@ -41,19 +41,29 @@ const STYLES = `
 .row { display: flex; align-items: flex-start; }
 .gutter { flex: none; width: var(--rev-text, 0px); }
 .row > .copy { flex: 1; min-width: 0; }
-/* Its lines start where Reddit's words do, and only its label tells its state.
-   The words kept sit in a quiet grey box, as old reddit boxes a tombstone's
-   "[removed]": no tinted card or colored line down its side, which is how
-   Reddit marks an awarded comment (the user, 12-03). */
+/* Its two lines start where Reddit's words do, as a comment's lines. The words
+   kept have the red line and faint red tint of your own removed comments
+   (content.css .rev-removed-highlight), grey while it isn't known whether a
+   moderator removed it: one look for a removed comment, the label and "Your
+   copy" telling a copy apart (the user, 12-03). Beside the words only, not
+   around the whole copy: a tinted card with a colored line down its side is
+   how new reddit marks an awarded comment. The line runs where yours does, at
+   the start of the column Reddit's words are in, a little left of a comment's
+   lines on new reddit (--rev-inset, recovered-inserter.ts lineUp). */
 .copy {
     font-size: 14px;
     line-height: 1.45;
     overflow-wrap: anywhere;
 }
 .body {
-    background: rgba(128, 128, 128, 0.12);
-    border-radius: 8px;
-    padding: 6px 10px;
+    margin-left: calc(-1 * var(--rev-inset, 0px));
+    border-left: 3px solid var(--rev-removed-line, #ff585b);
+    background: var(--rev-removed-tint, rgba(255, 88, 91, 0.05));
+    padding: 4px 8px;
+}
+.copy.unsettled .body {
+    border-left-color: #878a8c;
+    background: rgba(128, 128, 128, 0.06);
 }
 ${FROM_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
@@ -322,12 +332,16 @@ const indentOf = (tombstone: Element, host: HTMLElement): number => {
 }
 
 // Puts the copy under the tombstone's notice, lined up with it, folding with
-// it. False when it's there already, or the tombstone has no place for it.
+// it: its lines where the notice's start, the line beside its words where the
+// column they're both in does. False when it's there already, or the tombstone
+// has no place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
     const host = keptCopyHost(copy)
     if (!addUnderComment(tombstone, host)) return false
-    host.style.setProperty('--rev-text', `${indentOf(tombstone, host)}px`)
+    const indent = `${indentOf(tombstone, host)}px`
+    host.style.setProperty('--rev-text', indent)
+    host.style.setProperty('--rev-inset', indent)
     foldsWithComment(host, tombstone, true)
     noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it

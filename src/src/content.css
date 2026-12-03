@@ -244,9 +244,19 @@ li.rev-own-mark-li {
 }
 /* --- Inline removed highlighting --- */
 
+/* The look of a removed comment: your own (.rev-removed-highlight) and the
+   words of a kept copy (archive-fill.ts), a red line down the left and a faint
+   red tint, stronger in RES night mode */
+:root {
+    --rev-removed-line: #ff585b;
+    --rev-removed-tint: rgba(255, 88, 91, 0.05);
+}
+.res-nightmode {
+    --rev-removed-tint: rgba(255, 88, 91, 0.1);
+}
 .rev-removed-highlight {
-    border-left: 3px solid #ff585b !important;
-    background-color: rgba(255, 88, 91, 0.05) !important;
+    border-left: 3px solid var(--rev-removed-line) !important;
+    background-color: var(--rev-removed-tint) !important;
 }
 
 /* Locked content (gold), used by the own-profile status highlight. */
@@ -315,10 +325,6 @@ li.rev-own-mark-li {
 }
 
 /* --- Dark mode (RES nightmode) --- */
-
-.res-nightmode .rev-removed-highlight {
-    background-color: rgba(255, 88, 91, 0.1) !important;
-}
 
 /* A kept copy placed where the page leaves its comment out (recovered-inserter.ts),
    lined up with Reddit's comments beside it by lengths read from one of them
