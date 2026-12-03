@@ -48,13 +48,13 @@ export const MAX_ASKED = 50
 export const MAX_CHECKED_AT_ONCE = 10
 // How long a comment whose check came back unknown isn't read again on its own
 export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
-// And one a check found removed: read again after a week, in case its author
-// deleted it since
-export const REMOVED_CHECK_MS = 7 * 24 * 60 * 60 * 1000
-// Whether a comment is due a check on its own: a time to come, as after the
-// clock went back, counts as long ago, as isFresh reads it
+// Whether a comment is due a check on its own: one no check has read, or one
+// last found neither way a day or more ago. Never one known removed, by its
+// tombstone or a check: a removed comment its author deletes afterwards still
+// reads as removed, so reading it again can't tell more. A time to come, as
+// after the clock went back, counts as long ago, as isFresh reads it.
 export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number }, now: number) =>
-    !ref.checkedAt || !isFresh(ref.checkedAt, ref.removedAt ? REMOVED_CHECK_MS : UNKNOWN_CHECK_MS, now)
+    !ref.removedAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
 // What a check finds on a comment's own page
 export type CheckVerdict = 'removed' | 'deleted' | 'unknown'
 // A comment kept for a thread, as its page compares them with what it shows

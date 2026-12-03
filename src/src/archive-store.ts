@@ -269,7 +269,7 @@ export const keptUnder = (post: string, ids: string[]): Promise<KeptComment[]> =
     })
 
 // Checks that came back unknown or found a removal: these comments aren't read
-// again on their own for a day, or a week once removed (dueForCheck)
+// again on their own for a day, or ever once removed (dueForCheck)
 export const markChecked = (post: string, ids: string[], now: number): Promise<void> =>
     inTransaction('readwrite', async store => {
         for (const id of ids) {

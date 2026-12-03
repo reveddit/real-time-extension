@@ -68,9 +68,10 @@ export const NOTE = 'rev-archive-note'
 // Over the tab's asks a minute, or another check running: again after this
 const AGAIN_MS = 60 * 1000
 // Most comments a page checks on its own in one visit, each its own page read,
-// so a thread that lost many costs a few reads a visit: those not yet known
-// either way first, then the highest on the page. The rest wait for later
-// visits, or a person's own check.
+// so a thread that lost many costs a few reads a visit: those no check has
+// read yet first, then the highest on the page. The rest wait for later
+// visits, or a person's own check. One known removed is never read again
+// (dueForCheck).
 export const CHECKED_PER_VISIT = 3
 
 export const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
@@ -426,7 +427,7 @@ export class MissingComments {
 
     // The next check, once none runs and none is held off: copies a person
     // asked about first, then those due on their own (dueForCheck), up to
-    // CHECKED_PER_VISIT a visit, each once: those not yet known either way
+    // CHECKED_PER_VISIT a visit, each once: those no check has read yet
     // first, then the highest on the page
     private checkNext(byPerson = false) {
         if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return

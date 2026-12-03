@@ -740,9 +740,13 @@ describe('when a copy is checked again on its own', () => {
         ['never checked', {}, 0, true],
         ['unknown a moment ago', { checkedAt: 0 }, 1000, false],
         ['unknown a day ago', { checkedAt: 0 }, DAY, true],
-        ['found removed six days ago', { checkedAt: 0, removedAt: 0 }, 6 * DAY, false],
-        ['found removed a week ago', { checkedAt: 0, removedAt: 0 }, 7 * DAY, true],
         ['marked at a time to come, as after the clock went back', { checkedAt: DAY }, 0, true],
+        // A removal never is: its author deleting it later still reads as removed
+        ['found removed by a check a moment ago', { checkedAt: 0, removedAt: 0 }, 1000, false],
+        ['found removed by a check a year ago', { checkedAt: 0, removedAt: 0 }, 365 * DAY, false],
+        ['known removed from its tombstone, never checked', { removedAt: 0 }, 0, false],
+        ['known removed from its tombstone a year ago', { removedAt: 0 }, 365 * DAY, false],
+        ['found removed at a time to come', { checkedAt: DAY, removedAt: DAY }, 0, false],
     ])('%s', (_, ref, now, due) => {
         const at = CREATED_MS
         const shifted = Object.fromEntries(Object.entries(ref).map(([key, value]) => [key, value + at]))
@@ -910,25 +914,32 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
     })
 
-    it('checks only what is due: not a copy found removed this week, nor one unknown today', async () => {
+    it('checks only what is due: never a copy known removed, nor one unknown today', async () => {
         const now = Date.now()
+        const year = 365 * 24 * 60 * 60 * 1000
         keptHere(
-            { id: 't1_rem', parent: POST, removedAt: now - 1000, checkedAt: now - 1000 },
+            // Found removed by a check a year ago, and by its tombstone with no check
+            { id: 't1_rem', parent: POST, removedAt: now - year, checkedAt: now - year },
+            { id: 't1_tomb', parent: POST, removedAt: now - 1000 },
             { id: 't1_unk', parent: POST, checkedAt: now - 1000 },
         )
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
         expect(saidOf(hostOf('t1_rem'))).toBe('Removed by moderators')
+        expect(saidOf(hostOf('t1_tomb'))).toBe('Removed by moderators')
         expect(saidOf(hostOf('t1_unk'))).toBe('Removed or deleted')
         expect(sentOf('archive-check')).toEqual([])
     })
 
-    it('checks those not yet known either way first, then the highest on the page', async () => {
+    it('checks those no check has read yet first, then the highest on the page', async () => {
         const now = Date.now()
-        const week = 8 * 24 * 60 * 60 * 1000
+        const days = 2 * 24 * 60 * 60 * 1000
         keptHere(
-            // Known removed a week ago, and the highest: due again, but last
-            { id: 't1_old', parent: 't1_x', removedAt: now - week, checkedAt: now - week },
+            // Known removed from its tombstone, and the highest: never read
+            { id: 't1_tomb', parent: 't1_x', removedAt: now - days },
+            // Found neither way two days ago: due again, but after those never
+            // read, though higher on the page than t1_low
+            { id: 't1_old', parent: 't1_y', checkedAt: now - days },
             { id: 't1_low', parent: 't1_z' },
             { id: 't1_high', parent: 't1_x' },
         )

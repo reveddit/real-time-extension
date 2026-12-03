@@ -164,35 +164,40 @@ describe('the background’s check', () => {
             `${WWW}/r/pics/comments/abc123/comment/unk/`,
         ])
         expect(requests.every(r => r.credentials === 'omit')).toBe(true)
-        // The deletion's copy went; the removal waits a week, the unknown one a day
+        // The deletion's copy went; the removal is never read again on its own,
+        // the unknown one not for a day
         expect(await keptOfPost(POST)).toEqual([
             { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
             { id: 't1_unk', parent: POST, checkedAt: expect.any(Number) },
         ])
     })
 
-    it('reads a comment found removed again only after a week, or at once when its person asks', async () => {
-        await keepComments([record('t1_rem')])
-        pages = { t1_rem: commentPage('t1_rem', { kind: 'removed' }) }
+    it('never reads a comment known removed again on its own, found by a check or its tombstone, but does when its person asks', async () => {
+        await keepComments([record('t1_rem'), record('t1_tomb')])
+        pages = {
+            t1_rem: commentPage('t1_rem', { kind: 'removed' }),
+            t1_tomb: commentPage('t1_tomb', { kind: 'removed' }),
+        }
         await check(['t1_rem'])
-        expect(await check(['t1_rem'])).toMatchObject({ ok: true, verdicts: {} })
         expect(requests).toHaveLength(1)
-        expect(await background.send({ action: 'archive-check', post: POST, ids: ['t1_rem'], asked: true }, fromThread)).toMatchObject({
-            ok: true,
-            verdicts: { t1_rem: 'removed' },
-        })
-        expect(requests).toHaveLength(2)
+        // Its tombstone said so, and no check has read it
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_tomb'] }, fromThread)
         const realNow = Date.now
         try {
-            Date.now = () => realNow() + 6 * DAY
-            await check(['t1_rem'])
-            expect(requests).toHaveLength(2)
-            Date.now = () => realNow() + 8 * DAY
-            await check(['t1_rem'])
-            expect(requests).toHaveLength(3)
+            for (const later of [0, 8 * DAY, 29 * DAY]) {
+                Date.now = () => realNow() + later
+                expect(await check(['t1_rem', 't1_tomb'])).toMatchObject({ ok: true, verdicts: {} })
+            }
         } finally {
             Date.now = realNow
         }
+        expect(requests).toHaveLength(1)
+        const asked = { action: 'archive-check', post: POST, ids: ['t1_rem', 't1_tomb'], asked: true }
+        expect(await background.send(asked, fromThread)).toMatchObject({
+            ok: true,
+            verdicts: { t1_rem: 'removed', t1_tomb: 'removed' },
+        })
+        expect(requests).toHaveLength(3)
     })
 
     it('shows the copy of a comment the thread no longer shows without taking it for a removal', async () => {

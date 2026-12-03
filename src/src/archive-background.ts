@@ -406,8 +406,8 @@ const checksOff = async () =>
 
 // A check (archive-check.ts), on its own as a thread settles or one its person
 // asked for, and what each verdict does: a moderator's removal is marked, and
-// not read again on its own for a week; its author's deletion drops the copy;
-// an unknown isn't read again on its own for a day (dueForCheck). A person's
+// never read again on its own; its author's deletion drops the copy; an
+// unknown isn't read again on its own for a day (dueForCheck). A person's
 // own check reads whatever they asked about. A thread kept from signed-out
 // readers leaves every comment asked about unknown, and the answer says so:
 // its page reads no more of it on its own that visit. A few comments at once;
