@@ -87,6 +87,11 @@ const signIn = async (page, account, label) => {
         }
         throw new Error("the extension's service worker never started")
     }
+    // Set once the options page is open. Until a sign-in ends, the extension
+    // holds the main login aside (viewer.ts), so one this run leaves unfinished
+    // is cancelled before the window closes, or the profile would stay signed
+    // out until the extension next starts in it.
+    let endSignIn = async () => {}
     try {
         // Run the build on disk: a kept profile can start the service worker of
         // an earlier build, which may not even answer. With developer mode on,
@@ -143,6 +148,14 @@ const signIn = async (page, account, label) => {
                 const s = (await chrome.cookies.getAll({ domain: 'reddit.com' })).find(c => c.name === 'reddit_session')
                 return s ? (s.session ? 'session-only' : 'persistent') : 'absent'
             })
+        // What the options page's cancel button sends. The extension answers once the main login is back.
+        const cancelSignIn = () => options.evaluate(() => new Promise(r => chrome.runtime.sendMessage({ action: 'viewer-connect-cancel' }, r)))
+        endSignIn = async () => {
+            // A window already gone can't be asked, and then nothing here can end it
+            if (!(await local('viewer_connect').catch(() => ({}))).viewer_connect) return
+            const answer = await cancelSignIn()
+            log(`cancelled the unfinished sign-in (${JSON.stringify(answer)}); the main login's reddit_session is ${await sessionCookie()}`)
+        }
         log('running version', await options.evaluate(() => chrome.runtime.getManifest().version))
 
         // 1. The main login
@@ -192,7 +205,7 @@ const signIn = async (page, account, label) => {
             const password = await loginTab.locator('input[type="password"]').count()
             const button = await loginTab.getByRole('button', { name: /^log in$/i }).count()
             check(form === 1 && password === 1 && button === 1, `dry run: Reddit's login form is there (page "${await loginTab.title()}", username ${form}, password ${password}, Log In ${button})`)
-            const cancelled = await options.evaluate(() => new Promise(r => chrome.runtime.sendMessage({ action: 'viewer-connect-cancel' }, resp => r(resp))))
+            const cancelled = await cancelSignIn()
             await sleep(1500)
             const l = await local(['viewer_connect', 'viewer_connect_result'])
             check(!l.viewer_connect && l.viewer_connect_result?.error === 'cancelled', `dry run: cancelled without signing in (${JSON.stringify(cancelled)})`)
@@ -261,6 +274,9 @@ const signIn = async (page, account, label) => {
         log('error', hide(e.message))
         process.exitCode = 1
     } finally {
+        await endSignIn().catch(e =>
+            log('error', hide(`the unfinished sign-in couldn't be cancelled, so the main login stays set aside until the extension next starts in this profile: ${e.message.split('\n')[0]}`)),
+        )
         await context.close().catch(() => {})
     }
     if (results.some(ok => !ok)) process.exitCode = 1
