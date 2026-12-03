@@ -1032,11 +1032,79 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         const button = buttonOf(hostOf('t1_gone'))
         expect(button.hidden).toBe(false)
         expect(button.textContent).toBe('check again')
+        // Right beside its label, then why it's still unknown, then when it was kept
+        const head = roots.get(hostOf('t1_gone')).querySelector('.head')
+        expect([...head.children].map(el => el.className)).toEqual(['from', 'label', 'check', 'aside', 'detail'])
         answers['archive-check'] = removedAll
         button.click()
         await vi.advanceTimersByTimeAsync(50)
         expect(sentOf('archive-check').at(-1)).toEqual({ action: 'archive-check', post: POST, ids: ['t1_gone'], asked: true })
         expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+    })
+
+    it('still says Reddit’s page didn’t say which on a later visit, with its button to check again', async () => {
+        keptHere({ id: 't1_unk', parent: POST, checkedAt: Date.now() - 1000 })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toEqual([])
+        expect(saidOf(hostOf('t1_unk'))).toBe('Removed or deleted')
+        expect(asideOf(hostOf('t1_unk'))).toBe("Reddit's page didn't say which.")
+        const button = buttonOf(hostOf('t1_unk'))
+        expect(button.hidden).toBe(false)
+        expect(button.textContent).toBe('check again')
+    })
+
+    it('says in its note what the copies it lists say, from earlier visits’ checks too', async () => {
+        const now = Date.now()
+        keptHere(
+            { id: 't1_rem', parent: POST, removedAt: now - 1000, checkedAt: now - 1000 },
+            { id: 't1_unk', parent: POST, checkedAt: now - 1000 },
+            { id: 't1_unk2', parent: POST, checkedAt: now - 1000 },
+        )
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toEqual([])
+        expect(note().querySelector('.told').textContent).toBe(
+            "Reddit's page says moderators removed 1 comment. For 2 comments, Reddit's page didn't say which.",
+        )
+    })
+
+    it('counts in its note what each copy says after a person’s own check, keeping what the visit’s checks found', async () => {
+        keptHere({ id: 't1_r', parent: POST }, { id: 't1_d', parent: POST }, { id: 't1_u', parent: POST }, { id: 't1_v', parent: POST })
+        answers['archive-check'] = () => {
+            answers['archive-kept'].kept = answers['archive-kept'].kept.filter(ref => ref.id !== 't1_d')
+            return { ok: true, verdicts: { t1_r: 'removed', t1_d: 'deleted', t1_u: 'unknown' }, copies: [], later: [] }
+        }
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_r', 't1_d', 't1_u']])
+        expect(note().querySelector('.told').textContent).toBe(
+            "Reddit's page says moderators removed 1 comment. 1 comment was deleted by its author, so its copy is gone. " +
+                "For 1 comment, Reddit's page didn't say which.",
+        )
+        answers['archive-check'] = verdictsAll('unknown')
+        buttonOf(hostOf('t1_v')).click()
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-check').at(-1).ids).toEqual(['t1_v'])
+        expect(note().querySelector('.told').textContent).toBe(
+            "Reddit's page says moderators removed 1 comment. 1 comment was deleted by its author, so its copy is gone. " +
+                "For 2 comments, Reddit's page didn't say which.",
+        )
+    })
+
+    it('goes back to what the last check found when the next check isn’t read', async () => {
+        keptHere({ id: 't1_new', parent: POST }, { id: 't1_old', parent: POST, checkedAt: Date.now() - 2 * 24 * 60 * 60 * 1000 })
+        answers['archive-check'] = () => ({ ok: false, error: 'failed' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_new', 't1_old']])
+        // Never read: not known yet
+        expect(asideOf(hostOf('t1_new'))).toBe('')
+        expect(buttonOf(hostOf('t1_new')).textContent).toBe('check which')
+        // Read before, and Reddit's page didn't say
+        expect(asideOf(hostOf('t1_old'))).toBe("Reddit's page didn't say which.")
+        expect(buttonOf(hostOf('t1_old')).textContent).toBe('check again')
+        expect(noteText()).toContain("Reddit didn't answer")
     })
 
     it('checks only what is due: never a copy known removed, nor one unknown today', async () => {

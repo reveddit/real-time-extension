@@ -85,6 +85,11 @@ export const message = (request: object): Promise<any> => browser.runtime.sendMe
 // A comment known neither removed nor anything else yet: no check has read it,
 // nor has a tombstone said
 const unsettled = (ref?: KeptRef) => !ref?.checkedAt && !ref?.removedAt
+// What a copy says while no check reads it: removed, once found so; that
+// Reddit's page didn't say, as the last check found, on later visits too (the
+// user, 12-03) until a live read clears it; or that it isn't known yet
+const restingState = (ref?: KeptRef, copy?: ShownCopy): CopyState =>
+    ref?.removedAt || copy?.removedAt ? 'removed' : ref?.checkedAt ? 'unknown' : 'unsettled'
 
 // What the page shows, as the count of what it leaves out reads it
 interface PageView {
@@ -248,21 +253,21 @@ const STATE_WORDS: Record<CopyState, string> = {
     checking: 'checking…',
 }
 
-// What a check found, in a sentence or two
-const summaryOf = (verdicts: Record<string, CheckVerdict>, stopped?: string) => {
-    const count = (verdict: CheckVerdict) => Object.values(verdicts).filter(found => found === verdict).length
-    const [removed, deleted, unknown] = [count('removed'), count('deleted'), count('unknown')]
-    return [
+// What Reddit's pages said, in a sentence or two: of the copies the note
+// lists, counted from the states they show, so the note says what the copies
+// do, on later visits too (the user, 12-03); the deletions this visit's checks
+// found, whose copies are gone; and why the checks stopped
+const summaryOf = (removed: number, deleted: number, unknown: number, why: string) =>
+    [
         removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${comments(removed)}.`,
         deleted &&
             `${comments(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
                 `so ${deleted === 1 ? 'its copy is' : 'their copies are'} gone.`,
         unknown && `For ${comments(unknown)}, Reddit's page didn't say which.`,
-        stopped && WHY_STOPPED[stopped],
+        why,
     ]
         .filter(Boolean)
         .join(' ')
-}
 
 // A copy's first words, for its line in the note
 const firstWords = (html: string) => {
@@ -312,7 +317,10 @@ export class MissingComments {
     // Reddit resting or not answering, or the thread kept from signed-out
     // readers: nothing more is read on its own this visit
     private checksDone = false
+    // What the note says that no copy does: why the last check stopped, and
+    // how many comments this visit's checks found deleted by their authors
     private told = ''
+    private deletedFound = 0
     private stopped = false
     private timer?: ReturnType<typeof setTimeout>
     private again?: ReturnType<typeof setTimeout>
@@ -391,6 +399,7 @@ export class MissingComments {
                 removeKeptCopies([id])
                 this.shown.delete(id)
                 this.told = ''
+                this.deletedFound = 0
             } else if (!entry.inNote && !entry.at.isConnected) this.shown.delete(id)
         }
         const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id) && !this.tombstones.has(id))
@@ -428,8 +437,7 @@ export class MissingComments {
             // Known removed now, as by its tombstone just now: no check of
             // this visit reads it (dueForCheck)
             if (copy.removedAt) ref.removedAt ??= copy.removedAt
-            const known: CopyState = ref.removedAt ? 'removed' : 'unsettled'
-            const state: CopyState = this.pending(id) ? 'checking' : known
+            const state: CopyState = this.pending(id) ? 'checking' : restingState(ref)
             const host = keptCopyHost(copy, state, this.checks ? () => this.ask(id) : undefined)
             const inNote = orphans.includes(id)
             const at = inNote ? host : this.place(copy, ref.parent || '', host)
@@ -537,7 +545,7 @@ export class MissingComments {
                 // Not read: as it was. Another check running, it's asked again
                 // in a minute; Reddit resting or not answering, at the next visit.
                 if (busy) this.checkedHere.delete(id)
-                this.setState(id, this.shown.get(id)?.copy.removedAt || ref?.removedAt ? 'removed' : 'unsettled')
+                this.setState(id, restingState(ref, this.shown.get(id)?.copy))
             }
         }
         if (deleted.length) this.dropped(deleted)
@@ -545,8 +553,9 @@ export class MissingComments {
         // Reddit resting or not answering, or the thread kept from signed-out
         // readers: the rest wait for the next visit, or a person's own check
         if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
+        this.deletedFound += deleted.length
         this.told = answer?.ok
-            ? summaryOf(verdicts, answer.stopped)
+            ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
             : answer?.error === 'off'
               ? ''
               : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
@@ -611,7 +620,9 @@ export class MissingComments {
         // One note a page: another, as Back or an update leaves, goes
         document.querySelectorAll(`.${NOTE}`).forEach(el => el !== this.host && el.remove())
         const entries = [...this.shown.values()]
-        if (!entries.length && !this.told) {
+        const count = (state: CopyState) => entries.filter(entry => entry.state === state).length
+        const said = summaryOf(count('removed'), this.deletedFound, count('unknown'), this.told)
+        if (!entries.length && !said) {
             this.host?.remove()
             return
         }
@@ -652,7 +663,7 @@ export class MissingComments {
                         : `${inNote.length} whose places aren't on the page:`,
                 ),
             ...inNote.map(entry => entry.host),
-            this.told && element('p', 'told', this.told),
+            said && element('p', 'told', said),
         ].filter(Boolean) as HTMLElement[]
         this.root.replaceChildren(style, element('div', 'note', ...lines))
     }

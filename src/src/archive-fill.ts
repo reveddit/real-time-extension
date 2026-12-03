@@ -208,7 +208,9 @@ const parts = new WeakMap<HTMLElement, Parts>()
 // goes beside it in the page, such as a placed copy's replies
 // (recovered-inserter.ts), stays outside, since a shadow host's own children
 // don't show without a slot. With onCheck, a copy not yet known removed has a
-// button to check which it was.
+// button to check which it was, right beside its label (the user, 12-03), as
+// is "Checking which…" while a check reads it, then why it's still unknown,
+// then when it was kept.
 export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCheck?: () => void): HTMLElement {
     const host = element('div', KEPT_COPY)
     const root = host.attachShadow({ mode: 'closed' })
@@ -224,7 +226,7 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
         onCheck?.()
     })
     const detail = element('span', 'detail', copyDetail(copy.readAt))
-    const head = element('p', 'head', fromLine('span'), ' ', label, ' ', detail, ' ', aside, ' ', check)
+    const head = element('p', 'head', fromLine('span'), ' ', label, ' ', check, ' ', aside, ' ', detail)
     const author = authorLine(copy)
     const box = element('div', 'copy', head, author, body)
     const gutter = element('div', 'gutter')
