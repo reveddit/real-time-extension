@@ -83,6 +83,38 @@ const keptCopies = async page => {
     }))
 }
 
+// Runs fn on a part of the copy placed for a comment, inside its closed root,
+// as on a node of the page, and gives back what it returns
+const valueOf = (node, name) => {
+    const attributes = node.attributes || []
+    for (let i = 0; i < attributes.length; i += 2) if (attributes[i] === name) return attributes[i + 1]
+    return undefined
+}
+const onPlacedCopy = async (page, id, part, fn) => {
+    const { cdp, root } = await pierced(page)
+    try {
+        const [placed] = nodesWhere(root, node => hasClass('rev-inserted-comment')(node) && valueOf(node, 'data-rev-id') === id)
+        // Its own copy comes before the copies placed under it
+        const [host] = nodesWhere(placed, hasClass(KEPT.slice(1)))
+        const [node] = nodesWhere(host, hasClass(part))
+        const { object } = await cdp.send('DOM.resolveNode', { nodeId: node.nodeId })
+        const { result } = await cdp.send('Runtime.callFunctionOn', {
+            objectId: object.objectId,
+            functionDeclaration: fn.toString(),
+            returnByValue: true,
+        })
+        return result.value
+    } finally {
+        await cdp.detach()
+    }
+}
+const press = function () {
+    this.click()
+}
+const display = function () {
+    return getComputedStyle(this).display
+}
+
 // The words of the note above a thread (archive-missing.ts), the copies it
 // holds included
 const noteText = async page => {
@@ -308,5 +340,30 @@ test.describe('the personal archive', () => {
             expect.stringMatching(new RegExp(`Removed by moderators.*${WORDS}`)),
             expect.stringMatching(/Removed by moderators.*A reply/),
         ])
+        // It folds as Reddit's comments do: its words and its reply hide
+        await onPlacedCopy(page, A, 'fold', press)
+        await expect(placedReply).toBeHidden()
+        expect(await onPlacedCopy(page, A, 'body', display)).toBe('none')
+        await onPlacedCopy(page, A, 'fold', press)
+        await expect(placedReply).toBeVisible()
+        expect(await onPlacedCopy(page, A, 'body', display)).toBe('block')
+    })
+
+    test('keeps and shows copies on sh.reddit.com, new reddit for an account set to old reddit', async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        const first = await openNewReddit(context, THREAD, thread([comment(A, { text: WORDS })]), 'sh.reddit.com')
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST })
+        await first.close()
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { kind: 'removed', replies: comment(REPLY, { parent: A, text: 'A reply' }) })]),
+            'sh.reddit.com',
+        )
+        await expect(page.locator(KEPT)).toBeVisible()
+        expect((await keptCopies(page)).map(copy => copy.text)).toEqual([expect.stringContaining(WORDS)])
     })
 })

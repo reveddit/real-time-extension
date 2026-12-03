@@ -29,10 +29,11 @@ export const open = async (context, url, html) => {
     await page.goto(url)
     return page
 }
-export const openNewReddit = (context, path, main) =>
+// sh.reddit.com is new reddit for an account set to old reddit
+export const openNewReddit = (context, path, main, host = 'www.reddit.com') =>
     open(
         context,
-        `https://www.reddit.com${path}`,
+        `https://${host}${path}`,
         `<!doctype html><html device="desktop"><body><shreddit-app><div>` +
             `<main id="main-content">${main}</main></div></shreddit-app></body></html>`,
     )

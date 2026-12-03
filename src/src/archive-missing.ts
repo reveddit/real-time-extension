@@ -34,7 +34,7 @@ import {
     removeKeptCopies,
     setCopyState,
 } from './archive-fill'
-import { RecoveredCommentInserter, placedCopy, placedIds } from './recovered-inserter'
+import { RecoveredCommentInserter, placedCopy, placedIds, revealCopy } from './recovered-inserter'
 import {
     ARCHIVE_KEPT,
     ARCHIVE_SHOW,
@@ -563,10 +563,15 @@ export class MissingComments {
         if (!this.stopped) this.render()
     }
 
-    // A copy's line in the note, which scrolls to it
+    // A copy's line in the note, which opens it where it was folded and
+    // scrolls to it
     private jump({ copy, at, state }: Shown) {
         const line = element('button', 'jump', `${authorOf(copy)}, ${STATE_WORDS[state]}: “${firstWords(copy.html)}”`)
-        line.addEventListener('click', () => at.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+        line.addEventListener('click', () => {
+            revealCopy(at)
+            // Once an old reddit tombstone's copy follows it open (archive-fill.ts)
+            queueMicrotask(() => at.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+        })
         return line
     }
 

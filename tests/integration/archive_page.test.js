@@ -870,6 +870,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(noteText()).toContain('2 comments you read here aren')
         expect(noteText()).toContain('u/someone, removed by moderators: “Words of t1_gone”')
         note().querySelector('.jump').click()
+        await vi.advanceTimersByTimeAsync(0)
         expect(proto.scrollIntoView.mock.contexts[0]).toBe(placed('t1_gone'))
     })
 
@@ -1177,6 +1178,83 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
         expect(sentOf('archive-check')).toEqual([])
         expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
+    })
+
+    // A copy placed in the thread folds by a button before who wrote it
+    const foldOf = host => roots.get(host)?.querySelector('.fold') || null
+    const folded = host => roots.get(host).querySelector('.copy').classList.contains('folded')
+    const lineOf = id => [...note().querySelectorAll('.jump')].find(line => line.textContent.includes(`Words of ${id}`))
+
+    it('folds a copy placed in the thread by its own button, as Reddit folds a comment, the copies under it with it', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_reply', parent: 't1_gone' }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        const fold = foldOf(hostOf('t1_gone'))
+        const replies = placed('t1_gone').querySelector(':scope > .rev-rec-children')
+        expect(replies.contains(placed('t1_reply'))).toBe(true)
+        expect([fold.textContent, fold.getAttribute('aria-expanded')]).toEqual(['−', 'true'])
+        fold.click()
+        expect(folded(hostOf('t1_gone'))).toBe(true)
+        expect([fold.textContent, fold.getAttribute('aria-expanded')]).toEqual(['+', 'false'])
+        expect(replies.style.display).toBe('none')
+        // Who wrote it stays in sight beside the button
+        expect(roots.get(hostOf('t1_gone')).querySelector('.byline .author').textContent).toBe('u/someone')
+        fold.click()
+        expect(folded(hostOf('t1_gone'))).toBe(false)
+        expect(replies.style.display).toBe('')
+    })
+
+    it('folds a copy placed on old reddit by "[–]", as old reddit does', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        await open(THREAD, oldThread([oldComment('t1_a')]), { newReddit: false })
+        await settled()
+        const fold = foldOf(hostOf('t1_gone'))
+        expect(fold.textContent).toBe('[–]')
+        fold.click()
+        expect(fold.textContent).toBe('[+]')
+        expect(folded(hostOf('t1_gone'))).toBe(true)
+    })
+
+    it('opens a folded copy, and the folded copies it sits under, when its line in the note is clicked', async () => {
+        keptHere({ id: 't1_gone', parent: POST }, { id: 't1_reply', parent: 't1_gone' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        foldOf(hostOf('t1_reply')).click()
+        foldOf(hostOf('t1_gone')).click()
+        lineOf('t1_reply').click()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(folded(hostOf('t1_gone'))).toBe(false)
+        expect(folded(hostOf('t1_reply'))).toBe(false)
+        expect(placed('t1_gone').querySelector(':scope > .rev-rec-children').style.display).toBe('')
+        expect(proto.scrollIntoView).toHaveBeenCalled()
+    })
+
+    it('opens a collapsed "[removed]" on old reddit so its copy shows, and folds the copy with the tombstone’s own [–]', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        showsRemovals()
+        await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
+        await settled()
+        const tombstone = document.querySelector('.thing.comment.deleted')
+        const host = tombstone.querySelector(':scope > .entry > .rev-kept-copy')
+        expect(tombstone.classList.contains('collapsed')).toBe(false)
+        expect(tombstone.querySelector('.expand').textContent).toBe('[–]')
+        expect(host.style.display).toBe('')
+        // Reddit's own button folds it, not one of the copy's
+        expect(foldOf(host)).toBeNull()
+        tombstone.classList.remove('noncollapsed')
+        tombstone.classList.add('collapsed')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(host.style.display).toBe('none')
+        // Its line in the note opens the tombstone again, then goes to the copy shown
+        const scrolledTo = []
+        proto.scrollIntoView.mockImplementation(function () {
+            scrolledTo.push(this.style.display)
+        })
+        lineOf('t1_rem').click()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(tombstone.classList.contains('collapsed')).toBe(false)
+        expect(host.style.display).toBe('')
+        expect(scrolledTo).toEqual([''])
     })
 
     it('on old reddit, asks for a "[removed]" as a removal and a comment the thread left out as unsettled, and checks only that one', async () => {

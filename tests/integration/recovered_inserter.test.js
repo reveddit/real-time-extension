@@ -7,7 +7,7 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { parseHTML, DOMParser } from 'linkedom'
 import { POST, THREAD, comment, thread, oldComment, oldThread } from '../reddit-markup.js'
 import { RecoveredCommentInserter } from '../../src/src/recovered-inserter'
@@ -29,6 +29,36 @@ const copy = (id, parent) => ({
     readAt: Date.UTC(2026, 10, 23),
 })
 const placed = id => document.querySelector(`.${PLACED}[data-rev-id="${id}"]`)
+describe('folding a placed copy', () => {
+    // A copy's button sits in its closed root: each root is kept as it's made
+    let roots, proto, realAttach
+    beforeEach(() => {
+        roots = new Map()
+        proto = parseHTML('<html></html>').window.HTMLElement.prototype
+        realAttach = proto.attachShadow
+        proto.attachShadow = function (init) {
+            const root = realAttach.call(this, init)
+            roots.set(this, root)
+            return root
+        }
+    })
+    afterEach(() => {
+        proto.attachShadow = realAttach
+    })
+
+    it('hides the copies under it, one placed while it is folded too, until it opens', () => {
+        open(thread([comment('t1_live')]))
+        const inserter = new RecoveredCommentInserter(true, POST)
+        expect(inserter.add(copy('t1_gone', 't1_live'))).toBe(true)
+        const fold = roots.get(placed('t1_gone').querySelector(`:scope > .${KEPT_COPY}`)).querySelector('.fold')
+        fold.click()
+        expect(inserter.add(copy('t1_reply', 't1_gone'))).toBe(true)
+        const replies = placed('t1_reply').parentElement
+        expect(replies.style.display).toBe('none')
+        fold.click()
+        expect(replies.style.display).toBe('')
+    })
+})
 
 describe('placing a removed chain', () => {
     it('puts a two-member chain under the live parent, the reply under the first, each in a closed root', () => {

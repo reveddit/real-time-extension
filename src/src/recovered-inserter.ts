@@ -12,7 +12,9 @@
 // - the copy renders in a closed shadow root on a leaf of its own
 //   (archive-fill.ts keptCopyHost), with its replies' container beside it;
 // - a copy placed before, by another click or before Back, counts as placed,
-//   and its replies go under it.
+//   and its replies go under it;
+// - it folds as Reddit's comments do (archive-fill.ts makeFoldable), the
+//   copies placed under it with it.
 import { getFullIDsFromPath } from './common'
 import {
     findOldRedditCommentEl,
@@ -22,14 +24,28 @@ import {
     PLACED,
     PLACED_CHILDREN,
 } from './comment-dom'
-import { keptCopyHost, noteShownCopy } from './archive-fill'
+import { KEPT_COPY, keptCopyHost, makeFoldable, noteShownCopy, unfold } from './archive-fill'
 import { ShownCopy } from './archive-messages'
+
+// A placed copy folded by its button, its replies hidden with it
+const FOLDED = 'rev-folded'
 
 // A copy placed on the page, by any inserter of this run or an earlier one
 export const placedCopy = (id: string): HTMLElement | undefined =>
     document.querySelector<HTMLElement>(`.${PLACED}[data-rev-id="${id}"]`) || undefined
 export const placedIds = (): string[] =>
     Array.from(document.querySelectorAll(`.${PLACED}[data-rev-id]`), el => el.getAttribute('data-rev-id') || '')
+
+// Opens what folds a copy, as when its line in the note is clicked: its own
+// fold, those of the copies it's placed under, and Reddit's comments around it
+export function revealCopy(el: Element) {
+    for (let at = el.closest(`.${PLACED}`); at; at = at.parentElement?.closest(`.${PLACED}`) || null) {
+        const host = at.querySelector(`:scope > .${KEPT_COPY}`)
+        if (host) unfold(host)
+    }
+    const comment = el.closest('shreddit-comment, .thing.comment')
+    if (comment) openComment(comment)
+}
 
 export interface PlacedCopy extends ShownCopy {
     post: string
@@ -67,6 +83,11 @@ export class RecoveredCommentInserter {
         el.className = PLACED
         el.setAttribute('data-rev-id', copy.id)
         el.append(host)
+        makeFoldable(host, this.isNewReddit, folded => {
+            el.classList.toggle(FOLDED, folded)
+            const replies = el.querySelector<HTMLElement>(`:scope > .${PLACED_CHILDREN}`)
+            if (replies) replies.style.display = folded ? 'none' : ''
+        })
         if (place.top) place.container.prepend(el)
         else place.container.append(el)
         this.placed.set(copy.id, el)
@@ -96,7 +117,12 @@ export class RecoveredCommentInserter {
     // parent on the page, or at the top of the thread, ahead of its comments
     private placeUnder(parent: string): { container: HTMLElement; top?: boolean } | undefined {
         const placedParent = this.placedCopy(parent)
-        if (placedParent) return { container: childDiv(placedParent, PLACED_CHILDREN) }
+        if (placedParent) {
+            const container = childDiv(placedParent, PLACED_CHILDREN)
+            // Under a folded copy, hidden with the rest of its replies
+            if (placedParent.classList.contains(FOLDED)) container.style.display = 'none'
+            return { container }
+        }
         if (parent === this.post) {
             // New reddit's comments sit in a part of the tree, after its own parts
             const tree = this.isNewReddit && document.querySelector('shreddit-comment-tree')

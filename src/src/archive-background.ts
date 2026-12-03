@@ -8,7 +8,7 @@
 // reveddit.com reaches here: it sends only the bridge's messages.
 import browser from 'webextension-polyfill'
 import { getFullIDsFromURL, isOtherIdentity } from './common'
-import { isSupportedRedditTab, messageRedditTabs } from './www-fetcher'
+import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { isMechanismDisabled } from './request-gates'
 import { MECHANISM_ARCHIVE_FILL, MECHANISM_ARCHIVE_CHECK } from './news'
@@ -73,7 +73,20 @@ export const isArchiveAction = (action: unknown) => ARCHIVE_ACTIONS.includes(act
 
 // --- Who's asking ---
 
-// A www or old reddit page in a tab's top frame, in this browser's own
+// The addresses whose thread pages the archive serves: www and old reddit, and
+// sh.reddit.com, where an account set to old reddit still gets new reddit.
+// More than monitoring's tabs (www-fetcher.ts isSupportedRedditTab): an sh
+// tab can't fetch www for monitoring, but its threads are the same.
+const ARCHIVE_HOSTS = ['www.reddit.com', 'old.reddit.com', 'sh.reddit.com']
+const isArchivePage = (url: string | undefined): boolean => {
+    try {
+        return ARCHIVE_HOSTS.includes(new URL(url || '').hostname)
+    } catch {
+        return false
+    }
+}
+
+// A www, old or sh reddit page in a tab's top frame, in this browser's own
 // identity, judged by the page's own address: in Chrome a page being left, or
 // put in the back/forward cache, sends its last batch with another frameId,
 // while its tab may show the next site already. A prerendered page waits until
@@ -90,7 +103,7 @@ const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | un
     const tab = sender?.tab
     const { frameType, documentLifecycle } = (sender || {}) as { frameType?: string; documentLifecycle?: string }
     const pageFrame = sender?.frameId === 0 || (frameType === 'outermost_frame' && documentLifecycle !== 'prerender')
-    if (tab?.id === undefined || !pageFrame || !isSupportedRedditTab({ url }) || isOtherIdentity(tab)) return undefined
+    if (tab?.id === undefined || !pageFrame || !isArchivePage(url) || isOtherIdentity(tab)) return undefined
     return { tab: tab as chrome.tabs.Tab & { id: number }, url }
 }
 
@@ -115,8 +128,8 @@ const keepTabPosts = () =>
     workerSession()
         ?.set({ [TAB_POSTS_KEY]: tabPosts })
         .catch(() => {})
-// The post a www or old reddit address shows
-const postOf = (url: string | undefined) => (isSupportedRedditTab({ url }) && getFullIDsFromURL(url!)[0]) || ''
+// The post a www, old or sh reddit address shows
+const postOf = (url: string | undefined) => (isArchivePage(url) && getFullIDsFromURL(url!)[0]) || ''
 
 // Only for a tab whose messages the guard takes: nothing is noted about where a
 // Firefox private window's or container's tab goes, and nothing at all in

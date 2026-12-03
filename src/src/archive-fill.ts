@@ -1,18 +1,19 @@
-// A kept copy shown in place of a moderator's tombstone on new reddit
-// (archive-page.ts), or where a thread no longer shows the comment
-// (archive-missing.ts). It renders inside a closed shadow root on an element
-// of its own, so Reddit's scripts can't read it through the page, and the
-// root carries its own styles. Its first line names the extension and this
-// browser, and nothing in it links to reveddit.com: the copy is the reader's,
-// not the site's.
+// A kept copy shown in place of a moderator's tombstone, new reddit's
+// (archive-page.ts) or old reddit's "[removed]", or where a thread no longer
+// shows the comment (archive-missing.ts). It renders inside a closed shadow
+// root on an element of its own, so Reddit's scripts can't read it through
+// the page, and the root carries its own styles. Its first line names the
+// extension and this browser, and nothing in it links to reveddit.com: the
+// copy is the reader's, not the site's.
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
-import { addUnderComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
+import { addUnderComment, openComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
 const REVEALED = 'revealed'
+const FOLDED = 'folded'
 
 // The line that says a note is the extension's, as its post notices say
 // (content-reddit.ts), its name opening the options
@@ -63,6 +64,32 @@ ${FROM_STYLES}
 .aside:empty { display: none; }
 .author { margin: 0 0 4px; font-size: 12px; }
 .name { font-weight: 600; }
+.byline { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; }
+.byline .author { margin: 0; }
+.fold {
+    flex: none;
+    font: inherit;
+    font-size: 12px;
+    color: #369;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+}
+.fold.round {
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    color: var(--color-neutral-content-weak, #787c7e);
+    font-size: 14px;
+    line-height: 1;
+}
+.copy.${FOLDED} .body { display: none; }
 .body p { margin: 0 0 8px; }
 .body > :last-child, .body p:last-child { margin-bottom: 0; }
 .body a { color: inherit; text-decoration: underline; }
@@ -131,13 +158,15 @@ const authorLine = (copy: ShownCopy) => {
 }
 
 // Each copy's label, what a check did, and its check button, to change as a
-// check goes
+// check goes; who wrote it, and its fold where it has one (makeFoldable)
 interface Parts {
     box: HTMLElement
     label: HTMLElement
     aside: HTMLElement
     check: HTMLElement
     checks: boolean
+    author: HTMLElement
+    fold?: (folded: boolean) => void
 }
 const parts = new WeakMap<HTMLElement, Parts>()
 
@@ -163,9 +192,10 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     })
     const detail = element('span', 'detail', copyDetail(copy.readAt))
     const head = element('p', 'head', fromLine('span'), ' ', label, ' ', detail, ' ', aside, ' ', check)
-    const box = element('div', 'copy', head, authorLine(copy), body)
+    const author = authorLine(copy)
+    const box = element('div', 'copy', head, author, body)
     root.append(style, box)
-    parts.set(host, { box, label, aside, check, checks: !!onCheck })
+    parts.set(host, { box, label, aside, check, checks: !!onCheck, author })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -188,6 +218,37 @@ export function setCopyState(host: HTMLElement, state: CopyState) {
     own.check.textContent = state === 'unknown' ? 'check again' : 'check which'
     own.check.hidden = !own.checks || state === 'removed' || state === 'checking'
 }
+
+// A copy placed in the thread folds as Reddit's comments do, by a button before
+// who wrote it: "[–]" on old reddit, a round "−" on new reddit. Folded, it
+// keeps its first line and who wrote it, and hides its words, and onFold hides
+// what's placed under it (recovered-inserter.ts). A filled tombstone has
+// Reddit's own button instead.
+export function makeFoldable(host: HTMLElement, round: boolean, onFold: (folded: boolean) => void) {
+    const own = parts.get(host)
+    if (!own || own.fold) return
+    const button = element('button', round ? 'fold round' : 'fold')
+    const fold = (folded: boolean) => {
+        own.box.classList.toggle(FOLDED, folded)
+        button.textContent = round ? (folded ? '+' : '−') : folded ? '[+]' : '[–]'
+        button.title = folded ? 'Expand' : 'Collapse'
+        button.setAttribute('aria-label', button.title)
+        button.setAttribute('aria-expanded', String(!folded))
+        onFold(folded)
+    }
+    button.addEventListener('click', event => {
+        event.preventDefault()
+        fold(!own.box.classList.contains(FOLDED))
+    })
+    const byline = element('div', 'byline')
+    own.author.replaceWith(byline)
+    byline.append(button, own.author)
+    own.fold = fold
+    fold(false)
+}
+
+// Opens a copy its own button folded, as when its line in the note is clicked
+export const unfold = (host: Element) => parts.get(host as HTMLElement)?.fold?.(false)
 
 // Every copy shown in this document, filled or placed (recovered-inserter.ts),
 // on the page or not: Reddit keeps a left page's nodes, copies included, to put
@@ -214,12 +275,18 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 
 // Old reddit's "[removed]" (archive-missing.ts), a moderator's removal whether
 // or not its author deleted it afterwards: the copy goes under the tombstone's
-// own words. False when it's there already, or there's no place for it.
+// own words, the tombstone opened so it shows at once, as a filled tombstone is
+// on new reddit. It then folds with the tombstone's own [–], whatever Reddit's
+// styles hide. False when it's there already, or there's no place for it.
 export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false
     entry.append(host)
     noteShownCopy(copy.id, host)
+    openComment(tombstone)
+    const follow = () => (host.style.display = tombstone.classList.contains('collapsed') ? 'none' : '')
+    new MutationObserver(follow).observe(tombstone, { attributes: true, attributeFilter: ['class'] })
+    follow()
     return true
 }
 

@@ -105,6 +105,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 
 - [ ] A fresh install has "Keep a private copy of comments you read" off; the popup's card and the what's-new page's "Turn it on" tick it in options at once, without saving the page
 - [ ] With it on, open a new reddit and an old reddit thread, wait 5 seconds, and the options page's usage line counts their comments, your own left out
+- [ ] sh.reddit.com, new reddit for an account set to old reddit: comments read there count too, and a thread read on old reddit shows there the same copies and note as on www
 - [ ] A Firefox private window, a Firefox container tab and a Chrome incognito window add nothing to the count
 - [ ] A comment you read that a moderator then removes shows your copy under "Comment removed by moderator" on new reddit, with one line that reads "Reveddit Real-Time note", a red "Removed by moderators" label and "Your copy, kept in this browser when you read it … ago." (two units, such as "3 days, 4 hours"), then the author line as Reddit shows it ("u/name · 42 points · 5 days, 2 hours ago", the time showing its date when hovered), and no reveddit.com link; one its author deleted shows nothing, and leaves the count. This needs a removed comment with a reply that stays up, by someone other than the signed-in account: new reddit leaves out a removed comment with no replies, with no tombstone (the items below cover those)
 - [ ] A comment whose account was deleted, its words still up, counts like any other; once a moderator removes it, its copy names its author "[deleted]", not "u/[deleted]"
@@ -115,7 +116,8 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] A thread missing many comments you read (an AskHistorians thread you read a day earlier): every copy shows at once, and only 3 are read on their own that visit, the highest on the page first; the rest stay grey "Removed or deleted" until a later visit reads the next 3, or their "check which" button reads one at once
 - [ ] Back on the thread on any later visit, a copy found removed, by a check or by its tombstone, shows red straight away and is never read again
 - [ ] A removed comment whose parent is gone too, with no place on the page: its copy shows in the note itself
-- [ ] Old reddit: a "[removed]" you read gets your copy at once, red "Removed by moderators", with no "Checking which…" and no read of its page, its author's later deletion or not
+- [ ] A copy put back in the thread has a fold button before who wrote it, "[–]" on old reddit and a round "−" on new reddit: folded, its words and the copies under it hide and its two lines stay, and its line in the note opens it again
+- [ ] Old reddit: a "[removed]" you read gets your copy at once, red "Removed by moderators", with no "Checking which…" and no read of its page, its author's later deletion or not; a collapsed one opens to show it, and its own [–] folds the copy with it
 - [ ] While a second account signs in, or right after Reddit refuses with a 429, nothing is read and the copies stay marked removed or deleted
 - [ ] A thread whose every comment you read was removed, so it shows none, gets the copies and the note too, and so does a thread you come back to with Back
 - [ ] A check's reads come from the extension's background (about:debugging, Inspect, Network), with no Cookie header and no `rv_public` in the address, never through an open Reddit tab

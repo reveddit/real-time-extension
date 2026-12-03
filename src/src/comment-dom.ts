@@ -94,12 +94,13 @@ export const oldRedditCommentId = (el: Element): string =>
 
 // An old reddit tombstone has no author or fullname, and words reddit put in
 // place of the comment's: "[deleted]" when its author deleted it. "[removed]"
-// can also be a removal its author then deleted (t1_n67nggh), so it's neither.
+// is isOldRedditRemoval's.
 export function oldRedditTombstone(el: Element): 'deleted' | undefined {
     return oldRedditTombstoneWords(el) === DELETED_AUTHOR ? 'deleted' : undefined
 }
-// Old reddit's "[removed]", which a clicked check settles on the comment's own
-// www page (archive-missing.ts)
+// Old reddit's "[removed]": a moderator's removal, even one its author deleted
+// afterwards (t1_n67nggh), its copy shown at once with no check
+// (archive-missing.ts)
 export const isOldRedditRemoval = (el: Element) => oldRedditTombstoneWords(el) === '[removed]'
 const oldRedditTombstoneWords = (el: Element) =>
     el.hasAttribute('data-author') || el.hasAttribute('data-fullname')

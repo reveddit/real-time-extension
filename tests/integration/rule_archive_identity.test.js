@@ -1,8 +1,8 @@
 // Every message to the personal archive passes one guard (archive-background.ts).
-// From a page it must come from a Reddit tab's top frame in this browser's own
-// identity: not a Firefox private window or container, which share this
-// background and its database, not reveddit.com, not another site and not a
-// frame. The extension's own pages may read the usage line and clear, with or
+// From a page it must come from a www, old or sh reddit tab's top frame in this
+// browser's own identity: not a Firefox private window or container, which
+// share this background and its database, not reveddit.com, not another
+// Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
 // without a tab. Chrome's incognito copy, whose database is its own and empty,
 // answers nothing. A tab's comments are kept only under the thread it shows,
 // or the one it just left, and never move a kept comment to another post.
@@ -79,6 +79,7 @@ describe('who may reach the personal archive', () => {
         ['a Firefox private window', tabSender(WWW + THREAD, { incognito: true })],
         ['a Firefox container tab', tabSender(WWW + THREAD, { cookieStoreId: 'firefox-container-1' })],
         ['a reveddit.com tab', tabSender('https://www.reveddit.com' + THREAD)],
+        ['another Reddit address', tabSender('https://chat.reddit.com' + THREAD)],
         ['another site', tabSender('https://example.com' + THREAD)],
         ['a frame inside a Reddit tab', tabSender(WWW + THREAD, {}, 3)],
         ['a message with no tab or page', {}],
@@ -90,8 +91,9 @@ describe('who may reach the personal archive', () => {
         expect(await kept()).toBe(0)
     })
 
-    it.each(ARCHIVE_PAGE_ACTIONS)('takes %s from a www and an old reddit tab', async action => {
-        for (const host of [WWW, 'https://old.reddit.com']) {
+    // sh.reddit.com is new reddit for an account set to old reddit
+    it.each(ARCHIVE_PAGE_ACTIONS)('takes %s from a www, an old reddit and an sh reddit tab', async action => {
+        for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
             expect(await background.send(MESSAGES[action], tabSender(host + THREAD))).toMatchObject({ ok: true })
         }
     })
@@ -215,6 +217,17 @@ describe("a tab's comments go under its own threads", () => {
         })
         const { copies } = await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
         expect(copies).toEqual([expect.objectContaining({ html: '<p>Words</p>' })])
+    })
+
+    it('shows on sh.reddit.com the copies of a thread read on old reddit, the same thread at another address', async () => {
+        await save([record('t1_a')], 'https://old.reddit.com' + THREAD)
+        const fromSh = tabSender('https://sh.reddit.com' + THREAD)
+        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromSh)).toMatchObject({
+            copies: [expect.objectContaining({ id: 't1_a' })],
+        })
+        expect(await background.send({ action: 'archive-kept', post: POST }, fromSh)).toMatchObject({
+            kept: [expect.objectContaining({ id: 't1_a' })],
+        })
     })
 
     it('shows copies only under the thread the page shows', async () => {
