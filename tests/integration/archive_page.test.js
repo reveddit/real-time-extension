@@ -977,6 +977,41 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         ])
     })
 
+    it('checks at most a few dozen copies on its own in one visit, however many the thread lost', async () => {
+        const ids = Array.from({ length: 5 * MAX_CHECKED_AT_ONCE }, (_, i) => `t1_m${i.toString(36)}`)
+        keptHere(...ids.map(id => ({ id, parent: POST })))
+        answers['archive-check'] = verdictsAll('unknown')
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check').flatMap(m => m.ids)).toEqual(ids.slice(0, 3 * MAX_CHECKED_AT_ONCE))
+    })
+
+    it('checks a copy its person asks about at once, while another check’s minute is waited out', async () => {
+        keptHere({ id: 't1_due', parent: POST }, { id: 't1_unk', parent: POST, checkedAt: Date.now() - 1000 })
+        answers['archive-check'] = () => ({ ok: false, error: 'busy' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(noteText()).toContain('being read for something else')
+        answers['archive-check'] = removedAll
+        buttonOf(hostOf('t1_unk')).click()
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-check').at(-1)).toEqual({ action: 'archive-check', post: POST, ids: ['t1_unk'], asked: true })
+        expect(saidOf(hostOf('t1_unk'))).toBe('Removed by moderators')
+    })
+
+    it('checks again after another check’s minute, though the clock went back meanwhile', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        answers['archive-check'] = () => ({ ok: false, error: 'busy' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        vi.setSystemTime(Date.now() - 10 * 60 * 1000)
+        answers['archive-check'] = removedAll
+        await vi.advanceTimersByTimeAsync(60 * 1000 + 50)
+        expect(sentOf('archive-check')).toHaveLength(2)
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+    })
+
     it.each([
         ['keeps the thread from signed-out readers', ({ ids }) => ({ ...verdictsAll('unknown')({ ids }), gated: true })],
         ['asks the extension to slow down', ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'resting' })],

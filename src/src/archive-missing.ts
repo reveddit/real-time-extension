@@ -67,6 +67,10 @@ const OLD_ANY_MORE = '.commentarea .morechildren, .commentarea .deepthread'
 export const NOTE = 'rev-archive-note'
 // Over the tab's asks a minute, or another check running: again after this
 const AGAIN_MS = 60 * 1000
+// Most comments a page checks on its own in one visit, so a thread that lost
+// hundreds reads a few dozen pages; the rest wait for the next visit, or a
+// person's own check
+const CHECKED_PER_VISIT = 3 * MAX_CHECKED_AT_ONCE
 
 export const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
 
@@ -404,7 +408,8 @@ export class MissingComments {
         this.asked.add(id)
         this.setState(id, 'checking')
         this.render()
-        this.checkNext()
+        // Asked for now, even while another check's minute is waited out
+        this.checkNext(true)
     }
 
     // Asked about, or being read
@@ -414,9 +419,10 @@ export class MissingComments {
 
     // The next check, once none runs and none is held off: copies a person
     // asked about first, then a few not yet known removed, or known so a week
-    // ago (dueForCheck), each on its own once a visit, one check after another
-    private checkNext() {
-        if (!this.checks || this.checking || this.stopped || Date.now() < this.checkAfter) return
+    // ago (dueForCheck), each on its own once a visit, one check after another,
+    // up to CHECKED_PER_VISIT
+    private checkNext(byPerson = false) {
+        if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return
         for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
         if (this.asked.size) {
             const ids = [...this.asked].slice(0, MAX_CHECKED_AT_ONCE)
@@ -424,12 +430,13 @@ export class MissingComments {
             this.check(ids, true).catch(() => {})
             return
         }
-        if (this.checksDone) return
+        const room = Math.min(MAX_CHECKED_AT_ONCE, CHECKED_PER_VISIT - this.checkedHere.size)
+        if (this.checksDone || room <= 0) return
         const now = Date.now()
         const refs = new Map(this.kept.map(ref => [ref.id, ref]))
         const due = [...this.shown.keys()]
             .filter(id => !this.checkedHere.has(id) && dueForCheck(refs.get(id) || {}, now))
-            .slice(0, MAX_CHECKED_AT_ONCE)
+            .slice(0, room)
         if (due.length) this.check(due, false).catch(() => {})
     }
 
@@ -498,6 +505,8 @@ export class MissingComments {
         if (this.again || this.stopped) return
         this.again = setTimeout(() => {
             this.again = undefined
+            // The minute is over, whatever the clock did meanwhile
+            this.checkAfter = 0
             this.count().catch(() => {})
         }, AGAIN_MS)
     }
