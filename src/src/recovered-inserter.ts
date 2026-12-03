@@ -1,7 +1,8 @@
 // Phase 2 of the personal archive (PERSONAL-ARCHIVE-PLAN-2026-11.md §4): a kept
 // copy put back where it belongs when the page leaves its comment out
 // (archive-missing.ts), labeled removed or deleted until a check of the
-// comment's own page says which, and taken down if its author deleted it.
+// comment's own page says which, and left a tombstone, its author and words
+// gone, if its author deleted it (archive-fill.ts dropKeptCopies).
 // Restored from the scans' inserter (59b1dab), with the archive plan's review's
 // changes:
 // - only a copy of this page's thread is placed;

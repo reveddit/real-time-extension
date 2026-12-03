@@ -8,7 +8,15 @@
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
-import { addUnderComment, collapseComment, openComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
+import {
+    addUnderComment,
+    collapseComment,
+    openComment,
+    ownPart,
+    PLACED,
+    PLACED_CHILDREN,
+    REVEDDIT_LINK,
+} from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
@@ -43,13 +51,14 @@ const STYLES = `
 .row > .copy { flex: 1; min-width: 0; }
 /* Its two lines start where Reddit's words do, as a comment's lines. The words
    kept have the red line and faint red tint of your own removed comments
-   (content.css .rev-removed-highlight), grey while it isn't known whether a
-   moderator removed it: one look for a removed comment, the label and "Your
-   copy" telling a copy apart (the user, 12-03). Beside the words only, not
-   around the whole copy: a tinted card with a colored line down its side is
-   how new reddit marks an awarded comment. The line runs where yours does, at
-   the start of the column Reddit's words are in, a little left of a comment's
-   lines on new reddit (--rev-inset, recovered-inserter.ts lineUp). */
+   (content.css .rev-removed-highlight), the same while it isn't known whether a
+   moderator removed it, only its label grey: one look for a removed comment,
+   the label and "Your copy" telling a copy apart (the user, 12-03). Beside the
+   words only, not around the whole copy: a tinted card with a colored line
+   down its side is how new reddit marks an awarded comment. The line runs
+   where yours does, at the start of the column Reddit's words are in, a little
+   left of a comment's lines on new reddit (--rev-inset, recovered-inserter.ts
+   lineUp). */
 .copy {
     font-size: 14px;
     line-height: 1.45;
@@ -60,10 +69,6 @@ const STYLES = `
     border-left: 3px solid var(--rev-removed-line, #ff585b);
     background: var(--rev-removed-tint, rgba(255, 88, 91, 0.05));
     padding: 4px 8px;
-}
-.copy.unsettled .body {
-    border-left-color: #878a8c;
-    background: rgba(128, 128, 128, 0.06);
 }
 ${FROM_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
@@ -83,6 +88,7 @@ ${FROM_STYLES}
 .aside:empty { display: none; }
 .author { margin: 0 0 4px; font-size: 12px; }
 .name { font-weight: 600; }
+.author .gone { color: var(--color-neutral-content-weak, #787c7e); }
 .byline { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; }
 .byline .author { margin: 0; }
 .fold {
@@ -190,7 +196,10 @@ interface Parts {
     checks: boolean
     author: HTMLElement
     gutter: HTMLElement
+    detail: HTMLElement
     fold?: (folded: boolean) => void
+    // A tombstone now (bury)
+    buried?: boolean
 }
 const parts = new WeakMap<HTMLElement, Parts>()
 
@@ -220,7 +229,7 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     const box = element('div', 'copy', head, author, body)
     const gutter = element('div', 'gutter')
     root.append(style, element('div', 'row', gutter, box))
-    parts.set(host, { box, label, aside, check, checks: !!onCheck, author, gutter })
+    parts.set(host, { box, label, aside, check, checks: !!onCheck, author, gutter, detail })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -235,7 +244,7 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
 // A copy's label, and its check button where a person can ask
 export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
-    if (!own) return
+    if (!own || own.buried) return
     own.label.textContent = LABEL[state]
     own.label.title = state === 'removed' ? '' : EITHER
     own.aside.textContent = ASIDE[state] || ''
@@ -368,6 +377,43 @@ export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, 
     new MutationObserver(follow).observe(tombstone, { attributes: true, attributeFilter: ['class'] })
     follow()
     return true
+}
+
+// What's left of a placed copy whose author deleted the comment: a tombstone,
+// as Reddit leaves one, with no author and no words (the user, 12-03), its
+// replies still under it and its fold still folding them. The words leave the
+// page.
+function bury(host: HTMLElement) {
+    const own = parts.get(host)
+    if (!own || own.buried) return
+    own.buried = true
+    own.checks = false
+    own.check.hidden = true
+    own.label.textContent = 'Deleted by its author'
+    own.label.title = ''
+    own.aside.textContent = ''
+    own.box.classList.add('unsettled')
+    own.detail.textContent = 'Your copy is gone with it.'
+    own.author.replaceChildren(element('span', 'gone', DELETED_AUTHOR))
+    own.box.querySelector(':scope > .body')?.remove()
+}
+
+// Copies dropped as their authors deleted the comments, by a check or a page,
+// in this tab or another: one placed in the thread becomes a tombstone (bury),
+// any other comes down, a filled one leaving Reddit's own tombstone
+export function dropKeptCopies(ids: string[]) {
+    shown = shown.filter(({ id, el }) => {
+        const copy = el.deref()
+        if (!copy) return false
+        if (!ids.includes(id)) return true
+        const host = copy.classList.contains(PLACED) && copy.querySelector<HTMLElement>(`:scope > .${KEPT_COPY}`)
+        if (!host) {
+            copy.remove()
+            return false
+        }
+        bury(host)
+        return true
+    })
 }
 
 // Takes copies down, from the page and from the nodes Back would put back: all

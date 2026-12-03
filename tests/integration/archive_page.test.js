@@ -884,7 +884,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(note().querySelector('.jump').textContent).toBe('u/someone, removed or deleted: “The twist: [spoiler] all along”')
     })
 
-    it('takes down a copy its author deleted, its replies staying in place', async () => {
+    it('leaves a tombstone for a copy its author deleted, with no author or words, its replies still under it', async () => {
         keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
         answers['archive-check'] = () => {
             // The background drops the deletion's copy before it answers
@@ -893,10 +893,36 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         }
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(placed('t1_gone')).toBeNull()
-        expect(placed('t1_reply').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        const tombstone = roots.get(hostOf('t1_gone'))
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        expect(tombstone.querySelector('.copy').textContent).not.toContain('t1_gone')
+        expect(tombstone.querySelector('.copy').textContent).not.toContain('someone')
+        expect(tombstone.querySelector('.author').textContent).toBe('[deleted]')
+        expect(tombstone.querySelector('.detail').textContent).toBe('Your copy is gone with it.')
+        expect(tombstone.querySelector('.body')).toBeNull()
+        expect(buttonOf(hostOf('t1_gone')).hidden).toBe(true)
+        // Its reply's copy stays under it, not moved up beside it
+        expect(placed('t1_reply').parentElement.closest('.rev-inserted-comment').dataset.revId).toBe('t1_gone')
         expect(noteText()).toContain('1 comment was deleted by its author, so its copy is gone.')
         expect(noteText()).toContain("1 comment you read here isn't shown on Reddit now")
+        expect(note().querySelectorAll('.jump')).toHaveLength(1)
+        // Another tab's word that it's dropped changes nothing more
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_DROPPED, ids: ['t1_gone'] }))
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        // Turned off, the tombstone goes with the copies
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: false, reset: true }))
+        expect(placed('t1_gone')).toBeNull()
+    })
+
+    it('leaves a tombstone for a copy another tab found its author deleted', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        answers['archive-check'] = () => ({ ok: false, error: 'busy' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed or deleted')
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_DROPPED, ids: ['t1_gone'] }))
+        expect(saidOf(hostOf('t1_gone'))).toBe('Deleted by its author')
+        expect(roots.get(hostOf('t1_gone')).querySelector('.body')).toBeNull()
     })
 
     it('leaves the copy marked removed or deleted when Reddit’s page doesn’t say, with a button to check again', async () => {

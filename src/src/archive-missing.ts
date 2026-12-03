@@ -8,7 +8,8 @@
 // it. Any other copy is labeled removed or deleted until a check of the
 // comment's own page (archive-check.ts) says which, on its own as the page
 // settles, a few a visit, or when its person asks: a moderator's removal is
-// marked so, and an author's deletion takes the copy down. The note lists
+// marked so, and an author's deletion leaves a tombstone, its author and words
+// gone, its replies still under it. The note lists
 // each copy, with a line that scrolls to it.
 import browser from 'webextension-polyfill'
 import {
@@ -25,6 +26,7 @@ import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 import {
     authorOf,
     CopyState,
+    dropKeptCopies,
     fillOldRedditTombstone,
     FROM_STYLES,
     fromLine,
@@ -247,7 +249,7 @@ const summaryOf = (verdicts: Record<string, CheckVerdict>, stopped?: string) => 
     const count = (verdict: CheckVerdict) => Object.values(verdicts).filter(found => found === verdict).length
     const [removed, deleted, unknown] = [count('removed'), count('deleted'), count('unknown')]
     return [
-        removed && `Reddit's pages say moderators removed ${removed === 1 ? 'it' : comments(removed)}.`,
+        removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${comments(removed)}.`,
         deleted &&
             `${comments(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
                 `so ${deleted === 1 ? 'its copy is' : 'their copies are'} gone.`,
@@ -298,6 +300,8 @@ export class MissingComments {
     // Copies a person asked to check, not yet read: read next, before any due
     // on its own
     private asked = new Set<string>()
+    // Placed copies left as tombstones, their authors having deleted them
+    private buried = new Set<string>()
     // What the running check reads
     private inCheck = new Set<string>()
     // Reddit resting or not answering, or the thread kept from signed-out
@@ -367,6 +371,13 @@ export class MissingComments {
     // drew anew, as when the sort changes, is shown again; one whose comment
     // Reddit drew after all comes down.
     private async show(inPlace: string[], orphans: string[], removals: string[]) {
+        // A tombstone left for an author's deletion goes once Reddit draws the
+        // comment after all, with its own
+        for (const id of this.buried) {
+            if (!(this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))) continue
+            removeKeptCopies([id])
+            this.buried.delete(id)
+        }
         for (const [id, entry] of this.shown) {
             const filled = entry.at === entry.host && !entry.inNote
             if (!filled && (this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))) {
@@ -554,11 +565,16 @@ export class MissingComments {
         setCopyState(entry.host, state)
     }
 
-    // Copies dropped, by a check here or in another tab: taken down, a placed
-    // one's replies staying where it was
+    // Copies dropped, as their authors deleted the comments, by a check here
+    // or in another tab: one placed in the thread left as a tombstone, its
+    // replies under it, any other taken down. Off the note's list either way.
     dropped(ids: string[]) {
-        removeKeptCopies(ids)
-        ids.forEach(id => this.shown.delete(id))
+        for (const id of ids) {
+            const entry = this.shown.get(id)
+            if (entry && !entry.inNote && entry.at !== entry.host) this.buried.add(id)
+            this.shown.delete(id)
+        }
+        dropKeptCopies(ids)
         this.kept = this.kept.filter(ref => !ids.includes(ref.id))
         if (!this.stopped) this.render()
     }

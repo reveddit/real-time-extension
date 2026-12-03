@@ -532,7 +532,7 @@ test.describe('the personal archive', () => {
         expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator(':scope > .entry').evaluate(leftOf), 0)
     })
 
-    test("draws a removed copy's words as your own removed comment's are, the same line and tint down the same column", async ({
+    test("draws a removed copy's words as your own removed comment's are, the same line and tint down the same column, unsure ones too", async ({
         context,
         worker,
     }) => {
@@ -556,13 +556,20 @@ test.describe('the personal archive', () => {
         const first = await openNewReddit(
             context,
             THREAD,
-            thread([comment(A, { text: WORDS, score: 10 }), comment(B, { text: 'Words of B', replies: comment(REPLY, { parent: B }) })]),
+            thread([
+                comment(A, { text: WORDS, score: 10 }),
+                comment(B, { text: 'Words of B', replies: comment(REPLY, { parent: B }) }),
+                comment(C, { text: 'Words of C', score: 2 }),
+            ]),
         )
-        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST })
+        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST, [C]: POST })
         await first.close()
+        // C's own page doesn't come back (the fixture's 404), so its copy
+        // stays "Removed or deleted"
         await answersCheckOfA(context)
 
-        // New reddit: B filled under its tombstone, A put back, once checked
+        // New reddit: B filled under its tombstone, A put back, once checked,
+        // and C put back, not known removed
         const yours = comment(OWN, { author: 'you', score: 5 }).replace('slot="comment">', 'slot="comment" class="rev-removed-highlight">')
         const page = await openNewReddit(
             context,
@@ -572,9 +579,11 @@ test.describe('the personal archive', () => {
         await expect(page.locator(`shreddit-comment[thingid="${B}"] ${KEPT}`)).toBeVisible({ timeout: 30000 })
         await expect(page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)).toBeVisible({ timeout: 30000 })
         await expect.poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 }).toBe('Removed by moderators')
+        await expect.poll(() => onPlacedCopy(page, C, 'label', textOfThis), { timeout: 30000 }).toBe('Removed or deleted')
         const own = await page.locator(`shreddit-comment[thingid="${OWN}"] [slot="comment"]`).evaluate(looks)
         sameLook(await onPlacedCopy(page, A, 'body', looks), own)
         sameLook(await onFilledCopy(page, B, 'body', looks), own)
+        sameLook(await onPlacedCopy(page, C, 'body', looks), own)
         await page.close()
 
         // Old reddit: B's "[removed]" filled, A put back, both known removed
@@ -587,9 +596,12 @@ test.describe('the personal archive', () => {
             ])}</body></html>`,
         )
         await expect(old.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)).toBeVisible({ timeout: 30000 })
+        await expect(old.locator(`.rev-inserted-comment[data-rev-id="${C}"]`)).toBeVisible({ timeout: 30000 })
         await expect(old.locator(`.thing.comment[data-permalink*="/${B.slice(3)}/"] > .entry > ${KEPT}`)).toBeVisible({ timeout: 30000 })
+        expect(await onPlacedCopy(old, C, 'label', textOfThis)).toBe('Removed or deleted')
         const ownOld = await old.locator(`.thing.comment[data-fullname="${OWN}"] > .entry`).evaluate(looks)
         sameLook(await onPlacedCopy(old, A, 'body', looks), ownOld)
+        sameLook(await onPlacedCopy(old, C, 'body', looks), ownOld)
         const filled = await onCopy(old, 'body', looks, root => {
             const [tombstone] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
             const [entry] = nodesWhere(tombstone, hasClass('entry'))

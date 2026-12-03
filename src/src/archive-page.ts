@@ -23,7 +23,7 @@ import {
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
-import { fillTombstone, removeKeptCopies, KEPT_COPY } from './archive-fill'
+import { dropKeptCopies, fillTombstone, removeKeptCopies, KEPT_COPY } from './archive-fill'
 import { MissingComments, message, NOTE } from './archive-missing'
 import { orphaned } from './run-token'
 import {
@@ -453,7 +453,7 @@ function listen(isNewReddit: boolean) {
         if (request?.action === ARCHIVE_DROPPED) {
             if (!Array.isArray(request.ids)) return
             const ids = request.ids.map(String)
-            removeKeptCopies(ids)
+            dropKeptCopies(ids)
             current?.dropped(ids)
             return
         }
