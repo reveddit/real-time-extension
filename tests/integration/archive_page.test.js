@@ -965,9 +965,95 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(noteText()).toContain("Reddit didn't answer")
     })
 
+    it('checks every copy a still page shows, a few at a time, one check after another', async () => {
+        const ids = Array.from({ length: 2 * MAX_CHECKED_AT_ONCE + 5 }, (_, i) => `t1_m${i.toString(36)}`)
+        keptHere(...ids.map(id => ({ id, parent: POST })))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([
+            ids.slice(0, MAX_CHECKED_AT_ONCE),
+            ids.slice(MAX_CHECKED_AT_ONCE, 2 * MAX_CHECKED_AT_ONCE),
+            ids.slice(2 * MAX_CHECKED_AT_ONCE),
+        ])
+    })
+
+    it.each([
+        ['keeps the thread from signed-out readers', ({ ids }) => ({ ...verdictsAll('unknown')({ ids }), gated: true })],
+        ['asks the extension to slow down', ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'resting' })],
+        ['doesn’t answer', ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'failed' })],
+        ['isn’t reached', () => undefined],
+    ])('reads no more on its own this visit once Reddit %s', async (_, answer) => {
+        const ids = Array.from({ length: MAX_CHECKED_AT_ONCE + 5 }, (_, i) => `t1_m${i.toString(36)}`)
+        keptHere(...ids.map(id => ({ id, parent: POST })))
+        answers['archive-check'] = answer
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        addToTree(comment('t1_new'))
+        await settled()
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toHaveLength(1)
+    })
+
+    it('shows a copy again at once when Reddit draws the thread anew while its check runs', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(placed('t1_gone')).toBeTruthy()
+        // Another sort: the same comments, in a tree drawn anew without the copy
+        document.querySelector('shreddit-comment-tree').replaceChildren()
+        addToTree(comment('t1_a'))
+        await settled()
+        expect(placed('t1_gone')).toBeTruthy()
+        expect(asideOf(hostOf('t1_gone'))).toBe('Checking which…')
+        answer(removedAll({ ids: ['t1_gone'] }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+        expect(sentOf('archive-check')).toHaveLength(1)
+    })
+
+    it('checks a copy its person asks about while another check runs, once that check ends', async () => {
+        keptHere({ id: 't1_due', parent: POST }, { id: 't1_unk', parent: POST, checkedAt: Date.now() - 1000 })
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_due']])
+        buttonOf(hostOf('t1_unk')).click()
+        expect(asideOf(hostOf('t1_unk'))).toBe('Checking which…')
+        expect(buttonOf(hostOf('t1_unk')).hidden).toBe(true)
+        answers['archive-check'] = removedAll
+        answer(removedAll({ ids: ['t1_due'] }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-check').at(-1)).toEqual({ action: 'archive-check', post: POST, ids: ['t1_unk'], asked: true })
+        expect(saidOf(hostOf('t1_unk'))).toBe('Removed by moderators')
+    })
+
+    it('reads in a minute a copy its person asked about, though not due on its own, when another check was running', async () => {
+        keptHere({ id: 't1_unk', parent: POST, checkedAt: Date.now() - 1000 })
+        answers['archive-check'] = () => ({ ok: false, error: 'busy' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toEqual([])
+        buttonOf(hostOf('t1_unk')).click()
+        await vi.advanceTimersByTimeAsync(50)
+        expect(noteText()).toContain('being read for something else')
+        expect(asideOf(hostOf('t1_unk'))).toBe('Checking which…')
+        answers['archive-check'] = removedAll
+        await vi.advanceTimersByTimeAsync(60 * 1000 + 50)
+        expect(sentOf('archive-check').map(m => [m.ids, m.asked])).toEqual([
+            [['t1_unk'], true],
+            [['t1_unk'], true],
+        ])
+        expect(saidOf(hostOf('t1_unk'))).toBe('Removed by moderators')
+    })
+
     it.each([
         ['a comment’s hidden replies', thread([comment('t1_a', { replies: '<faceplate-partial class="more-comments-partial" slot="children"></faceplate-partial>' })]), { id: 't1_gone', parent: 't1_a' }],
         ['an "N more replies" count', thread([comment('t1_a', { replies: '<a slot="more-comments-permalink" href="#">3 more replies</a>' })]), { id: 't1_gone', parent: 't1_a' }],
+        // As Reddit draws it, the comment's own last child
+        ['the depth limit’s "N more replies" link', thread([comment('t1_a').replace(/<\/shreddit-comment>$/, '<a slot="children" href="#">1 more reply</a></shreddit-comment>')]), { id: 't1_gone', parent: 't1_a' }],
         ['the rest of the top level', thread([comment('t1_a'), '<faceplate-partial id="top-level-more-comments-partial"></faceplate-partial>']), { id: 't1_top', parent: POST }],
     ])('shows nothing while %s may still load', async (_, body, missing) => {
         keptHere(missing, { id: 't1_a', parent: POST })

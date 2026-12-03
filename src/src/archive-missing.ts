@@ -50,17 +50,19 @@ import {
 // the page could still be loading (missingCandidates).
 export const STABLE_MS = 500
 // What says more is still to load. New reddit: a comment's hidden replies, an
-// "N more replies" count, and the rest of the top level or a tree still
-// packed. Old reddit: "load more comments" and "continue this thread".
+// "N more replies" count, the depth limit's link, and the rest of the top
+// level or a tree still packed. Old reddit: "load more comments" and "continue
+// this thread".
 const MORE_REPLIES = 'faceplate-partial.more-comments-partial'
 const MORE_REPLIES_COUNT = 'a[slot="more-comments-permalink"]'
+// New reddit's depth limit has drawn "N more replies" as a comment's own link
+const DEPTH_LINK = 'a[slot="children"]'
 const TOP_LEVEL_LOADERS = '#top-level-more-comments-partial, template#deferred-comments'
 const OLD_MORE_REPLIES = ':scope > .child .morechildren, :scope > .child .deepthread'
 const OLD_TOP_LEVEL_MORE = '.commentarea > .sitetable > .morechildren'
 // Anything anywhere in the thread still to load: a comment can't be found
 // missing until nothing could be hiding it, even with no place known for it.
-// New reddit's depth limit has drawn "N more replies" as a comment's own link.
-const ANY_MORE = `${MORE_REPLIES}, ${TOP_LEVEL_LOADERS}, shreddit-comment > a[slot="children"]`
+const ANY_MORE = `${MORE_REPLIES}, ${TOP_LEVEL_LOADERS}, shreddit-comment > ${DEPTH_LINK}`
 const OLD_ANY_MORE = '.commentarea .morechildren, .commentarea .deepthread'
 export const NOTE = 'rev-archive-note'
 // Over the tab's asks a minute, or another check running: again after this
@@ -145,7 +147,12 @@ const newRedditView = (post: string, focus: string): PageView => {
         showsAllReplies: id => {
             if (placedCopy(id)) return true
             const el = newRedditCommentEl(id)
-            return !!el && !ownPart(el, MORE_REPLIES) && !/\d/.test(ownPart(el, MORE_REPLIES_COUNT)?.textContent || '')
+            return (
+                !!el &&
+                !ownPart(el, MORE_REPLIES) &&
+                !ownPart(el, DEPTH_LINK) &&
+                !/\d/.test(ownPart(el, MORE_REPLIES_COUNT)?.textContent || '')
+            )
         },
         topLevelLoaded: tree && !document.querySelector(TOP_LEVEL_LOADERS),
         single: !!focus,
@@ -270,10 +277,18 @@ export class MissingComments {
     private countAgain = false
     private checking = false
     private counted = false
-    // Another check was running: none on its own before this time
+    // Another check was running: none before this time
     private checkAfter = 0
     // Each comment is checked on its own once a visit
     private checkedHere = new Set<string>()
+    // Copies a person asked to check, not yet read: read next, before any due
+    // on its own
+    private asked = new Set<string>()
+    // What the running check reads
+    private inCheck = new Set<string>()
+    // Reddit resting or not answering, or the thread kept from signed-out
+    // readers: nothing more is read on its own this visit
+    private checksDone = false
     private told = ''
     private stopped = false
     private timer?: ReturnType<typeof setTimeout>
@@ -302,7 +317,9 @@ export class MissingComments {
 
     private async count() {
         if (this.stopped) return
-        if (this.counting || this.checking) {
+        // One count at a time. A check may run meanwhile, so copies a tree
+        // Reddit drew anew took show again at once.
+        if (this.counting) {
             this.countAgain = true
             return
         }
@@ -317,14 +334,14 @@ export class MissingComments {
             await this.show(inPlace, orphans)
             if (this.stopped) return
             this.render()
-            this.checkDue()
+            this.checkNext()
         } finally {
             this.counting = false
         }
         this.afterwards()
     }
 
-    // A count asked for while another ran, or while a check did
+    // A count asked for while another ran
     private afterwards() {
         if (!this.countAgain || this.stopped) return
         this.countAgain = false
@@ -358,10 +375,11 @@ export class MissingComments {
         // Ancestors first, so each member's parent is placed before it
         for (const id of need) {
             const copy = copies.get(id)
-            if (!copy) continue
-            const state: CopyState = copy.removedAt || refs.get(id)?.removedAt ? 'removed' : 'unsettled'
-            const onCheck = () => this.check([id], true).catch(() => {})
-            const host = keptCopyHost(copy, state, this.checks ? onCheck : undefined)
+            // Dropped meanwhile, by a check here or in another tab
+            if (!copy || !refs.has(id)) continue
+            const known: CopyState = copy.removedAt || refs.get(id)?.removedAt ? 'removed' : 'unsettled'
+            const state: CopyState = this.pending(id) ? 'checking' : known
+            const host = keptCopyHost(copy, state, this.checks ? () => this.ask(id) : undefined)
             const inNote = orphans.includes(id)
             const at = inNote ? host : this.place(copy, refs.get(id)?.parent || '', host)
             if (!at) continue
@@ -380,18 +398,39 @@ export class MissingComments {
         return this.inserter.add({ ...copy, post: this.post, parent }, host) ? placedCopy(copy.id) : undefined
     }
 
-    // A copy not yet known removed, or known so a week ago (dueForCheck), is
-    // checked on its own, a few at once, each once a visit
-    private checkDue() {
+    // A person's own check of a copy: at once, or once the running check ends
+    private ask(id: string) {
+        if (this.stopped || !this.checks || this.pending(id)) return
+        this.asked.add(id)
+        this.setState(id, 'checking')
+        this.render()
+        this.checkNext()
+    }
+
+    // Asked about, or being read
+    private pending(id: string) {
+        return this.asked.has(id) || this.inCheck.has(id)
+    }
+
+    // The next check, once none runs and none is held off: copies a person
+    // asked about first, then a few not yet known removed, or known so a week
+    // ago (dueForCheck), each on its own once a visit, one check after another
+    private checkNext() {
         if (!this.checks || this.checking || this.stopped || Date.now() < this.checkAfter) return
+        for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
+        if (this.asked.size) {
+            const ids = [...this.asked].slice(0, MAX_CHECKED_AT_ONCE)
+            ids.forEach(id => this.asked.delete(id))
+            this.check(ids, true).catch(() => {})
+            return
+        }
+        if (this.checksDone) return
         const now = Date.now()
         const refs = new Map(this.kept.map(ref => [ref.id, ref]))
         const due = [...this.shown.keys()]
             .filter(id => !this.checkedHere.has(id) && dueForCheck(refs.get(id) || {}, now))
             .slice(0, MAX_CHECKED_AT_ONCE)
-        if (!due.length) return
-        due.forEach(id => this.checkedHere.add(id))
-        this.check(due, false).catch(() => {})
+        if (due.length) this.check(due, false).catch(() => {})
     }
 
     // A check of these comments' own pages: on its own, or one a person asked
@@ -399,10 +438,15 @@ export class MissingComments {
     private async check(ids: string[], asked: boolean) {
         if (this.stopped || this.checking || !this.checks) return
         this.checking = true
-        ids.forEach(id => this.setState(id, 'checking'))
+        for (const id of ids) {
+            this.inCheck.add(id)
+            this.checkedHere.add(id)
+            this.setState(id, 'checking')
+        }
         this.render()
         const answer = await message({ action: ARCHIVE_CHECK, post: this.post, ids, asked })
         this.checking = false
+        this.inCheck.clear()
         if (this.stopped) return
         const verdicts: Record<string, CheckVerdict> = (answer?.ok && answer.verdicts) || {}
         const now = Date.now()
@@ -416,6 +460,11 @@ export class MissingComments {
             } else if (verdict) {
                 if (ref) Object.assign(ref, { checkedAt: now, ...(verdict === 'removed' && { removedAt: now }) })
                 this.setState(id, verdict)
+            } else if (busy && asked) {
+                // Another check running: what a person asked about is read in
+                // a minute, before anything due on its own
+                this.asked.add(id)
+                this.setState(id, 'checking')
             } else {
                 // Not read: as it was. Another check running, it's asked again
                 // in a minute; Reddit resting or not answering, at the next visit.
@@ -425,6 +474,9 @@ export class MissingComments {
         }
         if (deleted.length) this.dropped(deleted)
         if (answer?.error === 'off') this.checks = false
+        // Reddit resting or not answering, or the thread kept from signed-out
+        // readers: the rest wait for the next visit, or a person's own check
+        if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
         this.told = answer?.ok
             ? summaryOf(verdicts, answer.stopped)
             : answer?.error === 'off'
@@ -439,7 +491,7 @@ export class MissingComments {
             this.soonAgain()
         }
         this.render()
-        this.afterwards()
+        this.checkNext()
     }
 
     private soonAgain() {
