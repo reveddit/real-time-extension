@@ -68,6 +68,69 @@ export function openComment(comment: Element) {
     }
 }
 
+// Folds a comment as a click on its own [–] does, by Reddit's own control, so
+// Reddit's script and RES's see it: new reddit's row of who wrote it, old
+// reddit's [–]. Where nothing answers the click, the markup is set as Reddit
+// sets it: on new reddit only once Reddit's script has had its turn, as it may
+// answer the click by folding the comment itself a moment later, and a second
+// fold would open it again.
+export function collapseComment(comment: Element) {
+    const details = comment.querySelector(':scope > details')
+    if (details) {
+        if (!details.hasAttribute('open')) return
+        details.querySelector<HTMLElement>(':scope > summary')?.click()
+        setTimeout(() => details.removeAttribute('open'))
+        return
+    }
+    if (comment.classList.contains('collapsed')) return
+    const button = comment.querySelector<HTMLElement>(':scope > .entry .expand')
+    button?.click()
+    if (comment.classList.contains('collapsed')) return
+    comment.classList.remove('noncollapsed')
+    comment.classList.add('collapsed')
+    if (button) button.textContent = '[+]'
+}
+
+// A comment the community's moderators pinned to the top of the thread: old
+// reddit's thing is stickied, new reddit's has a stickied badge by who wrote it
+export const isStickied = (comment: Element) =>
+    comment.classList.contains('stickied') ||
+    !!comment.querySelector(':scope > details > summary shreddit-comment-badges[stickied]')
+
+// Reddit's times: created="2026-04-01T07:52:53.242000+0000" and
+// ts="2026-04-01T08:19:32.758Z" on new reddit, datetime="2021-01-28T22:46:58+00:00"
+// on old. Read by a pattern, not Date.parse, whose reading of six fraction
+// digits and of +0000 is each engine's own. UTC milliseconds, or 0.
+const TIME = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:?00)$/
+export const utcMs = (text: string | null | undefined): number => {
+    const m = TIME.exec(text || '')
+    if (!m) return 0
+    const [, year, month, day, hour, minute, second, fraction = ''] = m
+    return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second, +`${fraction}000`.slice(0, 3))
+}
+
+// A comment's score, as the page shows it: none where its community hides
+// scores (2026-11-27 pages). New reddit gives a hidden score as 1, as Reddit's
+// API does, and marks the comment's action row is-score-hidden, drawn or still
+// in the template Reddit draws it from. Old reddit shows "[score hidden]" in
+// place of the score, which it gives exactly in a title, per vote.
+const SCORE = /^-?\d{1,9}$/
+const scoreOf = (text: string | null | undefined) => (SCORE.test(text || '') ? Number(text) : undefined)
+export const newRedditScore = (el: Element, id: string) => {
+    const score = scoreOf(el.getAttribute('score'))
+    if (score !== 1) return score
+    const hiddenRow = `shreddit-comment-action-row[comment-id="${id}"][is-score-hidden]`
+    const templates = Array.from(el.querySelectorAll('template'), template => (template as HTMLTemplateElement).content)
+    return el.querySelector(hiddenRow) || templates.some(content => content?.querySelector(hiddenRow))
+        ? undefined
+        : score
+}
+export const oldRedditScore = (el: Element) => {
+    const entry = el.querySelector(':scope > .entry')
+    const vote = ['likes', 'dislikes'].find(name => entry?.classList.contains(name)) || 'unvoted'
+    return scoreOf(entry?.querySelector(`.tagline .score.${vote}`)?.getAttribute('title'))
+}
+
 // Under the comment's words, above its own buttons, not below its replies.
 // False when the comment has no row of buttons to go above.
 export function addUnderComment(comment: HTMLElement, ...els: HTMLElement[]): boolean {

@@ -8,7 +8,7 @@
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
-import { addUnderComment, openComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
+import { addUnderComment, collapseComment, openComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
@@ -36,6 +36,11 @@ export const fromLine = (tag: 'p' | 'span' = 'p') => element(tag, 'from', extens
 
 const STYLES = `
 :host { display: block; margin: 4px 0 8px; }
+/* A placed copy's gutter reaches to where the words of Reddit's comments
+   beside it start (recovered-inserter.ts lineUp); elsewhere it's empty */
+.row { display: flex; align-items: flex-start; }
+.gutter { flex: none; width: var(--rev-text, 0px); }
+.row > .copy { flex: 1; min-width: 0; }
 .copy {
     border-left: 3px solid #ff585b;
     background: rgba(255, 88, 91, 0.07);
@@ -81,6 +86,7 @@ ${FROM_STYLES}
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    box-sizing: border-box;
     width: 16px;
     height: 16px;
     border: 1px solid currentColor;
@@ -89,6 +95,8 @@ ${FROM_STYLES}
     font-size: 14px;
     line-height: 1;
 }
+/* In the middle of new reddit's column of avatars, by the copy's first line */
+.gutter .fold.round { margin: 7px 0 0 calc(var(--rev-avatar, 32px) / 2 - 8px); }
 .copy.${FOLDED} .body { display: none; }
 .body p { margin: 0 0 8px; }
 .body > :last-child, .body p:last-child { margin-bottom: 0; }
@@ -158,7 +166,8 @@ const authorLine = (copy: ShownCopy) => {
 }
 
 // Each copy's label, what a check did, and its check button, to change as a
-// check goes; who wrote it, and its fold where it has one (makeFoldable)
+// check goes; who wrote it, the gutter beside it, and its fold where it has one
+// (makeFoldable, foldsWithComment)
 interface Parts {
     box: HTMLElement
     label: HTMLElement
@@ -166,6 +175,7 @@ interface Parts {
     check: HTMLElement
     checks: boolean
     author: HTMLElement
+    gutter: HTMLElement
     fold?: (folded: boolean) => void
 }
 const parts = new WeakMap<HTMLElement, Parts>()
@@ -194,8 +204,9 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     const head = element('p', 'head', fromLine('span'), ' ', label, ' ', detail, ' ', aside, ' ', check)
     const author = authorLine(copy)
     const box = element('div', 'copy', head, author, body)
-    root.append(style, box)
-    parts.set(host, { box, label, aside, check, checks: !!onCheck, author })
+    const gutter = element('div', 'gutter')
+    root.append(style, element('div', 'row', gutter, box))
+    parts.set(host, { box, label, aside, check, checks: !!onCheck, author, gutter })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -219,32 +230,63 @@ export function setCopyState(host: HTMLElement, state: CopyState) {
     own.check.hidden = !own.checks || state === 'removed' || state === 'checking'
 }
 
-// A copy placed in the thread folds as Reddit's comments do, by a button before
-// who wrote it: "[–]" on old reddit, a round "−" on new reddit. Folded, it
-// keeps its first line and who wrote it, and hides its words, and onFold hides
-// what's placed under it (recovered-inserter.ts). A filled tombstone has
-// Reddit's own button instead.
+// A copy's fold button, as Reddit's comments have: "[–]" on old reddit, a round
+// "−" on new reddit, each saying what a click does
+const foldButton = (round: boolean) => element('button', round ? 'fold round' : 'fold')
+const showFold = (button: HTMLElement, round: boolean, folded: boolean) => {
+    button.textContent = round ? (folded ? '+' : '−') : folded ? '[+]' : '[–]'
+    button.title = folded ? 'Expand' : 'Collapse'
+    button.setAttribute('aria-label', button.title)
+    button.setAttribute('aria-expanded', String(!folded))
+}
+// Before who wrote the copy, as old reddit's [–] is before who wrote a comment
+const beforeAuthor = (own: Parts, button: HTMLElement) => {
+    const byline = element('div', 'byline')
+    own.author.replaceWith(byline)
+    byline.append(button, own.author)
+}
+
+// A copy placed in the thread folds as Reddit's comments do: by a "[–]" before
+// who wrote it on old reddit, and on new reddit by a round "−" in its gutter,
+// where Reddit's column of avatars has a folded comment's "+". Folded, it keeps
+// its first line and who wrote it, and hides its words, and onFold hides
+// what's placed under it (recovered-inserter.ts).
 export function makeFoldable(host: HTMLElement, round: boolean, onFold: (folded: boolean) => void) {
     const own = parts.get(host)
     if (!own || own.fold) return
-    const button = element('button', round ? 'fold round' : 'fold')
+    const button = foldButton(round)
     const fold = (folded: boolean) => {
         own.box.classList.toggle(FOLDED, folded)
-        button.textContent = round ? (folded ? '+' : '−') : folded ? '[+]' : '[–]'
-        button.title = folded ? 'Expand' : 'Collapse'
-        button.setAttribute('aria-label', button.title)
-        button.setAttribute('aria-expanded', String(!folded))
+        showFold(button, round, folded)
         onFold(folded)
     }
     button.addEventListener('click', event => {
         event.preventDefault()
         fold(!own.box.classList.contains(FOLDED))
     })
-    const byline = element('div', 'byline')
-    own.author.replaceWith(byline)
-    byline.append(button, own.author)
+    if (round) own.gutter.append(button)
+    else beforeAuthor(own, button)
     own.fold = fold
     fold(false)
+}
+
+// A filled copy folds with the comment it fills: its button before who wrote
+// it is that comment's own, and the copy goes and comes back with the
+// comment's words, as it's inside the comment on new reddit and follows it on
+// old (fillOldRedditTombstone). Reddit's own button opens it again.
+function foldsWithComment(host: HTMLElement, comment: Element, round: boolean) {
+    const own = parts.get(host)
+    if (!own || own.fold) return
+    const button = foldButton(round)
+    showFold(button, round, false)
+    button.addEventListener('click', event => {
+        event.preventDefault()
+        collapseComment(comment)
+    })
+    beforeAuthor(own, button)
+    own.fold = folded => {
+        if (folded) collapseComment(comment)
+    }
 }
 
 // Opens a copy its own button folded, as when its line in the note is clicked
@@ -259,12 +301,13 @@ export const noteShownCopy = (id: string, el: HTMLElement) => {
     shown.push({ id, el: new WeakRef(el) })
 }
 
-// Puts the copy under the tombstone's notice. False when it's there already, or
-// the tombstone has no place for it.
+// Puts the copy under the tombstone's notice, folding with it. False when it's
+// there already, or the tombstone has no place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
     const host = keptCopyHost(copy)
     if (!addUnderComment(tombstone, host)) return false
+    foldsWithComment(host, tombstone, true)
     noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it
     tombstone.querySelectorAll(`.${REVEDDIT_LINK}`).forEach(link => {
@@ -276,12 +319,14 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 // Old reddit's "[removed]" (archive-missing.ts), a moderator's removal whether
 // or not its author deleted it afterwards: the copy goes under the tombstone's
 // own words, the tombstone opened so it shows at once, as a filled tombstone is
-// on new reddit. It then folds with the tombstone's own [–], whatever Reddit's
-// styles hide. False when it's there already, or there's no place for it.
+// on new reddit. It then folds with the tombstone, by the tombstone's own [–]
+// or the copy's, whatever Reddit's styles hide. False when it's there already,
+// or there's no place for it.
 export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false
     entry.append(host)
+    foldsWithComment(host, tombstone, false)
     noteShownCopy(copy.id, host)
     openComment(tombstone)
     const follow = () => (host.style.display = tombstone.classList.contains('collapsed') ? 'none' : '')

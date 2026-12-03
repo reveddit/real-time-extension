@@ -29,7 +29,9 @@ export const postElement = (id, { banner, author = 'someone' } = {}) =>
 // kept. kind 'deleted' is its author's deletion: marked is-comment-deleted,
 // without its post or permalink. Both start collapsed. score is the comment's
 // own; scoreHidden marks its action row is-score-hidden, as a community that
-// hides scores does, the row 'drawn' or still in its 'template'.
+// hides scores does, the row 'drawn' or still in its 'template'. stickied
+// gives it the badge of a comment its moderators pinned to the top. Without
+// replyList it has no list for replies, as a comment Reddit draws none for.
 export const comment = (
     id,
     {
@@ -45,6 +47,8 @@ export const comment = (
         attributes = '',
         score,
         scoreHidden,
+        stickied = false,
+        replyList = true,
     } = {},
 ) => {
     const tombstone = kind !== 'live'
@@ -69,9 +73,11 @@ export const comment = (
         `<details role="article"${tombstone || collapsed ? '' : ' open'}><summary>` +
         `<div slot="commentMeta"><span>${shown}</span>` +
         `<faceplate-timeago ts="${created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')}"><time>1h ago</time></faceplate-timeago>` +
+        (stickied ? `<shreddit-comment-badges thing-id="${id}" distinguished-as="MODERATOR" stickied></shreddit-comment-badges>` : '') +
         `</div></summary><div class="grid"><div class="col-start-2">${words}</div>` +
         `<div class="col-start-2">${actionRow(id, score, scoreHidden)}</div>` +
-        `<div id="comment-children">${replies}</div></div></details></shreddit-comment>`
+        (replyList ? `<div id="comment-children">${replies}</div>` : '') +
+        `</div></details></shreddit-comment>`
     )
 }
 
@@ -85,9 +91,12 @@ const actionRow = (id, score, hidden) => {
 export const commentTree = (comments, { post = POST } = {}) =>
     `<shreddit-comment-tree id="comment-tree" post-id="${post}">${[].concat(comments).join('')}</shreddit-comment-tree>`
 
-// A thread page's post and comment tree
-export const thread = (comments, { post = POST } = {}) =>
-    postElement(post, { author: 'op' }) + commentTree(comments, { post })
+// A thread page's post and comment tree, with the sort it says it shows
+// (CONFIDENCE, TOP, NEW, OLD, CONTROVERSIAL, QA) where given
+export const thread = (comments, { post = POST, sort } = {}) =>
+    postElement(post, { author: 'op' }) +
+    (sort ? `<shreddit-comment-tree-stats total-comments="1" sort="${sort}"></shreddit-comment-tree-stats>` : '') +
+    commentTree(comments, { post })
 
 // A comment's own new reddit page, as the personal archive's check reads it:
 // the post, then a tree naming the comment, holding it as the page's focus
@@ -109,15 +118,27 @@ export const packedThread = (comments, { post = POST } = {}) =>
 // author or fullname, takes its id from data-permalink, and shows "[removed]"
 // for a moderator's removal and "[deleted]" for its author's deletion. Its
 // score shows as the reader voted (vote): each vote's score is in a title, a
-// point apart. scoreHidden shows "[score hidden]" in their place.
+// point apart. scoreHidden shows "[score hidden]" in their place. created is
+// its time, as its tagline's datetime; stickied pins it to the top.
 export const oldComment = (
     id,
-    { author = 'someone', text = 'Words', replies = '', post = POST, kind = 'live', score, vote = 'unvoted', scoreHidden = false } = {},
+    {
+        author = 'someone',
+        text = 'Words',
+        replies = '',
+        post = POST,
+        kind = 'live',
+        score,
+        vote = 'unvoted',
+        scoreHidden = false,
+        created = '2026-11-27T07:52:53+00:00',
+        stickied = false,
+    } = {},
 ) => {
     const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
     const live = kind === 'live'
     return (
-        `<div class=" thing ${live ? `id-${id} noncollapsed` : 'collapsed deleted'} comment "` +
+        `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
         ` data-type="comment" data-subreddit="${SUBREDDIT}" data-permalink="${permalink}">` +
         `<p class="parent"></p><div class="entry ${vote}"><p class="tagline">` +
@@ -125,7 +146,7 @@ export const oldComment = (
         (live ? `<a href="/user/${author}" class="author">${author}</a>` : '<em>[deleted]</em>') +
         (scoreHidden ? ' <span class="score-hidden" title="this subreddit hides comment scores for 90 minutes">[score hidden]</span>' : '') +
         (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
-        ` <time datetime="2026-11-27T07:52:53+00:00" class="live-timestamp">1 hour ago</time></p>` +
+        ` <time datetime="${created}" class="live-timestamp">1 hour ago</time></p>` +
         `<form class="usertext"><div class="usertext-body may-blank-within md-container "><div class="md">` +
         `<p>${live ? text : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
         `<ul class="flat-list buttons"></ul></div>` +
@@ -141,8 +162,20 @@ const oldScores = (score, vote) => {
         `<span class="score likes" title="${unvoted + 1}">${unvoted + 1} points</span>`
 }
 
-export const oldThread = (comments, { post = POST } = {}) =>
+// An old reddit thread, its sort menu showing the sort given (best, top, new,
+// old, controversial, q&a) where given
+export const oldThread = (comments, { post = POST, sort } = {}) =>
     `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
     `<div class=" thing id-${post} link self" data-fullname="${post}" data-subreddit="${SUBREDDIT}" ` +
     `data-subreddit-type="public" data-nsfw="false"></div></div>` +
-    `<div class="commentarea"><div class="sitetable nestedlisting">${[].concat(comments).join('')}</div></div></div>`
+    `<div class="commentarea">` +
+    (sort
+        ? `<div class="menuarea"><div class="spacer"><span class="dropdown-title lightdrop">sorted by: </span>` +
+          `<div class="dropdown lightdrop"><span class="selected">${sort}</span></div></div></div>`
+        : '') +
+    `<div class="sitetable nestedlisting">${[].concat(comments).join('')}</div></div></div>`
+
+// Old reddit's link to more of a list's comments, at its end
+export const oldMore = id =>
+    `<div class=" thing id-${id} noncollapsed morechildren " data-fullname="${id}" data-type="morechildren">` +
+    `<p class="parent"></p><div class="entry unvoted"><span class="morecomments"><a class="button">load more comments</a></span></div></div>`

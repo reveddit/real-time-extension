@@ -320,18 +320,28 @@ li.rev-own-mark-li {
     background-color: rgba(255, 88, 91, 0.1) !important;
 }
 
-/* A kept copy placed where the page leaves its comment out (recovered-inserter.ts).
-   The copy's own look is in its shadow root (archive-fill.ts); its replies sit
-   beside it, indented. */
+/* A kept copy placed where the page leaves its comment out (recovered-inserter.ts),
+   lined up with Reddit's comments beside it by lengths read from one of them
+   (lineUp): it starts where they start, its words where theirs do (the gutter
+   in its shadow root, archive-fill.ts), and its replies sit where theirs would,
+   beside a line. Across the whole row of a list that's a grid, as new reddit's
+   lists of replies are. */
 .rev-inserted-comment {
-    margin: 4px 0;
+    grid-column: 1 / -1;
+    margin: 4px 0 4px var(--rev-lead, 0px);
     display: flow-root;
 }
 .rev-rec-children {
-    /* New reddit's list of replies is a two-column grid */
     grid-column: 1 / -1;
-    margin-left: 18px;
-    padding-left: 10px;
+    position: relative;
+    margin-left: var(--rev-reply, 16px);
+}
+.rev-rec-children::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--rev-line, -1px);
     border-left: 1px solid var(--color-neutral-border-weak, #e0e0e0);
 }
 

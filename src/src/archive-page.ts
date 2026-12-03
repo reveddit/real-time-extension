@@ -11,11 +11,15 @@ import {
     commentIdOf,
     commentSelector,
     newRedditCommentEl,
+    newRedditScore,
     newRedditTombstone,
     oldRedditCommentId,
+    oldRedditScore,
     oldRedditTombstone,
     ownPart,
     PLACED,
+    PLACED_CHILDREN,
+    utcMs,
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
@@ -46,39 +50,7 @@ const SLICE_MS = 10
 const ID = /^t1_[a-z0-9]{1,20}$/
 const OLD_REDDIT_COMMENT = '.thing.comment'
 
-// Reddit's times: created="2026-04-01T07:52:53.242000+0000" and
-// ts="2026-04-01T08:19:32.758Z" on new reddit, datetime="2021-01-28T22:46:58+00:00"
-// on old. Read by a pattern, not Date.parse, whose reading of six fraction
-// digits and of +0000 is each engine's own. UTC milliseconds, or 0.
-const TIME = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:?00)$/
-export const utcMs = (text: string | null | undefined): number => {
-    const m = TIME.exec(text || '')
-    if (!m) return 0
-    const [, year, month, day, hour, minute, second, fraction = ''] = m
-    return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second, +`${fraction}000`.slice(0, 3))
-}
-
-// A comment's score, as the page shows it: none where its community hides
-// scores (2026-11-27 pages). New reddit gives a hidden score as 1, as Reddit's
-// API does, and marks the comment's action row is-score-hidden, drawn or still
-// in the template Reddit draws it from. Old reddit shows "[score hidden]" in
-// place of the score, which it gives exactly in a title, per vote.
-const SCORE = /^-?\d{1,9}$/
-const scoreOf = (text: string | null | undefined) => (SCORE.test(text || '') ? Number(text) : undefined)
-const newRedditScore = (el: Element, id: string) => {
-    const score = scoreOf(el.getAttribute('score'))
-    if (score !== 1) return score
-    const hiddenRow = `shreddit-comment-action-row[comment-id="${id}"][is-score-hidden]`
-    const templates = Array.from(el.querySelectorAll('template'), template => (template as HTMLTemplateElement).content)
-    return el.querySelector(hiddenRow) || templates.some(content => content?.querySelector(hiddenRow))
-        ? undefined
-        : score
-}
-const oldRedditScore = (el: Element) => {
-    const entry = el.querySelector(':scope > .entry')
-    const vote = ['likes', 'dislikes'].find(name => entry?.classList.contains(name)) || 'unvoted'
-    return scoreOf(entry?.querySelector(`.tagline .score.${vote}`)?.getAttribute('title'))
-}
+// A score, where the page shows one (comment-dom.ts newRedditScore, oldRedditScore)
 const withScore = (score: number | undefined) => (score === undefined ? {} : { score })
 
 // What an author's edit erased: words of "[deleted]" or "[removed]", or none at
@@ -461,13 +433,14 @@ export async function startArchive(isNewReddit: boolean) {
 }
 
 // What an earlier run of this script left on the page, as when an update
-// injects it again (background.ts): its note, and the copies it filled or
-// placed, which only it could take down. This run shows its own.
+// injects it again (background.ts): its note, the copies it filled or placed,
+// and the lists it made for them under Reddit's comments, which only it could
+// take down. This run shows its own.
 let earlierRunsCleared = false
 const clearEarlierRuns = () => {
     if (earlierRunsCleared) return
     earlierRunsCleared = true
-    document.querySelectorAll(`.${NOTE}, .${PLACED}, .${KEPT_COPY}`).forEach(el => el.remove())
+    document.querySelectorAll(`.${NOTE}, .${PLACED}, .${PLACED_CHILDREN}, .${KEPT_COPY}`).forEach(el => el.remove())
 }
 
 let listening = false

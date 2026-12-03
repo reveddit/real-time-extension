@@ -19,6 +19,9 @@ import {
     packedThread,
     postElement,
     commentPage,
+    oldComment,
+    oldThread,
+    open,
     openNewReddit,
     settle,
     startRouter,
@@ -114,6 +117,39 @@ const press = function () {
 const display = function () {
     return getComputedStyle(this).display
 }
+// On a node of the page as a locator gives it, or inside a copy's root as this
+const leftOf = function (el) {
+    return (el || this).getBoundingClientRect().left
+}
+const middleOf = function (el) {
+    const { left, width } = (el || this).getBoundingClientRect()
+    return left + width / 2
+}
+
+// Reddit's layout, as far as where a comment and its words start: new reddit's
+// grid, a 32px column of avatars with the words 8px past it (as on the pages
+// saved 2026-11-27), and old reddit's indent, arrows and lists of replies
+const NEW_REDDIT_LAYOUT =
+    '<style>shreddit-comment, shreddit-comment-tree { display: block }' +
+    ' summary { display: grid; grid-template-columns: 32px minmax(0, 1fr); list-style: none }' +
+    ' [slot="commentMeta"] { grid-column: 2; padding-left: 8px }' +
+    ' details > .grid, #comment-children { display: grid; grid-template-columns: 32px minmax(0, 1fr) }' +
+    ' #comment-children { grid-column: 1 / -1 }' +
+    ' .col-start-2, #comment-children > shreddit-comment { grid-column-start: 2 }' +
+    ' [slot="comment"] > div { margin: 0 8px }</style>'
+const OLD_REDDIT_LAYOUT =
+    '<style>.thing.comment { margin-left: 10px }' +
+    ' .thing.comment > .entry { margin-left: 22px }' +
+    ' .thing.comment > .child { margin-left: 15px; border-left: 1px dotted #ddf }</style>'
+// The comments and copies of a list, in order
+const idsIn = (page, list) =>
+    page.evaluate(
+        selector =>
+            [...document.querySelector(selector).children]
+                .map(c => c.getAttribute('thingid') || c.dataset.revId || c.dataset.fullname)
+                .filter(Boolean),
+        list,
+    )
 
 // The words of the note above a thread (archive-missing.ts), the copies it
 // holds included
@@ -365,5 +401,105 @@ test.describe('the personal archive', () => {
         )
         await expect(page.locator(KEPT)).toBeVisible()
         expect((await keptCopies(page)).map(copy => copy.text)).toEqual([expect.stringContaining(WORDS)])
+    })
+
+    // A was read between B and C, its score between theirs, and the thread
+    // now leaves it out. Its own page answers its check as a removal.
+    const STICKY = 't1_sticky'
+    const C = 't1_ccc'
+    const answersCheckOf = (context, id, parent) =>
+        context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${id.slice(3)}/**`, route =>
+            route.fulfill({ contentType: 'text/html', body: commentPage(id, { kind: 'removed', parent }) }),
+        )
+    const answersCheckOfA = context => answersCheckOf(context, A)
+
+    test('puts a copy back below the sticky, where the sort puts it, lined up with the comments beside it', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const comments = [comment(STICKY, { stickied: true, score: 1 }), comment(B, { score: 50 }), comment(C, { score: 2 })]
+        const first = await openNewReddit(context, THREAD, thread([...comments.slice(0, 2), comment(A, { text: WORDS, score: 10 }), comments[2]]))
+        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST, [C]: POST })
+        await first.close()
+        await answersCheckOfA(context)
+        const page = await openNewReddit(context, THREAD, NEW_REDDIT_LAYOUT + thread(comments, { sort: 'CONFIDENCE' }))
+        const placed = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
+        await expect(placed).toBeVisible({ timeout: 30000 })
+        expect(await idsIn(page, 'shreddit-comment-tree')).toEqual([STICKY, B, A, C])
+        // It starts where they do, its box where their words do, and its fold
+        // is in the middle of their column of avatars
+        const beside = page.locator(`shreddit-comment[thingid="${B}"]`)
+        const edge = await beside.evaluate(leftOf)
+        expect(await placed.evaluate(leftOf)).toBeCloseTo(edge, 0)
+        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator('[slot="comment"] > div').evaluate(leftOf), 0)
+        expect(await onPlacedCopy(page, A, 'fold', middleOf)).toBeCloseTo(edge + 16, 0)
+    })
+
+    test('puts a reply back among the replies Reddit shows, or under a comment it shows none for, lined up with them', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const D = 't1_ddd'
+        const shownReply = comment(REPLY, { parent: B, score: 5 })
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([
+                comment(B, { score: 50, replies: shownReply + comment(A, { parent: B, text: WORDS, score: 3 }) }),
+                comment(C, { score: 2, replies: comment(D, { parent: C, text: 'Words of D', score: 1 }) }),
+            ]),
+        )
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
+        await first.close()
+        await answersCheckOf(context, A, B)
+        await answersCheckOf(context, D, C)
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            NEW_REDDIT_LAYOUT + thread([comment(B, { score: 50, replies: shownReply }), comment(C, { score: 2, replyList: false })], { sort: 'CONFIDENCE' }),
+        )
+        const placedA = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
+        const placedD = page.locator(`shreddit-comment[thingid="${C}"] .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`)
+        await expect(placedA).toBeVisible({ timeout: 30000 })
+        await expect(placedD).toBeVisible({ timeout: 30000 })
+        expect(await idsIn(page, `shreddit-comment[thingid="${B}"] #comment-children`)).toEqual([REPLY, A])
+        // Each starts where a reply does, its box where a reply's words do
+        const reply = page.locator(`shreddit-comment[thingid="${REPLY}"]`)
+        const edge = await reply.evaluate(leftOf)
+        const words = await reply.locator('[slot="comment"] > div').evaluate(leftOf)
+        expect(edge).toBeCloseTo((await page.locator(`shreddit-comment[thingid="${B}"]`).evaluate(leftOf)) + 32, 0)
+        for (const [id, placed] of [
+            [A, placedA],
+            [D, placedD],
+        ]) {
+            expect(await placed.evaluate(leftOf)).toBeCloseTo(edge, 0)
+            expect(await onPlacedCopy(page, id, 'copy', leftOf)).toBeCloseTo(words, 0)
+        }
+    })
+
+    test('puts a copy back below the sticky on old reddit, where the sort puts it, lined up with the comments beside it', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const openOldReddit = shown =>
+            open(context, `https://old.reddit.com${THREAD}`, `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread(shown, { sort: 'top' })}</body></html>`)
+        const comments = [oldComment(STICKY, { stickied: true, score: 1 }), oldComment(B, { score: 50 }), oldComment(C, { score: 2 })]
+        const first = await openOldReddit([...comments.slice(0, 2), oldComment(A, { text: WORDS, score: 10 }), comments[2]])
+        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST, [C]: POST })
+        await first.close()
+        await answersCheckOfA(context)
+        const page = await openOldReddit(comments)
+        const placed = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
+        await expect(placed).toBeVisible({ timeout: 30000 })
+        expect(await idsIn(page, '.commentarea > .sitetable')).toEqual([STICKY, B, A, C])
+        const beside = page.locator(`.thing.comment[data-fullname="${B}"]`)
+        expect(await placed.evaluate(leftOf)).toBeCloseTo(await beside.evaluate(leftOf), 0)
+        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator(':scope > .entry').evaluate(leftOf), 0)
     })
 })
