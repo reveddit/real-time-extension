@@ -112,6 +112,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] "clear saved comments" asks first, then the usage line says none are kept; turning it off stops saving in open tabs without a reload
 - [ ] A comment you read that its thread no longer shows, with nothing left to load: your copy shows in its place as soon as the page loads, reloaded while scrolled down too, with a grey "Removed or deleted" label, with no click, and the note above the comments, headed "Reveddit Real-Time note" with its count in bold, lists it, its line going to the copy
 - [ ] A few seconds later, its own page is read on its own: while it runs the copy says "Checking which…"; a moderator's removal turns the label to a red "Removed by moderators"; an author's deletion takes the copy down, its replies staying in place; one Reddit's page doesn't say says so beside the label, with a "check again" button
+- [ ] A thread missing many comments you read (an AskHistorians thread you read a day earlier): every copy shows at once, and only 3 are read on their own that visit, the highest on the page first; the rest stay grey "Removed or deleted" until a later visit reads the next 3, or their "check which" button reads one at once
 - [ ] Back on the thread within a week, a copy found removed shows straight away, with no new read
 - [ ] A removed comment whose parent is gone too, with no place on the page: its copy shows in the note itself
 - [ ] Old reddit: a "[removed]" you read gets your copy at once, and the check settles its label

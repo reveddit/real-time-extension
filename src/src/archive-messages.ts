@@ -42,8 +42,9 @@ export const ARCHIVE_INVITE_TEXT =
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 export const MAX_ASKED = 50
-// Comments one check reads, each its own page; a thread's page asks about the
-// rest in the checks after it
+// Most comments one check reads, each its own page; the rest come back as
+// later. A thread's page asks about a few a visit on its own
+// (archive-missing.ts CHECKED_PER_VISIT), and what a person asked about.
 export const MAX_CHECKED_AT_ONCE = 10
 // How long a comment whose check came back unknown isn't read again on its own
 export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000

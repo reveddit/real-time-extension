@@ -5,7 +5,7 @@
 // the thread when its place isn't on the page; old reddit's "[removed]" gets
 // its copy too. A copy is labeled removed or deleted until a check of the
 // comment's own page (archive-check.ts) says which, on its own as the page
-// settles, a few at once, or when its person asks: a moderator's removal is
+// settles, a few a visit, or when its person asks: a moderator's removal is
 // marked so, and an author's deletion takes the copy down. The note lists
 // each copy, with a line that scrolls to it.
 import browser from 'webextension-polyfill'
@@ -67,12 +67,17 @@ const OLD_ANY_MORE = '.commentarea .morechildren, .commentarea .deepthread'
 export const NOTE = 'rev-archive-note'
 // Over the tab's asks a minute, or another check running: again after this
 const AGAIN_MS = 60 * 1000
-// Most comments a page checks on its own in one visit, so a thread that lost
-// hundreds reads a few dozen pages; the rest wait for the next visit, or a
-// person's own check
-const CHECKED_PER_VISIT = 3 * MAX_CHECKED_AT_ONCE
+// Most comments a page checks on its own in one visit, each its own page read,
+// so a thread that lost many costs a few reads a visit: those not yet known
+// either way first, then the highest on the page. The rest wait for later
+// visits, or a person's own check.
+export const CHECKED_PER_VISIT = 3
 
 export const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
+
+// A comment known neither removed nor anything else yet: no check has read it,
+// nor has a tombstone said
+const unsettled = (ref?: KeptRef) => !ref?.checkedAt && !ref?.removedAt
 
 // What the page shows, as the count of what it leaves out reads it
 interface PageView {
@@ -420,9 +425,9 @@ export class MissingComments {
     }
 
     // The next check, once none runs and none is held off: copies a person
-    // asked about first, then a few not yet known removed, or known so a week
-    // ago (dueForCheck), each on its own once a visit, one check after another,
-    // up to CHECKED_PER_VISIT
+    // asked about first, then those due on their own (dueForCheck), up to
+    // CHECKED_PER_VISIT a visit, each once: those not yet known either way
+    // first, then the highest on the page
     private checkNext(byPerson = false) {
         if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return
         for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
@@ -436,9 +441,23 @@ export class MissingComments {
         if (this.checksDone || room <= 0) return
         const now = Date.now()
         const refs = new Map(this.kept.map(ref => [ref.id, ref]))
-        const due = [...this.shown.keys()]
-            .filter(id => !this.checkedHere.has(id) && dueForCheck(refs.get(id) || {}, now))
+        // Where each copy stands: one in the note above the comments, then the
+        // rest in the page's order. None off the page, as while Reddit draws
+        // the tree anew.
+        const order = new Map(Array.from(document.querySelectorAll(`.${KEPT_COPY}`), (host, i) => [host, i]))
+        const spot = ({ inNote, host }: Shown) => (inNote ? (this.host?.isConnected ? -1 : undefined) : order.get(host))
+        const due = [...this.shown]
+            .filter(
+                ([id, entry]) =>
+                    !this.checkedHere.has(id) && spot(entry) !== undefined && dueForCheck(refs.get(id) || {}, now),
+            )
+            .sort(
+                ([a, x], [b, y]) =>
+                    Number(!unsettled(refs.get(a))) - Number(!unsettled(refs.get(b))) ||
+                    (spot(x) ?? 0) - (spot(y) ?? 0),
+            )
             .slice(0, room)
+            .map(([id]) => id)
         if (due.length) this.check(due, false).catch(() => {})
     }
 

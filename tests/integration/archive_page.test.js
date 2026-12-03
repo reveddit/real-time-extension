@@ -30,7 +30,7 @@ const { startArchive, _resetArchivePage, MAX_PER_ARRIVAL, SEND_EVERY_MS, utcMs }
     '../../src/src/archive-page'
 )
 const { KEPT_COPY, copyDetail } = await import('../../src/src/archive-fill')
-const { missingCandidates, STABLE_MS } = await import('../../src/src/archive-missing')
+const { missingCandidates, STABLE_MS, CHECKED_PER_VISIT } = await import('../../src/src/archive-missing')
 
 // What the content script sent, and what the background answers
 let sent, answers, tabListeners
@@ -923,12 +923,18 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(sentOf('archive-check')).toEqual([])
     })
 
-    it('checks a few at once', async () => {
-        const ids = Array.from({ length: MAX_CHECKED_AT_ONCE + 2 }, (_, i) => `t1_m${i.toString(36)}`)
-        keptHere(...ids.map(id => ({ id, parent: POST })))
-        await open(THREAD, thread([comment('t1_a')]))
+    it('checks those not yet known either way first, then the highest on the page', async () => {
+        const now = Date.now()
+        const week = 8 * 24 * 60 * 60 * 1000
+        keptHere(
+            // Known removed a week ago, and the highest: due again, but last
+            { id: 't1_old', parent: 't1_x', removedAt: now - week, checkedAt: now - week },
+            { id: 't1_low', parent: 't1_z' },
+            { id: 't1_high', parent: 't1_x' },
+        )
+        await open(THREAD, thread([comment('t1_x'), comment('t1_y'), comment('t1_z')]))
         await settled()
-        expect(sentOf('archive-check')[0].ids).toEqual(ids.slice(0, MAX_CHECKED_AT_ONCE))
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_high', 't1_low', 't1_old']])
     })
 
     it('says why a check stopped, and checks again in a minute when another check was running', async () => {
@@ -958,7 +964,8 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answer({ ok: false, error: 'busy' })
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
         expect(sentOf('archive-check')).toHaveLength(2)
-        expect(sentOf('archive-check')[1].ids).toEqual(['t1_gone', 't1_late'])
+        // The highest on the page first: each copy at the top goes above those before it
+        expect(sentOf('archive-check')[1].ids).toEqual(['t1_late', 't1_gone'])
         expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
     })
 
@@ -974,26 +981,34 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(noteText()).toContain("Reddit didn't answer")
     })
 
-    it('checks every copy a still page shows, a few at a time, one check after another', async () => {
-        const ids = Array.from({ length: 2 * MAX_CHECKED_AT_ONCE + 5 }, (_, i) => `t1_m${i.toString(36)}`)
-        keptHere(...ids.map(id => ({ id, parent: POST })))
+    it('checks a copy shown during another check once that check ends, while the visit has room', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(sentOf('archive-check').map(m => m.ids)).toEqual([
-            ids.slice(0, MAX_CHECKED_AT_ONCE),
-            ids.slice(MAX_CHECKED_AT_ONCE, 2 * MAX_CHECKED_AT_ONCE),
-            ids.slice(2 * MAX_CHECKED_AT_ONCE),
-        ])
+        answers['archive-kept'].kept.push({ id: 't1_more', parent: POST })
+        addToTree(comment('t1_new'))
+        await settled()
+        expect(placed('t1_more')).toBeTruthy()
+        answers['archive-check'] = removedAll
+        answer(removedAll({ ids: ['t1_gone'] }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_gone'], ['t1_more']])
     })
 
-    it('checks at most a few dozen copies on its own in one visit, however many the thread lost', async () => {
+    it('checks only a few copies on its own in one visit, however many the thread lost', async () => {
         const ids = Array.from({ length: 5 * MAX_CHECKED_AT_ONCE }, (_, i) => `t1_m${i.toString(36)}`)
         keptHere(...ids.map(id => ({ id, parent: POST })))
         answers['archive-check'] = verdictsAll('unknown')
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
+        addToTree(comment('t1_new'))
+        await settled()
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
-        expect(sentOf('archive-check').flatMap(m => m.ids)).toEqual(ids.slice(0, 3 * MAX_CHECKED_AT_ONCE))
+        const highest = Array.from(document.querySelectorAll('.rev-inserted-comment[data-rev-id]'), el => el.getAttribute('data-rev-id'))
+        expect(CHECKED_PER_VISIT).toBe(3)
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([highest.slice(0, CHECKED_PER_VISIT)])
     })
 
     it('checks a copy its person asks about at once, while another check’s minute is waited out', async () => {
@@ -1027,13 +1042,15 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         ['doesn’t answer', ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'failed' })],
         ['isn’t reached', () => undefined],
     ])('reads no more on its own this visit once Reddit %s', async (_, answer) => {
-        const ids = Array.from({ length: MAX_CHECKED_AT_ONCE + 5 }, (_, i) => `t1_m${i.toString(36)}`)
-        keptHere(...ids.map(id => ({ id, parent: POST })))
+        keptHere({ id: 't1_gone', parent: POST })
         answers['archive-check'] = answer
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
+        // Another copy to show, with the visit's room for it
+        answers['archive-kept'].kept.push({ id: 't1_more', parent: POST })
         addToTree(comment('t1_new'))
         await settled()
+        expect(placed('t1_more')).toBeTruthy()
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
         expect(sentOf('archive-check')).toHaveLength(1)
     })
