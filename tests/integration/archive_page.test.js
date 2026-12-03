@@ -869,6 +869,15 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(proto.scrollIntoView.mock.contexts[0]).toBe(placed('t1_gone'))
     })
 
+    it('hides a spoiler in the note’s line for a copy, as the copy hides it', async () => {
+        answers['archive-kept'] = { ok: true, checks: false, kept: [{ id: 't1_gone', parent: POST }] }
+        const html = '<p>The twist: <span class="md-spoiler-text">he was dead</span> all along</p>'
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => ({ ...copyOf(id), html })), later: [] })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(note().querySelector('.jump').textContent).toBe('u/someone, removed or deleted: “The twist: [spoiler] all along”')
+    })
+
     it('takes down a copy its author deleted, its replies staying in place', async () => {
         keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
         answers['archive-check'] = () => {

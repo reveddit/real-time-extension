@@ -19,7 +19,7 @@ import {
     ownPart,
 } from './comment-dom'
 import { getFullIDsFromPath } from './common'
-import { element, setRedditHTML } from './dom-helpers'
+import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 import {
     authorOf,
     CopyState,
@@ -254,6 +254,8 @@ const summaryOf = (verdicts: Record<string, CheckVerdict>, stopped?: string) => 
 const firstWords = (html: string) => {
     const box = document.createElement('div')
     setRedditHTML(box, html)
+    // Hidden, as the copy hides it until clicked
+    box.querySelectorAll(`.${SPOILER_CLASS}`).forEach(spoiler => spoiler.replaceWith('[spoiler]'))
     const text = (box.textContent || '').replace(/\s+/g, ' ').trim()
     return text.length > 80 ? `${text.slice(0, 80)}…` : text
 }
