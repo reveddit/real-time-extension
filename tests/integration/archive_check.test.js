@@ -17,7 +17,7 @@ import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, comme
 import { ownCommentVerdict } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { MAX_CHECKED_PER_CLICK } from '../../src/src/archive-messages'
+import { MAX_CHECKED_AT_ONCE } from '../../src/src/archive-messages'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
@@ -164,11 +164,50 @@ describe('the background’s check', () => {
             `${WWW}/r/pics/comments/abc123/comment/unk/`,
         ])
         expect(requests.every(r => r.credentials === 'omit')).toBe(true)
-        // The deletion's copy went; the unknown one waits a day
+        // The deletion's copy went; the removal waits a week, the unknown one a day
         expect(await keptOfPost(POST)).toEqual([
-            { id: 't1_rem', parent: POST },
+            { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
             { id: 't1_unk', parent: POST, checkedAt: expect.any(Number) },
         ])
+    })
+
+    it('reads a comment found removed again only after a week, or at once when its person asks', async () => {
+        await keepComments([record('t1_rem')])
+        pages = { t1_rem: commentPage('t1_rem', { kind: 'removed' }) }
+        await check(['t1_rem'])
+        expect(await check(['t1_rem'])).toMatchObject({ ok: true, verdicts: {} })
+        expect(requests).toHaveLength(1)
+        expect(await background.send({ action: 'archive-check', post: POST, ids: ['t1_rem'], asked: true }, fromThread)).toMatchObject({
+            ok: true,
+            verdicts: { t1_rem: 'removed' },
+        })
+        expect(requests).toHaveLength(2)
+        const realNow = Date.now
+        try {
+            Date.now = () => realNow() + 6 * DAY
+            await check(['t1_rem'])
+            expect(requests).toHaveLength(2)
+            Date.now = () => realNow() + 8 * DAY
+            await check(['t1_rem'])
+            expect(requests).toHaveLength(3)
+        } finally {
+            Date.now = realNow
+        }
+    })
+
+    it('shows the copy of a comment the thread no longer shows without taking it for a removal', async () => {
+        await keepComments([record('t1_gone'), record('t1_tomb')])
+        const show = (ids, extra = {}) => background.send({ action: 'archive-show', post: POST, ids, ...extra }, fromThread)
+        const [unsettled] = (await show(['t1_gone'], { unsettled: true })).copies
+        expect(unsettled).toEqual({ id: 't1_gone', author: 'someone', html: '<p>Words</p>', readAt: expect.any(Number) })
+        // A moderator's tombstone is a removal
+        const [filled] = (await show(['t1_tomb'])).copies
+        expect(filled).toMatchObject({ id: 't1_tomb', removedAt: expect.any(Number) })
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_gone', parent: POST },
+            { id: 't1_tomb', parent: POST, removedAt: expect.any(Number) },
+        ])
+        expect(requests).toEqual([])
     })
 
     it('asks nothing again for a day about a comment whose check came back unknown', async () => {
@@ -199,13 +238,13 @@ describe('the background’s check', () => {
     })
 
     it('checks a few comments a click, a fixed gap apart, and leaves the rest for the next', async () => {
-        const ids = Array.from({ length: MAX_CHECKED_PER_CLICK + 2 }, (_, i) => `t1_m${i.toString(36)}`)
+        const ids = Array.from({ length: MAX_CHECKED_AT_ONCE + 2 }, (_, i) => `t1_m${i.toString(36)}`)
         await keepComments(ids.map(id => record(id)))
         ids.forEach(id => (pages[id] = commentPage(id)))
         _checkPace.gapMs = 40
         const answer = await check(ids)
-        expect(Object.keys(answer.verdicts)).toEqual(ids.slice(0, MAX_CHECKED_PER_CLICK))
-        expect(answer.later).toEqual(ids.slice(MAX_CHECKED_PER_CLICK))
+        expect(Object.keys(answer.verdicts)).toEqual(ids.slice(0, MAX_CHECKED_AT_ONCE))
+        expect(answer.later).toEqual(ids.slice(MAX_CHECKED_AT_ONCE))
         const gaps = requests.slice(1).map((r, i) => r.at - requests[i].at)
         expect(Math.min(...gaps)).toBeGreaterThanOrEqual(35)
     })

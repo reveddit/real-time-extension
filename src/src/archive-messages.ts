@@ -1,16 +1,20 @@
 // The personal archive's messages. A Reddit tab's content script
 // (archive-page.ts) sends the comments it reads and asks about tombstones; the
 // options page asks for the usage line and clears. The background
-// (archive-background.ts) answers each only after its guard. No imports, so the
-// content script carries none of the background's code.
+// (archive-background.ts) answers each only after its guard. Its one import,
+// isFresh, the content script carries already: none of the background's code.
+import { isFresh } from './logged-in-fetch'
 
 // From a Reddit tab
 export const ARCHIVE_STATE = 'archive-state'
 export const ARCHIVE_SAVE = 'archive-save'
+// The copies of a thread's moderator tombstones, and, with unsettled: true, of
+// the comments it no longer shows, which aren't marked removed until a check
 export const ARCHIVE_SHOW = 'archive-show'
 export const ARCHIVE_DROP = 'archive-drop'
-// Phase 2: which comments are kept for the thread, and a clicked check of the
-// ones it no longer shows (archive-check.ts)
+// Phase 2: which comments are kept for the thread, and a check of the ones it
+// no longer shows (archive-check.ts), on its own as the thread settles or, with
+// asked: true, when its person asks about one
 export const ARCHIVE_KEPT = 'archive-kept'
 export const ARCHIVE_CHECK = 'archive-check'
 // From the extension's own pages
@@ -38,19 +42,28 @@ export const ARCHIVE_INVITE_TEXT =
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 export const MAX_ASKED = 50
-// Comments one click checks, each a read of its own page; the rest wait for
-// the next click
-export const MAX_CHECKED_PER_CLICK = 10
-// How long a comment whose check came back unknown isn't asked about again
+// Comments one check reads, each its own page; the rest wait for the next
+// visit, or a person's own check
+export const MAX_CHECKED_AT_ONCE = 10
+// How long a comment whose check came back unknown isn't read again on its own
 export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
+// And one a check found removed: read again after a week, in case its author
+// deleted it since
+export const REMOVED_CHECK_MS = 7 * 24 * 60 * 60 * 1000
+// Whether a comment is due a check on its own: a time to come, as after the
+// clock went back, counts as long ago, as isFresh reads it
+export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number }, now: number) =>
+    !ref.checkedAt || !isFresh(ref.checkedAt, ref.removedAt ? REMOVED_CHECK_MS : UNKNOWN_CHECK_MS, now)
 // What a check finds on a comment's own page
 export type CheckVerdict = 'removed' | 'deleted' | 'unknown'
 // A comment kept for a thread, as its page compares them with what it shows
 export interface KeptRef {
     id: string
     parent: string
-    // When a check last came back unknown: not offered again for a day
+    // When a check last read its own page (dueForCheck)
     checkedAt?: number
+    // When it was found removed: by its tombstone, or by a check
+    removedAt?: number
 }
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
@@ -69,11 +82,12 @@ export interface PageComment {
     seen: number
 }
 
-// What a tab gets back for a moderator's tombstone: the words, who wrote them,
-// and when the copy was last read live
+// What a tab gets back for a copy it shows: the words, who wrote them, when the
+// copy was last read live, and when it was found removed, if it was
 export interface ShownCopy {
     id: string
     author: string
     html: string
     readAt: number
+    removedAt?: number
 }

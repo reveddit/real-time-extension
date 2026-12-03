@@ -1,9 +1,10 @@
 // Phase 2 of the personal archive (PERSONAL-ARCHIVE-PLAN-2026-11.md §4): a kept
-// copy that a check of the comment's own page confirmed a moderator removed,
-// put back where it belongs when the page leaves it out (archive-missing.ts).
+// copy put back where it belongs when the page leaves its comment out
+// (archive-missing.ts), labeled removed or deleted until a check of the
+// comment's own page says which, and taken down if its author deleted it.
 // Restored from the scans' inserter (59b1dab), with the archive plan's review's
 // changes:
-// - only a confirmed moderator's removal is placed, of this page's thread;
+// - only a copy of this page's thread is placed;
 // - a copy goes under its parent when the parent is on the page or placed
 //   before it, the chain's top first, and otherwise waits: no orphan box;
 // - no element of the page moves, and no tombstone is filled here (that's
@@ -13,11 +14,16 @@
 // - a copy placed before, by another click or before Back, counts as placed,
 //   and its replies go under it.
 import { getFullIDsFromPath } from './common'
-import { findOldRedditCommentEl, newRedditCommentEl, openComment, ownPart, PLACED } from './comment-dom'
+import {
+    findOldRedditCommentEl,
+    newRedditCommentEl,
+    openComment,
+    ownPart,
+    PLACED,
+    PLACED_CHILDREN,
+} from './comment-dom'
 import { keptCopyHost, noteShownCopy } from './archive-fill'
-import { CheckVerdict, ShownCopy } from './archive-messages'
-
-const CHILDREN = 'rev-rec-children'
+import { ShownCopy } from './archive-messages'
 
 // A copy placed on the page, by any inserter of this run or an earlier one
 export const placedCopy = (id: string): HTMLElement | undefined =>
@@ -25,11 +31,9 @@ export const placedCopy = (id: string): HTMLElement | undefined =>
 export const placedIds = (): string[] =>
     Array.from(document.querySelectorAll(`.${PLACED}[data-rev-id]`), el => el.getAttribute('data-rev-id') || '')
 
-export interface CheckedCopy extends ShownCopy {
+export interface PlacedCopy extends ShownCopy {
     post: string
     parent: string
-    // What the comment's own page showed
-    verdict: CheckVerdict
 }
 
 // A container's direct child of a class, made when it isn't there yet
@@ -51,18 +55,18 @@ export class RecoveredCommentInserter {
         private post: string,
     ) {}
 
-    // Places one copy. False when it isn't a confirmed removal of this thread,
-    // when the comment is on the page or placed already, or when its parent
-    // isn't on the page yet.
-    add(copy: CheckedCopy): boolean {
-        if (copy.verdict !== 'removed' || copy.post !== this.post || !this.showsThisThread()) return false
+    // Places one copy, in the host given (archive-fill.ts keptCopyHost). False
+    // when it isn't of this thread, when the comment is on the page or placed
+    // already, or when its parent isn't on the page yet.
+    add(copy: PlacedCopy, host: HTMLElement = keptCopyHost(copy)): boolean {
+        if (copy.post !== this.post || !this.showsThisThread()) return false
         if (this.placedCopy(copy.id) || this.onPage(copy.id)) return false
         const place = this.placeUnder(copy.parent)
         if (!place) return false
         const el = document.createElement('div')
         el.className = PLACED
         el.setAttribute('data-rev-id', copy.id)
-        el.append(keptCopyHost(copy))
+        el.append(host)
         if (place.top) place.container.prepend(el)
         else place.container.append(el)
         this.placed.set(copy.id, el)
@@ -92,7 +96,7 @@ export class RecoveredCommentInserter {
     // parent on the page, or at the top of the thread, ahead of its comments
     private placeUnder(parent: string): { container: HTMLElement; top?: boolean } | undefined {
         const placedParent = this.placedCopy(parent)
-        if (placedParent) return { container: childDiv(placedParent, CHILDREN) }
+        if (placedParent) return { container: childDiv(placedParent, PLACED_CHILDREN) }
         if (parent === this.post) {
             // New reddit's comments sit in a part of the tree, after its own parts
             const tree = this.isNewReddit && document.querySelector('shreddit-comment-tree')
@@ -107,7 +111,7 @@ export class RecoveredCommentInserter {
         openComment(onPage)
         return {
             container: this.isNewReddit
-                ? childDiv(ownPart(onPage, '#comment-children') || onPage, CHILDREN)
+                ? childDiv(ownPart(onPage, '#comment-children') || onPage, PLACED_CHILDREN)
                 : childDiv(childDiv(onPage, 'child'), 'sitetable'),
         }
     }

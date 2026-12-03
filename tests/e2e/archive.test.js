@@ -83,26 +83,14 @@ const keptCopies = async page => {
     }))
 }
 
-// The words of the note above a thread (archive-missing.ts), and a click on its
-// button where it shows, as a person clicks
-const noteNode = async page => {
-    const { cdp, root } = await pierced(page)
-    return { cdp, note: nodesWhere(root, hasClass('rev-archive-note'))[0] }
-}
+// The words of the note above a thread (archive-missing.ts), the copies it
+// holds included
 const noteText = async page => {
-    const { cdp, note } = await noteNode(page)
+    const { cdp, root } = await pierced(page)
     await cdp.detach()
+    const [note] = nodesWhere(root, hasClass('rev-archive-note'))
     return note ? textOf(note).replace(/\s+/g, ' ') : ''
 }
-const pressCheck = async page => {
-    const { cdp, note } = await noteNode(page)
-    const [button] = nodesWhere(note, node => node.nodeName === 'BUTTON')
-    const { model } = await cdp.send('DOM.getBoxModel', { backendNodeId: button.backendNodeId })
-    await cdp.detach()
-    const [x1, y1, , , x3, y3] = model.content
-    await page.mouse.click((x1 + x3) / 2, (y1 + y3) / 2)
-}
-
 const A = 't1_aaa'
 const B = 't1_bbb'
 const REPLY = 't1_reply'
@@ -288,7 +276,7 @@ test.describe('the personal archive', () => {
         expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
     })
 
-    test('puts back a removed chain of two that the thread now leaves out, on a click, its reply shown', async ({
+    test('puts back a removed chain of two that the thread now leaves out, on its own, its reply shown, and checks each', async ({
         context,
         worker,
     }) => {
@@ -309,16 +297,15 @@ test.describe('the personal archive', () => {
             )
         }
         const page = await openNewReddit(context, THREAD, thread([comment(B)]))
-        await expect.poll(() => noteText(page), { timeout: 15000 }).toContain("2 comments you read here aren't shown now")
-        await pressCheck(page)
+        await expect.poll(() => noteText(page), { timeout: 15000 }).toContain("2 comments you read here aren't shown on Reddit now")
         const placedFirst = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
         const placedReply = placedFirst.locator(`.rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`)
         await expect(placedReply).toBeVisible({ timeout: 30000 })
         await expect(placedFirst).toBeVisible()
+        await expect.poll(() => noteText(page), { timeout: 30000 }).toContain("Reddit's pages say moderators removed 2 comments")
         expect((await keptCopies(page)).map(copy => copy.text)).toEqual([
-            expect.stringContaining(WORDS),
-            expect.stringContaining('A reply'),
+            expect.stringMatching(new RegExp(`Moderators removed it after that.*${WORDS}`)),
+            expect.stringMatching(/Moderators removed it after that.*A reply/),
         ])
-        await expect.poll(() => noteText(page)).toContain('2 comments put back below')
     })
 })

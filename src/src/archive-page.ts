@@ -227,6 +227,11 @@ class Arrival {
         if (!this.stopped) this.missing.soon()
     }
 
+    // Copies dropped, in this tab or another: off the note's list too
+    dropped(ids: string[]) {
+        this.missing.dropped(ids)
+    }
+
     private take(el: Element, seen: number) {
         if (met.has(el)) return false
         met.add(el)
@@ -447,7 +452,10 @@ function listen(isNewReddit: boolean) {
     browser.runtime.onMessage.addListener((request: any) => {
         // Copies dropped, in this tab or another: no page goes on showing one
         if (request?.action === ARCHIVE_DROPPED) {
-            if (Array.isArray(request.ids)) removeKeptCopies(request.ids.map(String))
+            if (!Array.isArray(request.ids)) return
+            const ids = request.ids.map(String)
+            removeKeptCopies(ids)
+            current?.dropped(ids)
             return
         }
         if (request?.action !== ARCHIVE_CHANGED) return

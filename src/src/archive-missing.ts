@@ -1,11 +1,13 @@
 // Phase 2 of the personal archive on a thread's page (PERSONAL-ARCHIVE-PLAN-2026-11.md
 // §4): comments its person read that the thread no longer shows, where nothing
-// on the page can still be hiding them, counted in a note at the top of the
-// thread. Old reddit's "[removed]" tombstones count too. A click on the note's
-// check asks the background (archive-check.ts) to read a few on their own
-// pages; each one a moderator removed is put back in its place
-// (recovered-inserter.ts), ancestors first, and the note says what each check
-// found. Nothing is read without a click.
+// on the page can still be hiding them. Their copies show at once, each in its
+// place (recovered-inserter.ts), ancestors first, or in the note at the top of
+// the thread when its place isn't on the page; old reddit's "[removed]" gets
+// its copy too. A copy is labeled removed or deleted until a check of the
+// comment's own page (archive-check.ts) says which, on its own as the page
+// settles, a few at once, or when its person asks: a moderator's removal is
+// marked so, and an author's deletion takes the copy down. The note lists
+// each copy, with a line that scrolls to it.
 import browser from 'webextension-polyfill'
 import {
     commentIdOf,
@@ -17,15 +19,25 @@ import {
     ownPart,
 } from './comment-dom'
 import { getFullIDsFromPath } from './common'
-import { element } from './dom-helpers'
-import { isFresh } from './logged-in-fetch'
-import { fillOldRedditTombstone, KEPT_COPY } from './archive-fill'
+import { element, setRedditHTML } from './dom-helpers'
+import {
+    authorOf,
+    CopyState,
+    fillOldRedditTombstone,
+    KEPT_COPY,
+    keptCopyHost,
+    noteShownCopy,
+    removeKeptCopies,
+    setCopyState,
+} from './archive-fill'
 import { RecoveredCommentInserter, placedCopy, placedIds } from './recovered-inserter'
 import {
     ARCHIVE_KEPT,
+    ARCHIVE_SHOW,
     ARCHIVE_CHECK,
     MAX_ASKED,
-    UNKNOWN_CHECK_MS,
+    MAX_CHECKED_AT_ONCE,
+    dueForCheck,
     KeptRef,
     ShownCopy,
     CheckVerdict,
@@ -41,7 +53,14 @@ const MORE_REPLIES_COUNT = 'a[slot="more-comments-permalink"]'
 const TOP_LEVEL_LOADERS = '#top-level-more-comments-partial, template#deferred-comments'
 const OLD_MORE_REPLIES = ':scope > .child .morechildren, :scope > .child .deepthread'
 const OLD_TOP_LEVEL_MORE = '.commentarea > .sitetable > .morechildren'
+// Anything anywhere in the thread still to load: a comment can't be found
+// missing until nothing could be hiding it, even with no place known for it.
+// New reddit's depth limit has drawn "N more replies" as a comment's own link.
+const ANY_MORE = `${MORE_REPLIES}, ${TOP_LEVEL_LOADERS}, shreddit-comment > a[slot="children"]`
+const OLD_ANY_MORE = '.commentarea .morechildren, .commentarea .deepthread'
 export const NOTE = 'rev-archive-note'
+// Over the tab's asks a minute, or another check running: again after this
+const AGAIN_MS = 60 * 1000
 
 export const message = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
 
@@ -59,24 +78,25 @@ interface PageView {
     underFocus: (id: string) => boolean
     // On the page, but to be checked anyway: old reddit's "[removed]"
     toCheck: string[]
+    // Whether nothing anywhere in the thread is still to load
+    wholeThread: boolean
 }
 
 // The kept comments the page leaves out, where nothing on it can still hide
-// them: each one, with every missing kept ancestor between it and the nearest
-// comment on the page or the post, ancestors first. A chain any of whose
-// members came back unknown in the last day is left out whole, since its
-// members below that one couldn't be placed. In a single comment's thread,
-// only the focused comment's own missing replies count: a parent shown for
-// context shows none of its other replies.
-export function missingCandidates(kept: KeptRef[], page: PageView, now: number): string[] {
+// them: in place, each one with every missing kept ancestor between it and the
+// nearest comment on the page or the post, ancestors first, and old reddit's
+// "[removed]"; and those with no place known, once the page shows the whole
+// thread. In a single comment's thread, only the focused comment's own missing
+// replies count: a parent shown for context shows none of its other replies.
+export function missingCandidates(kept: KeptRef[], page: PageView): { inPlace: string[]; orphans: string[] } {
     const byId = new Map(kept.map(ref => [ref.id, ref]))
-    const checkedLately = (ref: KeptRef) => !!ref.checkedAt && isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now)
-    const candidates: string[] = []
+    const inPlace: string[] = []
+    const orphans: string[] = []
     const taken = new Set<string>()
-    const take = (id: string) => {
+    const take = (into: string[], id: string) => {
         if (taken.has(id)) return
         taken.add(id)
-        candidates.push(id)
+        into.push(id)
     }
     for (const ref of kept) {
         if (page.has(ref.id)) continue
@@ -94,17 +114,17 @@ export function missingCandidates(kept: KeptRef[], page: PageView, now: number):
             chain.unshift(above)
             member = above
         }
-        if (!anchor || chain.some(checkedLately)) continue
+        if (!anchor) {
+            if (page.wholeThread) chain.forEach(member => take(orphans, member.id))
+            continue
+        }
         const nothingHides = anchor.startsWith('t3_')
             ? page.topLevelLoaded && !page.single
             : page.showsAllReplies(anchor) && (!page.single || page.underFocus(anchor))
-        if (nothingHides) chain.forEach(member => take(member.id))
+        if (nothingHides) chain.forEach(member => take(inPlace, member.id))
     }
-    for (const id of page.toCheck) {
-        const ref = byId.get(id)
-        if (ref && !checkedLately(ref)) take(id)
-    }
-    return candidates
+    for (const id of page.toCheck) if (byId.has(id)) take(inPlace, id)
+    return { inPlace, orphans }
 }
 
 const within = (focused: Element | null | undefined, el: Element | null | undefined) =>
@@ -127,6 +147,7 @@ const newRedditView = (post: string, focus: string): PageView => {
         single: !!focus,
         underFocus: id => within(newRedditCommentEl(focus), newRedditCommentEl(id) || placedCopy(id)),
         toCheck: [],
+        wholeThread: tree && !focus && !document.querySelector(ANY_MORE),
     }
 }
 
@@ -153,6 +174,7 @@ const oldRedditView = (post: string, focus: string): PageView => {
         single: !!focus,
         underFocus: id => within(findOldRedditCommentEl(focus), findOldRedditCommentEl(id) || placedCopy(id)),
         toCheck,
+        wholeThread: !focus && !!document.querySelector('.commentarea') && !document.querySelector(OLD_ANY_MORE),
     }
 }
 
@@ -167,51 +189,86 @@ const STYLES = `
     line-height: 1.45;
 }
 .note p { margin: 0; }
-button {
-    margin-left: 6px;
+.list { margin: 4px 0; padding-left: 18px; }
+.jump {
+    margin: 0;
+    padding: 0;
     font: inherit;
-    font-weight: 600;
+    text-align: left;
     color: #0079d3;
     background: none;
-    border: 1px solid currentColor;
-    border-radius: 999px;
-    padding: 0 10px;
+    border: none;
     cursor: pointer;
 }
-button[disabled] { opacity: 0.5; cursor: default; }
+.jump:hover { text-decoration: underline; }
+.told { margin-top: 4px; }
 `
 
 const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
 const WHY_STOPPED: Record<string, string> = {
-    busy: 'Reddit is being read for something else just now. Try again in a minute.',
-    resting: 'Reddit asked the extension to slow down. Try again later.',
-    failed: "Reddit didn't answer. Try again later.",
+    busy: 'Reddit is being read for something else just now, so the rest are checked in a minute.',
+    resting: 'Reddit asked the extension to slow down, so the rest wait for your next visit.',
+    failed: "Reddit didn't answer, so the rest wait for your next visit.",
+}
+const STATE_WORDS: Record<CopyState, string> = {
+    removed: 'removed by moderators',
+    unsettled: 'removed or deleted',
+    unknown: 'removed or deleted',
+    checking: 'checking…',
 }
 
 // What a check found, in a sentence or two
-const summaryOf = (verdicts: Record<string, CheckVerdict>, placed: number, stopped?: string) => {
+const summaryOf = (verdicts: Record<string, CheckVerdict>, stopped?: string) => {
     const count = (verdict: CheckVerdict) => Object.values(verdicts).filter(found => found === verdict).length
-    const parts = [
-        placed && `${comments(placed)} put back below: moderators removed ${placed === 1 ? 'it' : 'them'}.`,
-        count('deleted') &&
-            `${comments(count('deleted'))} deleted by ${count('deleted') === 1 ? 'its author' : 'their authors'}.`,
-        count('unknown') && `For ${comments(count('unknown'))}, Reddit's page didn't say.`,
+    const [removed, deleted, unknown] = [count('removed'), count('deleted'), count('unknown')]
+    return [
+        removed && `Reddit's pages say moderators removed ${removed === 1 ? 'it' : comments(removed)}.`,
+        deleted &&
+            `${comments(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
+                `so ${deleted === 1 ? 'its copy is' : 'their copies are'} gone.`,
+        unknown && `For ${comments(unknown)}, Reddit's page didn't say which.`,
         stopped && WHY_STOPPED[stopped],
     ]
-    return parts.filter(Boolean).join(' ')
+        .filter(Boolean)
+        .join(' ')
 }
 
-// The note, and what its button does. One per page arrival (archive-page.ts).
+// A copy's first words, for its line in the note
+const firstWords = (html: string) => {
+    const box = document.createElement('div')
+    setRedditHTML(box, html)
+    const text = (box.textContent || '').replace(/\s+/g, ' ').trim()
+    return text.length > 80 ? `${text.slice(0, 80)}…` : text
+}
+
+// One copy the note shows: in the thread, or in the note when its place isn't
+// on the page
+interface Shown {
+    copy: ShownCopy
+    host: HTMLElement
+    // What its line in the note scrolls to
+    at: HTMLElement
+    inNote: boolean
+    state: CopyState
+}
+
+// The note and the copies it shows. One per page arrival (archive-page.ts).
 export class MissingComments {
     private host?: HTMLElement
     private root?: ShadowRoot
     private inserter: RecoveredCommentInserter
     private kept: KeptRef[] = []
-    private candidates: string[] = []
+    private checks = false
+    private shown = new Map<string, Shown>()
+    private counting = false
+    private countAgain = false
     private checking = false
+    // Each comment is checked on its own once a visit
+    private checkedHere = new Set<string>()
     private told = ''
     private stopped = false
     private timer?: ReturnType<typeof setTimeout>
+    private again?: ReturnType<typeof setTimeout>
 
     constructor(
         private isNewReddit: boolean,
@@ -226,62 +283,170 @@ export class MissingComments {
     soon() {
         if (this.stopped) return
         clearTimeout(this.timer)
-        this.timer = setTimeout(() => this.count(), STABLE_MS)
+        this.timer = setTimeout(() => this.count().catch(() => {}), STABLE_MS)
     }
 
     private async count() {
-        if (this.stopped || this.checking) return
-        const answer = await message({ action: ARCHIVE_KEPT, post: this.post })
         if (this.stopped) return
-        this.kept = answer?.ok && answer.checks ? answer.kept : []
-        const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
-        this.candidates = missingCandidates(this.kept, page, Date.now())
-        this.render()
-    }
-
-    private async check() {
-        // A note left behind on the page, as Back puts one back, asks nothing
-        if (this.stopped || this.checking || !this.candidates.length) return
-        this.checking = true
-        this.render()
-        const asked = this.candidates.slice(0, MAX_ASKED)
-        const answer = await message({ action: ARCHIVE_CHECK, post: this.post, ids: asked })
-        this.checking = false
-        if (this.stopped) return
-        // Checks turned off since the count: no note
-        if (answer?.error === 'off') {
-            this.candidates = []
-            this.told = ''
-            this.render()
+        if (this.counting || this.checking) {
+            this.countAgain = true
             return
         }
-        const parents = new Map(this.kept.map(ref => [ref.id, ref.parent]))
-        const copies = new Map<string, ShownCopy>((answer?.copies || []).map((copy: ShownCopy) => [copy.id, copy]))
-        let placed = 0
-        // Ancestors first, so each member's parent is placed before it
-        for (const id of asked) {
-            const copy = copies.get(id)
-            if (copy && this.place(copy, parents.get(id) || '')) placed++
+        this.counting = true
+        try {
+            const answer = await message({ action: ARCHIVE_KEPT, post: this.post })
+            if (this.stopped) return
+            this.kept = answer?.ok && Array.isArray(answer.kept) ? answer.kept : []
+            this.checks = !!answer?.checks
+            const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
+            const { inPlace, orphans } = missingCandidates(this.kept, page)
+            await this.show(inPlace, orphans)
+            if (this.stopped) return
+            this.render()
+            this.checkDue()
+        } finally {
+            this.counting = false
         }
-        this.told = answer?.ok
-            ? summaryOf(answer.verdicts || {}, placed, answer.stopped)
-            : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
-        await this.count()
+        this.afterwards()
+    }
+
+    // A count asked for while another ran, or while a check did
+    private afterwards() {
+        if (!this.countAgain || this.stopped) return
+        this.countAgain = false
+        this.soon()
+    }
+
+    // The copies of comments the thread leaves out, each in its place, or in
+    // the note when its place isn't on the page. One Reddit took with a tree it
+    // drew anew, as when the sort changes, is shown again.
+    private async show(inPlace: string[], orphans: string[]) {
+        for (const [id, entry] of this.shown) if (!entry.inNote && !entry.at.isConnected) this.shown.delete(id)
+        const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id))
+        const copies = new Map<string, ShownCopy>()
+        for (let i = 0; i < need.length; i += MAX_ASKED) {
+            const ids = need.slice(i, i + MAX_ASKED)
+            const answer = await message({ action: ARCHIVE_SHOW, post: this.post, ids, unsettled: true })
+            if (this.stopped) return
+            for (const copy of answer?.copies || []) copies.set(copy.id, copy)
+            // Past the tab's asks a minute: the rest in a minute
+            if (answer?.later?.length) this.soonAgain()
+        }
+        const refs = new Map(this.kept.map(ref => [ref.id, ref]))
+        // Ancestors first, so each member's parent is placed before it
+        for (const id of need) {
+            const copy = copies.get(id)
+            if (!copy) continue
+            const state: CopyState = copy.removedAt || refs.get(id)?.removedAt ? 'removed' : 'unsettled'
+            const onCheck = () => this.check([id], true).catch(() => {})
+            const host = keptCopyHost(copy, state, this.checks ? onCheck : undefined)
+            const inNote = orphans.includes(id)
+            const at = inNote ? host : this.place(copy, refs.get(id)?.parent || '', host)
+            if (!at) continue
+            if (inNote) noteShownCopy(id, host)
+            this.shown.set(id, { copy, host, at, inNote, state })
+        }
     }
 
     // Old reddit's "[removed]" is filled in place; a comment the page leaves
-    // out goes under its parent
-    private place(copy: ShownCopy, parent: string) {
+    // out goes under its parent. What its line in the note scrolls to.
+    private place(copy: ShownCopy, parent: string, host: HTMLElement): HTMLElement | undefined {
         const tombstone = !this.isNewReddit ? findOldRedditCommentEl(copy.id) : null
-        if (tombstone) return isOldRedditRemoval(tombstone) && fillOldRedditTombstone(tombstone, copy)
-        return this.inserter.add({ ...copy, post: this.post, parent, verdict: 'removed' })
+        if (tombstone) {
+            return isOldRedditRemoval(tombstone) && fillOldRedditTombstone(tombstone, copy, host) ? host : undefined
+        }
+        return this.inserter.add({ ...copy, post: this.post, parent }, host) ? placedCopy(copy.id) : undefined
+    }
+
+    // A copy not yet known removed, or known so a week ago (dueForCheck), is
+    // checked on its own, a few at once, each once a visit
+    private checkDue() {
+        if (!this.checks || this.checking || this.stopped) return
+        const now = Date.now()
+        const refs = new Map(this.kept.map(ref => [ref.id, ref]))
+        const due = [...this.shown.keys()]
+            .filter(id => !this.checkedHere.has(id) && dueForCheck(refs.get(id) || {}, now))
+            .slice(0, MAX_CHECKED_AT_ONCE)
+        if (!due.length) return
+        due.forEach(id => this.checkedHere.add(id))
+        this.check(due, false).catch(() => {})
+    }
+
+    // A check of these comments' own pages: on its own, or one a person asked
+    // for with a copy's button
+    private async check(ids: string[], asked: boolean) {
+        if (this.stopped || this.checking || !this.checks) return
+        this.checking = true
+        ids.forEach(id => this.setState(id, 'checking'))
+        this.render()
+        const answer = await message({ action: ARCHIVE_CHECK, post: this.post, ids, asked })
+        this.checking = false
+        if (this.stopped) return
+        const verdicts: Record<string, CheckVerdict> = (answer?.ok && answer.verdicts) || {}
+        const now = Date.now()
+        const deleted: string[] = []
+        for (const id of ids) {
+            const ref = this.kept.find(kept => kept.id === id)
+            const verdict = verdicts[id]
+            if (verdict === 'deleted') {
+                deleted.push(id)
+            } else if (verdict) {
+                if (ref) Object.assign(ref, { checkedAt: now, ...(verdict === 'removed' && { removedAt: now }) })
+                this.setState(id, verdict)
+            } else {
+                // Not read: as it was, for another check
+                this.checkedHere.delete(id)
+                this.setState(id, this.shown.get(id)?.copy.removedAt || ref?.removedAt ? 'removed' : 'unsettled')
+            }
+        }
+        if (deleted.length) this.dropped(deleted)
+        if (answer?.error === 'off') this.checks = false
+        this.told = answer?.ok
+            ? summaryOf(verdicts, answer.stopped)
+            : answer?.error === 'off'
+              ? ''
+              : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        if (answer?.error === 'busy' || answer?.stopped === 'busy') this.soonAgain()
+        this.render()
+        this.afterwards()
+    }
+
+    private soonAgain() {
+        if (this.again || this.stopped) return
+        this.again = setTimeout(() => {
+            this.again = undefined
+            this.count().catch(() => {})
+        }, AGAIN_MS)
+    }
+
+    private setState(id: string, state: CopyState) {
+        const entry = this.shown.get(id)
+        if (!entry) return
+        entry.state = state
+        setCopyState(entry.host, state)
+    }
+
+    // Copies dropped, by a check here or in another tab: taken down, a placed
+    // one's replies staying where it was
+    dropped(ids: string[]) {
+        removeKeptCopies(ids)
+        ids.forEach(id => this.shown.delete(id))
+        this.kept = this.kept.filter(ref => !ids.includes(ref.id))
+        if (!this.stopped) this.render()
+    }
+
+    // A copy's line in the note, which scrolls to it
+    private jump({ copy, at, state }: Shown) {
+        const line = element('button', 'jump', `${authorOf(copy)}, ${STATE_WORDS[state]}: “${firstWords(copy.html)}”`)
+        line.addEventListener('click', () => at.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+        return line
     }
 
     private render() {
         // One note a page: another, as Back or an update leaves, goes
         document.querySelectorAll(`.${NOTE}`).forEach(el => el !== this.host && el.remove())
-        const offer = this.candidates.length
-        if (!offer && !this.told) {
+        const entries = [...this.shown.values()]
+        if (!entries.length && !this.told) {
             this.host?.remove()
             return
         }
@@ -296,27 +461,39 @@ export class MissingComments {
         }
         const style = document.createElement('style')
         style.textContent = STYLES
-        const button = element('button', '', this.checking ? 'checking…' : 'check')
-        if (this.checking) button.setAttribute('disabled', '')
-        button.addEventListener('click', () => this.check())
+        const inThread = entries.filter(entry => !entry.inNote)
+        const inNote = entries.filter(entry => entry.inNote)
         const lines = [
-            this.told && element('p', '', this.told),
-            offer &&
+            entries.length &&
                 element(
                     'p',
                     '',
-                    `${this.told ? `${comments(offer)} more` : comments(offer)} you read here ${
-                        offer === 1 ? "isn't" : "aren't"
-                    } shown now. Reveddit Real-Time can read each one's own page on Reddit, signed out.`,
-                    button,
+                    `${comments(entries.length)} you read here ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now.` +
+                        (inThread.length === 1 ? ' Your copy is back in its place:' : '') +
+                        (inThread.length > 1 ? ' Your copies are back in their places:' : ''),
                 ),
+            inThread.length && element('ul', 'list', ...inThread.map(entry => element('li', '', this.jump(entry)))),
+            inNote.length &&
+                element(
+                    'p',
+                    '',
+                    inNote.length === 1
+                        ? "One whose place isn't on the page:"
+                        : `${inNote.length} whose places aren't on the page:`,
+                ),
+            ...inNote.map(entry => entry.host),
+            this.told && element('p', 'told', this.told),
         ].filter(Boolean) as HTMLElement[]
         this.root.replaceChildren(style, element('div', 'note', ...lines))
     }
 
+    // The page moved on: its copies go with the note, from what Back would put
+    // back too, and the next arrival shows them again with a note of its own
     stop() {
         this.stopped = true
         clearTimeout(this.timer)
+        clearTimeout(this.again)
+        removeKeptCopies([...this.shown.keys()])
         this.host?.remove()
     }
 }

@@ -20,11 +20,10 @@ const open = (body, path = THREAD) => {
     ;({ window, document } = parseHTML(`<html><body><main>${body}</main></body></html>`, { location: { pathname: path } }))
     for (const [name, value] of Object.entries({ window, document, DOMParser })) vi.stubGlobal(name, value)
 }
-const copy = (id, parent, verdict = 'removed') => ({
+const copy = (id, parent) => ({
     id,
     parent,
     post: POST,
-    verdict,
     author: 'someone',
     html: `<p>Words of ${id}</p>`,
     readAt: Date.UTC(2026, 10, 23),
@@ -65,8 +64,6 @@ describe('placing a removed chain', () => {
     })
 
     it.each([
-        ["an author's deletion", copy('t1_gone', 't1_live', 'deleted')],
-        ['an unknown', copy('t1_gone', 't1_live', 'unknown')],
         ["another thread's comment", { ...copy('t1_gone', 't1_live'), post: 't3_other' }],
         ['a comment the page shows', copy('t1_live', POST)],
     ])('places nothing for %s', (_, unplaced) => {

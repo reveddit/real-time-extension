@@ -1,11 +1,13 @@
 // A kept copy shown in place of a moderator's tombstone on new reddit
-// (archive-page.ts). It renders inside a closed shadow root on an element of
-// its own, so Reddit's scripts can't read it through the page, and the root
-// carries its own styles. The label names the extension and this browser, and
-// nothing in it links to reveddit.com: the copy is the reader's, not the site's.
+// (archive-page.ts), or where a thread no longer shows the comment
+// (archive-missing.ts). It renders inside a closed shadow root on an element
+// of its own, so Reddit's scripts can't read it through the page, and the
+// root carries its own styles. The label names the extension and this browser,
+// and nothing in it links to reveddit.com: the copy is the reader's, not the
+// site's.
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR } from './common'
-import { addUnderComment, ownPart, REVEDDIT_LINK } from './comment-dom'
+import { addUnderComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
@@ -34,6 +36,18 @@ const STYLES = `
 .body th, .body td { border: 1px solid rgba(128, 128, 128, 0.4); padding: 2px 6px; }
 .${SPOILER_CLASS}:not(.${REVEALED}) { background: currentColor; border-radius: 2px; cursor: pointer; }
 .${SPOILER_CLASS}:not(.${REVEALED}) * { visibility: hidden; }
+.check {
+    margin-left: 6px;
+    font: inherit;
+    font-weight: 600;
+    color: #0079d3;
+    background: none;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    padding: 0 8px;
+    cursor: pointer;
+}
+.check[hidden] { display: none; }
 `
 
 // In the reader's own time zone, with the year when it isn't this one
@@ -49,28 +63,46 @@ export const keptCopyLabel = (readAt: number) =>
     `Reveddit Real-Time kept this copy in this browser when you read it on ${dayOf(readAt)}. ` +
     'Moderators removed it after that.'
 
+// What a copy's label says: a removal known by its tombstone or by a check;
+// before a check, or when one couldn't tell, that it's gone either way
+export type CopyState = 'removed' | 'unsettled' | 'checking' | 'unknown'
+const labelOf = (readAt: number, state: CopyState) =>
+    state === 'removed'
+        ? keptCopyLabel(readAt)
+        : `Reveddit Real-Time kept this copy in this browser when you read it on ${dayOf(readAt)}. ` +
+          "Reddit doesn't show it now: a moderator removed it, or its author deleted it." +
+          (state === 'checking' ? ' Checking which…' : state === 'unknown' ? " Reddit's page didn't say which." : '')
+
+// As Reddit names an account deleted since: no u/
+export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`)
+
+// Each copy's label and check button, to change as a check goes
+const parts = new WeakMap<HTMLElement, { readAt: number; said: HTMLElement; check: HTMLElement; checks: boolean }>()
+
 // The copy on an element of its own, its words in a closed shadow root: a leaf
 // that holds only the label, who wrote it and the words. What goes beside it
 // in the page, such as a placed copy's replies (recovered-inserter.ts), stays
-// outside, since a shadow host's own children don't show without a slot.
-export function keptCopyHost(copy: ShownCopy): HTMLElement {
+// outside, since a shadow host's own children don't show without a slot. With
+// onCheck, a copy not yet known removed has a button to check which it was.
+export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCheck?: () => void): HTMLElement {
     const host = element('div', KEPT_COPY)
     const root = host.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
     style.textContent = STYLES
     const body = element('div', 'body')
     setRedditHTML(body, copy.html)
+    const said = element('span', 'said')
+    const check = element('button', 'check')
+    check.addEventListener('click', event => {
+        event.preventDefault()
+        onCheck?.()
+    })
     root.append(
         style,
-        element(
-            'div',
-            'copy',
-            element('p', 'label', keptCopyLabel(copy.readAt)),
-            // As Reddit names an account deleted since: no u/
-            element('p', 'author', copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`),
-            body,
-        ),
+        element('div', 'copy', element('p', 'label', said, check), element('p', 'author', authorOf(copy)), body),
     )
+    parts.set(host, { readAt: copy.readAt, said, check, checks: !!onCheck })
+    setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
         const spoiler = (event.target as Element | null)?.closest?.(`.${SPOILER_CLASS}:not(.${REVEALED})`)
@@ -79,6 +111,15 @@ export function keptCopyHost(copy: ShownCopy): HTMLElement {
         event.preventDefault()
     })
     return host
+}
+
+// A copy's label, and its check button where a person can ask
+export function setCopyState(host: HTMLElement, state: CopyState) {
+    const own = parts.get(host)
+    if (!own) return
+    own.said.textContent = labelOf(own.readAt, state)
+    own.check.textContent = state === 'unknown' ? 'check again' : 'check which'
+    own.check.hidden = !own.checks || state === 'removed' || state === 'checking'
 }
 
 // Every copy shown in this document, filled or placed (recovered-inserter.ts),
@@ -104,14 +145,13 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
     return true
 }
 
-// Old reddit's "[removed]", once a clicked check of the comment's own page
-// confirmed a moderator removed it (archive-missing.ts): the copy goes under
-// the tombstone's own words. False when it's there already, or there's no
-// place for it.
-export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
+// Old reddit's "[removed]" (archive-missing.ts), which can also be a removal
+// its author then deleted, so its label waits for a check of the comment's
+// own page: the copy goes under the tombstone's own words. False when it's
+// there already, or there's no place for it.
+export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false
-    const host = keptCopyHost(copy)
     entry.append(host)
     noteShownCopy(copy.id, host)
     return true
@@ -119,14 +159,16 @@ export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy):
 
 // Takes copies down, from the page and from the nodes Back would put back: all
 // of them when the archive is turned off or cleared, or those of the comments
-// whose copies were dropped. The tombstone's own link returns with the next
-// page's links (content-reddit.ts).
+// whose copies were dropped. A placed copy's replies stay where it was. The
+// tombstone's own link returns with the next page's links (content-reddit.ts).
 export function removeKeptCopies(ids?: string[]) {
     shown = shown.filter(({ id, el }) => {
         const copy = el.deref()
         if (!copy) return false
         if (ids && !ids.includes(id)) return true
-        copy.remove()
+        const replies = copy.querySelector(`:scope > .${PLACED_CHILDREN}`)
+        if (replies?.children.length) copy.replaceWith(...Array.from(replies.children))
+        else copy.remove()
         return false
     })
 }

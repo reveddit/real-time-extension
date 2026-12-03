@@ -206,15 +206,16 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
     })
 
 // The copies kept under this post of the comments asked about, each now
-// shown in place of a moderator's tombstone
-export const showCopies = (post: string, ids: string[], now: number): Promise<KeptComment[]> =>
+// shown: in place of a moderator's tombstone, or once a check found it
+// removed (removal), or where a thread no longer shows it, before any check
+export const showCopies = (post: string, ids: string[], now: number, removal = true): Promise<KeptComment[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const shown: KeptComment[] = []
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept?.post !== post) continue
             kept.lastSeen = Math.max(kept.lastSeen, now)
-            kept.removedAt ??= now
+            if (removal) kept.removedAt ??= now
             store.put(kept)
             shown.push(kept)
         }
@@ -238,14 +239,18 @@ export const dropCopies = (post: string, ids: string[]): Promise<number> =>
     })
 
 // The comments kept under a post, for its page to find the ones it no longer
-// shows: their ids and parents, and when a check last came back unknown
+// shows: their ids and parents, when a check last read them, and when they
+// were found removed
 export const keptOfPost = (post: string): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
-        ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(({ id, parent, checkedAt }) => ({
-            id,
-            parent,
-            ...(checkedAt && { checkedAt }),
-        })),
+        ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
+            ({ id, parent, checkedAt, removedAt }) => ({
+                id,
+                parent,
+                ...(checkedAt && { checkedAt }),
+                ...(removedAt && { removedAt }),
+            }),
+        ),
     )
 
 // The records of these comments kept under this post, for a check to build
@@ -260,7 +265,8 @@ export const keptUnder = (post: string, ids: string[]): Promise<KeptComment[]> =
         return found
     })
 
-// Checks that came back unknown: these comments aren't asked again for a day
+// Checks that came back unknown or found a removal: these comments aren't read
+// again on their own for a day, or a week once removed (dueForCheck)
 export const markChecked = (post: string, ids: string[], now: number): Promise<void> =>
     inTransaction('readwrite', async store => {
         for (const id of ids) {

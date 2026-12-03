@@ -10,6 +10,8 @@ export function ownPart(comment: Element, selector: string): HTMLElement | undef
 // A copy the personal archive put back under a comment (recovered-inserter.ts)
 // is a reply too, so its parts aren't the comment's own
 export const PLACED = 'rev-inserted-comment'
+// Where a placed copy's own replies go, beside its shadow host
+export const PLACED_CHILDREN = 'rev-rec-children'
 const NESTED = `shreddit-comment, .${PLACED}`
 
 // Reddit has spelled this thingId and thing-id. Attribute names on a page read lowercase.

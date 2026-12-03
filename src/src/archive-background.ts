@@ -35,8 +35,8 @@ import {
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
-    MAX_CHECKED_PER_CLICK,
-    UNKNOWN_CHECK_MS,
+    MAX_CHECKED_AT_ONCE,
+    dueForCheck,
     CheckVerdict,
     PageComment,
     ShownCopy,
@@ -347,7 +347,14 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         }
         if (action === ARCHIVE_DROP) return { ok: true, dropped: await dropAndTell(post, ids) }
         const granted = takeAsks(tab.id, ids.length, now)
-        return { ok: true, copies: await shownCopies(post, ids.slice(0, granted), now), later: ids.slice(granted) }
+        // The copies of comments the thread no longer shows, before a check:
+        // shown, not taken for removals
+        const removal = request.unsettled !== true
+        return {
+            ok: true,
+            copies: await shownCopies(post, ids.slice(0, granted), now, removal),
+            later: ids.slice(granted),
+        }
     }
     if (action === ARCHIVE_KEPT || action === ARCHIVE_CHECK) {
         const { post, ids } = request
@@ -357,18 +364,19 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             // Whether checks are on, so no note offers one that's switched off
             return { ok: true, kept: await keptOfPost(post), checks: !(await checksOff()) }
         }
-        return isIds(ids) ? checkThread(post, ids) : FORBIDDEN
+        return isIds(ids) ? checkThread(post, ids, request.asked === true) : FORBIDDEN
     }
     return FORBIDDEN
 }
 
 // What a page gets of the copies it shows, filled or placed
-const shownCopies = async (post: string, ids: string[], now: number): Promise<ShownCopy[]> =>
-    (await inTurn(() => showCopies(post, ids, now))).map(({ id, author, html, readAt }) => ({
+const shownCopies = async (post: string, ids: string[], now: number, removal = true): Promise<ShownCopy[]> =>
+    (await inTurn(() => showCopies(post, ids, now, removal))).map(({ id, author, html, readAt, removedAt }) => ({
         id,
         author,
         html,
         readAt,
+        ...(removedAt && { removedAt }),
     }))
 
 // Drops the copies, and a page showing one of them, in any tab, takes it down
@@ -385,22 +393,24 @@ const checksOff = async () =>
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_CHECK_KEY, MECHANISM_ARCHIVE_CHECK, false)) ||
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false))
 
-// A click's check (archive-check.ts), and what each verdict does: a
-// moderator's removal puts the copy back on the page, its author's deletion
-// drops it, and an unknown isn't asked again for a day. A thread kept from
-// signed-out readers leaves every comment the click asked about unknown. A few
-// comments a click; the rest wait for the next. Turned off or cleared
-// meanwhile, the check stops and changes nothing. Its one log line holds
-// counts only.
-const checkThread = async (post: string, ids: string[]) => {
+// A check (archive-check.ts), on its own as a thread settles or one its person
+// asked for, and what each verdict does: a moderator's removal is marked, and
+// not read again on its own for a week; its author's deletion drops the copy;
+// an unknown isn't read again on its own for a day (dueForCheck). A person's
+// own check reads whatever they asked about. A thread kept from signed-out
+// readers leaves every comment asked about unknown. A few comments at once;
+// the rest wait. Turned off or cleared meanwhile, the check stops and changes
+// nothing. Its one log line holds counts only.
+const checkThread = async (post: string, ids: string[], asked: boolean) => {
     if (await checksOff()) return { ok: false, error: 'off' }
     const { resetAt } = await currentSettings()
     const stillWanted = async () => {
         const settingsNow = await currentSettings()
         return settingsNow.on && settingsNow.resetAt === resetAt
     }
-    const records = (await keptUnder(post, ids.slice(0, MAX_CHECKED_PER_CLICK))).filter(
-        kept => !isFresh(kept.checkedAt || 0, UNKNOWN_CHECK_MS, Date.now()),
+    const now = Date.now()
+    const records = (await keptUnder(post, ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(
+        kept => asked || dueForCheck(kept, now),
     )
     const read = await readOwnPages(records, stillWanted)
     if ('error' in read) return { ok: false, error: read.error }
@@ -411,10 +421,10 @@ const checkThread = async (post: string, ids: string[]) => {
     const unknown = gated ? ids.filter(id => !removed.includes(id) && !deleted.includes(id)) : of('unknown')
     const copies = removed.length ? await shownCopies(post, removed, Date.now()) : []
     if (deleted.length) await dropAndTell(post, deleted)
-    if (unknown.length) await inTurn(() => markChecked(post, unknown, Date.now()))
+    if (removed.length || unknown.length) await inTurn(() => markChecked(post, [...removed, ...unknown], Date.now()))
     dlog(
         'verify',
-        `[reveddit] personal archive: a clicked check found ` +
+        `[reveddit] personal archive: ${asked ? 'an asked' : 'a'} check found ` +
             `${removed.length} removed, ${deleted.length} deleted, ${unknown.length} unknown` +
             (gated ? ', the thread kept from signed-out readers' : '') +
             (stopped ? `, stopped (${stopped})` : ''),
@@ -423,7 +433,7 @@ const checkThread = async (post: string, ids: string[]) => {
         ok: true,
         verdicts,
         copies,
-        later: gated ? [] : [...read.later, ...ids.slice(MAX_CHECKED_PER_CLICK)],
+        later: gated ? [] : [...read.later, ...ids.slice(MAX_CHECKED_AT_ONCE)],
         ...(stopped && { stopped }),
     }
 }

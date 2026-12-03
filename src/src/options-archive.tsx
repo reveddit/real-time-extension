@@ -79,10 +79,11 @@ export function PersonalArchive() {
             </Field>
           </FieldStack>
           <Note>
-            When a moderator removes a comment you read on a Reddit thread, your copy shows in its place on new
-            reddit, marked as yours. Where a thread no longer shows one, or old reddit shows &quot;[removed]&quot;, a
-            note above the comments offers a check, which reads each one&apos;s own page on Reddit, signed out, only
-            when you click it. Copies never leave this browser, and private windows keep none. Clearing the browser&apos;s
+            When a Reddit thread no longer shows a comment you read, your copy shows in its place, marked as yours.
+            To tell a moderator&apos;s removal from its author&apos;s deletion, the extension reads that comment&apos;s
+            own page on Reddit, signed out with no cookies, a few at a time, and takes down the copy of one its author
+            deleted. Until then, or if Reddit doesn&apos;t say, the copy is marked as removed or deleted. Copies never
+            leave this browser, and private windows keep none. Clearing the browser&apos;s
             history or site data doesn&apos;t remove them, so use the button below. A copy goes once you haven&apos;t
             seen its comment for the days chosen above, and if the disk gets nearly full the browser may remove them.
           </Note>

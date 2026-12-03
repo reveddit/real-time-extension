@@ -106,17 +106,19 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] A fresh install has "Keep a private copy of comments you read" off; the popup's card and the what's-new page's "Turn it on" tick it in options at once, without saving the page
 - [ ] With it on, open a new reddit and an old reddit thread, wait 5 seconds, and the options page's usage line counts their comments, your own left out
 - [ ] A Firefox private window, a Firefox container tab and a Chrome incognito window add nothing to the count
-- [ ] A comment you read that a moderator then removes shows your copy under "Comment removed by moderator" on new reddit, labelled as kept by Reveddit Real-Time in this browser, with no reveddit.com link; one its author deleted shows nothing, and leaves the count. This needs a removed comment with a reply that stays up, by someone other than the signed-in account: new reddit leaves out a removed comment with no replies, with no tombstone (the note below covers those)
+- [ ] A comment you read that a moderator then removes shows your copy under "Comment removed by moderator" on new reddit, labelled as kept by Reveddit Real-Time in this browser, with no reveddit.com link; one its author deleted shows nothing, and leaves the count. This needs a removed comment with a reply that stays up, by someone other than the signed-in account: new reddit leaves out a removed comment with no replies, with no tombstone (the items below cover those)
 - [ ] A comment whose account was deleted, its words still up, counts like any other; once a moderator removes it, its copy names its author "[deleted]", not "u/[deleted]"
 - [ ] "clear saved comments" asks first, then the usage line says none are kept; turning it off stops saving in open tabs without a reload
-- [ ] A comment you read that its thread no longer shows, with nothing left to load: a note above the comments counts it, and nothing is read until "check"
-- [ ] "check" puts back a comment a moderator removed under its parent, a removed reply under it too; one its author deleted leaves the count and the usage line
-- [ ] Old reddit: a "[removed]" you read gets the same note, and a confirmed removal shows your copy under it
-- [ ] While a second account signs in, "check" reads nothing and says to try again; the same right after Reddit refuses with a 429
-- [ ] A thread whose every comment you read was removed, so it shows none, gets the note too, and so does a thread you come back to with Back
+- [ ] A comment you read that its thread no longer shows, with nothing left to load: your copy shows at once in its place, marked as removed or deleted, with no click, and the note above the comments lists it, its line going to the copy
+- [ ] A few seconds later, its own page is read on its own: a moderator's removal changes the label to "Moderators removed it after that"; an author's deletion takes the copy down, its replies staying in place; one Reddit's page doesn't say gets a "check again" button on the copy
+- [ ] Back on the thread within a week, a copy found removed shows straight away, with no new read
+- [ ] A removed comment whose parent is gone too, with no place on the page: its copy shows in the note itself
+- [ ] Old reddit: a "[removed]" you read gets your copy at once, and the check settles its label
+- [ ] While a second account signs in, or right after Reddit refuses with a 429, nothing is read and the copies stay marked removed or deleted
+- [ ] A thread whose every comment you read was removed, so it shows none, gets the copies and the note too, and so does a thread you come back to with Back
 - [ ] A check's reads come from the extension's background (about:debugging, Inspect, Network), with no Cookie header and no `rv_public` in the address, never through an open Reddit tab
-- [ ] A thread in a private or 18+ community: "check" says Reddit's page didn't say, and nothing there is offered again for a day
-- [ ] A single comment's page opened from a notification, with context: the note counts only that comment's missing replies, not its parent's other replies
+- [ ] A thread in a private or 18+ community: the copies stay marked removed or deleted, Reddit's page didn't say, and nothing there is read again for a day
+- [ ] A single comment's page opened from a notification, with context: only that comment's missing replies get copies, not its parent's other replies
 
 ---
 
