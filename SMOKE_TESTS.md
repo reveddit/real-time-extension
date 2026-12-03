@@ -115,7 +115,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] A thread missing many comments you read (an AskHistorians thread you read a day earlier): every copy shows at once, and only 3 are read on their own that visit, the highest on the page first; the rest stay grey "Removed or deleted" until a later visit reads the next 3, or their "check which" button reads one at once
 - [ ] Back on the thread on any later visit, a copy found removed, by a check or by its tombstone, shows red straight away and is never read again
 - [ ] A removed comment whose parent is gone too, with no place on the page: its copy shows in the note itself
-- [ ] Old reddit: a "[removed]" you read gets your copy at once, and the check settles its label
+- [ ] Old reddit: a "[removed]" you read gets your copy at once, red "Removed by moderators", with no "Checking which…" and no read of its page, its author's later deletion or not
 - [ ] While a second account signs in, or right after Reddit refuses with a 429, nothing is read and the copies stay marked removed or deleted
 - [ ] A thread whose every comment you read was removed, so it shows none, gets the copies and the note too, and so does a thread you come back to with Back
 - [ ] A check's reads come from the extension's background (about:debugging, Inspect, Network), with no Cookie header and no `rv_public` in the address, never through an open Reddit tab

@@ -50,9 +50,10 @@ export const MAX_CHECKED_AT_ONCE = 10
 export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
 // Whether a comment is due a check on its own: one no check has read, or one
 // last found neither way a day or more ago. Never one known removed, by its
-// tombstone or a check: a removed comment its author deletes afterwards still
-// reads as removed, so reading it again can't tell more. A time to come, as
-// after the clock went back, counts as long ago, as isFresh reads it.
+// tombstone or a check: a removal stays one if its author deletes it
+// afterwards (the user, 12-02), though new reddit's page, which a check
+// reads, would then call it deleted. A time to come, as after the clock went
+// back, counts as long ago, as isFresh reads it.
 export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number }, now: number) =>
     !ref.removedAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
 // What a check finds on a comment's own page

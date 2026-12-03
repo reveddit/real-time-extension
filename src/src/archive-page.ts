@@ -300,8 +300,8 @@ class Arrival {
             if (tombstone) return
         } else if (!el.hasAttribute('data-author') && !el.hasAttribute('data-fullname')) {
             // A tombstone, with no author or fullname. Old reddit's
-            // "[removed]" could be a removal its author then deleted, so it
-            // isn't filled in (Phase 2 checks it on the comment's own page).
+            // "[removed]" gets its copy, as a removal, with the comments the
+            // thread leaves out (archive-missing.ts).
             const [post] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
             if (oldRedditTombstone(el) === 'deleted' && post === this.ctx.post) this.toDrop.add(id)
             return

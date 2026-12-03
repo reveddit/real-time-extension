@@ -212,10 +212,9 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
     return true
 }
 
-// Old reddit's "[removed]" (archive-missing.ts), which can also be a removal
-// its author then deleted, so its label waits for a check of the comment's
-// own page: the copy goes under the tombstone's own words. False when it's
-// there already, or there's no place for it.
+// Old reddit's "[removed]" (archive-missing.ts), a moderator's removal whether
+// or not its author deleted it afterwards: the copy goes under the tombstone's
+// own words. False when it's there already, or there's no place for it.
 export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false

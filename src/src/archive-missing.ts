@@ -2,8 +2,10 @@
 // §4): comments its person read that the thread no longer shows, where nothing
 // on the page can still be hiding them. Their copies show at once, each in its
 // place (recovered-inserter.ts), ancestors first, or in the note at the top of
-// the thread when its place isn't on the page; old reddit's "[removed]" gets
-// its copy too. A copy is labeled removed or deleted until a check of the
+// the thread when its place isn't on the page. Old reddit's "[removed]" gets
+// its copy too, labeled removed at once: it is a moderator's removal, whether
+// or not its author deleted it afterwards (the user, 12-02), so no check reads
+// it. Any other copy is labeled removed or deleted until a check of the
 // comment's own page (archive-check.ts) says which, on its own as the page
 // settles, a few a visit, or when its person asks: a moderator's removal is
 // marked so, and an author's deletion takes the copy down. The note lists
@@ -92,8 +94,8 @@ interface PageView {
     single: boolean
     // There, whether a comment, or a copy placed, is the focused one or inside it
     underFocus: (id: string) => boolean
-    // On the page, but to be checked anyway: old reddit's "[removed]"
-    toCheck: string[]
+    // On the page, but shown anyway: old reddit's "[removed]", a removal
+    removals: string[]
     // Whether nothing anywhere in the thread is still to load
     wholeThread: boolean
 }
@@ -139,7 +141,7 @@ export function missingCandidates(kept: KeptRef[], page: PageView): { inPlace: s
             : page.showsAllReplies(anchor) && (!page.single || page.underFocus(anchor))
         if (nothingHides) chain.forEach(member => take(inPlace, member.id))
     }
-    for (const id of page.toCheck) if (byId.has(id)) take(inPlace, id)
+    for (const id of page.removals) if (byId.has(id)) take(inPlace, id)
     return { inPlace, orphans }
 }
 
@@ -167,22 +169,22 @@ const newRedditView = (post: string, focus: string): PageView => {
         topLevelLoaded: tree && !document.querySelector(TOP_LEVEL_LOADERS),
         single: !!focus,
         underFocus: id => within(newRedditCommentEl(focus), newRedditCommentEl(id) || placedCopy(id)),
-        toCheck: [],
+        removals: [],
         wholeThread: tree && !focus && !document.querySelector(ANY_MORE),
     }
 }
 
 const oldRedditView = (post: string, focus: string): PageView => {
     const ids = new Set<string>(placedIds())
-    const toCheck: string[] = []
+    const removals: string[] = []
     document.querySelectorAll('.thing.comment').forEach(el => {
         const id = oldRedditCommentId(el)
         if (!id) return
         ids.add(id)
         const [ofPost] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
-        // A "[removed]" a check filled in already shows the copy
+        // A "[removed]" filled in already shows the copy
         const filled = el.querySelector(`:scope > .entry > .${KEPT_COPY}`)
-        if (isOldRedditRemoval(el) && ofPost === post && !filled) toCheck.push(id)
+        if (isOldRedditRemoval(el) && ofPost === post && !filled) removals.push(id)
     })
     return {
         has: id => ids.has(id),
@@ -194,7 +196,7 @@ const oldRedditView = (post: string, focus: string): PageView => {
         topLevelLoaded: !document.querySelector(OLD_TOP_LEVEL_MORE),
         single: !!focus,
         underFocus: id => within(findOldRedditCommentEl(focus), findOldRedditCommentEl(id) || placedCopy(id)),
-        toCheck,
+        removals,
         wholeThread: !focus && !!document.querySelector('.commentarea') && !document.querySelector(OLD_ANY_MORE),
     }
 }
@@ -343,7 +345,7 @@ export class MissingComments {
             this.checks = !!answer?.checks
             const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
             const { inPlace, orphans } = missingCandidates(this.kept, page)
-            await this.show(inPlace, orphans)
+            await this.show(inPlace, orphans, page.removals)
             if (this.stopped) return
             this.render()
             this.checkNext()
@@ -364,7 +366,7 @@ export class MissingComments {
     // the note when its place isn't on the page. One Reddit took with a tree it
     // drew anew, as when the sort changes, is shown again; one whose comment
     // Reddit drew after all comes down.
-    private async show(inPlace: string[], orphans: string[]) {
+    private async show(inPlace: string[], orphans: string[], removals: string[]) {
         for (const [id, entry] of this.shown) {
             const filled = entry.at === entry.host && !entry.inNote
             if (!filled && (this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))) {
@@ -375,25 +377,37 @@ export class MissingComments {
         }
         const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id))
         const copies = new Map<string, ShownCopy>()
-        for (let i = 0; i < need.length; i += MAX_ASKED) {
-            const ids = need.slice(i, i + MAX_ASKED)
-            const answer = await message({ action: ARCHIVE_SHOW, post: this.post, ids, unsettled: true })
-            if (this.stopped) return
-            for (const copy of answer?.copies || []) copies.set(copy.id, copy)
-            // Past the tab's asks a minute: the rest in a minute
-            if (answer?.later?.length) this.soonAgain()
+        // Old reddit's "[removed]" asked for as the removal it is, as a
+        // moderator's tombstone is; the rest shown, not taken for removals
+        const asks: [string[], { unsettled?: true }][] = [
+            [need.filter(id => removals.includes(id)), {}],
+            [need.filter(id => !removals.includes(id)), { unsettled: true }],
+        ]
+        for (const [asked, how] of asks) {
+            for (let i = 0; i < asked.length; i += MAX_ASKED) {
+                const ids = asked.slice(i, i + MAX_ASKED)
+                const answer = await message({ action: ARCHIVE_SHOW, post: this.post, ids, ...how })
+                if (this.stopped) return
+                for (const copy of answer?.copies || []) copies.set(copy.id, copy)
+                // Past the tab's asks a minute: the rest in a minute
+                if (answer?.later?.length) this.soonAgain()
+            }
         }
         const refs = new Map(this.kept.map(ref => [ref.id, ref]))
         // Ancestors first, so each member's parent is placed before it
         for (const id of need) {
             const copy = copies.get(id)
+            const ref = refs.get(id)
             // Dropped meanwhile, by a check here or in another tab
-            if (!copy || !refs.has(id)) continue
-            const known: CopyState = copy.removedAt || refs.get(id)?.removedAt ? 'removed' : 'unsettled'
+            if (!copy || !ref) continue
+            // Known removed now, as by its tombstone just now: no check of
+            // this visit reads it (dueForCheck)
+            if (copy.removedAt) ref.removedAt ??= copy.removedAt
+            const known: CopyState = ref.removedAt ? 'removed' : 'unsettled'
             const state: CopyState = this.pending(id) ? 'checking' : known
             const host = keptCopyHost(copy, state, this.checks ? () => this.ask(id) : undefined)
             const inNote = orphans.includes(id)
-            const at = inNote ? host : this.place(copy, refs.get(id)?.parent || '', host)
+            const at = inNote ? host : this.place(copy, ref.parent || '', host)
             if (!at) continue
             if (inNote) noteShownCopy(id, host)
             this.shown.set(id, { copy, host, at, inNote, state })

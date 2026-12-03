@@ -680,13 +680,13 @@ describe('Reddit’s times', () => {
 // where nothing on the page could still hide them, ancestors first, and those
 // with no place known once the whole thread shows
 describe('what the page leaves out, as counted', () => {
-    const page = ({ on = [], loaded = true, complete = [], single = false, focus = [], toCheck = [], whole = false } = {}) => ({
+    const page = ({ on = [], loaded = true, complete = [], single = false, focus = [], removals = [], whole = false } = {}) => ({
         has: id => on.includes(id),
         showsAllReplies: id => complete.includes(id),
         topLevelLoaded: loaded,
         single,
         underFocus: id => focus.includes(id),
-        toCheck,
+        removals,
         wholeThread: whole,
     })
 
@@ -705,7 +705,7 @@ describe('what the page leaves out, as counted', () => {
             { on: ['t1_a'], complete: ['t1_a'] },
             ['t1_b', 't1_c'],
         ],
-        ['old reddit’s "[removed]", which is on the page', [{ id: 't1_rem', parent: POST }], { on: ['t1_rem'], toCheck: ['t1_rem'] }, ['t1_rem']],
+        ['old reddit’s "[removed]", which is on the page', [{ id: 't1_rem', parent: POST }], { on: ['t1_rem'], removals: ['t1_rem'] }, ['t1_rem']],
         [
             'in a single comment’s view, only under the focused comment, not under a parent shown for context',
             [
@@ -1157,15 +1157,39 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(note()).toBeUndefined()
     })
 
-    it('fills old reddit’s "[removed]" at once, and a check settles it, once', async () => {
+    // The background marks a removal as it shows its copy
+    const showsRemovals = () =>
+        (answers['archive-show'] = ({ ids, unsettled }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...copyOf(id), ...(!unsettled && { removedAt: Date.now() }) })),
+            later: [],
+        }))
+
+    it('fills old reddit’s "[removed]" at once as a moderator’s removal, and never checks it', async () => {
         keptHere({ id: 't1_rem', parent: POST })
+        showsRemovals()
         await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
         await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_rem'] }])
         const host = document.querySelector('.thing.comment.deleted > .entry > .rev-kept-copy')
         expect(saidOf(host)).toBe('Removed by moderators')
-        await settled()
-        expect(sentOf('archive-check')).toHaveLength(1)
+        expect(buttonOf(host).hidden).toBe(true)
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toEqual([])
         expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
+    })
+
+    it('on old reddit, asks for a "[removed]" as a removal and a comment the thread left out as unsettled, and checks only that one', async () => {
+        keptHere({ id: 't1_rem', parent: POST }, { id: 't1_gone', parent: POST })
+        showsRemovals()
+        answers['archive-check'] = removedAll
+        await open(THREAD, oldThread([oldComment('t1_a'), oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
+        await settled()
+        expect(sentOf('archive-show')).toEqual([
+            { action: 'archive-show', post: POST, ids: ['t1_rem'] },
+            { action: 'archive-show', post: POST, ids: ['t1_gone'], unsettled: true },
+        ])
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual([['t1_gone']])
     })
 
     it('counts what a thread leaves out though it shows no comment at all, on new and old reddit', async () => {
