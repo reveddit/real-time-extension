@@ -352,6 +352,9 @@ describe("a tab's comments go under its own threads", () => {
             { ...record('t1_b'), id: 'x' },
             { ...record('t1_c'), html: 'x'.repeat(MAX_KEPT_HTML + 1) },
             { ...record('t1_d'), id: ['t1_d'] },
+            { ...record('t1_e'), score: 1.5 },
+            { ...record('t1_f'), score: '7' },
+            { ...record('t1_g'), score: 1e12 },
             null,
         ]
         expect(await save([record('t1_a'), ...wrong], WWW + THREAD)).toEqual({ ok: true, kept: 1 })

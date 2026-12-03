@@ -187,6 +187,8 @@ const AUTHOR = /^(?:[\w-]{1,32}|\[deleted\])$/
 // A name, or a community's id where Reddit shows that for its name (r/a:t5_k1hhx, 2026-12-01)
 const SUBREDDIT = /^(?:[\w-]{1,32}|a:t5_[a-z0-9]{1,20})$/
 const isTime = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t) && t >= 0
+// Whole, and within what archive-page.ts reads
+const isScore = (s: unknown) => s === undefined || (Number.isSafeInteger(s) && Math.abs(s as number) < 1e9)
 const isPageComment = (c: any): c is PageComment =>
     !!c &&
     typeof c === 'object' &&
@@ -197,6 +199,7 @@ const isPageComment = (c: any): c is PageComment =>
     SUBREDDIT.test(c.subreddit) &&
     AUTHOR.test(c.author) &&
     isTime(c.created) &&
+    isScore(c.score) &&
     isTime(c.seen) &&
     c.html.length <= MAX_KEPT_HTML
 const isIds = (ids: unknown): ids is string[] =>
@@ -371,13 +374,17 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
 
 // What a page gets of the copies it shows, filled or placed
 const shownCopies = async (post: string, ids: string[], now: number, removal = true): Promise<ShownCopy[]> =>
-    (await inTurn(() => showCopies(post, ids, now, removal))).map(({ id, author, html, readAt, removedAt }) => ({
-        id,
-        author,
-        html,
-        readAt,
-        ...(removedAt && { removedAt }),
-    }))
+    (await inTurn(() => showCopies(post, ids, now, removal))).map(
+        ({ id, author, html, readAt, created, score, removedAt }) => ({
+            id,
+            author,
+            html,
+            readAt,
+            ...(created && { created }),
+            ...(score !== undefined && { score }),
+            ...(removedAt && { removedAt }),
+        }),
+    )
 
 // Drops the copies, and a page showing one of them, in any tab, takes it down
 const dropAndTell = async (post: string, ids: string[]) => {

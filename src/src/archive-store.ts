@@ -176,6 +176,8 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
             // Its author's own edits too, made before deleting the account, whose
             // later read names the author "[deleted]" (the user, 11-30)
             const words = !was || seen >= was.readAt ? comment : was
+            // A score once shown stays, should a later read find it hidden
+            const score = words.score ?? was?.score ?? comment.score
             const record: KeptComment = {
                 id: comment.id,
                 post: comment.post,
@@ -183,6 +185,7 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
                 subreddit: words.subreddit,
                 author: words.author,
                 created: words.created || was?.created || comment.created,
+                ...(score !== undefined && { score }),
                 html: words.html,
                 firstSeen: Math.min(was?.firstSeen ?? seen, seen),
                 readAt: Math.max(was?.readAt ?? 0, seen),

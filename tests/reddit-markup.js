@@ -27,7 +27,9 @@ export const postElement = (id, { banner, author = 'someone' } = {}) =>
 // #comment-children. kind 'removed' is a moderator's tombstone, kept for its
 // replies: author [deleted], no words of its own, its post and permalink
 // kept. kind 'deleted' is its author's deletion: marked is-comment-deleted,
-// without its post or permalink. Both start collapsed.
+// without its post or permalink. Both start collapsed. score is the comment's
+// own; scoreHidden marks its action row is-score-hidden, as a community that
+// hides scores does, the row 'drawn' or still in its 'template'.
 export const comment = (
     id,
     {
@@ -41,6 +43,8 @@ export const comment = (
         created = CREATED,
         collapsed = false,
         attributes = '',
+        score,
+        scoreHidden,
     } = {},
 ) => {
     const tombstone = kind !== 'live'
@@ -51,6 +55,7 @@ export const comment = (
         (kind === 'deleted' ? ' is-comment-deleted is-author-deleted' : ` postid="${post}" permalink="${permalinkOf(post, id)}"`) +
         (kind === 'removed' ? ' is-author-deleted' : '') +
         (tombstone || collapsed ? ' collapsed' : '') +
+        (score !== undefined ? ` score="${score}"` : '') +
         (attributes ? ` ${attributes}` : '')
     const words = tombstone
         ? `<div class="md"><div><p class="text-neutral-content-weak">Comment ${
@@ -65,9 +70,15 @@ export const comment = (
         `<div slot="commentMeta"><span>${shown}</span>` +
         `<faceplate-timeago ts="${created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')}"><time>1h ago</time></faceplate-timeago>` +
         `</div></summary><div class="grid"><div class="col-start-2">${words}</div>` +
-        `<div class="col-start-2"><div slot="actionRow"></div></div>` +
+        `<div class="col-start-2">${actionRow(id, score, scoreHidden)}</div>` +
         `<div id="comment-children">${replies}</div></div></details></shreddit-comment>`
     )
+}
+
+const actionRow = (id, score, hidden) => {
+    if (!hidden) return '<div slot="actionRow"></div>'
+    const row = `<shreddit-comment-action-row slot="actionRow" comment-id="${id}" score="${score}" is-score-hidden></shreddit-comment-action-row>`
+    return hidden === 'template' ? `<ac-render-template><template>${row}</template></ac-render-template>` : row
 }
 
 // A comment tree, naming its post
@@ -96,23 +107,38 @@ export const packedThread = (comments, { post = POST } = {}) =>
 
 // An old reddit comment, as old reddit marks it up. Its tombstone has no
 // author or fullname, takes its id from data-permalink, and shows "[removed]"
-// for a moderator's removal and "[deleted]" for its author's deletion.
-export const oldComment = (id, { author = 'someone', text = 'Words', replies = '', post = POST, kind = 'live' } = {}) => {
+// for a moderator's removal and "[deleted]" for its author's deletion. Its
+// score shows as the reader voted (vote): each vote's score is in a title, a
+// point apart. scoreHidden shows "[score hidden]" in their place.
+export const oldComment = (
+    id,
+    { author = 'someone', text = 'Words', replies = '', post = POST, kind = 'live', score, vote = 'unvoted', scoreHidden = false } = {},
+) => {
     const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
     const live = kind === 'live'
     return (
         `<div class=" thing ${live ? `id-${id} noncollapsed` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
         ` data-type="comment" data-subreddit="${SUBREDDIT}" data-permalink="${permalink}">` +
-        `<p class="parent"></p><div class="entry unvoted"><p class="tagline">` +
+        `<p class="parent"></p><div class="entry ${vote}"><p class="tagline">` +
         `<a href="javascript:void(0)" class="expand">${live ? '[–]' : '[+]'}</a>` +
         (live ? `<a href="/user/${author}" class="author">${author}</a>` : '<em>[deleted]</em>') +
+        (scoreHidden ? ' <span class="score-hidden" title="this subreddit hides comment scores for 90 minutes">[score hidden]</span>' : '') +
+        (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
         ` <time datetime="2026-11-27T07:52:53+00:00" class="live-timestamp">1 hour ago</time></p>` +
         `<form class="usertext"><div class="usertext-body may-blank-within md-container "><div class="md">` +
         `<p>${live ? text : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
         `<ul class="flat-list buttons"></ul></div>` +
         `<div class="child">${replies ? `<div class="sitetable listing">${replies}</div>` : ''}</div></div>`
     )
+}
+
+// Old reddit's three score spans, of which the reader's vote picks the one shown
+const oldScores = (score, vote) => {
+    const unvoted = score - (vote === 'likes' ? 1 : vote === 'dislikes' ? -1 : 0)
+    return ` <span class="score dislikes" title="${unvoted - 1}">${unvoted - 1} points</span>` +
+        `<span class="score unvoted" title="${unvoted}">${unvoted} points</span>` +
+        `<span class="score likes" title="${unvoted + 1}">${unvoted + 1} points</span>`
 }
 
 export const oldThread = (comments, { post = POST } = {}) =>

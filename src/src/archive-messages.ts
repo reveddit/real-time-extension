@@ -78,16 +78,21 @@ export interface PageComment {
     subreddit: string
     author: string
     created: number
+    // As the page showed it, where its community doesn't hide scores
+    score?: number
     html: string
     seen: number
 }
 
-// What a tab gets back for a copy it shows: the words, who wrote them, when the
-// copy was last read live, and when it was found removed, if it was
+// What a tab gets back for a copy it shows: the words, who wrote them and
+// when, its score as last read, when the copy was last read live, and when it
+// was found removed, if it was
 export interface ShownCopy {
     id: string
     author: string
     html: string
     readAt: number
+    created?: number
+    score?: number
     removedAt?: number
 }

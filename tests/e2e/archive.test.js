@@ -119,7 +119,7 @@ test.describe('the personal archive', () => {
         expect(copy.type).toBe('closed')
         expect(copy.text).toContain(WORDS)
         expect(copy.text).toContain('Reveddit Real-Time note')
-        expect(copy.text).toContain('Your copy, kept in this browser when you read it on')
+        expect(copy.text).toMatch(/Your copy, kept in this browser when you read it .+ ago\./)
         expect(copy.text).not.toMatch(/reveddit\.com/i)
         // The page's own scripts get nothing through it
         expect(await page.evaluate(sel => document.querySelector(sel).shadowRoot, KEPT)).toBeNull()

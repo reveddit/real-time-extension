@@ -196,10 +196,17 @@ describe('the background’s check', () => {
     })
 
     it('shows the copy of a comment the thread no longer shows without taking it for a removal', async () => {
-        await keepComments([record('t1_gone'), record('t1_tomb')])
+        await keepComments([record('t1_gone', { score: 42 }), record('t1_tomb')])
         const show = (ids, extra = {}) => background.send({ action: 'archive-show', post: POST, ids, ...extra }, fromThread)
         const [unsettled] = (await show(['t1_gone'], { unsettled: true })).copies
-        expect(unsettled).toEqual({ id: 't1_gone', author: 'someone', html: '<p>Words</p>', readAt: expect.any(Number) })
+        expect(unsettled).toEqual({
+            id: 't1_gone',
+            author: 'someone',
+            html: '<p>Words</p>',
+            readAt: expect.any(Number),
+            created: expect.any(Number),
+            score: 42,
+        })
         // A moderator's tombstone is a removal
         const [filled] = (await show(['t1_tomb'])).copies
         expect(filled).toMatchObject({ id: 't1_tomb', removedAt: expect.any(Number) })

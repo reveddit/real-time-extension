@@ -2,12 +2,12 @@
 // (archive-page.ts), or where a thread no longer shows the comment
 // (archive-missing.ts). It renders inside a closed shadow root on an element
 // of its own, so Reddit's scripts can't read it through the page, and the
-// root carries its own styles. The label names the extension and this browser,
-// and nothing in it links to reveddit.com: the copy is the reader's, not the
-// site's.
+// root carries its own styles. Its first line names the extension and this
+// browser, and nothing in it links to reveddit.com: the copy is the reader's,
+// not the site's.
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
-import { DELETED_AUTHOR } from './common'
+import { DELETED_AUTHOR, getPrettyDate } from './common'
 import { addUnderComment, ownPart, PLACED_CHILDREN, REVEDDIT_LINK } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
@@ -30,7 +30,8 @@ export const extensionNameLink = () => {
     })
     return name
 }
-export const fromLine = () => element('p', 'from', extensionNameLink(), ' note')
+// A line of its own in the note, the start of a copy's first line
+export const fromLine = (tag: 'p' | 'span' = 'p') => element(tag, 'from', extensionNameLink(), ' note')
 
 const STYLES = `
 :host { display: block; margin: 4px 0 8px; }
@@ -45,9 +46,23 @@ const STYLES = `
 }
 .copy.unsettled { border-left-color: #8c8c8c; background: rgba(128, 128, 128, 0.08); }
 ${FROM_STYLES}
-.status { margin: 0 0 2px; font-weight: 700; }
-.detail { margin: 0 0 6px; font-size: 12px; color: var(--color-neutral-content-weak, #787c7e); }
-.author { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+.head { margin: 0 0 4px; font-size: 12px; }
+.label {
+    display: inline-block;
+    margin: 0 2px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    color: #fff;
+    background: #c8322d;
+}
+.copy.unsettled .label { background: #65686b; }
+.detail, .aside, .when, .points { color: var(--color-neutral-content-weak, #787c7e); }
+.aside:empty { display: none; }
+.author { margin: 0 0 4px; font-size: 12px; }
+.name { font-weight: 600; }
 .body p { margin: 0 0 8px; }
 .body > :last-child, .body p:last-child { margin-bottom: 0; }
 .body a { color: inherit; text-decoration: underline; }
@@ -58,7 +73,7 @@ ${FROM_STYLES}
 .${SPOILER_CLASS}:not(.${REVEALED}) { background: currentColor; border-radius: 2px; cursor: pointer; }
 .${SPOILER_CLASS}:not(.${REVEALED}) * { visibility: hidden; }
 .check {
-    margin-left: 6px;
+    margin-left: 2px;
     font: inherit;
     font-size: 12px;
     font-weight: 600;
@@ -72,36 +87,63 @@ ${FROM_STYLES}
 .check[hidden] { display: none; }
 `
 
-// In the reader's own time zone, with the year when it isn't this one
-const dayOf = (ms: number) => {
-    const day = new Date(ms)
-    return day.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        ...(day.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }),
-    })
-}
-export const copyDetail = (readAt: number) => `Your copy, kept in this browser when you read it on ${dayOf(readAt)}.`
+// How long ago, to two units ("3 days, 4 hours ago"), as the extension's
+// pages say it. A time ahead of this browser's clock counts as now.
+const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 1000))
+const fullTime = (ms: number) => new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+export const copyDetail = (readAt: number) => `Your copy, kept in this browser when you read it ${ago(readAt)}.`
 
-// What a copy's status says: a removal known by its tombstone or by a check;
-// before a check, or when one couldn't tell, that it's gone either way
+// What a copy's label says: a removal known by its tombstone or by a check;
+// before a check, or when one couldn't tell, that it's gone either way, with
+// what a check did beside it
 export type CopyState = 'removed' | 'unsettled' | 'checking' | 'unknown'
-const STATUS: Record<CopyState, string> = {
+const LABEL: Record<CopyState, string> = {
     removed: 'Removed by moderators',
-    unsettled: 'Not shown on Reddit: removed by a moderator, or deleted by its author',
-    checking: 'Not shown on Reddit. Checking whether moderators removed it…',
-    unknown: "Not shown on Reddit, and its page doesn't say whether moderators removed it or its author deleted it",
+    unsettled: 'Removed or deleted',
+    checking: 'Removed or deleted',
+    unknown: 'Removed or deleted',
 }
+const ASIDE: Partial<Record<CopyState, string>> = {
+    checking: 'Checking which…',
+    unknown: "Reddit's page didn't say which.",
+}
+const EITHER = 'Not shown on Reddit: removed by a moderator, or deleted by its author'
 
 // As Reddit names an account deleted since: no u/
 export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`)
 
-// Each copy's status and check button, to change as a check goes
-const parts = new WeakMap<HTMLElement, { box: HTMLElement; said: HTMLElement; check: HTMLElement; checks: boolean }>()
+// Who wrote it, its score and how long ago, as Reddit shows them, where known.
+// The time says its date when hovered.
+const authorLine = (copy: ShownCopy) => {
+    const line = element('p', 'author', element('span', 'name', authorOf(copy)))
+    if (copy.score !== undefined) {
+        line.append(
+            ' · ',
+            element('span', 'points', `${copy.score.toLocaleString('en-US')} ${copy.score === 1 ? 'point' : 'points'}`),
+        )
+    }
+    if (copy.created) {
+        const when = element('span', 'when', ago(copy.created))
+        when.title = fullTime(copy.created)
+        line.append(' · ', when)
+    }
+    return line
+}
+
+// Each copy's label, what a check did, and its check button, to change as a
+// check goes
+interface Parts {
+    box: HTMLElement
+    label: HTMLElement
+    aside: HTMLElement
+    check: HTMLElement
+    checks: boolean
+}
+const parts = new WeakMap<HTMLElement, Parts>()
 
 // The copy on an element of its own, its words in a closed shadow root: a leaf
-// that holds only the note's lines, who wrote it and the words. What goes
-// beside it in the page, such as a placed copy's replies
+// that holds only a line of the note's words, who wrote it and the words. What
+// goes beside it in the page, such as a placed copy's replies
 // (recovered-inserter.ts), stays outside, since a shadow host's own children
 // don't show without a slot. With onCheck, a copy not yet known removed has a
 // button to check which it was.
@@ -112,23 +154,18 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     style.textContent = STYLES
     const body = element('div', 'body')
     setRedditHTML(body, copy.html)
-    const said = element('span', 'said')
+    const label = element('span', 'label')
+    const aside = element('span', 'aside')
     const check = element('button', 'check')
     check.addEventListener('click', event => {
         event.preventDefault()
         onCheck?.()
     })
-    const box = element(
-        'div',
-        'copy',
-        fromLine(),
-        element('p', 'status', said, check),
-        element('p', 'detail', copyDetail(copy.readAt)),
-        element('p', 'author', authorOf(copy)),
-        body,
-    )
+    const detail = element('span', 'detail', copyDetail(copy.readAt))
+    const head = element('p', 'head', fromLine('span'), ' ', label, ' ', detail, ' ', aside, ' ', check)
+    const box = element('div', 'copy', head, authorLine(copy), body)
     root.append(style, box)
-    parts.set(host, { box, said, check, checks: !!onCheck })
+    parts.set(host, { box, label, aside, check, checks: !!onCheck })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -140,11 +177,13 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     return host
 }
 
-// A copy's status, and its check button where a person can ask
+// A copy's label, and its check button where a person can ask
 export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
     if (!own) return
-    own.said.textContent = STATUS[state]
+    own.label.textContent = LABEL[state]
+    own.label.title = state === 'removed' ? '' : EITHER
+    own.aside.textContent = ASIDE[state] || ''
     own.box.classList.toggle('unsettled', state !== 'removed')
     own.check.textContent = state === 'unknown' ? 'check again' : 'check which'
     own.check.hidden = !own.checks || state === 'removed' || state === 'checking'

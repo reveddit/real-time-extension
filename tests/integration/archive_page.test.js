@@ -113,6 +113,30 @@ describe('saving what a new reddit thread shows', () => {
         ])
     })
 
+    it('keeps the score a comment shows, but not one its community hides, whose 1 is a stand-in', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_a', { score: 42 }),
+                comment('t1_b', { score: -3 }),
+                comment('t1_c', { score: 1, scoreHidden: 'drawn' }),
+                comment('t1_d', { score: 1, scoreHidden: 'template' }),
+                comment('t1_p', { score: 1, replies: comment('t1_r', { parent: 't1_p', score: 1, scoreHidden: 'template' }) }),
+                comment('t1_none'),
+            ]),
+        )
+        expect(Object.fromEntries(saved().map(c => [c.id, c.score]))).toEqual({
+            t1_a: 42,
+            t1_b: -3,
+            t1_c: undefined,
+            t1_d: undefined,
+            t1_p: 1,
+            t1_r: undefined,
+            t1_none: undefined,
+        })
+        expect(saved().find(c => c.id === 't1_d')).not.toHaveProperty('score')
+    })
+
     it('leaves out the reader’s own comments, tombstones, and Reddit’s stand-ins, which drop nothing either', async () => {
         await open(
             THREAD,
@@ -470,9 +494,10 @@ describe('tombstones on new reddit', () => {
         expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(1)
     })
 
-    it('says the copy is the reader’s own, kept in this browser on the day it was read', () => {
-        expect(copyDetail(Date.UTC(2026, 10, 23, 12))).toBe('Your copy, kept in this browser when you read it on Nov 23.')
-        expect(copyDetail(Date.UTC(2024, 0, 5, 12))).toContain('on Jan 5, 2024.')
+    it('says the copy is the reader’s own, kept in this browser, and how long ago it was read, to two units', () => {
+        // Now is an hour past CREATED_MS: Nov 27, 08:52 UTC
+        expect(copyDetail(Date.UTC(2026, 10, 23, 12))).toBe('Your copy, kept in this browser when you read it 3 days, 21 hours ago.')
+        expect(copyDetail(Date.UTC(2024, 0, 5, 12))).toBe('Your copy, kept in this browser when you read it 2 years, 11 months ago.')
     })
 
     it('fills a tombstone Reddit draws anew on the same page, as when the sort changes', async () => {
@@ -546,6 +571,25 @@ describe('old reddit', () => {
         ])
         expect(sentOf('archive-show')).toEqual([])
         expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('keeps the score old reddit shows, as the reader voted, but not one its community hides', async () => {
+        await open(
+            THREAD,
+            oldThread([
+                oldComment('t1_a', { score: 42 }),
+                oldComment('t1_up', { score: 43, vote: 'likes' }),
+                oldComment('t1_down', { score: 41, vote: 'dislikes' }),
+                oldComment('t1_hidden', { scoreHidden: true }),
+            ]),
+            { newReddit: false },
+        )
+        expect(Object.fromEntries(saved().map(c => [c.id, c.score]))).toEqual({
+            t1_a: 42,
+            t1_up: 43,
+            t1_down: 41,
+            t1_hidden: undefined,
+        })
     })
 
     it('drops the copy of a comment its page shows deleted, or its author erased by an edit', async () => {
@@ -743,7 +787,8 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
     const settled = async () => vi.advanceTimersByTimeAsync(STABLE_MS + 50)
     const placed = id => document.querySelector(`.rev-inserted-comment[data-rev-id="${id}"]`)
     const hostOf = id => placed(id)?.querySelector(':scope > .rev-kept-copy')
-    const saidOf = host => roots.get(host)?.querySelector('.said')?.textContent || ''
+    const saidOf = host => roots.get(host)?.querySelector('.label')?.textContent || ''
+    const asideOf = host => roots.get(host)?.querySelector('.aside')?.textContent || ''
     const buttonOf = host => roots.get(host)?.querySelector('.check')
     const unsettledShows = shown => (answers['archive-show'] = ({ ids, unsettled }) => (unsettled ? shown(ids) : { ok: true, copies: [], later: [] }))
 
@@ -755,12 +800,36 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await settled()
         expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_gone'], unsettled: true }])
         expect(placed('t1_gone').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
-        expect(saidOf(hostOf('t1_gone'))).toBe('Not shown on Reddit. Checking whether moderators removed it…')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed or deleted')
+        expect(asideOf(hostOf('t1_gone'))).toBe('Checking which…')
         expect(sentOf('archive-check')).toEqual([{ action: 'archive-check', post: POST, ids: ['t1_gone'], asked: false }])
         answer(removedAll({ ids: ['t1_gone'] }))
         await vi.advanceTimersByTimeAsync(50)
         expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
         expect(noteText()).toContain("1 comment you read here isn't shown on Reddit now")
+    })
+
+    it('shows who wrote each copy, its score and how long ago, as Reddit does, where they’re known', async () => {
+        answers['archive-kept'] = {
+            ok: true,
+            checks: false,
+            kept: ['t1_a', 't1_b', 't1_c'].map(id => ({ id, parent: POST })),
+        }
+        const extra = { t1_a: { score: 42, created: CREATED_MS - 26 * 60 * 60 * 1000 }, t1_b: { score: 1 }, t1_c: {} }
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => ({ ...copyOf(id), ...extra[id] })), later: [] })
+        await open(THREAD, thread([comment('t1_x')]))
+        await settled()
+        const authorOf = id => roots.get(hostOf(id)).querySelector('.author')
+        expect(authorOf('t1_a').textContent).toBe('u/someone · 42 points · 1 day, 3 hours ago')
+        expect(authorOf('t1_a').querySelector('.when').title).toContain('2026')
+        expect(authorOf('t1_b').textContent).toBe('u/someone · 1 point')
+        expect(authorOf('t1_c').textContent).toBe('u/someone')
+        // The note's name, the label and when it was read share one line
+        const head = roots.get(hostOf('t1_a')).querySelector('.head')
+        expect(head.querySelector('.from').textContent).toBe('Reveddit Real-Time note')
+        expect(head.querySelector('.label').textContent).toBe('Removed or deleted')
+        expect(head.querySelector('.label').title).toBe('Not shown on Reddit: removed by a moderator, or deleted by its author')
+        expect(head.querySelector('.detail').textContent).toBe('Your copy, kept in this browser when you read it 1 hour ago.')
     })
 
     it('shows the copies and the note as soon as the page arrives, with no wait for the page to settle', async () => {
@@ -772,7 +841,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(note().querySelector('.status').textContent).toBe("1 comment you read here isn't shown on Reddit now")
         expect(roots.get(hostOf('t1_gone')).querySelector('.from').textContent).toBe('Reveddit Real-Time note')
         expect(roots.get(hostOf('t1_gone')).querySelector('.detail').textContent).toBe(
-            'Your copy, kept in this browser when you read it on Nov 27.',
+            'Your copy, kept in this browser when you read it 1 hour ago.',
         )
     })
 
@@ -820,7 +889,8 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answers['archive-check'] = verdictsAll('unknown')
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(saidOf(hostOf('t1_gone'))).toContain("its page doesn't say whether moderators removed it")
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed or deleted')
+        expect(asideOf(hostOf('t1_gone'))).toBe("Reddit's page didn't say which.")
         const button = buttonOf(hostOf('t1_gone'))
         expect(button.hidden).toBe(false)
         expect(button.textContent).toBe('check again')
@@ -840,7 +910,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
         expect(saidOf(hostOf('t1_rem'))).toBe('Removed by moderators')
-        expect(saidOf(hostOf('t1_unk'))).toBe('Not shown on Reddit: removed by a moderator, or deleted by its author')
+        expect(saidOf(hostOf('t1_unk'))).toBe('Removed or deleted')
         expect(sentOf('archive-check')).toEqual([])
     })
 
@@ -911,7 +981,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answers['archive-kept'] = { ok: true, checks: false, kept: [{ id: 't1_gone', parent: POST }] }
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(saidOf(hostOf('t1_gone'))).toBe('Not shown on Reddit: removed by a moderator, or deleted by its author')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed or deleted')
         expect(buttonOf(hostOf('t1_gone')).hidden).toBe(true)
         expect(sentOf('archive-check')).toEqual([])
     })

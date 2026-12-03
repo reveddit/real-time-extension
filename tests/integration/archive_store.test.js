@@ -96,6 +96,19 @@ describe('the personal archive store', () => {
         expect(t1_b).toMatchObject({ author: '[deleted]', html: '<p>Still here</p>' })
     })
 
+    it('keeps the score a page showed, an earlier one when a later read shows none, and the newer one of two', async () => {
+        await keepComments([comment('t1_a', { score: 5 }), comment('t1_b')])
+        await keepComments([comment('t1_a', { seen: NOW }), comment('t1_b', { score: 7, seen: NOW })])
+        expect((await stored()).t1_a.score).toBe(5)
+        expect((await stored()).t1_b.score).toBe(7)
+        await keepComments([comment('t1_a', { score: 9, seen: NOW + 2 })])
+        await keepComments([comment('t1_a', { score: 3, seen: NOW + 1 })])
+        expect((await stored()).t1_a.score).toBe(9)
+        expect(await stored()).not.toHaveProperty('t1_c')
+        await keepComments([comment('t1_c')])
+        expect((await stored()).t1_c).not.toHaveProperty('score')
+    })
+
     it('never moves a comment to another post', async () => {
         await keepComments([comment('t1_a')])
         expect(await keepComments([comment('t1_a', { post: 't3_other', html: '<p>Forged</p>', seen: NOW })])).toBe(0)

@@ -58,6 +58,29 @@ export const utcMs = (text: string | null | undefined): number => {
     return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second, +`${fraction}000`.slice(0, 3))
 }
 
+// A comment's score, as the page shows it: none where its community hides
+// scores (2026-11-27 pages). New reddit gives a hidden score as 1, as Reddit's
+// API does, and marks the comment's action row is-score-hidden, drawn or still
+// in the template Reddit draws it from. Old reddit shows "[score hidden]" in
+// place of the score, which it gives exactly in a title, per vote.
+const SCORE = /^-?\d{1,9}$/
+const scoreOf = (text: string | null | undefined) => (SCORE.test(text || '') ? Number(text) : undefined)
+const newRedditScore = (el: Element, id: string) => {
+    const score = scoreOf(el.getAttribute('score'))
+    if (score !== 1) return score
+    const hiddenRow = `shreddit-comment-action-row[comment-id="${id}"][is-score-hidden]`
+    const templates = Array.from(el.querySelectorAll('template'), template => (template as HTMLTemplateElement).content)
+    return el.querySelector(hiddenRow) || templates.some(content => content?.querySelector(hiddenRow))
+        ? undefined
+        : score
+}
+const oldRedditScore = (el: Element) => {
+    const entry = el.querySelector(':scope > .entry')
+    const vote = ['likes', 'dislikes'].find(name => entry?.classList.contains(name)) || 'unvoted'
+    return scoreOf(entry?.querySelector(`.tagline .score.${vote}`)?.getAttribute('title'))
+}
+const withScore = (score: number | undefined) => (score === undefined ? {} : { score })
+
 // What an author's edit erased: words of "[deleted]" or "[removed]", or none at
 // all, with nothing but empty wrappers left. Its copy goes, as a deletion's
 // does (the user, 11-30). A picture or anything else unknown left in it isn't
@@ -121,8 +144,9 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     )
     if (html === undefined || html === 'erased') return html
     const meta = ownPart(el, '[slot="commentMeta"]')
+    const id = commentIdOf(el)
     return {
-        id: commentIdOf(el),
+        id,
         post,
         parent:
             el.getAttribute('parentid') ||
@@ -132,6 +156,7 @@ function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
         author,
         created:
             utcMs(el.getAttribute('created')) || utcMs(meta?.querySelector('faceplate-timeago')?.getAttribute('ts')),
+        ...withScore(newRedditScore(el, id)),
         html,
         seen,
     }
@@ -164,6 +189,7 @@ function oldRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
         subreddit: el.getAttribute('data-subreddit') || linkSubreddit || ctx.subreddit,
         author,
         created: utcMs(el.querySelector(':scope > .entry .tagline time')?.getAttribute('datetime')),
+        ...withScore(oldRedditScore(el)),
         html,
         seen,
     }
