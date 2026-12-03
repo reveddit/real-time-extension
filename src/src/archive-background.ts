@@ -61,7 +61,8 @@ const DAY_MS = 24 * 60 * MINUTE_MS
 export const _archiveLimits = { capBytes: 250 * 1024 * 1024 }
 // A tab's late batch from the thread it just left still lands for this long
 const PREVIOUS_POST_MS = MINUTE_MS
-// Tombstones a tab may ask about in a minute
+// Tombstones a tab may ask about in a minute, and as many copies of comments
+// its thread no longer shows, counted apart
 export const ASKED_PER_MINUTE = 60
 const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
 const DEV_DISABLE_ARCHIVE_CHECK_KEY = 'dev_disable_archive_check'
@@ -133,7 +134,7 @@ export const noteTabAddress = async (tab: chrome.tabs.Tab | undefined, url: stri
     keepTabPosts()
 }
 export const forgetTab = async (tabId: number) => {
-    asked.delete(tabId)
+    Object.values(asked).forEach(minutes => minutes.delete(tabId))
     await loadTabPosts()
     if (!(tabId in tabPosts)) return
     delete tabPosts[tabId]
@@ -205,12 +206,15 @@ const isPageComment = (c: any): c is PageComment =>
 const isIds = (ids: unknown): ids is string[] =>
     Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
 
-// Tombstones asked about, per tab, in the minute so far. Kept in memory: a
-// worker that stops only starts a tab's minute over.
-const asked = new Map<number, { since: number; count: number }>()
-const takeAsks = (tabId: number, wanted: number, now: number) => {
-    let minute = asked.get(tabId)
-    if (!minute || !isFresh(minute.since, MINUTE_MS, now)) asked.set(tabId, (minute = { since: now, count: 0 }))
+// What each tab asked about in the minute so far: tombstones, and apart from
+// them the copies of comments its thread no longer shows, so a thread missing
+// many never holds back a tombstone's copy. Kept in memory: a worker that
+// stops only starts a tab's minute over.
+type Minute = { since: number; count: number }
+const asked = { tombstones: new Map<number, Minute>(), missing: new Map<number, Minute>() }
+const takeAsks = (minutes: Map<number, Minute>, tabId: number, wanted: number, now: number) => {
+    let minute = minutes.get(tabId)
+    if (!minute || !isFresh(minute.since, MINUTE_MS, now)) minutes.set(tabId, (minute = { since: now, count: 0 }))
     const granted = Math.max(0, Math.min(wanted, ASKED_PER_MINUTE - minute.count))
     minute.count += granted
     return granted
@@ -349,10 +353,10 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             return action === ARCHIVE_DROP ? { ok: true, dropped: 0 } : { ok: true, copies: [], later: [] }
         }
         if (action === ARCHIVE_DROP) return { ok: true, dropped: await dropAndTell(post, ids) }
-        const granted = takeAsks(tab.id, ids.length, now)
         // The copies of comments the thread no longer shows, before a check:
         // shown, not taken for removals
         const removal = request.unsettled !== true
+        const granted = takeAsks(removal ? asked.tombstones : asked.missing, tab.id, ids.length, now)
         return {
             ok: true,
             copies: await shownCopies(post, ids.slice(0, granted), now, removal),
@@ -405,7 +409,8 @@ const checksOff = async () =>
 // not read again on its own for a week; its author's deletion drops the copy;
 // an unknown isn't read again on its own for a day (dueForCheck). A person's
 // own check reads whatever they asked about. A thread kept from signed-out
-// readers leaves every comment asked about unknown. A few comments at once;
+// readers leaves every comment asked about unknown, and the answer says so:
+// its page reads no more of it on its own that visit. A few comments at once;
 // the rest wait. Turned off or cleared meanwhile, the check stops and changes
 // nothing. Its one log line holds counts only.
 const checkThread = async (post: string, ids: string[], asked: boolean) => {
@@ -442,6 +447,7 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
         copies,
         later: gated ? [] : [...read.later, ...ids.slice(MAX_CHECKED_AT_ONCE)],
         ...(stopped && { stopped }),
+        ...(gated && { gated: true }),
     }
 }
 
@@ -474,7 +480,7 @@ export const _resetArchiveBackground = () => {
     tabPosts = {}
     tabPostsLoaded = undefined
     settings = undefined
-    asked.clear()
+    Object.values(asked).forEach(minutes => minutes.clear())
     storeTurn = Promise.resolve()
     capCheckedAt = -Infinity
     roomMade = undefined

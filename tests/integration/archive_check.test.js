@@ -12,13 +12,13 @@ import 'fake-indexeddb/auto'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
-import { res } from '../mocks/responses.js'
+import { res, blockPage } from '../mocks/responses.js'
 import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment } from '../reddit-markup.js'
 import { ownCommentVerdict } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { MAX_CHECKED_AT_ONCE } from '../../src/src/archive-messages'
-import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { MAX_ASKED, MAX_CHECKED_AT_ONCE } from '../../src/src/archive-messages'
+import { _resetArchiveBackground, ASKED_PER_MINUTE } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
@@ -331,6 +331,60 @@ describe('the background’s check', () => {
         expect(await check(['t1_a', 't1_b', 't1_c'])).toMatchObject({ ok: true, verdicts: {} })
         expect(requests).toHaveLength(reads)
         expect(requests.every(r => r.url.includes('/comment/a/'))).toBe(true)
+    })
+
+    const CAPTCHA = '<html><head><title>Reddit - Prove your humanity</title></head><body></body></html>'
+
+    it.each([
+        ['a captcha', () => res(200, CAPTCHA, 'text/html; charset=utf-8')],
+        [
+            'no answer',
+            () => {
+                throw new TypeError('Failed to fetch')
+            },
+        ],
+    ])('reads %s on the first routes and the block page on the last as no page, not a thread kept from signed-out readers', async (_, first) => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        globalThis.fetch = vi.fn(async url => {
+            requests.push({ url: String(url) })
+            return requests.length < 3 ? first() : blockPage()
+        })
+        expect(await check(['t1_a', 't1_b'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a', 't1_b'], stopped: 'failed' })
+        expect(requests).toHaveLength(3)
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_a', parent: POST },
+            { id: 't1_b', parent: POST },
+        ])
+    })
+
+    it('rests no route after a thread every route refuses with a 403, so the next check tries them all', async () => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        globalThis.fetch = vi.fn(async url => {
+            requests.push({ url: String(url) })
+            return res(403, 'forbidden')
+        })
+        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'unknown' }, gated: true })
+        expect(requests).toHaveLength(3)
+        // The first route draws a captcha, the next serves the page
+        let n = 0
+        globalThis.fetch = vi.fn(async () =>
+            ++n === 1
+                ? res(200, CAPTCHA, 'text/html; charset=utf-8')
+                : res(200, commentPage('t1_b', { kind: 'removed' }), 'text/html; charset=utf-8'),
+        )
+        expect(await check(['t1_b'])).toMatchObject({ ok: true, verdicts: { t1_b: 'removed' } })
+    })
+
+    it('gives a tab’s tombstones a minute’s asks of their own, whatever copies of missing comments its page asked for', async () => {
+        const missing = Array.from({ length: ASKED_PER_MINUTE }, (_, i) => `t1_m${i.toString(36)}`)
+        await keepComments([...missing.map(id => record(id)), record('t1_tomb')])
+        const show = (ids, extra = {}) => background.send({ action: 'archive-show', post: POST, ids, ...extra }, fromThread)
+        for (let i = 0; i < missing.length; i += MAX_ASKED) {
+            expect((await show(missing.slice(i, i + MAX_ASKED), { unsettled: true })).later).toEqual([])
+        }
+        expect(await show(['t1_tomb'])).toMatchObject({ copies: [expect.objectContaining({ id: 't1_tomb' })], later: [] })
+        // The copies of missing comments have had their minute
+        expect(await show(['t1_m0'], { unsettled: true })).toEqual({ ok: true, copies: [], later: ['t1_m0'] })
     })
 
     it('reads a comment whose page is gone as unknown, and goes on to the next', async () => {

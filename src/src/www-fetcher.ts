@@ -35,10 +35,16 @@ class RouteError extends Error {
         message: string,
         readonly failure: RouteFailure,
         readonly status = 0,
+        // Every route that can run was tried, and each answered with a 403
+        readonly everyRoute403 = false,
     ) {
         super(message)
     }
 }
+
+// A fetch every route that can run refused with a 403, not one route's 403
+// among other failures (archive-check.ts reads it as the page's own refusal)
+export const refusedOnEveryRoute = (err: unknown): boolean => err instanceof RouteError && err.everyRoute403
 
 const loginWallError = (where: string) => new RouteError(`${LOGIN_WALL_MESSAGE}: ${where}`, 'login')
 
@@ -235,9 +241,10 @@ export const _fetchViaExecuteScript = async (
 // Other failures (a 429, a 404) are about the client or the page, so they
 // never switch routes. Nor does a login page (login-wall-config.ts): every
 // route is logged out alike, so the fetch ends there, and that kind of page is
-// fetched once an hour until one loads. The personal archive's clicked checks
+// fetched once an hour until one loads. The personal archive's checks
 // (archive-check.ts) name their own kind, so a route refused to them never
-// rests monitoring's page reads.
+// rests monitoring's page reads, and a 403 on every route there is the page's
+// own, which rests no route.
 const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
 
 type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
@@ -685,6 +692,11 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         let failure: RouteError | null = null
         let unreadable: string | null = null
         let restingTried = false
+        // A resting route left untried, so not every route answered
+        let untried = false
+        const refusedEverywhere = () => !untried && outcomes.length > 0 && outcomes.every(o => o === '403')
+        // The routes' records as this fetch found them
+        const before = { ...routes }
         try {
             for (const route of candidates) {
                 if (route.startsWith('tab:') && !tabUsable()) {
@@ -692,6 +704,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 }
                 if (resting.has(route)) {
                     if (restingTried) {
+                        untried = true
                         break
                     }
                 }
@@ -745,6 +758,15 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 }
                 failure ||= err
             }
+            // An unlinked kind's read carries no cookies at all, so a 403 from
+            // every route is its page kept from every signed-out reader (a
+            // members-only community's), not the routes refused: none rests
+            if (unlinked && refusedEverywhere()) {
+                for (const route of candidates) {
+                    if (before[route]) routes[route] = before[route]
+                    else delete routes[route]
+                }
+            }
         } finally {
             await saveState()
         }
@@ -757,7 +779,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         if (HELD_KINDS.has(kind) && outcomes.length && outcomes.every(o => START_OVER_OUTCOMES.has(o))) {
             await requestPublicCookiesStartOver(`${kind} pages refused (${refused.join(', ')})`)
         }
-        if (refused.length > 1 && !failureLogged.has(kind)) {
+        if (refused.length > 1 && !failureLogged.has(kind) && !(unlinked && refusedEverywhere())) {
             failureLogged.add(kind)
             dlog(
                 'feed',
@@ -781,7 +803,12 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         if (!failure) {
             throw new RouteError('no www fetch route available', 'unavailable')
         }
-        throw new RouteError(`${failure.message} (refused: ${refused.join(', ')})`, failure.failure, failure.status)
+        throw new RouteError(
+            `${failure.message} (refused: ${refused.join(', ')})`,
+            failure.failure,
+            failure.status,
+            refusedEverywhere(),
+        )
     }
 
     // One fetch at a time per kind of page, so the comments and posts feeds

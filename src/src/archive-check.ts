@@ -1,14 +1,14 @@
-// The personal archive's clicked check (Phase 2). A thread's page
-// (archive-page.ts) finds comments its person read that the thread no longer
-// shows, where nothing on the page could still be hiding them, and a click asks
-// about a few. Each is read on its own page, signed out with no cookies at all
-// and never through a tab (www-fetcher.ts UNLINKED_KINDS), under a kind of page
-// of its own, so a route refused to checks never rests monitoring's reads. Only
-// the comment's own element decides (parse_html/new.ts ownCommentVerdict).
-// Never while a second account signs in, monitoring rests or a monitoring
-// cycle runs (as the bridge waits for one), one check at a time, a fixed gap
-// between reads.
-import { getWwwHtmlFetcher } from './www-fetcher'
+// The personal archive's check (Phase 2). A thread's page (archive-missing.ts)
+// finds comments its person read that the thread no longer shows, where
+// nothing on the page could still be hiding them, and asks about a few at a
+// time: on its own as the page settles, or when its person asks. Each is read
+// on its own page, signed out with no cookies at all and never through a tab
+// (www-fetcher.ts UNLINKED_KINDS), under a kind of page of its own, so a route
+// refused to checks never rests monitoring's reads. Only the comment's own
+// element decides (parse_html/new.ts ownCommentVerdict). Never while a second
+// account signs in, monitoring rests or a monitoring cycle runs (as the bridge
+// waits for one), one check at a time, a fixed gap between reads.
+import { getWwwHtmlFetcher, refusedOnEveryRoute } from './www-fetcher'
 import {
     buildCommentThreadUrl,
     classifyCommentPage,
@@ -23,8 +23,8 @@ import { isCycleInFlight } from './monitoring'
 import { isLoginWallMessage } from './login-wall-config'
 import { CheckVerdict } from './archive-messages'
 
-// Between two reads, whichever click asked. Kept in session storage too, as
-// Chrome's worker stops between clicks; a test lowers it.
+// Between two reads, whichever check asked. Kept in session storage too, as
+// Chrome's worker stops between checks; a test lowers it.
 export const _checkPace = { gapMs: 3000 }
 const LAST_READ_KEY = 'personal_archive_check_read_at'
 let lastReadAt = 0
@@ -56,12 +56,13 @@ const readOwnPage = async (
 // What a failed read says of the page itself, which says nothing of the
 // comment: gone (a 404 or 410), or the thread kept from signed-out readers (a
 // 403 on every route, or a login page), as a members-only, quarantined or adult
-// community's is. Anything else, such as a network failure, says nothing.
+// community's is. Anything else, such as a network failure, or one route's 403
+// after another's captcha, says nothing.
 const pageRefusal = (err: unknown): 'gone' | 'gated' | undefined => {
     if (isLoginWallMessage((err as Error)?.message)) return 'gated'
     const status = failedStatus(err)
     if (status === 404 || status === 410) return 'gone'
-    return status === 403 ? 'gated' : undefined
+    return refusedOnEveryRoute(err) ? 'gated' : undefined
 }
 
 type CheckStop = 'busy' | 'resting' | 'failed' | 'off'
@@ -70,10 +71,10 @@ type OwnPagesRead =
     | { error: 'busy' }
 
 // Reads each comment's own page in turn. Right before each read, after the gap:
-// a second account's sign-in, a rest or a monitoring cycle stops the click, and
+// a second account's sign-in, a rest or a monitoring cycle stops the check, and
 // so does the archive turned off or cleared (stillWanted); what's left waits for
-// another click, as does all of it while another check runs. A thread kept from
-// signed-out readers ends the click with the rest of it unknown.
+// another check, as does all of it while another check runs. A thread kept from
+// signed-out readers ends the check with the rest of it unknown.
 export const readOwnPages = async (
     comments: { id: string; post: string; subreddit: string }[],
     stillWanted: () => Promise<boolean>,
@@ -111,7 +112,7 @@ export const readOwnPages = async (
                     comments.slice(i).forEach(c => (verdicts[c.id] = 'unknown'))
                     return { verdicts, later: [], gated: true }
                 }
-                // No page came back: the rest is asked again at the next click
+                // No page came back: the rest wait for another check
                 return { verdicts, later: left(), stopped: 'failed' }
             }
         }

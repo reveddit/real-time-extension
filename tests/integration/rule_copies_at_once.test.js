@@ -1,0 +1,151 @@
+// Kept copies show at once (the user's rule of 2026-12-02): what the personal
+// archive shows on a Reddit page from its own store comes with the page's
+// arrival, or as soon as Reddit draws what it goes with, never after a wait
+// for a minute's asks or for a check of Reddit's pages. A moderator's
+// tombstone is asked about with the page's first send of what it read
+// (archive-page.ts SEND_EVERY_MS), so its copy comes then.
+//
+// Each row is one way a copy comes to show, on the real page code
+// (archive-page.ts) wired to the real background (archive-background.ts) and
+// store. Reddit's pages never answer, so a check that starts never ends. Add
+// every new way a copy or the note comes to show to ROWS.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { parseHTML, DOMParser } from 'linkedom'
+import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import { POST, THREAD, CREATED_MS, comment, thread, oldComment, oldThread } from '../reddit-markup.js'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { ASKED_PER_MINUTE, handleArchiveMessage, _resetArchiveBackground } from '../../src/src/archive-background'
+import { _resetArchiveCheck } from '../../src/src/archive-check'
+import { keepComments, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+
+const { startArchive, _resetArchivePage, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+const { KEPT_COPY } = await import('../../src/src/archive-fill')
+const { STABLE_MS } = await import('../../src/src/archive-missing')
+
+const record = (id, parent = POST) => ({
+    id,
+    post: POST,
+    parent,
+    subreddit: 'pics',
+    author: 'someone',
+    created: CREATED_MS,
+    html: `<p>Words of ${id}</p>`,
+    seen: CREATED_MS + 1000,
+})
+const missing = n => Array.from({ length: n }, (_, i) => record(`t1_m${i.toString(36)}`))
+
+let document, checks
+const placed = id => document.querySelector(`.rev-inserted-comment[data-rev-id="${id}"]`)
+// IndexedDB's own work, which fake time doesn't move
+const flush = async () => {
+    for (let i = 0; i < 25; i++) await new Promise(resolve => setImmediate(resolve))
+}
+const run = async ms => {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+        await flush()
+        await vi.advanceTimersByTimeAsync(Math.min(50, end - Date.now()))
+    }
+    await flush()
+}
+
+const ROWS = [
+    {
+        way: 'a comment the thread no longer shows, and the note, at the page’s arrival',
+        kept: [record('t1_a'), record('t1_gone', 't1_a')],
+        page: () => thread([comment('t1_a')]),
+        within: 100,
+        shown: () => !!placed('t1_gone') && !!document.querySelector('.rev-archive-note'),
+    },
+    {
+        way: 'old reddit’s "[removed]", at the page’s arrival',
+        old: true,
+        kept: [record('t1_rem')],
+        page: () => oldThread([oldComment('t1_rem', { kind: 'removed' })]),
+        within: 100,
+        shown: () => !!document.querySelector(`.thing.comment > .entry > .${KEPT_COPY}`),
+    },
+    {
+        way: 'a moderator’s tombstone, with the first send, on a thread missing more comments than a minute’s asks',
+        kept: [...missing(ASKED_PER_MINUTE + 1), record('t1_tomb')],
+        page: () =>
+            thread([
+                comment('t1_live'),
+                comment('t1_tomb', { kind: 'removed', replies: comment('t1_reply', { parent: 't1_tomb' }) }),
+            ]),
+        within: SEND_EVERY_MS + 500,
+        shown: () => !!document.querySelector(`shreddit-comment[thingid="t1_tomb"] .${KEPT_COPY}`),
+    },
+    {
+        way: 'a comment the thread no longer shows, again when Reddit draws the tree anew while its check runs',
+        kept: [record('t1_a'), record('t1_gone', 't1_a')],
+        page: () => thread([comment('t1_a')]),
+        before: async () => {
+            await run(1000)
+            expect(placed('t1_gone')).toBeTruthy()
+            expect(checks).toBe(1)
+            // Another sort: the same comments, in a tree drawn anew without the copy
+            const box = document.createElement('div')
+            box.innerHTML = comment('t1_a')
+            document.querySelector('shreddit-comment-tree').replaceChildren(...box.childNodes)
+            expect(placed('t1_gone')).toBeNull()
+        },
+        within: STABLE_MS + 200,
+        shown: () => !!placed('t1_gone'),
+    },
+]
+
+describe('a kept copy shows at once', () => {
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: CREATED_MS + 60 * 60 * 1000 })
+        __resetStorage({}, { last_logged_in_user: 'me', [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+        delete browserMock.storage.session
+        _resetArchiveBackground()
+        _resetArchiveCheck()
+        browserMock.tabs.query = async () => []
+        // Reddit's pages never answer
+        globalThis.fetch = vi.fn(() => new Promise(() => {}))
+        await clearArchive()
+        checks = 0
+    })
+
+    afterEach(() => {
+        _resetArchivePage()
+        closeArchiveStore()
+        vi.useRealTimers()
+    })
+
+    it.each(ROWS.map(row => [row.way, row]))('%s', async (_, { old, kept, page, before, within, shown }) => {
+        await keepComments(kept)
+        const url = `https://${old ? 'old' : 'www'}.reddit.com${THREAD}`
+        const sender = { tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url }
+        browserMock.runtime.sendMessage = async message => {
+            if (message.action === 'archive-check') checks++
+            return structuredClone(await handleArchiveMessage(structuredClone(message), sender))
+        }
+        browserMock.runtime.onMessage = { addListener: () => {} }
+        const parsed = parseHTML(
+            `<!doctype html><html${old ? '' : ' device="desktop"'}><body><shreddit-app><main>${page()}</main></shreddit-app></body></html>`,
+            { location: { pathname: THREAD } },
+        )
+        document = parsed.document
+        for (const [name, value] of Object.entries({
+            window: parsed.window,
+            document,
+            MutationObserver: parsed.window.MutationObserver,
+            Node: parsed.window.Node,
+            DOMParser,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        await startArchive(!old)
+        await before?.()
+        await run(within)
+        expect(shown()).toBe(true)
+    })
+})
