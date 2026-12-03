@@ -29,7 +29,7 @@ import { ARCHIVE_CHANGED, ARCHIVE_DROPPED, MAX_KEPT_HTML, MAX_CHECKED_AT_ONCE, d
 const { startArchive, _resetArchivePage, MAX_PER_ARRIVAL, SEND_EVERY_MS, utcMs } = await import(
     '../../src/src/archive-page'
 )
-const { KEPT_COPY, keptCopyLabel } = await import('../../src/src/archive-fill')
+const { KEPT_COPY, copyDetail } = await import('../../src/src/archive-fill')
 const { missingCandidates, STABLE_MS } = await import('../../src/src/archive-missing')
 
 // What the content script sent, and what the background answers
@@ -39,7 +39,7 @@ const saved = () => sentOf('archive-save').flatMap(m => m.comments)
 const savedIds = () => saved().map(c => c.id)
 
 let window, document
-const open = async (path, body, { newReddit = true, prerendering = false } = {}) => {
+const open = async (path, body, { newReddit = true, prerendering = false, wait = true } = {}) => {
     ;({ window, document } = parseHTML(
         `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`,
         { location: { pathname: path } },
@@ -55,7 +55,7 @@ const open = async (path, body, { newReddit = true, prerendering = false } = {})
         vi.stubGlobal(name, value)
     }
     await startArchive(newReddit)
-    await settle()
+    if (wait) await settle()
 }
 // Long enough for the slices of reading and the next send
 const settle = async () => {
@@ -470,11 +470,9 @@ describe('tombstones on new reddit', () => {
         expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(1)
     })
 
-    it('labels the copy with the extension, this browser and the day it was read, with no link to reveddit.com', () => {
-        expect(keptCopyLabel(Date.UTC(2026, 10, 23, 12))).toBe(
-            'Reveddit Real-Time kept this copy in this browser when you read it on Nov 23. Moderators removed it after that.',
-        )
-        expect(keptCopyLabel(Date.UTC(2024, 0, 5, 12))).toContain('on Jan 5, 2024.')
+    it('says the copy is the reader’s own, kept in this browser on the day it was read', () => {
+        expect(copyDetail(Date.UTC(2026, 10, 23, 12))).toBe('Your copy, kept in this browser when you read it on Nov 23.')
+        expect(copyDetail(Date.UTC(2024, 0, 5, 12))).toContain('on Jan 5, 2024.')
     })
 
     it('fills a tombstone Reddit draws anew on the same page, as when the sort changes', async () => {
@@ -757,12 +755,38 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await settled()
         expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_gone'], unsettled: true }])
         expect(placed('t1_gone').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
-        expect(saidOf(hostOf('t1_gone'))).toContain('a moderator removed it, or its author deleted it. Checking which')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Not shown on Reddit. Checking whether moderators removed it…')
         expect(sentOf('archive-check')).toEqual([{ action: 'archive-check', post: POST, ids: ['t1_gone'], asked: false }])
         answer(removedAll({ ids: ['t1_gone'] }))
         await vi.advanceTimersByTimeAsync(50)
-        expect(saidOf(hostOf('t1_gone'))).toContain('Moderators removed it after that')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
         expect(noteText()).toContain("1 comment you read here isn't shown on Reddit now")
+    })
+
+    it('shows the copies and the note as soon as the page arrives, with no wait for the page to settle', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]), { wait: false })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(placed('t1_gone')).toBeTruthy()
+        expect(note().querySelector('.from').textContent).toBe('Reveddit Real-Time note')
+        expect(note().querySelector('.status').textContent).toBe("1 comment you read here isn't shown on Reddit now")
+        expect(roots.get(hostOf('t1_gone')).querySelector('.from').textContent).toBe('Reveddit Real-Time note')
+        expect(roots.get(hostOf('t1_gone')).querySelector('.detail').textContent).toBe(
+            'Your copy, kept in this browser when you read it on Nov 27.',
+        )
+    })
+
+    it('takes a copy down when Reddit draws its comment after all', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(placed('t1_gone')).toBeTruthy()
+        const drawn = document.createElement('div')
+        drawn.innerHTML = comment('t1_gone', { parent: 't1_a' })
+        tombstone('t1_a').querySelector('#comment-children').append(...drawn.childNodes)
+        await settled()
+        expect(placed('t1_gone')).toBeNull()
+        expect(note()).toBeUndefined()
     })
 
     it('puts back a chain under its nearest comment, ancestors first, with a line in the note that goes to each', async () => {
@@ -778,7 +802,11 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
 
     it('takes down a copy its author deleted, its replies staying in place', async () => {
         keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
-        answers['archive-check'] = ({ ids }) => ({ ok: true, verdicts: { t1_gone: 'deleted', t1_reply: 'removed' }, copies: [], later: [] })
+        answers['archive-check'] = () => {
+            // The background drops the deletion's copy before it answers
+            answers['archive-kept'].kept = answers['archive-kept'].kept.filter(ref => ref.id !== 't1_gone')
+            return { ok: true, verdicts: { t1_gone: 'deleted', t1_reply: 'removed' }, copies: [], later: [] }
+        }
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
         expect(placed('t1_gone')).toBeNull()
@@ -792,7 +820,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answers['archive-check'] = verdictsAll('unknown')
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(saidOf(hostOf('t1_gone'))).toContain("Reddit's page didn't say which.")
+        expect(saidOf(hostOf('t1_gone'))).toContain("its page doesn't say whether moderators removed it")
         const button = buttonOf(hostOf('t1_gone'))
         expect(button.hidden).toBe(false)
         expect(button.textContent).toBe('check again')
@@ -800,7 +828,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         button.click()
         await vi.advanceTimersByTimeAsync(50)
         expect(sentOf('archive-check').at(-1)).toEqual({ action: 'archive-check', post: POST, ids: ['t1_gone'], asked: true })
-        expect(saidOf(hostOf('t1_gone'))).toContain('Moderators removed it after that')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
     })
 
     it('checks only what is due: not a copy found removed this week, nor one unknown today', async () => {
@@ -811,8 +839,8 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         )
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(saidOf(hostOf('t1_rem'))).toContain('Moderators removed it after that')
-        expect(saidOf(hostOf('t1_unk'))).toContain('a moderator removed it, or its author deleted it.')
+        expect(saidOf(hostOf('t1_rem'))).toBe('Removed by moderators')
+        expect(saidOf(hostOf('t1_unk'))).toBe('Not shown on Reddit: removed by a moderator, or deleted by its author')
         expect(sentOf('archive-check')).toEqual([])
     })
 
@@ -833,7 +861,19 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answers['archive-check'] = removedAll
         await vi.advanceTimersByTimeAsync(60 * 1000 + 50)
         expect(sentOf('archive-check')).toHaveLength(2)
-        expect(saidOf(hostOf('t1_gone'))).toContain('Moderators removed it after that')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+    })
+
+    it('reads nothing again on this visit after Reddit didn’t answer, whatever the page does next', async () => {
+        keptHere({ id: 't1_gone', parent: POST })
+        answers['archive-check'] = ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'failed' })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        addToTree(comment('t1_new'))
+        await settled()
+        await vi.advanceTimersByTimeAsync(60 * 1000 + 50)
+        expect(sentOf('archive-check')).toHaveLength(1)
+        expect(noteText()).toContain("Reddit didn't answer")
     })
 
     it.each([
@@ -852,7 +892,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         answers['archive-kept'] = { ok: true, checks: false, kept: [{ id: 't1_gone', parent: POST }] }
         await open(THREAD, thread([comment('t1_a')]))
         await settled()
-        expect(saidOf(hostOf('t1_gone'))).toContain('a moderator removed it, or its author deleted it.')
+        expect(saidOf(hostOf('t1_gone'))).toBe('Not shown on Reddit: removed by a moderator, or deleted by its author')
         expect(buttonOf(hostOf('t1_gone')).hidden).toBe(true)
         expect(sentOf('archive-check')).toEqual([])
     })
@@ -863,7 +903,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await settled()
         expect(noteText()).toContain("One whose place isn't on the page:")
         const [host] = note().querySelectorAll('.rev-kept-copy')
-        expect(saidOf(host)).toContain('Moderators removed it after that')
+        expect(saidOf(host)).toBe('Removed by moderators')
         _resetArchivePage()
         await open(THREAD, thread([comment('t1_a'), '<faceplate-partial id="top-level-more-comments-partial"></faceplate-partial>']))
         await settled()
@@ -875,7 +915,7 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
         await settled()
         const host = document.querySelector('.thing.comment.deleted > .entry > .rev-kept-copy')
-        expect(saidOf(host)).toContain('Moderators removed it after that')
+        expect(saidOf(host)).toBe('Removed by moderators')
         await settled()
         expect(sentOf('archive-check')).toHaveLength(1)
         expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)

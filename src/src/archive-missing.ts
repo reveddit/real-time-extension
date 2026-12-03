@@ -24,6 +24,8 @@ import {
     authorOf,
     CopyState,
     fillOldRedditTombstone,
+    FROM_STYLES,
+    fromLine,
     KEPT_COPY,
     keptCopyHost,
     noteShownCopy,
@@ -43,8 +45,10 @@ import {
     CheckVerdict,
 } from './archive-messages'
 
-// How long the page must stay as it is before what it leaves out is counted
-export const STABLE_MS = 3000
+// How long the page must pause in its changes before what it leaves out is
+// counted again. The first count goes at once: nothing counts as missing that
+// the page could still be loading (missingCandidates).
+export const STABLE_MS = 500
 // What says more is still to load. New reddit: a comment's hidden replies, an
 // "N more replies" count, and the rest of the top level or a tree still
 // packed. Old reddit: "load more comments" and "continue this thread".
@@ -189,6 +193,8 @@ const STYLES = `
     line-height: 1.45;
 }
 .note p { margin: 0; }
+${FROM_STYLES}
+.status { font-size: 14px; font-weight: 700; }
 .list { margin: 4px 0; padding-left: 18px; }
 .jump {
     margin: 0;
@@ -263,6 +269,9 @@ export class MissingComments {
     private counting = false
     private countAgain = false
     private checking = false
+    private counted = false
+    // Another check was running: none on its own before this time
+    private checkAfter = 0
     // Each comment is checked on its own once a visit
     private checkedHere = new Set<string>()
     private told = ''
@@ -279,10 +288,15 @@ export class MissingComments {
         this.inserter = new RecoveredCommentInserter(isNewReddit, post)
     }
 
-    // The page has settled: count again once it stays so for a few seconds
+    // At the page's arrival, at once; after that, once its changes pause
     soon() {
         if (this.stopped) return
         clearTimeout(this.timer)
+        if (!this.counted) {
+            this.counted = true
+            this.count().catch(() => {})
+            return
+        }
         this.timer = setTimeout(() => this.count().catch(() => {}), STABLE_MS)
     }
 
@@ -319,9 +333,17 @@ export class MissingComments {
 
     // The copies of comments the thread leaves out, each in its place, or in
     // the note when its place isn't on the page. One Reddit took with a tree it
-    // drew anew, as when the sort changes, is shown again.
+    // drew anew, as when the sort changes, is shown again; one whose comment
+    // Reddit drew after all comes down.
     private async show(inPlace: string[], orphans: string[]) {
-        for (const [id, entry] of this.shown) if (!entry.inNote && !entry.at.isConnected) this.shown.delete(id)
+        for (const [id, entry] of this.shown) {
+            const filled = entry.at === entry.host && !entry.inNote
+            if (!filled && (this.isNewReddit ? newRedditCommentEl(id) : findOldRedditCommentEl(id))) {
+                removeKeptCopies([id])
+                this.shown.delete(id)
+                this.told = ''
+            } else if (!entry.inNote && !entry.at.isConnected) this.shown.delete(id)
+        }
         const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id))
         const copies = new Map<string, ShownCopy>()
         for (let i = 0; i < need.length; i += MAX_ASKED) {
@@ -361,7 +383,7 @@ export class MissingComments {
     // A copy not yet known removed, or known so a week ago (dueForCheck), is
     // checked on its own, a few at once, each once a visit
     private checkDue() {
-        if (!this.checks || this.checking || this.stopped) return
+        if (!this.checks || this.checking || this.stopped || Date.now() < this.checkAfter) return
         const now = Date.now()
         const refs = new Map(this.kept.map(ref => [ref.id, ref]))
         const due = [...this.shown.keys()]
@@ -384,6 +406,7 @@ export class MissingComments {
         if (this.stopped) return
         const verdicts: Record<string, CheckVerdict> = (answer?.ok && answer.verdicts) || {}
         const now = Date.now()
+        const busy = answer?.error === 'busy' || answer?.stopped === 'busy'
         const deleted: string[] = []
         for (const id of ids) {
             const ref = this.kept.find(kept => kept.id === id)
@@ -394,8 +417,9 @@ export class MissingComments {
                 if (ref) Object.assign(ref, { checkedAt: now, ...(verdict === 'removed' && { removedAt: now }) })
                 this.setState(id, verdict)
             } else {
-                // Not read: as it was, for another check
-                this.checkedHere.delete(id)
+                // Not read: as it was. Another check running, it's asked again
+                // in a minute; Reddit resting or not answering, at the next visit.
+                if (busy) this.checkedHere.delete(id)
                 this.setState(id, this.shown.get(id)?.copy.removedAt || ref?.removedAt ? 'removed' : 'unsettled')
             }
         }
@@ -406,7 +430,10 @@ export class MissingComments {
             : answer?.error === 'off'
               ? ''
               : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
-        if (answer?.error === 'busy' || answer?.stopped === 'busy') this.soonAgain()
+        if (busy) {
+            this.checkAfter = now + AGAIN_MS
+            this.soonAgain()
+        }
         this.render()
         this.afterwards()
     }
@@ -464,13 +491,18 @@ export class MissingComments {
         const inThread = entries.filter(entry => !entry.inNote)
         const inNote = entries.filter(entry => entry.inNote)
         const lines = [
+            fromLine(),
             entries.length &&
                 element(
                     'p',
+                    'status',
+                    `${comments(entries.length)} you read here ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now`,
+                ),
+            inThread.length &&
+                element(
+                    'p',
                     '',
-                    `${comments(entries.length)} you read here ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now.` +
-                        (inThread.length === 1 ? ' Your copy is back in its place:' : '') +
-                        (inThread.length > 1 ? ' Your copies are back in their places:' : ''),
+                    inThread.length === 1 ? 'Your copy is back in its place:' : 'Your copies are back in their places:',
                 ),
             inThread.length && element('ul', 'list', ...inThread.map(entry => element('li', '', this.jump(entry)))),
             inNote.length &&

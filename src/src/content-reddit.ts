@@ -15,7 +15,7 @@ import { classifyPostPage } from './parse_html/new'
 import { getMarkupConfig } from './markup-config'
 import { applyRemoteConfig } from './news'
 import { startArchive } from './archive-page'
-import { KEPT_COPY } from './archive-fill'
+import { KEPT_COPY, extensionNameLink } from './archive-fill'
 
 const USER_DELETED = 'rev-user-deleted'
 const MOD_REMOVED = 'rev-mod-removed'
@@ -205,9 +205,7 @@ const showRemovalStatus = ({
             a.href = href
             return a
         }
-        const options = link('#', 'Reveddit Real-Time')
-        options.addEventListener('click', () => browser.runtime.sendMessage({ action: 'open-options' }))
-        const from = element('div', 'rev-from', options, ' note')
+        const from = element('div', 'rev-from', extensionNameLink(), ' note')
         const post_path = window.location.pathname.split('/', 6).join('/')
         const reveddit_link = element(
             'p',

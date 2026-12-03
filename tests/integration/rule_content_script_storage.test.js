@@ -104,8 +104,16 @@ describe("the archive's page code", () => {
         const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
         await startArchive(true)
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
-        // Once the page settles it asks what's kept for the thread (Phase 2): a message too
-        expect(sent).toEqual(['archive-state', 'archive-save', 'archive-drop', 'archive-show', 'archive-kept'])
+        // It asks what's kept for the thread at once, and again once its reading
+        // settles (Phase 2): messages too
+        expect(sent).toEqual([
+            'archive-state',
+            'archive-kept',
+            'archive-kept',
+            'archive-save',
+            'archive-drop',
+            'archive-show',
+        ])
         for (const write of writes) expect(write).not.toHaveBeenCalled()
         expect(indexedDB.open).not.toHaveBeenCalled()
     })

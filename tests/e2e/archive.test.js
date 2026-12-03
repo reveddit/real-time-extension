@@ -118,7 +118,8 @@ test.describe('the personal archive', () => {
         const [copy] = await keptCopies(page)
         expect(copy.type).toBe('closed')
         expect(copy.text).toContain(WORDS)
-        expect(copy.text).toContain('Reveddit Real-Time kept this copy in this browser when you read it on')
+        expect(copy.text).toContain('Reveddit Real-Time note')
+        expect(copy.text).toContain('Your copy, kept in this browser when you read it on')
         expect(copy.text).not.toMatch(/reveddit\.com/i)
         // The page's own scripts get nothing through it
         expect(await page.evaluate(sel => document.querySelector(sel).shadowRoot, KEPT)).toBeNull()
@@ -304,8 +305,8 @@ test.describe('the personal archive', () => {
         await expect(placedFirst).toBeVisible()
         await expect.poll(() => noteText(page), { timeout: 30000 }).toContain("Reddit's pages say moderators removed 2 comments")
         expect((await keptCopies(page)).map(copy => copy.text)).toEqual([
-            expect.stringMatching(new RegExp(`Moderators removed it after that.*${WORDS}`)),
-            expect.stringMatching(/Moderators removed it after that.*A reply/),
+            expect.stringMatching(new RegExp(`Removed by moderators.*${WORDS}`)),
+            expect.stringMatching(/Removed by moderators.*A reply/),
         ])
     })
 })
