@@ -432,6 +432,10 @@ export class MissingComments {
               : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
         if (busy) {
             this.checkAfter = now + AGAIN_MS
+            // From now, so the count it starts can check: a timer set earlier,
+            // for copies still to show, would come before checkAfter
+            clearTimeout(this.again)
+            this.again = undefined
             this.soonAgain()
         }
         this.render()

@@ -864,6 +864,25 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
     })
 
+    it('checks again in a minute after another check was running, when copies still to show had set a timer first', async () => {
+        keptHere({ id: 't1_gone', parent: POST }, { id: 't1_late', parent: POST })
+        let shows = 0
+        unsettledShows(ids =>
+            ++shows === 1 ? { ok: true, copies: [copyOf('t1_gone')], later: ['t1_late'] } : { ok: true, copies: ids.map(copyOf), later: [] },
+        )
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(5000)
+        answers['archive-check'] = removedAll
+        answer({ ok: false, error: 'busy' })
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toHaveLength(2)
+        expect(sentOf('archive-check')[1].ids).toEqual(['t1_gone', 't1_late'])
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+    })
+
     it('reads nothing again on this visit after Reddit didn’t answer, whatever the page does next', async () => {
         keptHere({ id: 't1_gone', parent: POST })
         answers['archive-check'] = ({ ids }) => ({ ok: true, verdicts: {}, copies: [], later: ids, stopped: 'failed' })
