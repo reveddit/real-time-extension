@@ -331,6 +331,36 @@ test.describe('the personal archive', () => {
         expect(await onFilledCopy(page, A, 'copy', shown)).toBe(true)
     })
 
+    test("links a filled copy's time to the comment's own page, which a click there opens without folding the comment", async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
+        await expect.poll(() => bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
+        const link = 'https://www.reddit.com/r/pics/comments/abc123/comment/aaa/'
+        await context.route(link, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Its page</title>' }))
+        // What a script of Reddit's listening on the row would hear
+        await page.evaluate(id => {
+            window.rowClicks = 0
+            document
+                .querySelector(`shreddit-comment[thingid="${id}"] > details > summary`)
+                .addEventListener('click', () => window.rowClicks++)
+        }, A)
+        // A person's click with the key for a new tab, so the thread stays to look at
+        const { x, y, width, height } = await onByline(page, A, 'when', rectOfThis)
+        const opening = context.waitForEvent('page')
+        await page.keyboard.down('ControlOrMeta')
+        await page.mouse.click(x + width / 2, y + height / 2)
+        await page.keyboard.up('ControlOrMeta')
+        const tab = await opening
+        await expect.poll(() => tab.url()).toBe(link)
+        // The comment as it was: open, its row never pressed
+        expect(await page.evaluate(() => window.rowClicks)).toBe(0)
+        await expect(page.locator(`shreddit-comment[thingid="${A}"] > details`)).toHaveAttribute('open', '')
+    })
+
     test("shows nothing for an author's deletion, and lets the copy go", async ({ context, worker }) => {
         await turnOn(worker)
         await readFirst(context, worker)

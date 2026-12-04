@@ -48,6 +48,13 @@ export const extensionNameLink = () => {
 // A line of its own in the note, the start of a copy's first line
 export const fromLine = (tag: 'p' | 'span' = 'p') => element(tag, 'from', extensionNameLink(), ' note')
 
+// A copy's time where it links to the comment's own page (authorLine): the
+// time's own color, underlined when pointed at, as Reddit's are
+const WHEN_LINK_STYLES = `
+a.when { text-decoration: none; }
+a.when:hover { text-decoration: underline; }
+`
+
 const STYLES = `
 :host { display: block; margin: 4px 0 8px; }
 /* A placed copy's gutter reaches to where the words of Reddit's comments
@@ -91,6 +98,7 @@ ${FROM_STYLES}
 }
 .copy.unsettled .label { background: #65686b; }
 .detail, .aside, .when, .points { color: var(--color-neutral-content-weak, #787c7e); }
+${WHEN_LINK_STYLES}
 .aside:empty { display: none; }
 .author { margin: 0 0 4px; font-size: 12px; }
 .name { font-weight: 600; }
@@ -173,8 +181,21 @@ const EITHER = 'Not shown on Reddit: removed by a moderator, or deleted by its a
 // As Reddit names an account deleted since: no u/
 export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`)
 
+// The comment's own page on Reddit, which Reddit's row links a comment's time
+// to: this thread's address with the comment's id after it, so nothing of
+// Reddit's markup is read. None off a thread's address, as on the extension's
+// own pages, where the time is plain.
+const THREAD_PATH = /^\/(?:v|r|user)\/[^/?#]+\/comments\/[^/?#.]+/
+const linkOf = (id: string): string | undefined => {
+    const thread = (typeof window !== 'undefined' && window.location?.pathname?.match(THREAD_PATH)?.[0]) || ''
+    const comment = /^t1_([a-z0-9]+)$/i.exec(id)?.[1]
+    return thread && comment ? `${thread}/comment/${comment}/` : undefined
+}
+
 // Who wrote it, its score and how long ago, as Reddit shows them, where known.
-// The time says its date when hovered.
+// The time says its date when hovered, and links to the comment's own page
+// where that's known. A click there opens the page and never folds the
+// comment, whatever listens on the row of Reddit's that holds it.
 const authorLine = (copy: ShownCopy) => {
     const line = element('p', 'author', element('span', 'name', authorOf(copy)))
     if (copy.score !== undefined) {
@@ -184,8 +205,13 @@ const authorLine = (copy: ShownCopy) => {
         )
     }
     if (copy.created) {
-        const when = element('span', 'when', ago(copy.created))
+        const link = linkOf(copy.id)
+        const when = element(link ? 'a' : 'span', 'when', ago(copy.created))
         when.title = fullTime(copy.created)
+        if (link) {
+            when.setAttribute('href', link)
+            when.addEventListener('click', event => event.stopPropagation())
+        }
         line.append(' · ', when)
     }
     return line
@@ -258,6 +284,7 @@ const BYLINE_STYLES = `
 .author { margin: 0; font-size: 12px; line-height: 16px; }
 .name { font-weight: 600; }
 .points, .when { color: var(--color-neutral-content-weak, #787c7e); }
+${WHEN_LINK_STYLES}
 `
 const OLD_BYLINE_STYLES = `
 :host { display: inline; }

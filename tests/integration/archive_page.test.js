@@ -938,6 +938,10 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         const authorOf = id => roots.get(hostOf(id)).querySelector('.author')
         expect(authorOf('t1_a').textContent).toBe('u/someone · 42 points · 1 day, 3 hours ago')
         expect(authorOf('t1_a').querySelector('.when').title).toContain('2026')
+        // The time links to the comment's own page, from the thread's address
+        // and the comment's id, as Reddit's row links a comment's time
+        const when = authorOf('t1_a').querySelector('.when')
+        expect([when.tagName, when.getAttribute('href')]).toEqual(['A', '/r/pics/comments/abc123/comment/a/'])
         expect(authorOf('t1_b').textContent).toBe('u/someone · 1 point')
         expect(authorOf('t1_c').textContent).toBe('u/someone')
         // The note's name, the label and when it was read share one line
@@ -1626,6 +1630,20 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         details.querySelector(':scope > summary').addEventListener('click', () => pressed++)
         byline.click()
         expect(pressed).toBe(1)
+    })
+
+    it('links the time in a filled copy’s byline to the comment’s own page, as Reddit’s row did', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...copyOf(id), created: CREATED_MS })),
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_rem', { kind: 'removed' })]))
+        await settled()
+        const when = roots.get(bylineIn(tombstone('t1_rem'))).querySelector('.when')
+        expect([when.tagName, when.getAttribute('href')]).toEqual(['A', '/r/pics/comments/abc123/comment/rem/'])
+        expect(when.title).toContain('2026')
     })
 
     it('where Reddit’s row isn’t found, the filled copy says who wrote it, and folds with its tombstone by a "−" that presses the row', async () => {

@@ -80,6 +80,8 @@ describe("the what's-new page", () => {
         expect(byline.nextElementSibling).toBeNull()
         expect(byline.parentElement.nextElementSibling.firstElementChild).toBe(page.document.querySelector('.rev-kept-copy'))
         expect(page.roots.get(byline).querySelector('.author').textContent).toBe('u/marmot_tuesday · 41 points · 5 hours ago')
+        // Off a thread's address its time links nowhere: the comment is made up
+        expect(page.roots.get(byline).querySelector('.when').tagName).toBe('SPAN')
         expect(copy.querySelector('.author').hidden).toBe(true)
         expect(page.document.body.textContent).not.toContain('[deleted]')
         expect(page.document.body.textContent).not.toContain('Comment removed by moderator')
