@@ -3,9 +3,10 @@
 // (archive-background.ts), and shows a kept copy in place of a moderator's
 // tombstone (archive-fill.ts). It reads what the page already shows and asks
 // Reddit for nothing. The next arrival stops it, as own-status.ts's watch
-// stops, and the background tells it when the archive is turned off or cleared.
+// stops, and the background tells it when the archive is turned off or
+// cleared, and when copies are dropped or forgotten.
 import browser from 'webextension-polyfill'
-import { DELETED_AUTHOR, getFullIDsFromPath, isPlaceholderText, VIEWER_BLOCKED } from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath, isPlaceholderText, isTitleStandIn, VIEWER_BLOCKED } from './common'
 import {
     attributeOf,
     commentIdOf,
@@ -34,9 +35,11 @@ import {
     ARCHIVE_DROP,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
+    ARCHIVE_FORGOTTEN,
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
+    MAX_TITLE,
     PageComment,
     ShownCopy,
 } from './archive-messages'
@@ -168,6 +171,27 @@ function oldRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     }
 }
 
+// The thread's title as its page shows it, for the removals page's "On:" line:
+// new reddit's post element, by its post-title or its heading, or old
+// reddit's link. None while the page doesn't show it yet, nor ever Reddit's
+// stand-in for a removed post's (common.ts isTitleStandIn).
+const threadTitle = (isNewReddit: boolean, post: string): string => {
+    let title: string | null | undefined
+    if (isNewReddit) {
+        const el = Array.from(document.querySelectorAll('shreddit-post')).find(
+            p => attributeOf(p, getMarkupConfig().postIdAttributes) === post,
+        )
+        title = el?.getAttribute('post-title') || el?.querySelector(':scope > [slot="title"]')?.textContent
+    } else {
+        const el = Array.from(document.querySelectorAll('#siteTable > .thing.link')).find(
+            p => p.getAttribute('data-fullname') === post,
+        )
+        title = el?.querySelector('a.title')?.textContent
+    }
+    const text = (title || '').replace(/\s+/g, ' ').trim()
+    return text.length <= MAX_TITLE && !isTitleStandIn(text) ? text : ''
+}
+
 type Deadline = { timeRemaining: () => number }
 const whenIdle = (task: (deadline: Deadline) => void) => {
     if (typeof requestIdleCallback === 'function') requestIdleCallback(task, { timeout: 2000 })
@@ -190,6 +214,8 @@ class Arrival {
     private queue = new Map<Element, number>()
     private kept = 0
     private toSave: PageComment[] = []
+    // The thread's title, once the page shows it, sent with its comments
+    private title = ''
     // Moderators' tombstones, by id: to ask about, and asked about
     private toAsk = new Map<string, Element>()
     private asking = new Map<string, Element>()
@@ -207,7 +233,7 @@ class Arrival {
         private ctx: PageContext,
         presentSeen: number,
     ) {
-        this.missing = new MissingComments(isNewReddit, ctx.post, ctx.focus)
+        this.missing = new MissingComments(isNewReddit, ctx.post, ctx.focus, ctx.subreddit)
         const selector = isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT
         document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
         this.watch = observe(document, selector, el => {
@@ -229,6 +255,12 @@ class Arrival {
     // Copies dropped, in this tab or another: off the note's list too
     dropped(ids: string[]) {
         this.missing.dropped(ids)
+    }
+
+    // Copies forgotten on the removals page: off the note's list, never left
+    // as an author's tombstone
+    forgotten(ids: string[]) {
+        this.missing.forgotten(ids)
     }
 
     private take(el: Element, seen: number) {
@@ -307,7 +339,11 @@ class Arrival {
             this.stop(false)
             return
         }
-        while (this.toSave.length) message({ action: ARCHIVE_SAVE, comments: this.toSave.splice(0, MAX_SAVE_BATCH) })
+        if (this.toSave.length) this.title ||= threadTitle(this.isNewReddit, this.ctx.post)
+        const title = this.title ? { post: this.ctx.post, title: this.title } : {}
+        while (this.toSave.length) {
+            message({ action: ARCHIVE_SAVE, comments: this.toSave.splice(0, MAX_SAVE_BATCH), ...title })
+        }
         while (this.toDrop.size) {
             const ids = [...this.toDrop].slice(0, MAX_ASKED)
             ids.forEach(id => this.toDrop.delete(id))
@@ -477,6 +513,15 @@ function listen(isNewReddit: boolean) {
             const ids = request.ids.map(String)
             dropKeptCopies(ids)
             current?.dropped(ids)
+            return
+        }
+        // Copies forgotten on the removals page: down as clearing takes them,
+        // from what Back would put back too
+        if (request?.action === ARCHIVE_FORGOTTEN) {
+            if (!Array.isArray(request.ids)) return
+            const ids = request.ids.map(String)
+            removeKeptCopies(ids)
+            current?.forgotten(ids)
             return
         }
         if (request?.action !== ARCHIVE_CHANGED) return

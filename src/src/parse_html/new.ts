@@ -25,7 +25,7 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
-import { DELETED_AUTHOR } from '../common'
+import { DELETED_AUTHOR, isPlaceholderText, VIEWER_BLOCKED } from '../common'
 import { CheckVerdict } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
@@ -428,7 +428,9 @@ export const classifyCommentPage = (
 // worker has no DOM: author [deleted] and marked as its author's deletion is a
 // deletion; author [deleted], unmarked, with no words of its own before its
 // first reply, and still carrying its post and permalink, is a moderator's
-// removal. Anything else is unknown: a page without the comment, a live one, a
+// removal. A real author with words of its own is live (K1): never a name in
+// brackets, as "[unavailable]" is across a block, nor Reddit's stand-in for
+// words it took away. Anything else is unknown: a page without the comment, a
 // challenge, a gate or a login wall. Never removed from absence, unlike
 // classifyCommentPage.
 // A bare attribute (is-comment-deleted), outside any quoted value
@@ -439,6 +441,22 @@ const hasBareAttr = (tagAttrs: string, name: string): boolean =>
     )
 // Where a comment's own part ends: its first reply, or its end
 const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
+// Words of a comment's own, in its own part: something in its text slot, a
+// picture alone too, but never only Reddit's stand-in ("[ Removed by Reddit ]")
+// nor empty wrappers
+const MEDIA_TAG_REGEX = /<(?!(?:div|span|p|br)\b)[a-z]/i
+const hasOwnWords = (own: string, slots: string[]): boolean => {
+    for (const m of own.matchAll(SLOT_TAG_REGEX)) {
+        if (!slots.includes(m[2])) continue
+        const inner = elementInner(own, (m.index || 0) + m[0].length, m[1]).replace(/<!--[\s\S]*?-->/g, '')
+        const text = inner
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        if (text ? !isPlaceholderText(text) && text !== VIEWER_BLOCKED : MEDIA_TAG_REGEX.test(inner)) return true
+    }
+    return false
+}
 export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict => {
     const markup = getMarkupConfig()
     for (const m of html.matchAll(COMMENT_TAG_REGEX)) {
@@ -447,12 +465,15 @@ export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict
         for (const [name, value] of Object.entries(parseAttrs(m[1]))) attrs[name.toLowerCase()] = value
         const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
         if (!markup.commentIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === commentId)) continue
-        if (ownAttr(attrs, 'author') !== DELETED_AUTHOR) return 'unknown'
-        if (markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))) return 'deleted'
-        if (!valueOf(markup.commentPostAttributes) || !valueOf(markup.commentPermalinkAttributes)) return 'unknown'
+        const author = ownAttr(attrs, 'author') || ''
         const rest = html.slice((m.index || 0) + m[0].length)
         const end = rest.search(OWN_PART_END_REGEX)
         const own = end < 0 ? rest : rest.slice(0, end)
+        if (author !== DELETED_AUTHOR) {
+            return author && !author.startsWith('[') && hasOwnWords(own, markup.commentTextSlots) ? 'live' : 'unknown'
+        }
+        if (markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))) return 'deleted'
+        if (!valueOf(markup.commentPostAttributes) || !valueOf(markup.commentPermalinkAttributes)) return 'unknown'
         return markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed'
     }
     return 'unknown'

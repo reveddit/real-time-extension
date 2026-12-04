@@ -395,6 +395,8 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         seen: Date.now(),
     })
     const NAMED = /t1_|t3_|abc123|secretsub|someauthor|comments\//
+    const REMOVALS_URL = 'chrome-extension://fakeid/src/removals.html'
+    const removalsPage = { url: REMOVALS_URL, tab: { id: 8, url: REMOVALS_URL } }
     // A store that refuses every write, as a full disk does
     const fullDisk = () => {
         closeArchiveStore()
@@ -414,6 +416,7 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         ['a question about tombstones every 3 seconds', i => background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(i).id] }, tab)],
         ["a deletion's drop every 3 seconds", i => background.send({ action: 'archive-drop', post: 't3_abc123', ids: [read(i).id] }, tab)],
         ["the list of what's kept, as each thread page asks, every 3 seconds", () => background.send({ action: 'archive-kept', post: 't3_abc123' }, tab)],
+        ['the removals page read every 3 seconds', i => background.send({ action: 'archive-removals', offset: i % 2 ? 0 : 50 }, removalsPage)],
         [
             'a batch every 3 seconds that a full disk refuses',
             i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
@@ -466,10 +469,24 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         await background.send({ action: 'archive-check', post: 't3_abc123', ids: [removed, read(2).id] }, tab)
         const lines = (await savedLines()).slice(before)
         expect(lines.filter(line => line.includes('personal archive'))).toEqual([
-            '[reveddit] personal archive: a check found 1 removed, 0 deleted, 1 unknown',
+            '[reveddit] personal archive: a check found 1 removed, 0 deleted, 1 live, 0 unknown',
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000
+    })
+
+    it('a Forget from the removals page is one line of counts, naming nothing', async () => {
+        await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
+        await background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(1).id] }, tab)
+        const before = (await savedLines()).length
+        await background.send({ action: 'archive-forget', ids: [read(1).id] }, removalsPage)
+        await background.send({ action: 'archive-forget', community: 'secretsub' }, removalsPage)
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            '[reveddit] personal archive: 1 forgotten from the removals page',
+            '[reveddit] personal archive: 1 forgotten from the removals page',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
     })
 
     it('a Clear from the options page is one line, naming nothing', async () => {

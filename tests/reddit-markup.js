@@ -15,10 +15,10 @@ export const CREATED_MS = Date.UTC(2026, 10, 27, 7, 52, 53, 242)
 const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/comment/${id.slice(3)}/`
 
 // The title is why a post's own words must not count
-export const postElement = (id, { banner, author = 'someone' } = {}) =>
+export const postElement = (id, { banner, author = 'someone', title = 'Why was my post removed by moderators?' } = {}) =>
     `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/" ` +
     `subreddit-prefixed-name="r/${SUBREDDIT}">` +
-    `<h1 slot="title">Why was my post removed by moderators?</h1>` +
+    `<h1 slot="title">${title}</h1>` +
     (banner ? `<div slot="post-removed-banner"><span>${banner}</span></div>` : '') +
     `</shreddit-post>`
 
@@ -171,8 +171,8 @@ export const commentTree = (comments, { post = POST } = {}) =>
 
 // A thread page's post and comment tree, with the sort it says it shows
 // (CONFIDENCE, TOP, NEW, OLD, CONTROVERSIAL, QA) where given
-export const thread = (comments, { post = POST, sort } = {}) =>
-    postElement(post, { author: 'op' }) +
+export const thread = (comments, { post = POST, sort, title } = {}) =>
+    postElement(post, { author: 'op', title }) +
     (sort ? `<shreddit-comment-tree-stats total-comments="1" sort="${sort}"></shreddit-comment-tree-stats>` : '') +
     commentTree(comments, { post })
 
@@ -242,10 +242,15 @@ const oldScores = (score, vote) => {
 
 // An old reddit thread, its sort menu showing the sort given (best, top, new,
 // old, controversial, q&a) where given
-export const oldThread = (comments, { post = POST, sort } = {}) =>
+export const oldThread = (comments, { post = POST, sort, title } = {}) =>
     `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
     `<div class=" thing id-${post} link self" data-fullname="${post}" data-subreddit="${SUBREDDIT}" ` +
-    `data-subreddit-type="public" data-nsfw="false"></div></div>` +
+    `data-subreddit-type="public" data-nsfw="false">` +
+    (title
+        ? `<div class="entry unvoted"><div class="top-matter"><p class="title">` +
+          `<a class="title may-blank" href="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/">${title}</a></p></div></div>`
+        : '') +
+    `</div></div>` +
     `<div class="commentarea">` +
     (sort
         ? `<div class="menuarea"><div class="spacer"><span class="dropdown-title lightdrop">sorted by: </span>` +

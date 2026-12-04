@@ -26,7 +26,14 @@ import {
     oldThread,
 } from '../reddit-markup.js'
 import { setMarkupConfig } from '../../src/src/markup-config'
-import { ARCHIVE_CHANGED, ARCHIVE_DROPPED, MAX_KEPT_HTML, MAX_CHECKED_AT_ONCE, dueForCheck } from '../../src/src/archive-messages'
+import {
+    ARCHIVE_CHANGED,
+    ARCHIVE_DROPPED,
+    ARCHIVE_FORGOTTEN,
+    MAX_KEPT_HTML,
+    MAX_CHECKED_AT_ONCE,
+    dueForCheck,
+} from '../../src/src/archive-messages'
 
 const { utcMs } = await import('../../src/src/comment-dom')
 const { startArchive, _resetArchivePage, MAX_PER_ARRIVAL, SEND_EVERY_MS } = await import(
@@ -629,6 +636,20 @@ describe('tombstones on new reddit', () => {
         }
     })
 
+    it('gives back a filled tombstone as Reddit drew it when its copy is forgotten on the removals page, never as its author’s deletion', async () => {
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => ({ ...copy, id })), later: [] })
+        const html = thread([
+            comment('t1_removed', { kind: 'removed', replies: comment('t1_reply', { kind: 'removed', parent: 't1_removed' }) }),
+        ])
+        await open(THREAD, html)
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_FORGOTTEN, ids: ['t1_removed'] }))
+        expect(keptCopyOf('t1_removed')?.closest('shreddit-comment')).not.toBe(tombstone('t1_removed'))
+        expect(leftIn('t1_removed')).toEqual([])
+        expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
+        expect(keptCopyOf('t1_reply')).toBeTruthy()
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
     it('shows again what an earlier run hid in Reddit’s tombstones, as after an update injects it again', async () => {
         answers['archive-show'] = { ok: true, copies: [], later: [] }
         const drawn = comment('t1_removed', { kind: 'removed' })
@@ -782,6 +803,38 @@ describe('Reddit’s times', () => {
 // Phase 2 (archive-missing.ts): which comments read here the thread leaves out,
 // where nothing on the page could still hide them, ancestors first, and those
 // with no place known once the whole thread shows
+describe('a thread’s title, sent with its comments for the removals page', () => {
+    const titlesSent = () => sentOf('archive-save').map(({ post, title }) => ({ post, title }))
+
+    it('reads new reddit’s post title, its spaces as one', async () => {
+        await open(THREAD, thread([comment('t1_a')], { title: 'Why did  the Romans\n build roads?' }))
+        expect(titlesSent()).toEqual([{ post: POST, title: 'Why did the Romans build roads?' }])
+    })
+
+    it('reads old reddit’s post title', async () => {
+        await open(THREAD, oldThread([oldComment('t1_a')], { title: 'Why did the Romans build roads?' }), { newReddit: false })
+        expect(titlesSent()).toEqual([{ post: POST, title: 'Why did the Romans build roads?' }])
+    })
+
+    it.each([
+        ['a moderator’s stand-in', '[ Removed by moderator ]'],
+        ['Reddit’s stand-in', '[ Removed by Reddit ]'],
+        ['old reddit’s stand-in', '[removed]'],
+        ['an author’s deletion', '[deleted by user]'],
+        ['none at all', ''],
+        ['one longer than any title', 'x'.repeat(601)],
+    ])('sends none for %s', async (_, title) => {
+        await open(THREAD, thread([comment('t1_a')], { title }))
+        expect(savedIds()).toEqual(['t1_a'])
+        expect(titlesSent()).toEqual([{ post: undefined, title: undefined }])
+    })
+
+    it('sends none with nothing to save', async () => {
+        await open(THREAD, thread([comment('t1_rem', { kind: 'removed' })]))
+        expect(sentOf('archive-save')).toEqual([])
+    })
+})
+
 describe('what the page leaves out, as counted', () => {
     const page = ({ on = [], loaded = true, complete = [], single = false, focus = [], removals = [], whole = false } = {}) => ({
         has: id => on.includes(id),
@@ -850,15 +903,15 @@ describe('what the page leaves out, as counted', () => {
             [],
         ],
     ])('in place: %s', (_, kept, view, inPlace) => {
-        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [] })
+        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [], parents: new Map() })
     })
 
     it.each([
         ['a parent neither kept nor on the page', { id: 't1_b', parent: 't1_nobody' }],
         ['no parent known', { id: 't1_b', parent: '' }],
     ])('with %s: listed apart once the whole thread shows, and not before', (_, ref) => {
-        expect(missingCandidates([ref], page({ whole: true }))).toEqual({ inPlace: [], orphans: ['t1_b'] })
-        expect(missingCandidates([ref], page())).toEqual({ inPlace: [], orphans: [] })
+        expect(missingCandidates([ref], page({ whole: true }))).toEqual({ inPlace: [], orphans: ['t1_b'], parents: new Map() })
+        expect(missingCandidates([ref], page())).toEqual({ inPlace: [], orphans: [], parents: new Map() })
     })
 
     it('lists a bare record apart with the copy under it, never on its own', () => {
@@ -866,8 +919,96 @@ describe('what the page leaves out, as counted', () => {
             { id: 't1_d', parent: 't1_nobody', deleted: true },
             { id: 't1_r', parent: 't1_d' },
         ]
-        expect(missingCandidates(chain, page({ whole: true }))).toEqual({ inPlace: [], orphans: ['t1_d', 't1_r'] })
-        expect(missingCandidates(chain.slice(0, 1), page({ whole: true }))).toEqual({ inPlace: [], orphans: [] })
+        expect(missingCandidates(chain, page({ whole: true }))).toEqual({
+            inPlace: [],
+            orphans: ['t1_d', 't1_r'],
+            parents: new Map(),
+        })
+        expect(missingCandidates(chain.slice(0, 1), page({ whole: true }))).toEqual({ inPlace: [], orphans: [], parents: new Map() })
+    })
+
+    // K1: a comment a check found live, which the page leaves out
+    const LIVE = CREATED_MS
+    it.each([
+        ['never the comment itself', [{ id: 't1_live', parent: POST, liveAt: LIVE }], {}, [], []],
+        [
+            'its reply, under the comment on the page above it',
+            [
+                { id: 't1_r', parent: 't1_live' },
+                { id: 't1_live', parent: 't1_a', liveAt: LIVE },
+            ],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            ['t1_r'],
+            [['t1_r', 't1_a']],
+        ],
+        [
+            'its reply at the top level, where it was',
+            [
+                { id: 't1_r', parent: 't1_live' },
+                { id: 't1_live', parent: POST, liveAt: LIVE },
+            ],
+            {},
+            ['t1_r'],
+            [['t1_r', POST]],
+        ],
+        [
+            'a reply past two in a row',
+            [
+                { id: 't1_r', parent: 't1_l2' },
+                { id: 't1_l2', parent: 't1_l1', liveAt: LIVE },
+                { id: 't1_l1', parent: 't1_a', liveAt: LIVE },
+            ],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            ['t1_r'],
+            [['t1_r', 't1_a']],
+        ],
+        [
+            'its reply under a missing comment above it, which comes first',
+            [
+                { id: 't1_r', parent: 't1_live' },
+                { id: 't1_live', parent: 't1_gone', liveAt: LIVE },
+                { id: 't1_gone', parent: POST },
+            ],
+            {},
+            ['t1_gone', 't1_r'],
+            [['t1_r', 't1_gone']],
+        ],
+        [
+            'its reply under it, where the page shows it',
+            [
+                { id: 't1_r', parent: 't1_live' },
+                { id: 't1_live', parent: POST, liveAt: LIVE },
+            ],
+            { on: ['t1_live'], complete: ['t1_live'] },
+            ['t1_r'],
+            [],
+        ],
+        [
+            'not its reply while the comment above may still load it',
+            [
+                { id: 't1_r', parent: 't1_live' },
+                { id: 't1_live', parent: 't1_a', liveAt: LIVE },
+            ],
+            { on: ['t1_a'] },
+            [],
+            [['t1_r', 't1_a']],
+        ],
+        ['old reddit’s "[removed]" on it, at once', [{ id: 't1_rem', parent: POST, liveAt: LIVE }], { on: ['t1_rem'], removals: ['t1_rem'] }, ['t1_rem'], []],
+        ['one with a removal known, whatever a check said before', [{ id: 't1_rem', parent: POST, liveAt: LIVE, removedAt: LIVE + 1 }], {}, ['t1_rem'], []],
+    ])('past one found live: %s', (_, kept, view, inPlace, parents) => {
+        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [], parents: new Map(parents) })
+    })
+
+    it('lists apart the reply of one found live with no place, never the one found live', () => {
+        const kept = [
+            { id: 't1_r', parent: 't1_live' },
+            { id: 't1_live', parent: 't1_nobody', liveAt: LIVE },
+        ]
+        expect(missingCandidates(kept, page({ whole: true }))).toEqual({
+            inPlace: [],
+            orphans: ['t1_r'],
+            parents: new Map([['t1_r', 't1_nobody']]),
+        })
     })
 })
 
@@ -884,6 +1025,9 @@ describe('when a copy is checked again on its own', () => {
         ['known removed from its tombstone, never checked', { removedAt: 0 }, 0, false],
         ['known removed from its tombstone a year ago', { removedAt: 0 }, 365 * DAY, false],
         ['found removed at a time to come', { checkedAt: DAY, removedAt: DAY }, 0, false],
+        // Nor one a check found live, until it's read live or a removal shows (K1)
+        ['found live by a check a moment ago', { liveAt: 0 }, 1000, false],
+        ['found live by a check a year ago', { liveAt: 0 }, 365 * DAY, false],
     ])('%s', (_, ref, now, due) => {
         const at = CREATED_MS
         const shifted = Object.fromEntries(Object.entries(ref).map(([key, value]) => [key, value + at]))
@@ -1129,6 +1273,105 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         // Turned off, the tombstone goes with the copies
         tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: false, reset: true }))
         expect(placed('t1_gone')).toBeNull()
+    })
+
+    it('takes down a copy whose comment a check finds still on Reddit, with no line of its own, its reply moved up into its place (K1)', async () => {
+        keptHere({ id: 't1_reply', parent: 't1_live' }, { id: 't1_live', parent: 't1_a' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        answers['archive-check'] = () => ({
+            ok: true,
+            verdicts: { t1_reply: 'removed', t1_live: 'live', t1_gone: 'unknown' },
+            copies: [],
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toHaveLength(1)
+        expect(placed('t1_live')).toBeNull()
+        expect(placed('t1_reply').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(placed('t1_reply').parentElement.closest('.rev-inserted-comment')).toBeNull()
+        expect(saidOf(hostOf('t1_reply'))).toBe('Removed by moderators')
+        expect(noteText()).toContain("2 comments you read here aren't shown on Reddit now")
+        expect(noteText()).toContain('1 comment is still on Reddit, so its copy is gone.')
+        expect(noteText()).toContain("For 1 comment, Reddit's page didn't say which.")
+        expect(note().querySelectorAll('.jump')).toHaveLength(2)
+        // Nothing more is read of it on this visit
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+        expect(sentOf('archive-check').slice(1).flatMap(m => m.ids)).not.toContain('t1_live')
+    })
+
+    it('on later visits, days later too, shows no copy of a comment a check found live, and reads it no more (K1)', async () => {
+        keptHere({ id: 't1_live', parent: 't1_a', liveAt: CREATED_MS - 30 * 24 * 60 * 60 * 1000 }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+        expect(placed('t1_live')).toBeNull()
+        expect(sentOf('archive-show')).toEqual([])
+        expect(sentOf('archive-check')).toEqual([])
+        expect(note()).toBeUndefined()
+    })
+
+    it('puts a kept reply of a comment found live where that copy would have gone, under the comment on the page or the copy above it (K1)', async () => {
+        keptHere({ id: 't1_r1', parent: 't1_live' }, { id: 't1_live', parent: 't1_a', liveAt: CREATED_MS }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_r1'], unsettled: true }])
+        expect(placed('t1_r1').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(placed('t1_live')).toBeNull()
+    })
+
+    it('puts it under the copy above the comment found live, where that copy is placed (K1)', async () => {
+        keptHere(
+            { id: 't1_r1', parent: 't1_live' },
+            { id: 't1_live', parent: 't1_gone', liveAt: CREATED_MS },
+            { id: 't1_gone', parent: 't1_a' },
+            { id: 't1_a', parent: POST },
+        )
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(placed('t1_r1').parentElement.closest('.rev-inserted-comment').dataset.revId).toBe('t1_gone')
+        expect(placed('t1_live')).toBeNull()
+    })
+
+    it('fills old reddit’s "[removed]" at once though a check found the comment live before (K1)', async () => {
+        keptHere({ id: 't1_rem', parent: POST, liveAt: CREATED_MS })
+        answers['archive-show'] = ({ ids, unsettled }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...copyOf(id), ...(!unsettled && { removedAt: Date.now() }) })),
+            later: [],
+        })
+        await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
+        await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_rem'] }])
+        expect(saidOf(document.querySelector('.thing.comment.deleted > .entry .rev-kept-copy'))).toBe('Removed by moderators')
+    })
+
+    it('takes down copies forgotten on the removals page as clearing does, never as its author’s tombstone, the reply under one moved up', async () => {
+        keptHere({ id: 't1_reply', parent: 't1_gone' }, { id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(saidOf(hostOf('t1_gone'))).toBe('Removed by moderators')
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_FORGOTTEN, ids: ['t1_gone'] }))
+        expect(placed('t1_gone')).toBeNull()
+        expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
+        expect(placed('t1_reply').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(noteText()).toContain("1 comment you read here isn't shown on Reddit now")
+        expect(noteText()).not.toContain('deleted by its author')
+        expect(note().querySelectorAll('.jump')).toHaveLength(1)
+        // The next count shows it no more, as the store forgot it too
+        answers['archive-kept'].kept = answers['archive-kept'].kept.filter(ref => ref.id !== 't1_gone')
+        addToTree(comment('t1_more'))
+        await settled()
+        expect(placed('t1_gone')).toBeNull()
+    })
+
+    it('links its note to the removals page for the thread’s community, which the background opens', async () => {
+        keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        const link = note().querySelector('.more a')
+        expect(note().querySelector('.more').textContent).toBe('See the removed posts and comments you read in r/pics')
+        link.click()
+        expect(sentOf('archive-open-removals')).toEqual([{ action: 'archive-open-removals', community: 'pics' }])
     })
 
     it('leaves a tombstone for a copy another tab found its author deleted', async () => {
@@ -1558,6 +1801,20 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
         expect(sentOf('archive-check')).toEqual([])
         expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
+    })
+
+    it('gives back old reddit’s "[removed]" when its copy is forgotten on the removals page', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        showsRemovals()
+        await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
+        await settled()
+        const entry = document.querySelector('.thing.comment.deleted > .entry')
+        expect(entry.querySelector('.rev-kept-copy')).toBeTruthy()
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_FORGOTTEN, ids: ['t1_rem'] }))
+        expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(0)
+        expect(entry.querySelector('.tagline').style.display).not.toBe('none')
+        expect([...entry.querySelectorAll('[data-rev-hidden]')]).toEqual([])
+        expect(note()).toBeUndefined()
     })
 
     // A copy placed in the thread folds by a button before who wrote it

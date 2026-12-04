@@ -15,6 +15,9 @@ import {
     keptOfPost,
     keptUnder,
     markChecked,
+    markLive,
+    keptRemovals,
+    forgetCopies,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -32,20 +35,21 @@ const comment = (id, changes = {}) => ({
     ...changes,
 })
 
-// Everything in the comments store, as a test reads it
-const stored = async () => {
+// Everything in a store, as a test reads it: the comments by default
+const stored = async (name = 'comments', key = 'id') => {
     const db = await new Promise((resolve, reject) => {
         const r = indexedDB.open('personal-archive')
         r.onsuccess = () => resolve(r.result)
         r.onerror = () => reject(r.error)
     })
     const all = await new Promise(resolve => {
-        const r = db.transaction('comments').objectStore('comments').getAll()
+        const r = db.transaction(name).objectStore(name).getAll()
         r.onsuccess = () => resolve(r.result)
     })
     db.close()
-    return Object.fromEntries(all.map(record => [record.id, record]))
+    return Object.fromEntries(all.map(record => [record[key], record]))
 }
+const threads = () => stored('threads', 'post')
 
 beforeEach(async () => {
     closeArchiveStore()
@@ -117,14 +121,16 @@ describe('the personal archive store', () => {
 
     it('shows a copy only under its own post, counting from then for its age and noting when', async () => {
         await keepComments([comment('t1_a')])
-        expect(await showCopies('t3_other', ['t1_a'], NOW)).toEqual([])
-        const [shown] = await showCopies('t3_post', ['t1_a', 't1_missing'], NOW)
-        expect(shown).toMatchObject({ id: 't1_a', readAt: NOW - DAY, lastSeen: NOW, removedAt: NOW })
-        await showCopies('t3_post', ['t1_a'], NOW + DAY)
-        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, lastSeen: NOW + DAY })
+        expect(await showCopies('t3_other', ['t1_a'], NOW, 'thread')).toEqual([])
+        const [shown] = await showCopies('t3_post', ['t1_a', 't1_missing'], NOW, 'thread')
+        expect(shown).toMatchObject({ id: 't1_a', readAt: NOW - DAY, lastSeen: NOW, removedAt: NOW, how: 'thread' })
+        // Found again, as by a check: when and how it was first found stay
+        await showCopies('t3_post', ['t1_a'], NOW + DAY, 'check')
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, how: 'thread', lastSeen: NOW + DAY })
         // Read live again after that: reinstated
         await keepComments([comment('t1_a', { seen: NOW + 2 * DAY })])
         expect((await stored()).t1_a).not.toHaveProperty('removedAt')
+        expect((await stored()).t1_a).not.toHaveProperty('how')
     })
 
     it('drops copies only under their own post', async () => {
@@ -140,7 +146,7 @@ describe('the personal archive store', () => {
 
     it('keeps a copy known removed when its author deletes the comment afterwards, which the user counts a removal', async () => {
         await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' }), comment('t1_c')])
-        await showCopies('t3_post', ['t1_a'], NOW)
+        await showCopies('t3_post', ['t1_a'], NOW, 'thread')
         // New reddit draws it "Comment deleted by user" (t1_n67nggh), asked
         // about beside a fresh deletion
         expect(await dropCopies('t3_post', ['t1_a', 't1_c'], NOW + DAY)).toEqual(['t1_c'])
@@ -149,7 +155,7 @@ describe('the personal archive store', () => {
         expect(kept).not.toHaveProperty('deletedAt')
         expect((await archiveUsage()).comments).toBe(2)
         // Old reddit's "[removed]" is filled with it still
-        expect(await showCopies('t3_post', ['t1_a'], NOW + 2 * DAY)).toEqual([
+        expect(await showCopies('t3_post', ['t1_a'], NOW + 2 * DAY, 'thread')).toEqual([
             expect.objectContaining({ id: 't1_a', html: '<p>Words</p>', removedAt: NOW }),
         ])
     })
@@ -176,10 +182,12 @@ describe('the personal archive store', () => {
         expect((await keptUnder('t3_post', ['t1_a', 't1_b'])).map(c => c.id)).toEqual(['t1_b'])
         await markChecked('t3_post', ['t1_a'], NOW)
         expect((await stored()).t1_a).not.toHaveProperty('checkedAt')
-        expect(await showCopies('t3_post', ['t1_a'], NOW)).toEqual([])
-        const [shown] = await showCopies('t3_post', ['t1_a'], NOW + DAY, false)
+        expect(await showCopies('t3_post', ['t1_a'], NOW, 'thread')).toEqual([])
+        const [shown] = await showCopies('t3_post', ['t1_a'], NOW + DAY)
         expect(shown).toMatchObject({ id: 't1_a', deletedAt: NOW, lastSeen: NOW + DAY })
         expect(shown).not.toHaveProperty('removedAt')
+        // A tombstone, never counted as missing
+        expect(shown).not.toHaveProperty('goneAt')
         // Dropped again, as Reddit's own tombstone shows: nothing more
         expect(await dropCopies('t3_post', ['t1_a'], NOW + DAY)).toEqual([])
         expect((await stored()).t1_a).toMatchObject({ deletedAt: NOW })
@@ -225,7 +233,7 @@ describe('the personal archive store', () => {
         expect((await archiveUsage()).comments).toBe(1)
         // Shown in place since then counts as seen
         await keepComments([comment('t1_shown', { seen: NOW - 20 * DAY })])
-        await showCopies('t3_post', ['t1_shown'], NOW)
+        await showCopies('t3_post', ['t1_shown'], NOW, 'thread')
         expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0 })
         expect(Object.keys(await stored())).toEqual(['t1_shown'])
     })
@@ -304,5 +312,362 @@ describe("what a thread's page and a clicked check read (Phase 2)", () => {
         expect(await keptOfPost('t3_other')).toEqual([{ id: 't1_c', parent: 't3_other' }])
         await keepComments([comment('t1_a', { seen: NOW + 1000 })])
         expect(await keptOfPost('t3_post')).toEqual([{ id: 't1_a', parent: 't3_post' }])
+    })
+})
+
+// Version 1, as 0.0.6.0 made it, with records of its own: the comments store
+// by id with its post and lastSeen indexes, and the threads store by post with
+// its lastVisit index
+const makeVersion1 = async (comments, threadRecords) => {
+    const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open('personal-archive', 1)
+        r.onupgradeneeded = () => {
+            const store = r.result.createObjectStore('comments', { keyPath: 'id' })
+            store.createIndex('post', 'post')
+            store.createIndex('lastSeen', 'lastSeen')
+            r.result.createObjectStore('threads', { keyPath: 'post' }).createIndex('lastVisit', 'lastVisit')
+        }
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = () => reject(r.error)
+    })
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction(['comments', 'threads'], 'readwrite')
+        comments.forEach(record => tx.objectStore('comments').put(record))
+        threadRecords.forEach(record => tx.objectStore('threads').put(record))
+        tx.oncomplete = resolve
+        tx.onerror = () => reject(tx.error)
+    })
+    db.close()
+}
+const record = (id, changes = {}) => ({
+    id,
+    post: 't3_post',
+    parent: 't3_post',
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - 3 * DAY,
+    html: '<p>Words</p>',
+    firstSeen: NOW - 2 * DAY,
+    readAt: NOW - 2 * DAY,
+    lastSeen: NOW - 2 * DAY,
+    bytes: 200,
+    ...changes,
+})
+const indexesOf = async () => {
+    const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open('personal-archive')
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = () => reject(r.error)
+    })
+    const tx = db.transaction(['comments', 'threads'])
+    const found = {
+        version: db.version,
+        comments: Array.from(tx.objectStore('comments').indexNames).sort(),
+        threads: Array.from(tx.objectStore('threads').indexNames).sort(),
+    }
+    db.close()
+    return found
+}
+
+describe('version 2 of the store (the removals page)', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('opens 0.0.6.0’s database with its records untouched, its new indexes built from them', async () => {
+        const comments = [
+            record('t1_a', { removedAt: NOW - DAY, checkedAt: NOW - DAY }),
+            record('t1_b', { parent: 't1_a', score: 3 }),
+            record('t1_d', { author: '', html: '', deletedAt: NOW - DAY }),
+            record('t1_c', { post: 't3_other', parent: 't3_other', subreddit: 'AskHistorians', removedAt: NOW - 2 * DAY }),
+        ]
+        const threadRecords = [
+            { post: 't3_post', subreddit: 'pics', lastVisit: NOW - DAY, count: 2, bytes: 400 },
+            { post: 't3_other', subreddit: 'AskHistorians', lastVisit: NOW - 2 * DAY, count: 1, bytes: 200 },
+        ]
+        await makeVersion1(comments, threadRecords)
+        // The store's first open upgrades it
+        expect(await archiveUsage()).toEqual({ comments: 3, bytes: 600 })
+        closeArchiveStore()
+        expect(await indexesOf()).toEqual({
+            version: 2,
+            comments: ['goneAt', 'lastSeen', 'post', 'removedAt'],
+            threads: ['lastVisit'],
+        })
+        expect(await stored()).toEqual(Object.fromEntries(comments.map(c => [c.id, c])))
+        expect(await threads()).toEqual(Object.fromEntries(threadRecords.map(t => [t.post, t])))
+        // The removals found before version 2: no how, and found by the new index
+        const { communities, copies } = await keptRemovals('', 0, 50)
+        expect(communities).toEqual([
+            { name: 'pics', removed: 1, unconfirmed: 0 },
+            { name: 'AskHistorians', removed: 1, unconfirmed: 0 },
+        ])
+        expect(copies.map(c => c.id)).toEqual(['t1_a', 't1_c'])
+        expect(copies[0]).not.toHaveProperty('how')
+    })
+
+    it('makes a new database whole, and upgrades nothing twice', async () => {
+        await keepComments([comment('t1_a')])
+        closeArchiveStore()
+        expect(await indexesOf()).toEqual({
+            version: 2,
+            comments: ['goneAt', 'lastSeen', 'post', 'removedAt'],
+            threads: ['lastVisit'],
+        })
+        expect(Object.keys(await stored())).toEqual(['t1_a'])
+    })
+
+    it('upgrades a large store quickly enough', async () => {
+        const many = Array.from({ length: 5000 }, (_, i) =>
+            record(`t1_n${i.toString(36)}`, {
+                post: `t3_p${(i % 250).toString(36)}`,
+                ...(i % 10 === 0 && { removedAt: NOW - i }),
+            }),
+        )
+        await makeVersion1(many, [])
+        const started = performance.now()
+        await archiveUsage()
+        const took = performance.now() - started
+        // fake-indexeddb is far slower than a browser's; the e2e test times Chromium's
+        expect(took).toBeLessThan(15000)
+        expect((await keptRemovals('', 0, 50)).total).toBe(500)
+    })
+})
+
+describe('the removals page’s read', () => {
+    afterEach(() => closeArchiveStore())
+
+    const found = async (post, ids, at, how = 'thread') => showCopies(post, ids, at, how)
+
+    it('lists removals newest found first, by community in any case, a page at a time, with their titles', async () => {
+        const ask = Array.from({ length: 60 }, (_, i) =>
+            comment(`t1_q${i.toString(36)}`, {
+                post: 't3_ask',
+                parent: 't3_ask',
+                subreddit: i % 2 ? 'AskHistorians' : 'askhistorians',
+            }),
+        )
+        await keepComments(ask, new Map([['t3_ask', 'Why did the Romans build roads?']]))
+        await keepComments([comment('t1_p1'), comment('t1_p2'), comment('t1_live')])
+        for (const [i, c] of ask.entries()) await found('t3_ask', [c.id], NOW + i * 1000)
+        await found('t3_post', ['t1_p1'], NOW - DAY)
+        await found('t3_post', ['t1_p2'], NOW + DAY, 'check')
+        const all = await keptRemovals('', 0, 50)
+        // pics has the newest removal; the name a community shows by is its newest record's
+        expect(all.communities).toEqual([
+            { name: 'pics', removed: 2, unconfirmed: 0 },
+            { name: 'AskHistorians', removed: 60, unconfirmed: 0 },
+        ])
+        expect(all.total).toBe(62)
+        expect(all.copies).toHaveLength(50)
+        expect(all.copies[0]).toMatchObject({ id: 't1_p2', how: 'check', removedAt: NOW + DAY })
+        expect(all.copies[0]).not.toHaveProperty('title')
+        expect(all.copies[1]).toMatchObject({
+            id: 't1_q1n',
+            post: 't3_ask',
+            subreddit: 'AskHistorians',
+            author: 'someone',
+            html: '<p>Words</p>',
+            readAt: NOW - DAY,
+            how: 'thread',
+            title: 'Why did the Romans build roads?',
+        })
+        const one = await keptRemovals('ASKHISTORIANS', 0, 50)
+        expect(one.total).toBe(60)
+        expect(one.copies.map(c => c.id)).toEqual(ask.slice(10).reverse().map(c => c.id))
+        const rest = await keptRemovals('askHistorians', 50, 50)
+        expect(rest.copies.map(c => c.id)).toEqual(ask.slice(0, 10).reverse().map(c => c.id))
+        expect((await keptRemovals('pics', 0, 50)).copies.map(c => c.id)).toEqual(['t1_p2', 't1_p1'])
+        expect(await keptRemovals('nowhere', 0, 50)).toMatchObject({ copies: [], total: 0 })
+    })
+
+    it('counts comments missing and not known why, as a number, and lists none of them', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b'), comment('t1_c'), comment('t1_d', { subreddit: 'news', post: 't3_n', parent: 't3_n' })])
+        await showCopies('t3_post', ['t1_a', 't1_b'], NOW)
+        await showCopies('t3_n', ['t1_d'], NOW + 1000)
+        await found('t3_post', ['t1_c'], NOW - DAY)
+        expect(await keptRemovals('', 0, 50)).toEqual({
+            communities: [
+                { name: 'pics', removed: 1, unconfirmed: 2 },
+                { name: 'news', removed: 0, unconfirmed: 1 },
+            ],
+            copies: [expect.objectContaining({ id: 't1_c' })],
+            total: 1,
+        })
+    })
+
+    it('notes when a copy went missing, until a live read, a removal or a check’s live answer', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b'), comment('t1_c'), comment('t1_d')])
+        await showCopies('t3_post', ['t1_a', 't1_b', 't1_c', 't1_d'], NOW)
+        expect((await stored()).t1_a).toMatchObject({ goneAt: NOW })
+        // Shown again: when it first went
+        await showCopies('t3_post', ['t1_a'], NOW + DAY)
+        expect((await stored()).t1_a).toMatchObject({ goneAt: NOW, lastSeen: NOW + DAY })
+        // A read from before then leaves it; a later one clears it
+        await keepComments([comment('t1_a', { seen: NOW - 1000 })])
+        expect((await stored()).t1_a).toMatchObject({ goneAt: NOW })
+        await keepComments([comment('t1_a', { seen: NOW + 2 * DAY })])
+        expect((await stored()).t1_a).not.toHaveProperty('goneAt')
+        await found('t3_post', ['t1_b'], NOW + DAY)
+        expect((await stored()).t1_b).not.toHaveProperty('goneAt')
+        await markLive('t3_post', ['t1_c'], NOW + DAY)
+        expect((await stored()).t1_c).not.toHaveProperty('goneAt')
+        // A check's unknown answer leaves it
+        await markChecked('t3_post', ['t1_d'], NOW + DAY)
+        expect((await stored()).t1_d).toMatchObject({ goneAt: NOW, checkedAt: NOW + DAY })
+    })
+
+    it('keeps a removal the days chosen from when it was found, read long before', async () => {
+        await keepComments([comment('t1_a', { seen: NOW - 20 * DAY }), comment('t1_b', { seen: NOW - 20 * DAY })])
+        await found('t3_post', ['t1_a'], NOW - DAY)
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0 })
+        expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_a'])
+        expect(await pruneArchive(7, Infinity, NOW + 7 * DAY)).toEqual({ byAge: 1, bySize: 0 })
+        expect(await keptRemovals('', 0, 50)).toEqual({ communities: [], copies: [], total: 0 })
+    })
+
+    it('carries how a removal was found through a read from before it, never a later one', async () => {
+        await keepComments([comment('t1_a')])
+        await found('t3_post', ['t1_a'], NOW, 'check')
+        await keepComments([comment('t1_a', { seen: NOW - 1000, html: '<p>Earlier</p>' })])
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, how: 'check' })
+        await keepComments([comment('t1_a', { seen: NOW + 1000 })])
+        expect((await stored()).t1_a).not.toHaveProperty('how')
+        expect((await keptRemovals('', 0, 50)).total).toBe(0)
+    })
+
+    it('lists no bare record, though one is never a removal', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' })])
+        await dropCopies('t3_post', ['t1_a'], NOW)
+        await showCopies('t3_post', ['t1_a'], NOW + 1000)
+        expect(await keptRemovals('', 0, 50)).toEqual({ communities: [], copies: [], total: 0 })
+    })
+})
+
+describe('a thread’s title', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('is kept with its comments, never replaced, and stays through every change to its thread', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' })], new Map([['t3_post', 'The first title']]))
+        expect((await threads()).t3_post).toMatchObject({ title: 'The first title', count: 2 })
+        await keepComments([comment('t1_c')], new Map([['t3_post', 'Another']]))
+        expect((await threads()).t3_post).toMatchObject({ title: 'The first title', count: 3 })
+        await showCopies('t3_post', ['t1_c'], NOW, 'thread')
+        await dropCopies('t3_post', ['t1_a'], NOW)
+        await pruneArchive(30, Infinity, NOW)
+        expect((await threads()).t3_post).toMatchObject({ title: 'The first title' })
+    })
+
+    it('is kept for a thread with comments kept already, and for none without', async () => {
+        await keepComments([comment('t1_a')])
+        await keepComments([], new Map([['t3_post', 'Late title'], ['t3_nothing', 'Nothing kept']]))
+        expect(await threads()).toEqual({
+            t3_post: expect.objectContaining({ title: 'Late title', count: 1 }),
+        })
+    })
+})
+
+describe('forgetting copies (the removals page)', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('deletes a copy outright, leaving no bare record over the copies under it, unlike its author’s deletion', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' }), comment('t1_c')])
+        await showCopies('t3_post', ['t1_a', 't1_b'], NOW, 'thread')
+        expect(await forgetCopies({ ids: ['t1_a', 't1_a', 't1_nothing'] })).toEqual(['t1_a'])
+        expect(Object.keys(await stored())).toEqual(['t1_b', 't1_c'])
+        expect((await archiveUsage()).comments).toBe(2)
+        expect(await keptOfPost('t3_post')).not.toContainEqual(expect.objectContaining({ id: 't1_a' }))
+        expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_b'])
+    })
+
+    it('deletes a bare record asked for, which was never counted', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' })])
+        await dropCopies('t3_post', ['t1_a'], NOW)
+        expect(await forgetCopies({ ids: ['t1_a'] })).toEqual(['t1_a'])
+        expect((await archiveUsage()).comments).toBe(1)
+    })
+
+    it('deletes every comment kept from a community, named in any case, removed or not, and its threads', async () => {
+        await keepComments(
+            [
+                comment('t1_a', { subreddit: 'AskHistorians', post: 't3_x', parent: 't3_x' }),
+                comment('t1_b', { subreddit: 'AskHistorians', post: 't3_x', parent: 't1_a' }),
+                comment('t1_c', { subreddit: 'askhistorians', post: 't3_y', parent: 't3_y' }),
+                comment('t1_p'),
+            ],
+            new Map([['t3_x', 'A question']]),
+        )
+        await showCopies('t3_x', ['t1_a'], NOW, 'thread')
+        await dropCopies('t3_x', ['t1_a'], NOW)
+        expect((await forgetCopies({ community: 'ASKHISTORIANS' })).sort()).toEqual(['t1_a', 't1_b', 't1_c'])
+        expect(Object.keys(await stored())).toEqual(['t1_p'])
+        expect(Object.keys(await threads())).toEqual(['t3_post'])
+        expect(await archiveUsage()).toMatchObject({ comments: 1 })
+        expect(await forgetCopies({ community: 'nowhere' })).toEqual([])
+    })
+
+    it('deletes a removal listed under the community though its thread names it otherwise', async () => {
+        // The thread's record names the community of its latest save
+        await keepComments([comment('t1_b', { subreddit: 'Wanted', post: 't3_x', parent: 't3_x' })])
+        await keepComments([comment('t1_a', { subreddit: 'a:t5_k1hhx', post: 't3_x', parent: 't3_x' })])
+        expect((await threads()).t3_x).toMatchObject({ subreddit: 'a:t5_k1hhx', count: 2 })
+        await showCopies('t3_x', ['t1_b'], NOW, 'thread')
+        expect(await forgetCopies({ community: 'wanted' })).toEqual(['t1_b'])
+        expect(Object.keys(await stored())).toEqual(['t1_a'])
+        expect((await threads()).t3_x).toMatchObject({ count: 1 })
+    })
+})
+
+describe('a check that finds a comment live (K1)', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('notes when, clears what checks and showings found, and holds until it’s read live', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b'), comment('t1_c', { post: 't3_other', parent: 't3_other' })])
+        await showCopies('t3_post', ['t1_a'], NOW)
+        await markChecked('t3_post', ['t1_a'], NOW)
+        await markLive('t3_post', ['t1_a', 't1_c'], NOW + 1000)
+        const { t1_a: live, t1_c: elsewhere } = await stored()
+        expect(live).toMatchObject({ liveAt: NOW + 1000 })
+        expect(live).not.toHaveProperty('checkedAt')
+        expect(live).not.toHaveProperty('goneAt')
+        expect(elsewhere).not.toHaveProperty('liveAt')
+        expect(await keptOfPost('t3_post')).toEqual([
+            { id: 't1_a', parent: 't3_post', liveAt: NOW + 1000 },
+            { id: 't1_b', parent: 't3_post' },
+        ])
+        // Its absence isn't shown again, nor counted as missing
+        expect(await showCopies('t3_post', ['t1_a'], NOW + DAY)).toEqual([])
+        expect((await stored()).t1_a).not.toHaveProperty('goneAt')
+        // A read from before the check leaves it; one after clears it
+        await keepComments([comment('t1_a', { seen: NOW })])
+        expect((await stored()).t1_a).toMatchObject({ liveAt: NOW + 1000 })
+        await keepComments([comment('t1_a', { seen: NOW + 2000 })])
+        expect((await stored()).t1_a).not.toHaveProperty('liveAt')
+    })
+
+    it('gives way to a removal found later, which clears it', async () => {
+        await keepComments([comment('t1_a')])
+        await markLive('t3_post', ['t1_a'], NOW)
+        expect(await showCopies('t3_post', ['t1_a'], NOW + DAY, 'thread')).toEqual([
+            expect.objectContaining({ id: 't1_a', removedAt: NOW + DAY }),
+        ])
+        expect((await stored()).t1_a).not.toHaveProperty('liveAt')
+        expect((await keptRemovals('', 0, 50)).total).toBe(1)
+    })
+
+    it('ends a removal found before, as a live read does, when its person asks and the comment is live again', async () => {
+        await keepComments([comment('t1_a')])
+        await showCopies('t3_post', ['t1_a'], NOW, 'thread')
+        await markLive('t3_post', ['t1_a'], NOW + DAY)
+        const { t1_a: kept } = await stored()
+        expect(kept).toMatchObject({ liveAt: NOW + DAY })
+        expect(kept).not.toHaveProperty('removedAt')
+        expect(kept).not.toHaveProperty('how')
+        expect((await keptRemovals('', 0, 50)).total).toBe(0)
+    })
+
+    it('leaves a bare record alone', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' })])
+        await dropCopies('t3_post', ['t1_a'], NOW)
+        await markLive('t3_post', ['t1_a'], NOW + 1000)
+        expect((await stored()).t1_a).not.toHaveProperty('liveAt')
     })
 })

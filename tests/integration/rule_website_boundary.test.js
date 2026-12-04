@@ -54,6 +54,9 @@ const ARCHIVE_MESSAGE = {
     'archive-save': { comments: [] },
     'archive-show': { post: POST, ids: ['t1_a'] },
     'archive-drop': { post: POST, ids: ['t1_a'] },
+    'archive-open-removals': { community: 'pics' },
+    'archive-removals': { community: 'pics' },
+    'archive-forget': { ids: ['t1_a'] },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }

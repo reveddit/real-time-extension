@@ -227,6 +227,13 @@ export const isPlaceholderText = (text = ''): boolean =>
     text === '[removed]' ||
     text === '[deleted]' ||
     /^\[ ?removed by reddit(?:[^[\]]|\[[^[\]]*\]\([^()]*\))*\]$/i.test(text)
+// A title Reddit put in place of a post's own: "[ Removed by moderator ]" on a
+// post moderators removed (Arctic Shift's December 2025 records), or another of
+// its bracketed stand-ins for what it took away or hides ("[deleted by user]",
+// "[unavailable]"). Never kept as a thread's title. Apart from
+// isPlaceholderText, which decides what the bridge rewrites in comments.
+export const isTitleStandIn = (title = ''): boolean =>
+    isPlaceholderText(title) || title === VIEWER_BLOCKED || /^\[\s*(?:removed|deleted)\b[^[\]]*\]$/i.test(title)
 export const isUserDeletedComment = (item: RedditItem): boolean => {
     return (item.body || '').replace(/\\/g, '') === '[deleted]' && item.author.replace(/\\/g, '') === '[deleted]'
 }

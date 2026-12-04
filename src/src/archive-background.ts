@@ -1,13 +1,15 @@
 // The personal archive in the background: the one door to its store
 // (archive-store.ts). Every archive message passes one guard first. A Reddit
-// tab may save the comments of the threads it showed, ask about tombstones
-// under the thread it shows now, drop copies its page shows deleted, and, for
-// the thread it shows, list what's kept and check what the thread no longer
-// shows (archive-check.ts). The extension's own pages read the usage line and
-// clear. Nothing from
-// reveddit.com reaches here: it sends only the bridge's messages.
+// tab may save the comments of the threads it showed, with their titles, ask
+// about tombstones under the thread it shows now, drop copies its page shows
+// deleted, and, for the thread it shows, list what's kept and check what the
+// thread no longer shows (archive-check.ts), and open the removals page at its
+// community. The extension's own pages read the usage line and clear, and the
+// removals page, in a tab of this browser's own identity, reads the removals
+// and forgets copies. Nothing from reveddit.com reaches here: it sends only
+// the bridge's messages.
 import browser from 'webextension-polyfill'
-import { getFullIDsFromURL, isOtherIdentity } from './common'
+import { getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { isMechanismDisabled } from './request-gates'
@@ -28,19 +30,26 @@ import {
     ARCHIVE_KEPT,
     ARCHIVE_CHECK,
     ARCHIVE_INVITE,
+    OPEN_REMOVALS,
     THREAD_INVITE_CLOSED,
     ARCHIVE_USAGE,
     ARCHIVE_CLEAR,
+    ARCHIVE_REMOVALS,
+    ARCHIVE_FORGET,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
+    ARCHIVE_FORGOTTEN,
     ARCHIVE_ACTIONS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
+    MAX_TITLE,
     MAX_CHECKED_AT_ONCE,
+    REMOVALS_PAGE_SIZE,
     dueForCheck,
     CheckVerdict,
     PageComment,
+    RemovalHow,
     ShownCopy,
 } from './archive-messages'
 import {
@@ -54,6 +63,9 @@ import {
     keptOfPost,
     keptUnder,
     markChecked,
+    markLive,
+    keptRemovals,
+    forgetCopies,
 } from './archive-store'
 import { readOwnPages } from './archive-check'
 
@@ -94,14 +106,14 @@ const isArchivePage = (url: string | undefined): boolean => {
 // while its tab may show the next site already. A prerendered page waits until
 // it's shown (archive-page.ts). Or one of the extension's own pages, with or
 // without a tab (Firefox's inline options page comes with the add-ons tab,
-// Android's with its own). Not Chrome's incognito copy, whose database is its
-// own and empty, nor a Firefox private window or container, which share this
-// background and its database.
-type Sender = { tab: chrome.tabs.Tab & { id: number }; url: string } | { extensionPage: true }
+// Android's with its own), its tab kept for the messages that need one. Not
+// Chrome's incognito copy, whose database is its own and empty, nor a Firefox
+// private window or container, which share this background and its database.
+type Sender = { tab: chrome.tabs.Tab & { id: number }; url: string } | { extensionPage: true; tab?: chrome.tabs.Tab }
 const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | undefined => {
     if (chrome.extension?.inIncognitoContext) return undefined
     const url = String(sender?.url || '')
-    if (url.startsWith(chrome.runtime.getURL(''))) return { extensionPage: true }
+    if (url.startsWith(chrome.runtime.getURL(''))) return { extensionPage: true, tab: sender?.tab }
     const tab = sender?.tab
     const { frameType, documentLifecycle } = (sender || {}) as { frameType?: string; documentLifecycle?: string }
     const pageFrame = sender?.frameId === 0 || (frameType === 'outermost_frame' && documentLifecycle !== 'prerender')
@@ -220,6 +232,16 @@ const isPageComment = (c: any): c is PageComment =>
     c.html.length <= MAX_KEPT_HTML
 const isIds = (ids: unknown): ids is string[] =>
     Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
+const isCommunity = (name: unknown): name is string => typeof name === 'string' && SUBREDDIT.test(name)
+// A thread's title as its page showed it: never one of Reddit's stand-ins for
+// a removed post's, nor anything else a title can't be
+const isTitle = (title: unknown): title is string =>
+    typeof title === 'string' &&
+    title.length <= MAX_TITLE &&
+    title.trim() === title &&
+    !!title &&
+    !/\p{Cc}/u.test(title) &&
+    !isTitleStandIn(title)
 
 // What each tab asked about in the minute so far: tombstones, and apart from
 // them the copies of comments its thread no longer shows, so a thread missing
@@ -310,12 +332,16 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     const sender = senderOf(rawSender)
     const action = request?.action
     if (!sender) {
-        // The options page of Chrome's incognito copy says the copies live in normal windows
-        return action === ARCHIVE_USAGE && chrome.extension?.inIncognitoContext
-            ? { ok: false, incognito: true }
-            : FORBIDDEN
+        // The options page of Chrome's incognito copy says the copies live in
+        // normal windows, and its removals page that private windows keep none
+        if (chrome.extension?.inIncognitoContext) {
+            if (action === ARCHIVE_USAGE) return { ok: false, incognito: true }
+            if (action === ARCHIVE_REMOVALS) return { ok: false, private: true }
+        }
+        return FORBIDDEN
     }
     if ('extensionPage' in sender) {
+        if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET) return removalsPage(request, sender.tab)
         if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
         if (action === ARCHIVE_CLEAR) {
             await inTurn(async () => {
@@ -338,6 +364,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     // Each message says where its tab is, in case tabs.onUpdated hasn't yet
     await noteTabAddress(tab, tab.url, now)
     if (action === ARCHIVE_INVITE) return answerInvite(request.answer)
+    if (action === OPEN_REMOVALS) return openRemovals(tab, request.community)
     const settingsNow = await currentSettings()
     if (!settingsNow.on) {
         return action === ARCHIVE_STATE && (await threadInvites(settingsNow))
@@ -350,6 +377,13 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
         const at = Date.now()
         const threads = threadsFor(tab, url, at)
+        // The thread's title, kept for the removals page: only for a thread
+        // this page or tab showed, and never a stand-in, which is dropped
+        // with no harm to the comments
+        const titles = new Map<string, string>()
+        if (POST.test(request.post) && threads.includes(request.post) && isTitle(request.title)) {
+            titles.set(request.post, request.title)
+        }
         const save = () =>
             inTurn(async () => {
                 const { on, resetAt } = await currentSettings()
@@ -364,8 +398,8 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                         c.seen >= resetAt &&
                         c.seen <= at + MINUTE_MS,
                 )
-                if (!fit.length) return 0
-                const saved = await keepComments(fit)
+                if (!fit.length && !(on && titles.size)) return 0
+                const saved = await keepComments(fit, titles)
                 await keepUnderCap(at)
                 return saved
             })
@@ -402,7 +436,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         const granted = takeAsks(removal ? asked.tombstones : asked.missing, tab.id, ids.length, now)
         return {
             ok: true,
-            copies: await shownCopies(post, ids.slice(0, granted), now, removal),
+            copies: await shownCopies(post, ids.slice(0, granted), now, removal ? 'thread' : undefined),
             later: ids.slice(granted),
         }
     }
@@ -419,9 +453,10 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     return FORBIDDEN
 }
 
-// What a page gets of the copies it shows, filled or placed
-const shownCopies = async (post: string, ids: string[], now: number, removal = true): Promise<ShownCopy[]> =>
-    (await inTurn(() => showCopies(post, ids, now, removal))).map(
+// What a page gets of the copies it shows, filled or placed: removals found
+// (how), or copies of comments the thread no longer shows
+const shownCopies = async (post: string, ids: string[], now: number, how?: RemovalHow): Promise<ShownCopy[]> =>
+    (await inTurn(() => showCopies(post, ids, now, how))).map(
         ({ id, author, html, readAt, created, score, removedAt, deletedAt }) => ({
             id,
             author,
@@ -453,13 +488,15 @@ const checksOff = async () =>
 // A check (archive-check.ts), on its own as a thread settles or one its person
 // asked for, and what each verdict does: a moderator's removal is marked, and
 // never read again on its own; its author's deletion drops the copy, a bare
-// record left while copies under it hold it up (dropCopies); an
-// unknown isn't read again on its own for a day (dueForCheck). A person's
-// own check reads whatever they asked about. A thread kept from signed-out
-// readers leaves every comment asked about unknown, and the answer says so:
-// its page reads no more of it on its own that visit. A few comments at once;
-// the rest wait. Turned off or cleared meanwhile, the check stops and changes
-// nothing. Its one log line holds counts only.
+// record left while copies under it hold it up (dropCopies); a comment found
+// live isn't shown or read again on its own until it's read live or a removal
+// shows (markLive, K1); an unknown isn't read again on its own for a day
+// (dueForCheck). A person's own check reads whatever they asked about. A
+// thread kept from signed-out readers leaves every comment asked about but
+// those read unknown, and the answer says so: its page reads no more of it on
+// its own that visit. A few comments at once; the rest wait. Turned off or
+// cleared meanwhile, the check stops and changes nothing. Its one log line
+// holds counts only.
 const checkThread = async (post: string, ids: string[], asked: boolean) => {
     if (await checksOff()) return { ok: false, error: 'off' }
     const { resetAt } = await currentSettings()
@@ -480,15 +517,17 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
     // new reddit's page draws as its author's deletion.
     for (const kept of records) if (kept.removedAt && verdicts[kept.id] === 'deleted') verdicts[kept.id] = 'removed'
     const of = (verdict: CheckVerdict) => Object.keys(verdicts).filter(id => verdicts[id] === verdict)
-    const [removed, deleted] = [of('removed'), of('deleted')]
-    const unknown = gated ? ids.filter(id => !removed.includes(id) && !deleted.includes(id)) : of('unknown')
-    const copies = removed.length ? await shownCopies(post, removed, Date.now()) : []
+    const [removed, deleted, live] = [of('removed'), of('deleted'), of('live')]
+    const answered = new Set([...removed, ...deleted, ...live])
+    const unknown = gated ? ids.filter(id => !answered.has(id)) : of('unknown')
+    const copies = removed.length ? await shownCopies(post, removed, Date.now(), 'check') : []
     if (deleted.length) await dropAndTell(post, deleted)
+    if (live.length) await inTurn(() => markLive(post, live, Date.now()))
     if (removed.length || unknown.length) await inTurn(() => markChecked(post, [...removed, ...unknown], Date.now()))
     dlog(
         'verify',
         `[reveddit] personal archive: ${asked ? 'an asked' : 'a'} check found ` +
-            `${removed.length} removed, ${deleted.length} deleted, ${unknown.length} unknown` +
+            `${removed.length} removed, ${deleted.length} deleted, ${live.length} live, ${unknown.length} unknown` +
             (gated ? ', the thread kept from signed-out readers' : '') +
             (stopped ? `, stopped (${stopped})` : ''),
     )
@@ -499,6 +538,61 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
         later: gated ? [] : [...read.later, ...ids.slice(MAX_CHECKED_AT_ONCE)],
         ...(stopped && { stopped }),
         ...(gated && { gated: true }),
+    }
+}
+
+// The removals page (removals.tsx), only in a tab of this browser's own
+// identity: a Firefox private window's or container's gets the private
+// window's note and nothing else, and one with no tab nothing. With the
+// archive off it shows the invite, though the copies stay until cleared.
+// Forgetting tells Reddit tabs, whose copies come down as clearing takes them.
+// Its log line holds a count only.
+const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
+    if (tab?.id === undefined) return FORBIDDEN
+    if (isOtherIdentity(tab)) return { ok: false, private: true }
+    const { on, resetAt } = await currentSettings()
+    if (!on) {
+        // Turned off after copies were kept: they stay until cleared, and the
+        // page says so. Never turned on, there's no database to open.
+        const kept =
+            !!resetAt &&
+            (await archiveUsage().then(
+                usage => usage.comments > 0,
+                () => false,
+            ))
+        return { ok: false, error: 'off', ...(kept && { kept: true }) }
+    }
+    if (request.action === ARCHIVE_REMOVALS) {
+        const community = request.community ?? ''
+        const offset = request.offset ?? 0
+        if ((community !== '' && !isCommunity(community)) || !Number.isSafeInteger(offset) || offset < 0) {
+            return FORBIDDEN
+        }
+        return { ok: true, ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE)) }
+    }
+    const { ids, community } = request
+    if (ids !== undefined ? !isIds(ids) || community !== undefined : !isCommunity(community)) return FORBIDDEN
+    const forgotten = await inTurn(() => forgetCopies(ids !== undefined ? { ids } : { community }))
+    if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
+    dlog('ui', `[reveddit] personal archive: ${forgotten.length} forgotten from the removals page`)
+    return { ok: true, forgotten: forgotten.length }
+}
+
+// The thread note's link to the removals page (archive-missing.ts), which
+// isn't web-accessible: opened here, for a community named as Reddit names
+// one, beside the tab that asked where the browser has windows
+const openRemovals = async (tab: chrome.tabs.Tab & { id: number }, community: unknown) => {
+    if (!isCommunity(community)) return FORBIDDEN
+    const url = browser.runtime.getURL(`src/removals.html?sr=${encodeURIComponent(community)}`)
+    try {
+        await browser.tabs.create({
+            url,
+            active: true,
+            ...(chrome.windows && tab.windowId !== undefined && { windowId: tab.windowId, index: tab.index + 1 }),
+        })
+        return { ok: true }
+    } catch {
+        return { ok: false, error: 'failed' }
     }
 }
 

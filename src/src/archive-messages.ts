@@ -1,6 +1,7 @@
 // The personal archive's messages. A Reddit tab's content script
 // (archive-page.ts) sends the comments it reads and asks about tombstones; the
-// options page asks for the usage line and clears. The background
+// options page asks for the usage line and clears; the removals page asks for
+// its removals and forgets. The background
 // (archive-background.ts) answers each only after its guard. Its one import,
 // isFresh, the content script carries already: none of the background's code.
 import { isFresh } from './logged-in-fetch'
@@ -20,9 +21,17 @@ export const ARCHIVE_CHECK = 'archive-check'
 // While the archive is off: a person's answer to the note that offers it on a
 // thread showing a moderator's removal (archive-invite.ts), 'on' or 'no'
 export const ARCHIVE_INVITE = 'archive-invite'
+// The note's link to the removals page, for the thread's community: the page
+// isn't web-accessible, so the background opens it
+export const OPEN_REMOVALS = 'archive-open-removals'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
+// From the removals page (removals.tsx), in a tab and this browser's own
+// identity: the communities with their counts and a page of removals, of one
+// community or all; and forgetting copies, by id or a community's every one
+export const ARCHIVE_REMOVALS = 'archive-removals'
+export const ARCHIVE_FORGET = 'archive-forget'
 export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
@@ -31,12 +40,16 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_KEPT,
     ARCHIVE_CHECK,
     ARCHIVE_INVITE,
+    OPEN_REMOVALS,
 ]
-export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR]
+export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
 export const ARCHIVE_CHANGED = 'archive-changed'
 export const ARCHIVE_DROPPED = 'archive-dropped'
+// And when copies are forgotten on the removals page: they come down as
+// clearing takes them, never as an author's deletion (ARCHIVE_DROPPED)
+export const ARCHIVE_FORGOTTEN = 'archive-forgotten'
 
 // What the invites on the popup and the welcome banner say
 export const ARCHIVE_INVITE_TEXT =
@@ -48,6 +61,10 @@ export const THREAD_INVITE_CLOSED = 'archive_thread_invite_closed'
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 export const MAX_ASKED = 50
+// Removals the removals page shows at a time
+export const REMOVALS_PAGE_SIZE = 50
+// The longest title a thread's record keeps: Reddit's limit is 300 characters
+export const MAX_TITLE = 600
 // Most comments one check reads, each its own page; the rest come back as
 // later. A thread's page asks about a few a visit on its own
 // (archive-missing.ts CHECKED_PER_VISIT), and what a person asked about.
@@ -58,12 +75,16 @@ export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
 // last found neither way a day or more ago. Never one known removed, by its
 // tombstone or a check: a removal stays one if its author deletes it
 // afterwards (the user, 12-02), though new reddit's page, which a check
-// reads, would then call it deleted. A time to come, as after the clock went
-// back, counts as long ago, as isFresh reads it.
-export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number }, now: number) =>
-    !ref.removedAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
+// reads, would then call it deleted. Nor one a check found live, however long
+// ago (the user, 12-04), until it's read live or a removal shows. A time to
+// come, as after the clock went back, counts as long ago, as isFresh reads it.
+export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number; liveAt?: number }, now: number) =>
+    !ref.removedAt && !ref.liveAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
 // What a check finds on a comment's own page
-export type CheckVerdict = 'removed' | 'deleted' | 'unknown'
+export type CheckVerdict = 'removed' | 'deleted' | 'live' | 'unknown'
+// How a removal was found: where the thread showed it (a moderator's
+// tombstone, old reddit's "[removed]"), or by a check of its own page
+export type RemovalHow = 'thread' | 'check'
 // A comment kept for a thread, as its page compares them with what it shows
 export interface KeptRef {
     id: string
@@ -72,6 +93,9 @@ export interface KeptRef {
     checkedAt?: number
     // When it was found removed: by its tombstone, or by a check
     removedAt?: number
+    // When a check found it live: its absence isn't shown, counted or read
+    // again on its own until it's read live or a removal shows (K1)
+    liveAt?: number
     // A bare record of a comment its author deleted, kept while copies under it
     // hold it up: shown only as their tombstone, never on its own
     deleted?: true
@@ -108,4 +132,29 @@ export interface ShownCopy {
     score?: number
     removedAt?: number
     deleted?: true
+}
+
+// A community as Reddit names it: a profile's (u_name) as u/name
+export const communityLabel = (name: string) => (name.startsWith('u_') ? `u/${name.slice(2)}` : `r/${name}`)
+
+// What the removals page gets: each community with a kept comment found
+// removed, or missing and not known why, as a number; and a page of removals,
+// newest found first, with their threads' titles where kept
+export interface RemovalsCommunity {
+    name: string
+    removed: number
+    unconfirmed: number
+}
+export interface RemovedCopy {
+    id: string
+    post: string
+    subreddit: string
+    author: string
+    created?: number
+    score?: number
+    html: string
+    readAt: number
+    removedAt: number
+    how?: RemovalHow
+    title?: string
 }

@@ -5,15 +5,24 @@
 // - comments, by fullname, found by their post and by when they were last seen;
 // - threads, by post, with each one's comment count and bytes, so pruning by
 //   size, the cap and the usage line add up those totals instead of reading
-//   every comment. Sizes are the records' JSON in UTF-8: approximate.
-import { KeptRef, PageComment } from './archive-messages'
+//   every comment, and its title, for the removals page. Sizes are the
+//   records' JSON in UTF-8: approximate.
+// Version 2 (Step 1 of SUBREDDIT-REMOVALS-PLAN-2026-12.md) finds comments by
+// when they were found removed and when they went missing too, for the
+// removals page (removals.tsx).
+import { KeptRef, PageComment, RemovalHow, RemovalsCommunity, RemovedCopy } from './archive-messages'
 
 const DB_NAME = 'personal-archive'
+const DB_VERSION = 2
 const COMMENTS = 'comments'
 const THREADS = 'threads'
 const BY_POST = 'post'
 const BY_LAST_SEEN = 'lastSeen'
 const BY_LAST_VISIT = 'lastVisit'
+// Version 2's: a record without the field stays out of its index, so each
+// holds only the few it's for
+const BY_REMOVED_AT = 'removedAt'
+const BY_GONE_AT = 'goneAt'
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export interface KeptComment extends Omit<PageComment, 'seen'> {
@@ -22,11 +31,21 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     readAt: number
     // When it was last read live or shown in place: what its age is counted from
     lastSeen: number
-    // When its copy first showed in place of a moderator's tombstone
+    // When it was found removed: its copy shown in place of a moderator's
+    // tombstone or old reddit's "[removed]", or a check found it so
     removedAt?: number
+    // How, set with removedAt. A removal found before version 2 has none.
+    how?: RemovalHow
     // When a clicked check of its own page last came back unknown: not asked
     // again for a day. A later live read drops it.
     checkedAt?: number
+    // When a page first showed its copy where the thread no longer shows it,
+    // before anything said why: counted on the removals page, never listed.
+    // A live read, a removal found or a check that finds it live clears it.
+    goneAt?: number
+    // When a check found it live (K1): its absence isn't shown, counted or
+    // read again on its own until it's read live or a removal shows
+    liveAt?: number
     // When its author's deletion was found, while a copy under it holds it up:
     // a bare record, its author and words gone (dropCopies)
     deletedAt?: number
@@ -39,8 +58,12 @@ interface KeptThread {
     lastVisit: number
     count: number
     bytes: number
+    // As the thread page showed it when its comments were saved. Never one of
+    // Reddit's stand-ins (common.ts isTitleStandIn), and once kept never
+    // replaced: a post's title doesn't change.
+    title?: string
 }
-type ThreadChange = Pick<KeptThread, 'subreddit' | 'lastVisit' | 'count' | 'bytes'>
+type ThreadChange = Pick<KeptThread, 'subreddit' | 'lastVisit' | 'count' | 'bytes' | 'title'>
 
 const request = <T>(r: IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -52,12 +75,25 @@ let opened: Promise<IDBDatabase> | undefined
 const open = (): Promise<IDBDatabase> => {
     if (opened) return opened
     const opening: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
-        const r = indexedDB.open(DB_NAME, 1)
-        r.onupgradeneeded = () => {
-            const comments = r.result.createObjectStore(COMMENTS, { keyPath: 'id' })
-            comments.createIndex(BY_POST, 'post')
-            comments.createIndex(BY_LAST_SEEN, 'lastSeen')
-            r.result.createObjectStore(THREADS, { keyPath: 'post' }).createIndex(BY_LAST_VISIT, 'lastVisit')
+        const r = indexedDB.open(DB_NAME, DB_VERSION)
+        // Each version's changes since the one the database has: all of them
+        // for a new one, and for 0.0.6.0's, version 1, only the indexes
+        // version 2 adds, which IndexedDB builds from the records already
+        // there, leaving them as they are. A build of version 1 can't open it
+        // again (VersionError).
+        r.onupgradeneeded = event => {
+            const db = r.result
+            if (event.oldVersion < 1) {
+                const comments = db.createObjectStore(COMMENTS, { keyPath: 'id' })
+                comments.createIndex(BY_POST, 'post')
+                comments.createIndex(BY_LAST_SEEN, 'lastSeen')
+                db.createObjectStore(THREADS, { keyPath: 'post' }).createIndex(BY_LAST_VISIT, 'lastVisit')
+            }
+            if (event.oldVersion < 2) {
+                const comments = r.transaction!.objectStore(COMMENTS)
+                comments.createIndex(BY_REMOVED_AT, 'removedAt')
+                comments.createIndex(BY_GONE_AT, 'goneAt')
+            }
         }
         r.onsuccess = () => {
             r.result.onversionchange = () => closeArchiveStore()
@@ -140,11 +176,13 @@ const sizeOf = (record: object) => encoder.encode(JSON.stringify(record)).length
 
 const addChange = (changes: Map<string, ThreadChange>, post: string, change: Partial<ThreadChange>) => {
     const was = changes.get(post) || { subreddit: '', lastVisit: 0, count: 0, bytes: 0 }
+    const title = was.title || change.title
     changes.set(post, {
         subreddit: change.subreddit || was.subreddit,
         lastVisit: Math.max(was.lastVisit, change.lastVisit || 0),
         count: was.count + (change.count || 0),
         bytes: was.bytes + (change.bytes || 0),
+        ...(title && { title }),
     })
 }
 
@@ -156,20 +194,26 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
             threads.delete(post)
             continue
         }
+        const title = was?.title || change.title
         threads.put({
             post,
             subreddit: change.subreddit || was?.subreddit || '',
             lastVisit: Math.max(was?.lastVisit || 0, change.lastVisit),
             count,
             bytes: Math.max(0, (was?.bytes || 0) + change.bytes),
+            ...(title && { title }),
         })
     }
 }
 
 // What a thread page showed. A later read overwrites the words and keeps when
 // it was first seen. A record never moves to another post, since a comment's
-// post never changes, and a parent once known stays. Returns how many it kept.
-export const keepComments = (comments: PageComment[]): Promise<number> =>
+// post never changes, and a parent once known stays. A read later than a
+// removal, a check's live answer or the copy's showing where the thread no
+// longer showed it clears each, as it does a check's unknown answer. With
+// the titles of the threads the page showed, each kept on its thread's record
+// if it has none. Returns how many it kept.
+export const keepComments = (comments: PageComment[], titles = new Map<string, string>()): Promise<number> =>
     inTransaction('readwrite', async (store, threads) => {
         const changes = new Map<string, ThreadChange>()
         let kept = 0
@@ -199,7 +243,10 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
                 readAt: Math.max(was?.readAt ?? 0, seen),
                 lastSeen: Math.max(was?.lastSeen ?? 0, seen),
                 // Read live again after its copy showed, so it's back
-                ...(was?.removedAt && was.removedAt > seen && { removedAt: was.removedAt }),
+                ...(was?.removedAt &&
+                    was.removedAt > seen && { removedAt: was.removedAt, ...(was.how && { how: was.how }) }),
+                ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
+                ...(was?.liveAt && was.liveAt > seen && { liveAt: was.liveAt }),
                 bytes: 0,
             }
             record.bytes = sizeOf(record)
@@ -212,24 +259,40 @@ export const keepComments = (comments: PageComment[]): Promise<number> =>
             })
             kept++
         }
+        for (const [post, title] of titles) {
+            if (changes.has(post)) {
+                addChange(changes, post, { title })
+                continue
+            }
+            const thread: KeptThread | undefined = await request(threads.get(post))
+            if (thread && !thread.title) threads.put({ ...thread, title })
+        }
         await applyChanges(threads, changes)
         return kept
     })
 
 // The copies kept under this post of the comments asked about, each now
-// shown: in place of a moderator's tombstone, or once a check found it
-// removed (removal), or where a thread no longer shows it, before any check,
-// a bare record there as its tombstone
-export const showCopies = (post: string, ids: string[], now: number, removal = true): Promise<KeptComment[]> =>
+// shown: a removal found (how), in place of a moderator's tombstone or old
+// reddit's "[removed]", or once a check found it removed; or, with no how,
+// where a thread no longer shows it, before anything says why, a bare record
+// there as its tombstone. A removal found clears what a check found live and
+// its going missing; one shown missing is counted so until then, unless a
+// check found it live, whose absence isn't shown.
+export const showCopies = (post: string, ids: string[], now: number, how?: RemovalHow): Promise<KeptComment[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const shown: KeptComment[] = []
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept?.post !== post) continue
             // Nothing to fill a moderator's tombstone with
-            if (removal && kept.deletedAt) continue
+            if (how && kept.deletedAt) continue
+            if (!how && kept.liveAt && !kept.removedAt) continue
             kept.lastSeen = Math.max(kept.lastSeen, now)
-            if (removal) kept.removedAt ??= now
+            if (how) {
+                if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
+                delete kept.goneAt
+                delete kept.liveAt
+            } else if (!kept.removedAt && !kept.deletedAt) kept.goneAt ??= now
             store.put(kept)
             shown.push(kept)
         }
@@ -306,15 +369,17 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
 
 // The comments kept under a post, for its page to find the ones it no longer
 // shows: their ids and parents, when a check last read them, when they were
-// found removed, and which are bare records of comments their authors deleted
+// found removed or live, and which are bare records of comments their authors
+// deleted
 export const keptOfPost = (post: string): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
         ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
-            ({ id, parent, checkedAt, removedAt, deletedAt }) => ({
+            ({ id, parent, checkedAt, removedAt, liveAt, deletedAt }) => ({
                 id,
                 parent,
                 ...(checkedAt && { checkedAt }),
                 ...(removedAt && { removedAt }),
+                ...(liveAt && { liveAt }),
                 ...(deletedAt && { deleted: true as const }),
             }),
         ),
@@ -342,6 +407,21 @@ export const markChecked = (post: string, ids: string[], now: number): Promise<v
         }
     })
 
+// Checks that found these comments live (K1): their absence isn't shown,
+// counted or read again on its own until they're read live or a removal
+// shows. What an earlier check found goes, and so does a removal found
+// before, as a live read clears one: the comment shows again, as when a
+// moderator approves it after removing it.
+export const markLive = (post: string, ids: string[], now: number): Promise<void> =>
+    inTransaction('readwrite', async store => {
+        for (const id of ids) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept?.post !== post || kept.deletedAt) continue
+            const { checkedAt: _checked, goneAt: _gone, removedAt: _removed, how: _how, ...live } = kept
+            store.put({ ...live, liveAt: now })
+        }
+    })
+
 export const archiveUsage = (): Promise<{ comments: number; bytes: number }> =>
     inTransaction('readonly', async (_store, threads) =>
         ((await request(threads.getAll())) as KeptThread[]).reduce(
@@ -355,6 +435,111 @@ export const seenSince = (since: number): Promise<number> =>
     inTransaction('readonly', (store: IDBObjectStore) =>
         request(store.index(BY_LAST_SEEN).count(IDBKeyRange.lowerBound(since))),
     )
+
+// The removals page's read: each community with a kept comment found removed
+// or missing, the newest removal's first, with how many of each; and one
+// community's removals, named in any case, or all of them, newest found
+// first, a page at a time, with their threads' titles. A community shows by
+// the name its newest record gives it. A bare record is no removal.
+export const keptRemovals = (
+    community: string,
+    offset: number,
+    limit: number,
+): Promise<{ communities: RemovalsCommunity[]; copies: RemovedCopy[]; total: number }> =>
+    inTransaction('readonly', async (store, threads) => {
+        // Found removed, newest first, and missing but not known why: each
+        // index holds only those
+        const removals = ((await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[])
+            .filter(kept => !kept.deletedAt)
+            .reverse()
+        const missing = ((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[])
+            .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt)
+            .reverse()
+        type Counted = RemovalsCommunity & { newest: number; lastGone: number }
+        const counts = new Map<string, Counted>()
+        const countOf = (name: string) => {
+            const key = name.toLowerCase()
+            let counted = counts.get(key)
+            if (!counted) counts.set(key, (counted = { name, removed: 0, unconfirmed: 0, newest: 0, lastGone: 0 }))
+            return counted
+        }
+        for (const kept of removals) {
+            const counted = countOf(kept.subreddit)
+            counted.removed++
+            counted.newest = Math.max(counted.newest, kept.removedAt!)
+        }
+        for (const kept of missing) {
+            const counted = countOf(kept.subreddit)
+            counted.unconfirmed++
+            counted.lastGone = Math.max(counted.lastGone, kept.goneAt!)
+        }
+        const communities = [...counts.values()]
+            .sort((a, b) => b.newest - a.newest || b.lastGone - a.lastGone || a.name.localeCompare(b.name))
+            .map(({ name, removed, unconfirmed }) => ({ name, removed, unconfirmed }))
+        const wanted = community.toLowerCase()
+        const matching = wanted ? removals.filter(kept => kept.subreddit.toLowerCase() === wanted) : removals
+        const page = matching.slice(offset, offset + limit)
+        const titles = new Map<string, string>()
+        for (const post of new Set(page.map(kept => kept.post))) {
+            const thread: KeptThread | undefined = await request(threads.get(post))
+            if (thread?.title) titles.set(post, thread.title)
+        }
+        const copies = page.map(({ id, post, subreddit, author, created, score, html, readAt, removedAt, how }) => ({
+            id,
+            post,
+            subreddit,
+            author,
+            ...(created && { created }),
+            ...(score !== undefined && { score }),
+            html,
+            readAt,
+            removedAt: removedAt!,
+            ...(how && { how }),
+            ...(titles.has(post) && { title: titles.get(post) }),
+        }))
+        return { communities, copies, total: matching.length }
+    })
+
+// Forgets copies outright, at their person's ask on the removals page: no bare
+// record stays, unlike an author's deletion (dropCopies), so no page draws a
+// moderator's removal as "Deleted by its author". By id, or every comment kept
+// from a community, named in any case, removed or not: its threads' comments,
+// and any other the removals page lists under that name. Returns the ids
+// forgotten.
+export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: string }): Promise<string[]> =>
+    inTransaction('readwrite', async (store, threads) => {
+        const forgotten = new Set<string>()
+        const changes = new Map<string, ThreadChange>()
+        const forget = (kept: KeptComment) => {
+            if (forgotten.has(kept.id)) return
+            forgotten.add(kept.id)
+            store.delete(kept.id)
+            // A bare record was never counted
+            addChange(changes, kept.post, { count: kept.deletedAt ? 0 : -1, bytes: -kept.bytes })
+        }
+        for (const id of new Set(ids || [])) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept) forget(kept)
+        }
+        const wanted = community?.toLowerCase()
+        if (wanted) {
+            for (const thread of (await request(threads.getAll())) as KeptThread[]) {
+                if (thread.subreddit.toLowerCase() !== wanted) continue
+                for (const id of (await request(store.index(BY_POST).getAllKeys(thread.post))) as string[]) {
+                    forgotten.add(id)
+                    store.delete(id)
+                }
+                threads.delete(thread.post)
+            }
+            for (const index of [BY_REMOVED_AT, BY_GONE_AT]) {
+                for (const kept of (await request(store.index(index).getAll())) as KeptComment[]) {
+                    if (kept.subreddit.toLowerCase() === wanted) forget(kept)
+                }
+            }
+        }
+        await applyChanges(threads, changes)
+        return [...forgotten]
+    })
 
 export const clearArchive = (): Promise<void> =>
     inTransaction('readwrite', async (store, threads) => {

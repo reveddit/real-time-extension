@@ -32,7 +32,15 @@ describe("a comment's own page", () => {
     it.each([
         ['a moderator’s removal', commentPage(ID, { kind: 'removed' }), 'removed'],
         ['its author’s deletion', commentPage(ID, { kind: 'deleted' }), 'deleted'],
-        ['the comment live', commentPage(ID), 'unknown'],
+        ['the comment live', commentPage(ID), 'live'],
+        ['the comment live with a picture alone', commentPage(ID, { html: '<figure><img src="https://preview.redd.it/x.png"></figure>' }), 'live'],
+        // A block between the reader and its author: no real author (VIEWER_BLOCKED)
+        ['"[unavailable]" for its author', commentPage(ID, { author: '[unavailable]' }), 'unknown'],
+        ['no author named', commentPage(ID, { author: '' }), 'unknown'],
+        ['Reddit’s own stand-in for its words', commentPage(ID, { text: '[ Removed by Reddit ]' }), 'unknown'],
+        ['"[unavailable]" for its words', commentPage(ID, { text: '[unavailable]' }), 'unknown'],
+        ['no words of its own', commentPage(ID, { html: '' }), 'unknown'],
+        ['no words of its own, only its reply’s', commentPage(ID, { html: '', replies: comment('t1_reply', { parent: ID }) }), 'unknown'],
         // The tree names the comment, and the comment isn't there: never removed from absence
         ['its thread without it', postElement(POST) + commentTree([]).replace('post-id', `thingId="${ID}" post-id`), 'unknown'],
         ['another page', '<html><body><shreddit-feed></shreddit-feed></body></html>', 'unknown'],
@@ -93,6 +101,8 @@ const record = (id, changes = {}) => ({
 // it went out and whether it carried cookies
 let pages, requests
 const idOf = url => `t1_${(String(url).match(/\/comment\/([a-z0-9]+)\//) || [])[1]}`
+// A comment's own page that says neither way: its author blocked from the reader
+const unknownPage = id => commentPage(id, { author: '[unavailable]' })
 
 describe('the background’s check', () => {
     let background
@@ -148,12 +158,14 @@ describe('the background’s check', () => {
         pages = {
             t1_rem: commentPage('t1_rem', { kind: 'removed' }),
             t1_del: commentPage('t1_del', { kind: 'deleted' }),
-            t1_unk: commentPage('t1_unk'),
+            t1_unk: unknownPage('t1_unk'),
+            t1_live: commentPage('t1_live'),
         }
-        const answer = await check(['t1_rem', 't1_del', 't1_unk'])
+        await keepComments([record('t1_live')])
+        const answer = await check(['t1_rem', 't1_del', 't1_unk', 't1_live'])
         expect(answer).toMatchObject({
             ok: true,
-            verdicts: { t1_rem: 'removed', t1_del: 'deleted', t1_unk: 'unknown' },
+            verdicts: { t1_rem: 'removed', t1_del: 'deleted', t1_unk: 'unknown', t1_live: 'live' },
             copies: [expect.objectContaining({ id: 't1_rem', html: '<p>Words</p>' })],
             later: [],
         })
@@ -162,11 +174,14 @@ describe('the background’s check', () => {
             `${WWW}/r/pics/comments/abc123/comment/rem/`,
             `${WWW}/r/pics/comments/abc123/comment/del/`,
             `${WWW}/r/pics/comments/abc123/comment/unk/`,
+            `${WWW}/r/pics/comments/abc123/comment/live/`,
         ])
         expect(requests.every(r => r.credentials === 'omit')).toBe(true)
         // The deletion's copy went; the removal is never read again on its own,
-        // the unknown one not for a day
+        // the unknown one not for a day, the live one not until it's read live
+        // or a removal shows (K1)
         expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_live', parent: POST, liveAt: expect.any(Number) },
             { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
             { id: 't1_unk', parent: POST, checkedAt: expect.any(Number) },
         ])
@@ -256,7 +271,7 @@ describe('the background’s check', () => {
 
     it('asks nothing again for a day about a comment whose check came back unknown', async () => {
         await keepComments([record('t1_unk')])
-        pages = { t1_unk: commentPage('t1_unk') }
+        pages = { t1_unk: unknownPage('t1_unk') }
         await check(['t1_unk'])
         expect(await check(['t1_unk'])).toMatchObject({ ok: true, verdicts: {} })
         expect(requests).toHaveLength(1)
@@ -445,8 +460,13 @@ describe('the background’s check', () => {
             },
             t1_b: commentPage('t1_b'),
         }
-        expect(await check(['t1_a', 't1_b'])).toMatchObject({ verdicts: { t1_a: 'unknown' }, later: ['t1_b'], stopped: 'busy' })
+        expect(await check(['t1_a', 't1_b'])).toMatchObject({ verdicts: { t1_a: 'live' }, later: ['t1_b'], stopped: 'busy' })
         expect(requests).toHaveLength(1)
+        // What was read before the gate is kept, and what wasn't stays as it was
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_a', parent: POST, liveAt: expect.any(Number) },
+            { id: 't1_b', parent: POST },
+        ])
         await browserMock.storage.local.remove(VIEWER_CONNECT_KEY)
     })
 
@@ -481,8 +501,69 @@ describe('the background’s check', () => {
         browserMock.storage.session = makeStorageArea(() => session)
         session.personal_archive_check_read_at = Date.now() + 60 * 60 * 1000
         const started = Date.now()
-        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'unknown' } })
+        expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'live' } })
         expect(Date.now() - started).toBeLessThan(1000)
+    })
+
+    it('never reads a comment found live again on its own, days later too, but does when its person asks (K1)', async () => {
+        await keepComments([record('t1_live')])
+        pages = { t1_live: commentPage('t1_live') }
+        expect(await check(['t1_live'])).toMatchObject({ ok: true, verdicts: { t1_live: 'live' }, copies: [], later: [] })
+        const realNow = Date.now
+        try {
+            for (const later of [DAY + 1000, 30 * DAY]) {
+                Date.now = () => realNow() + later
+                expect(await check(['t1_live'])).toMatchObject({ ok: true, verdicts: {} })
+            }
+        } finally {
+            Date.now = realNow
+        }
+        expect(requests).toHaveLength(1)
+        const asked = { action: 'archive-check', post: POST, ids: ['t1_live'], asked: true }
+        expect(await background.send(asked, fromThread)).toMatchObject({ ok: true, verdicts: { t1_live: 'live' } })
+        expect(requests).toHaveLength(2)
+    })
+
+    it('ends what a check found live once a tombstone shows a removal, or a page reads the comment live (K1)', async () => {
+        await keepComments([record('t1_rem'), record('t1_read')])
+        pages = { t1_rem: commentPage('t1_rem'), t1_read: commentPage('t1_read') }
+        await check(['t1_rem', 't1_read'])
+        const [filled] = (await background.send({ action: 'archive-show', post: POST, ids: ['t1_rem'] }, fromThread)).copies
+        expect(filled).toMatchObject({ id: 't1_rem', removedAt: expect.any(Number) })
+        const realNow = Date.now
+        try {
+            Date.now = () => realNow() + 1000
+            const save = { action: 'archive-save', comments: [record('t1_read', { seen: Date.now() })] }
+            expect(await background.send(save, fromThread)).toMatchObject({ ok: true })
+        } finally {
+            Date.now = realNow
+        }
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_read', parent: POST },
+            { id: 't1_rem', parent: POST, removedAt: expect.any(Number) },
+        ])
+    })
+
+    it('ends a removal found before when its person asks and the comment’s own page shows it live again (K1)', async () => {
+        await keepComments([record('t1_a')])
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromThread)
+        pages = { t1_a: commentPage('t1_a') }
+        const asked = { action: 'archive-check', post: POST, ids: ['t1_a'], asked: true }
+        expect(await background.send(asked, fromThread)).toMatchObject({ ok: true, verdicts: { t1_a: 'live' }, copies: [] })
+        expect(await keptOfPost(POST)).toEqual([{ id: 't1_a', parent: POST, liveAt: expect.any(Number) }])
+    })
+
+    it('marks a comment read live before a thread kept from signed-out readers live, the rest unknown (K1)', async () => {
+        await keepComments([record('t1_a'), record('t1_b')])
+        globalThis.fetch = vi.fn(async url => {
+            requests.push({ url: String(url) })
+            return idOf(url) === 't1_a' ? res(200, commentPage('t1_a'), 'text/html; charset=utf-8') : res(403, 'forbidden')
+        })
+        expect(await check(['t1_a', 't1_b'])).toMatchObject({ ok: true, verdicts: { t1_a: 'live', t1_b: 'unknown' }, gated: true })
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_a', parent: POST, liveAt: expect.any(Number) },
+            { id: 't1_b', parent: POST, checkedAt: expect.any(Number) },
+        ])
     })
 
     it('checks only for the thread the page shows', async () => {

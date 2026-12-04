@@ -45,6 +45,7 @@ const MESSAGES = {
     'archive-kept': { action: 'archive-kept', post: POST },
     'archive-check': { action: 'archive-check', post: POST, ids: ['t1_a'] },
     'archive-invite': { action: 'archive-invite', answer: 'no' },
+    'archive-open-removals': { action: 'archive-open-removals', community: 'pics' },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 
@@ -55,6 +56,14 @@ const tabSender = (url, tab = {}, frameId = 0) => ({
     url,
 })
 const OPTIONS_PAGE = `chrome-extension://fakeid/src/options.html`
+// The removals page, in a tab of its own
+const REMOVALS_PAGE = `chrome-extension://fakeid/src/removals.html`
+const removalsTab = (tab = {}) => ({
+    url: REMOVALS_PAGE,
+    tab: { id: 8, url: REMOVALS_PAGE, incognito: false, cookieStoreId: 'firefox-default', ...tab },
+})
+// The tabs the background opened
+let opened
 
 let background
 beforeAll(async () => {
@@ -66,10 +75,16 @@ beforeEach(async () => {
     delete browserMock.storage.session
     chrome.extension.inIncognitoContext = false
     _resetArchiveBackground()
+    opened = []
+    browserMock.tabs.create = async options => {
+        opened.push(options)
+        return { id: 9 }
+    }
     await clearArchive()
 })
 
 afterEach(() => {
+    delete browserMock.tabs.create
     closeArchiveStore()
 })
 
@@ -149,8 +164,8 @@ describe('who may reach the personal archive', () => {
 
     it("refuses the extension pages' messages from a Reddit tab, and a tab's from the extension pages", async () => {
         await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
-        for (const action of ['archive-usage', 'archive-clear']) {
-            expect(await background.send({ action }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        for (const action of ['archive-usage', 'archive-clear', 'archive-removals', 'archive-forget']) {
+            expect(await background.send({ action, ids: ['t1_a'] }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
         }
         for (const action of ARCHIVE_PAGE_ACTIONS) {
             expect(await background.send(MESSAGES[action], { url: OPTIONS_PAGE })).toEqual(FORBIDDEN)
@@ -174,13 +189,98 @@ describe('who may reach the personal archive', () => {
     it('keeps nothing, and fills nothing in, while the archive is off', async () => {
         __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false } })
         _resetArchiveBackground()
-        const offering = { 'archive-state': { ok: false, error: 'off', invite: true }, 'archive-invite': { ok: true } }
+        // The note's link opens the removals page, which offers it too
+        const offering = {
+            'archive-state': { ok: false, error: 'off', invite: true },
+            'archive-invite': { ok: true },
+            'archive-open-removals': { ok: true },
+        }
         for (const action of ARCHIVE_PAGE_ACTIONS) {
             expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual(
                 offering[action] || { ok: false, error: 'off' },
             )
         }
         expect(await kept()).toBe(0)
+    })
+})
+
+describe('the removals page, and the link that opens it', () => {
+    const removed = async () => {
+        await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
+    }
+
+    it("answers it in a tab of this browser's own identity", async () => {
+        await removed()
+        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toMatchObject({
+            ok: true,
+            communities: [{ name: 'pics', removed: 1, unconfirmed: 0 }],
+            total: 1,
+        })
+        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+        expect(await kept()).toBe(0)
+    })
+
+    it.each([
+        ['a Firefox private window', { incognito: true }],
+        ['a Firefox container tab', { cookieStoreId: 'firefox-container-1' }],
+    ])('tells it in %s that private windows keep no copies, and gives or forgets nothing', async (_, tab) => {
+        await removed()
+        for (const message of [
+            { action: 'archive-removals' },
+            { action: 'archive-forget', ids: ['t1_a'] },
+            { action: 'archive-forget', community: 'pics' },
+        ]) {
+            expect(await background.send(message, removalsTab(tab))).toEqual({ ok: false, private: true })
+        }
+        expect(await kept()).toBe(1)
+    })
+
+    it("tells it in Chrome's incognito copy that private windows keep no copies, and forgets nothing", async () => {
+        chrome.extension.inIncognitoContext = true
+        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({ ok: false, private: true })
+        expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual(FORBIDDEN)
+    })
+
+    it('answers it with no tab nothing, as no page of its own', async () => {
+        await removed()
+        expect(await background.send({ action: 'archive-removals' }, { url: REMOVALS_PAGE })).toEqual(FORBIDDEN)
+        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, { url: REMOVALS_PAGE })).toEqual(FORBIDDEN)
+        expect(await kept()).toBe(1)
+    })
+
+    it.each([
+        ['a community not named as Reddit names one', { action: 'archive-removals', community: 'a b' }],
+        ['a community that is a path', { action: 'archive-removals', community: '../options' }],
+        ['a place before the first', { action: 'archive-removals', offset: -1 }],
+        ['a place between two', { action: 'archive-removals', offset: 1.5 }],
+        ['a place in words', { action: 'archive-removals', offset: '50' }],
+        ['a forget of nothing named', { action: 'archive-forget' }],
+        ['a forget of ids and a community at once', { action: 'archive-forget', ids: ['t1_a'], community: 'pics' }],
+        ['a forget of ids not a list', { action: 'archive-forget', ids: 't1_a' }],
+        ['a forget of a post', { action: 'archive-forget', ids: [POST] }],
+        ['a forget of every community', { action: 'archive-forget', community: '' }],
+    ])('refuses %s, and forgets nothing', async (_, message) => {
+        await removed()
+        expect(await background.send(message, removalsTab())).toEqual(FORBIDDEN)
+        expect(await kept()).toBe(1)
+    })
+
+    it("opens from a Reddit tab's note for a community named as Reddit names one, and nothing else", async () => {
+        expect(await background.send({ action: 'archive-open-removals', community: 'AskHistorians' }, tabSender(WWW + THREAD))).toEqual({
+            ok: true,
+        })
+        expect(await background.send({ action: 'archive-open-removals', community: 'u_someone' }, tabSender(WWW + THREAD))).toEqual({
+            ok: true,
+        })
+        expect(opened).toEqual([
+            { url: 'chrome-extension://fakeidsrc/removals.html?sr=AskHistorians', active: true },
+            { url: 'chrome-extension://fakeidsrc/removals.html?sr=u_someone', active: true },
+        ])
+        for (const community of ['', 'a b', '../options.html', 'x'.repeat(40), 'pics&sr=news', 42, undefined]) {
+            expect(await background.send({ action: 'archive-open-removals', community }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        }
+        expect(opened).toHaveLength(2)
     })
 })
 
