@@ -7,7 +7,9 @@
     "publish": {
       "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
       "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
-      "scripts/publishing/__tests__/publish.test.mjs": "d633266e454b495db937b320f2e31dc8cb993bb162d8c2e32be9748fb51a5e00",
+      "scripts/publishing/__tests__/publish-harness.mjs": "22fca4ff0fad81ac9cc4ccbc4fddd5595f9efbdfacf9b042c53737e805bf5d7e",
+      "scripts/publishing/__tests__/publish-release.test.mjs": "2931d0922fe6b79b715b779afaf79daec07d04c9edf5204f0b91cb5f421825e8",
+      "scripts/publishing/__tests__/publish.test.mjs": "03e8aeb435420789e8136c8470c17630dca2201efe7885134a00ba1f7c9a0951",
       "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
       "scripts/publishing/publish-all.mjs": "c4d1cfbd9148fb92f9217bbf32a66565bfaa73c4c3b83fa27f5bbc00d01ae94c",
       "scripts/publishing/publish-chrome.mjs": "25ad848cf8bdafd117d91b38e0aa385793fc960fb0afd202be8e03d0944965ed",
