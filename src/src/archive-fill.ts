@@ -4,7 +4,11 @@
 // root on an element of its own, so Reddit's scripts can't read it through
 // the page, and the root carries its own styles. Its first line names the
 // extension and this browser, and nothing in it links to reveddit.com: the
-// copy is the reader's, not the site's.
+// copy is the reader's, not the site's. A filled copy takes the tombstone's
+// place (the user, 12-03): who wrote it where the tombstone says "[deleted]",
+// its words where Reddit's notice was. Each of Reddit's parts is hidden only
+// where it's found by what a fill reads already, and the copy shows as it did
+// beside them where one isn't.
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
@@ -20,6 +24,8 @@ import {
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
+// Who wrote a filled copy, in the row of Reddit's tombstone (bylineApart)
+export const KEPT_BYLINE = 'rev-kept-byline'
 const REVEALED = 'revealed'
 const FOLDED = 'folded'
 
@@ -243,6 +249,38 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     return host
 }
 
+// Who wrote a copy, on an element of its own in the row of Reddit's tombstone,
+// where it says "[deleted]": on new reddit the copy's own line, who wrote it,
+// its score and how long ago; on old reddit the name alone, in the tagline
+// beside Reddit's own score and time, as old reddit names a comment's author
+const BYLINE_STYLES = `
+:host { display: block; min-width: 0; }
+.author { margin: 0; font-size: 12px; line-height: 16px; }
+.name { font-weight: 600; }
+.points, .when { color: var(--color-neutral-content-weak, #787c7e); }
+`
+const OLD_BYLINE_STYLES = `
+:host { display: inline; }
+.name { font-weight: bold; color: #369; }
+`
+// The copy whose byline it is, and whose place a part of Reddit's is hidden for
+const COPY_ID = 'data-rev-copy'
+
+// Takes who wrote a copy out of it, to an element of its own: for the row of
+// Reddit's tombstone it fills (inRedditRow), and for the what's-new page's
+// picture of a filled copy (whatsnew.tsx)
+export function bylineApart(host: HTMLElement, copy: ShownCopy, oldReddit = false): HTMLElement {
+    const own = parts.get(host)
+    if (own) own.author.hidden = true
+    const byline = element(oldReddit ? 'span' : 'div', KEPT_BYLINE)
+    byline.setAttribute(COPY_ID, copy.id)
+    const root = byline.attachShadow({ mode: 'closed' })
+    const style = document.createElement('style')
+    style.textContent = oldReddit ? OLD_BYLINE_STYLES : BYLINE_STYLES
+    root.append(style, oldReddit ? element('span', 'name', copy.author) : authorLine(copy))
+    return byline
+}
+
 // A copy's label, and its check button where a person can ask
 export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
@@ -342,18 +380,109 @@ const indentOf = (tombstone: Element, host: HTMLElement): number => {
     return noticeIndent
 }
 
-// Puts the copy under the tombstone's notice, lined up with it, folding with
-// it: its lines where the notice's start, the line beside its words where the
-// column they're both in does. False when it's there already, or the tombstone
-// has no place for it.
+// The parts of Reddit's tombstone a filled copy shows in place of, hidden while
+// it does, each marked with the copy's id: they show again when it goes, and
+// when an update's next run finds them (restoreTombstones). An inline style,
+// which none of Reddit's classes outrank.
+const HIDDEN_FOR = 'data-rev-hidden'
+// One of the tombstone's own parts, never one holding the copy, the
+// tombstone's buttons or a comment, as a part Reddit drew anew around them
+// might: hiding it would hide them.
+const hideable = (part: Element | null | undefined, keep: (Element | null | undefined)[]): part is HTMLElement =>
+    !!part && !keep.some(el => el && part.contains(el)) && !part.querySelector('shreddit-comment, .thing')
+const hide = (part: HTMLElement, id: string) => {
+    part.setAttribute(HIDDEN_FOR, id)
+    part.style.setProperty('display', 'none', 'important')
+}
+const unhide = (part: HTMLElement) => {
+    part.removeAttribute(HIDDEN_FOR)
+    part.style.removeProperty('display')
+    if (!part.getAttribute('style')) part.removeAttribute('style')
+}
+
+// The tombstone each filled copy is in, to give back to Reddit as it drew it
+// when the copy goes. Weak, so a page Reddit lets go of isn't kept alive.
+const filledIn = new WeakMap<HTMLElement, Element>()
+
+// A tombstone as Reddit drew it: what a copy hid there shows again, and who
+// wrote the copy leaves its row. Only the copy given's, where it's given: a
+// reply's tombstone, inside this one, may hold another copy.
+function restoreTombstone(tombstone: ParentNode, id?: string) {
+    tombstone.querySelectorAll<HTMLElement>(`.${KEPT_BYLINE}`).forEach(byline => {
+        if (!id || byline.getAttribute(COPY_ID) === id) byline.remove()
+    })
+    tombstone.querySelectorAll<HTMLElement>(`[${HIDDEN_FOR}]`).forEach(part => {
+        if (!id || part.getAttribute(HIDDEN_FOR) === id) unhide(part)
+    })
+}
+// What an earlier run of this script left in Reddit's tombstones, as when an
+// update injects it again (archive-page.ts clearEarlierRuns)
+export const restoreTombstones = () => restoreTombstone(document)
+
+// Its layout, for an element that stands in for a line of Reddit's: the
+// line's padding and its place in the row, read before the line is hidden, so
+// its words start where the line's did. Nothing is read where nothing lays the
+// page out.
+const LAID_OUT = [
+    'paddingTop',
+    'paddingRight',
+    'paddingBottom',
+    'paddingLeft',
+    'gridColumnStart',
+    'gridColumnEnd',
+    'gridRowStart',
+    'gridRowEnd',
+    'order',
+] as const
+const layOutAs = (el: HTMLElement, line: Element) => {
+    if (typeof getComputedStyle !== 'function') return
+    const style = getComputedStyle(line)
+    for (const name of LAID_OUT) {
+        if (style[name]) el.style[name] = style[name]
+    }
+}
+
+// Who wrote the copy, in place of the line of Reddit's tombstone that says
+// "[deleted]": new reddit's row of who wrote a comment, laid out as it was, or
+// the name in old reddit's tagline. The copy no longer says it itself. False
+// where there's no such line, and the copy keeps its own.
+function inRedditRow(
+    host: HTMLElement,
+    copy: ShownCopy,
+    line: Element | null | undefined,
+    keep: (Element | null | undefined)[],
+    oldReddit: boolean,
+): boolean {
+    if (!hideable(line, keep)) return false
+    const byline = bylineApart(host, copy, oldReddit)
+    if (!oldReddit) layOutAs(byline, line)
+    hide(line, copy.id)
+    line.after(byline)
+    return true
+}
+
+// Puts the copy in the tombstone's place, its lines where the notice's started,
+// the line beside its words where the column they're both in does: above the
+// tombstone's buttons, the notice hidden, and who wrote it in the row that said
+// "[deleted]", which folds the comment, as a comment's row does. Where the
+// notice isn't found it stays, and where the row isn't, the copy says who
+// wrote it itself, below Reddit's row, and folds with the comment by a button
+// of its own there. False when it's there already, or the tombstone has no
+// place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
     const host = keptCopyHost(copy)
     if (!addUnderComment(tombstone, host)) return false
+    // Read while the notice shows
     const indent = `${indentOf(tombstone, host)}px`
     host.style.setProperty('--rev-text', indent)
     host.style.setProperty('--rev-inset', indent)
-    foldsWithComment(host, tombstone, true)
+    filledIn.set(host, tombstone)
+    const keep = [host, ownPart(tombstone, '[slot="actionRow"]')]
+    const notice = ownPart(tombstone, '.md')
+    if (hideable(notice, keep)) hide(notice, copy.id)
+    const row = ownPart(tombstone, '[slot="commentMeta"]')
+    if (!inRedditRow(host, copy, row, keep, false)) foldsWithComment(host, tombstone, true)
     noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it
     tombstone.querySelectorAll(`.${REVEDDIT_LINK}`).forEach(link => {
@@ -363,16 +492,25 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 }
 
 // Old reddit's "[removed]" (archive-missing.ts), a moderator's removal whether
-// or not its author deleted it afterwards: the copy goes under the tombstone's
-// own words, the tombstone opened so it shows at once, as a filled tombstone is
-// on new reddit. It then folds with the tombstone, by the tombstone's own [–]
-// or the copy's, whatever Reddit's styles hide. False when it's there already,
-// or there's no place for it.
+// or not its author deleted it afterwards: the copy goes in the tombstone's
+// place, its words where the "[removed]" was, hidden, and who wrote it where
+// the tagline says "[deleted]", beside the tombstone's own [–], which folds it.
+// Where the tagline doesn't say it, the copy says who wrote it itself, its own
+// [–] before, and folds by either, whatever Reddit's styles hide. The
+// tombstone is opened so the copy shows at once, as a filled tombstone is on
+// new reddit. False when it's there already, or there's no place for it.
 export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
-    if (!entry || entry.querySelector(`:scope > .${KEPT_COPY}`)) return false
-    entry.append(host)
-    foldsWithComment(host, tombstone, false)
+    if (!entry || entry.querySelector(`.${KEPT_COPY}`)) return false
+    const words = entry.querySelector('.usertext-body .md')
+    if (hideable(words, [])) {
+        words.after(host)
+        hide(words, copy.id)
+    } else entry.append(host)
+    filledIn.set(host, tombstone)
+    const tagline = entry.querySelector('.tagline')
+    const deleted = tagline && Array.from(tagline.children).find(el => el.textContent?.trim() === DELETED_AUTHOR)
+    if (!inRedditRow(host, copy, deleted, [host], true)) foldsWithComment(host, tombstone, false)
     noteShownCopy(copy.id, host)
     openComment(tombstone)
     const follow = () => (host.style.display = tombstone.classList.contains('collapsed') ? 'none' : '')
@@ -408,6 +546,13 @@ export function keptTombstoneHost(copy: ShownCopy): HTMLElement {
     return host
 }
 
+// A copy off the page, and a filled one's tombstone as Reddit drew it
+const takeDown = (copy: HTMLElement, id: string) => {
+    copy.remove()
+    const tombstone = filledIn.get(copy)
+    if (tombstone) restoreTombstone(tombstone, id)
+}
+
 // Copies dropped as their authors deleted the comments, by a check or a page,
 // in this tab or another: one placed in the thread becomes a tombstone (bury),
 // any other comes down, a filled one leaving Reddit's own tombstone
@@ -418,7 +563,7 @@ export function dropKeptCopies(ids: string[]) {
         if (!ids.includes(id)) return true
         const host = copy.classList.contains(PLACED) && copy.querySelector<HTMLElement>(`:scope > .${KEPT_COPY}`)
         if (!host) {
-            copy.remove()
+            takeDown(copy, id)
             return false
         }
         bury(host)
@@ -428,8 +573,9 @@ export function dropKeptCopies(ids: string[]) {
 
 // Takes copies down, from the page and from the nodes Back would put back: all
 // of them when the archive is turned off or cleared, or those of the comments
-// whose copies were dropped. A placed copy's replies stay where it was. The
-// tombstone's own link returns with the next page's links (content-reddit.ts).
+// whose copies were dropped. A placed copy's replies stay where it was, and a
+// filled one's tombstone is Reddit's again. The tombstone's own link returns
+// with the next page's links (content-reddit.ts).
 export function removeKeptCopies(ids?: string[]) {
     shown = shown.filter(({ id, el }) => {
         const copy = el.deref()
@@ -437,7 +583,7 @@ export function removeKeptCopies(ids?: string[]) {
         if (ids && !ids.includes(id)) return true
         const replies = copy.querySelector(`:scope > .${PLACED_CHILDREN}`)
         if (replies?.children.length) copy.replaceWith(...Array.from(replies.children))
-        else copy.remove()
+        else takeDown(copy, id)
         return false
     })
 }

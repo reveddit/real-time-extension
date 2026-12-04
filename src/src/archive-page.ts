@@ -23,7 +23,7 @@ import {
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
-import { dropKeptCopies, fillTombstone, removeKeptCopies, KEPT_COPY } from './archive-fill'
+import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEPT_COPY } from './archive-fill'
 import { MissingComments, message, NOTE } from './archive-missing'
 import { INVITE, ThreadInvite } from './archive-invite'
 import { orphaned } from './run-token'
@@ -452,8 +452,9 @@ export async function startArchive(isNewReddit: boolean) {
 
 // What an earlier run of this script left on the page, as when an update
 // injects it again (background.ts): its note, the copies it filled or placed,
-// and the lists it made for them under Reddit's comments, which only it could
-// take down. This run shows its own.
+// the lists it made for them under Reddit's comments, and what of Reddit's
+// tombstones it hid for its copies, which only it could take down or show
+// again. This run shows its own.
 let earlierRunsCleared = false
 const clearEarlierRuns = () => {
     if (earlierRunsCleared) return
@@ -461,6 +462,7 @@ const clearEarlierRuns = () => {
     document
         .querySelectorAll(`.${NOTE}, .${PLACED}, .${PLACED_CHILDREN}, .${KEPT_COPY}, .${INVITE}`)
         .forEach(el => el.remove())
+    restoreTombstones()
 }
 
 let listening = false

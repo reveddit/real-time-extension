@@ -67,14 +67,22 @@ describe("the what's-new page", () => {
         expect(buttonNamed(page.document, 'Turn it on')).toBeUndefined()
     })
 
-    it('pictures a kept copy in a thread, drawn as a thread draws it', async () => {
+    it('pictures a kept copy in a thread, drawn as a thread draws it, in its tombstone’s place', async () => {
         const page = await openWhatsNew()
         await vi.waitFor(() => expect(page.document.querySelector('.rev-kept-copy')).toBeTruthy())
         const copy = page.roots.get(page.document.querySelector('.rev-kept-copy'))
         expect(copy.querySelector('.from').textContent).toBe('Reveddit Real-Time note')
         expect(copy.querySelector('.label').textContent).toBe('Removed by moderators')
-        expect(copy.querySelector('.author').textContent).toBe('u/marmot_tuesday · 41 points · 5 hours ago')
         expect(copy.querySelector('.check').hidden).toBe(true)
+        // Who wrote it in the comment's row, above the note, as in a thread
+        // where it takes the place of Reddit's "[deleted]"
+        const byline = page.document.querySelector('.rev-kept-byline')
+        expect(byline.nextElementSibling).toBeNull()
+        expect(byline.parentElement.nextElementSibling.firstElementChild).toBe(page.document.querySelector('.rev-kept-copy'))
+        expect(page.roots.get(byline).querySelector('.author').textContent).toBe('u/marmot_tuesday · 41 points · 5 hours ago')
+        expect(copy.querySelector('.author').hidden).toBe(true)
+        expect(page.document.body.textContent).not.toContain('[deleted]')
+        expect(page.document.body.textContent).not.toContain('Comment removed by moderator')
     })
 
     it('leaves earlier versions to the version history', async () => {

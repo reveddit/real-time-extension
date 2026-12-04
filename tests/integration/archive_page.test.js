@@ -515,12 +515,40 @@ describe('tombstones on new reddit', () => {
         expect(keptCopyOf('t1_removed')).toBeTruthy()
     })
 
+    // A tombstone's row of who wrote it and its notice, as Reddit drew them
+    const asDrawn = (html, id) => {
+        const { document: drawn } = parseHTML(`<html><body>${html}</body></html>`)
+        const own = drawn.querySelector(`shreddit-comment[thingid="${id}"]`)
+        return [own.querySelector('[slot="commentMeta"]').outerHTML, own.querySelector('.md').outerHTML]
+    }
+    const asShown = id => [
+        tombstone(id).querySelector('[slot="commentMeta"]').outerHTML,
+        tombstone(id).querySelector('.md').outerHTML,
+    ]
+    // What a copy leaves in its tombstone: the parts of Reddit's it hides, and who wrote it
+    const leftIn = id =>
+        [...tombstone(id).querySelectorAll('[data-rev-hidden], .rev-kept-byline')].filter(
+            el => el.closest('shreddit-comment') === tombstone(id),
+        )
+
+    it('takes Reddit’s row and notice out of sight while the copy is in their place', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        expect(leftIn('t1_removed').map(el => el.getAttribute('slot') || el.className)).toEqual([
+            'commentMeta',
+            'rev-kept-byline',
+            'md',
+        ])
+        expect(tombstone('t1_removed').querySelector('.md').getAttribute('data-rev-hidden')).toBe('t1_removed')
+    })
+
     it.each([
         ['turned off', { on: false, reset: true }],
         ['cleared', { on: true, reset: true }],
-    ])('takes shown copies down when the archive is %s, from the nodes Back would put back too', async (_, change) => {
+    ])('takes shown copies down when the archive is %s, from the nodes Back would put back too, and gives Reddit its tombstone as it drew it', async (_, change) => {
         withCopy()
-        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
+        const html = thread([comment('t1_removed', { kind: 'removed' })])
+        await open(THREAD, html)
         // Reddit has moved on within the page, keeping this thread's nodes for Back
         const main = document.querySelector('main')
         const left = [...main.childNodes]
@@ -529,15 +557,39 @@ describe('tombstones on new reddit', () => {
         main.append(...left)
         expect(tombstone('t1_removed')).toBeTruthy()
         expect(keptCopyOf('t1_removed')).toBeNull()
+        expect(leftIn('t1_removed')).toEqual([])
+        expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
     })
 
-    it('takes down only the copies another tab dropped', async () => {
+    it('takes down only the copies another tab dropped, giving back only their tombstones, not a reply’s inside one', async () => {
         answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => ({ ...copy, id })), later: [] })
-        await open(THREAD, thread([comment('t1_removed', { kind: 'removed' }), comment('t1_kept', { kind: 'removed' })]))
-        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(2)
+        const html = thread([
+            comment('t1_removed', { kind: 'removed', replies: comment('t1_reply', { kind: 'removed', parent: 't1_removed' }) }),
+            comment('t1_kept', { kind: 'removed' }),
+        ])
+        await open(THREAD, html)
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(3)
         tabListeners.forEach(listener => listener({ action: ARCHIVE_DROPPED, ids: ['t1_removed'] }))
-        expect(keptCopyOf('t1_removed')).toBeNull()
-        expect(keptCopyOf('t1_kept')).toBeTruthy()
+        expect(keptCopyOf('t1_removed')?.closest('shreddit-comment')).not.toBe(tombstone('t1_removed'))
+        expect(leftIn('t1_removed')).toEqual([])
+        expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
+        for (const id of ['t1_reply', 't1_kept']) {
+            expect(keptCopyOf(id)).toBeTruthy()
+            expect(leftIn(id)).toHaveLength(3)
+        }
+    })
+
+    it('shows again what an earlier run hid in Reddit’s tombstones, as after an update injects it again', async () => {
+        answers['archive-show'] = { ok: true, copies: [], later: [] }
+        const drawn = comment('t1_removed', { kind: 'removed' })
+        const html = thread([drawn])
+        const hid = drawn
+            .replace('<div slot="commentMeta">', '<div slot="commentMeta" data-rev-hidden="t1_removed" style="display:none">')
+            .replace('</summary>', '<div class="rev-kept-byline" data-rev-copy="t1_removed"></div></summary>')
+            .replace('<div class="md">', '<div class="md" data-rev-hidden="t1_removed" style="display:none">')
+        await open(THREAD, thread([hid]))
+        expect(leftIn('t1_removed')).toEqual([])
+        expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
     })
 
     it('removes a "view on Reveddit" link from a tombstone it fills', async () => {
@@ -1364,9 +1416,12 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
         await settled()
         expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_rem'] }])
-        const host = document.querySelector('.thing.comment.deleted > .entry > .rev-kept-copy')
+        const host = document.querySelector('.thing.comment.deleted > .entry .rev-kept-copy')
         expect(saidOf(host)).toBe('Removed by moderators')
         expect(buttonOf(host).hidden).toBe(true)
+        // Where the "[removed]" was, which is hidden
+        expect(host.previousElementSibling.textContent).toBe('[removed]')
+        expect(host.previousElementSibling.style.display).toBe('none')
         await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
         expect(sentOf('archive-check')).toEqual([])
         expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
@@ -1436,26 +1491,65 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(proto.scrollIntoView).toHaveBeenCalled()
     })
 
-    it('opens a collapsed "[removed]" on old reddit so its copy shows, and folds the copy with the tombstone by either [–]', async () => {
+    // Who wrote a filled copy, in Reddit's row (archive-fill.ts bylineApart)
+    const bylineIn = el => el.querySelector('.rev-kept-byline')
+    const oldTombstone = () => document.querySelector('.thing.comment.deleted')
+
+    it('opens a collapsed "[removed]" on old reddit so its copy shows in its place, who wrote it in the tagline, folding by the tombstone’s own [–]', async () => {
         keptHere({ id: 't1_rem', parent: POST })
         showsRemovals()
         await open(THREAD, oldThread([oldComment('t1_rem', { kind: 'removed' })]), { newReddit: false })
         await settled()
-        const tombstone = document.querySelector('.thing.comment.deleted')
-        const host = tombstone.querySelector(':scope > .entry > .rev-kept-copy')
+        const tombstone = oldTombstone()
+        const host = tombstone.querySelector(':scope > .entry .rev-kept-copy')
         expect(tombstone.classList.contains('collapsed')).toBe(false)
         expect(tombstone.querySelector('.expand').textContent).toBe('[–]')
         expect(host.style.display).toBe('')
-        // Reddit's own [–] folds the tombstone, and the copy with it
+        // The tagline names who wrote it where it said "[deleted]", beside the
+        // tombstone's [–] and time; the copy doesn't say it again, and has no
+        // [–] of its own
+        const tagline = tombstone.querySelector('.tagline')
+        const byline = bylineIn(tagline)
+        expect(byline.previousElementSibling.textContent).toBe('[deleted]')
+        expect(byline.previousElementSibling.style.display).toBe('none')
+        expect(roots.get(byline).querySelector('.name').textContent).toBe('someone')
+        expect(byline.nextElementSibling.tagName).toBe('TIME')
+        expect(roots.get(host).querySelector('.copy .author').hidden).toBe(true)
+        expect(foldOf(host)).toBeNull()
+        // Reddit's own [–] folds the tombstone, the copy with it, and who
+        // wrote it stays in sight in the tagline, as a folded comment's author does
         tombstone.classList.remove('noncollapsed')
         tombstone.classList.add('collapsed')
         await vi.advanceTimersByTimeAsync(0)
         expect(host.style.display).toBe('none')
-        tombstone.classList.remove('collapsed')
-        tombstone.classList.add('noncollapsed')
+        expect(bylineIn(tagline)).toBe(byline)
+        // Its line in the note opens the tombstone again, then goes to the copy shown
+        const scrolledTo = []
+        proto.scrollIntoView.mockImplementation(function () {
+            scrolledTo.push(this.style.display)
+        })
+        lineOf('t1_rem').click()
         await vi.advanceTimersByTimeAsync(0)
+        expect(tombstone.classList.contains('collapsed')).toBe(false)
         expect(host.style.display).toBe('')
-        // So does the copy's own, before who wrote it, as Reddit's script would
+        expect(scrolledTo).toEqual([''])
+    })
+
+    it('where old reddit’s tagline doesn’t say "[deleted]", the copy says who wrote it, and folds with the tombstone by either [–]', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        showsRemovals()
+        // As a tagline in another language might say it
+        const tagline = oldComment('t1_rem', { kind: 'removed' }).replace('<em>[deleted]</em>', '<em>[gelöscht]</em>')
+        await open(THREAD, oldThread([tagline]), { newReddit: false })
+        await settled()
+        const tombstone = oldTombstone()
+        const host = tombstone.querySelector(':scope > .entry .rev-kept-copy')
+        expect(bylineIn(tombstone)).toBeNull()
+        expect(tombstone.querySelector('.tagline em').hasAttribute('style')).toBe(false)
+        expect(roots.get(host).querySelector('.copy .author').hidden).toBe(false)
+        // Its words still where the "[removed]" was
+        expect(host.previousElementSibling.style.display).toBe('none')
+        // The copy's own [–], before who wrote it, as Reddit's script would
         // where it answers the click, and as old reddit marks a folded comment
         // where nothing does
         const fold = foldOf(host)
@@ -1481,24 +1575,48 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         await vi.advanceTimersByTimeAsync(0)
         expect([answered, tombstone.classList.contains('collapsed'), reddit.textContent]).toEqual([2, true, '[+]'])
         expect(host.style.display).toBe('none')
-        // Its line in the note opens the tombstone again, then goes to the copy shown
-        const scrolledTo = []
-        proto.scrollIntoView.mockImplementation(function () {
-            scrolledTo.push(this.style.display)
-        })
-        lineOf('t1_rem').click()
-        await vi.advanceTimersByTimeAsync(0)
-        expect(tombstone.classList.contains('collapsed')).toBe(false)
-        expect(host.style.display).toBe('')
-        expect(scrolledTo).toEqual([''])
     })
 
-    it('folds a filled copy on new reddit with its tombstone, by a "−" before who wrote it that presses the tombstone’s own row', async () => {
+    it('puts a filled copy in its tombstone’s place on new reddit: who wrote it in the row that said "[deleted]", which folds it, its words where the notice was', async () => {
         keptHere({ id: 't1_rem', parent: POST })
         await open(THREAD, thread([comment('t1_rem', { kind: 'removed' })]))
         await settled()
         const details = tombstone('t1_rem').querySelector(':scope > details')
-        const fold = foldOf(keptCopyOf('t1_rem'))
+        const host = keptCopyOf('t1_rem')
+        expect(details.hasAttribute('open')).toBe(true)
+        // Reddit's row of who wrote it, hidden, and the copy's in its place
+        const row = details.querySelector(':scope > summary > [slot="commentMeta"]')
+        expect(row.style.display).toBe('none')
+        const byline = row.nextElementSibling
+        expect(byline.className).toBe('rev-kept-byline')
+        expect(roots.get(byline).querySelector('.author').textContent).toBe('u/someone')
+        // Reddit's notice hidden, the copy saying only its note and its words
+        expect(tombstone('t1_rem').querySelector('.md').style.display).toBe('none')
+        expect(roots.get(host).querySelector('.copy .author').hidden).toBe(true)
+        expect(roots.get(host).querySelector('.body').textContent).toBe('Words of t1_rem')
+        // No fold of its own: a press on who wrote it is a press on Reddit's
+        // row, which folds a comment
+        expect(foldOf(host)).toBeNull()
+        let pressed = 0
+        details.querySelector(':scope > summary').addEventListener('click', () => pressed++)
+        byline.click()
+        expect(pressed).toBe(1)
+    })
+
+    it('where Reddit’s row isn’t found, the filled copy says who wrote it, and folds with its tombstone by a "−" that presses the row', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        // As Reddit might name its row anew
+        const renamed = comment('t1_rem', { kind: 'removed' }).replace('slot="commentMeta"', 'slot="commentHeader"')
+        await open(THREAD, thread([renamed]))
+        await settled()
+        const details = tombstone('t1_rem').querySelector(':scope > details')
+        const host = keptCopyOf('t1_rem')
+        expect(bylineIn(tombstone('t1_rem'))).toBeNull()
+        expect(details.querySelector('[slot="commentHeader"]').hasAttribute('style')).toBe(false)
+        expect(roots.get(host).querySelector('.copy .author').hidden).toBe(false)
+        // Its notice found all the same, and hidden
+        expect(tombstone('t1_rem').querySelector('.md').style.display).toBe('none')
+        const fold = foldOf(host)
         expect(details.hasAttribute('open')).toBe(true)
         expect([fold.textContent, fold.parentElement.className]).toEqual(['−', 'byline'])
         // Reddit's script hears the press on the row that folds a comment
@@ -1513,6 +1631,26 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         fold.click()
         await vi.advanceTimersByTimeAsync(0)
         expect([pressed, details.hasAttribute('open')]).toEqual([1, false])
+    })
+
+    it('leaves Reddit’s notice where it isn’t found as the tombstone’s own, and never hides a part holding its buttons', async () => {
+        keptHere({ id: 't1_a', parent: POST }, { id: 't1_b', parent: POST })
+        const unnamed = comment('t1_a', { kind: 'removed' }).replace('<div class="md">', '<div class="notice">')
+        // A part Reddit drew anew around the notice and the buttons alike
+        const around = comment('t1_b', { kind: 'removed' })
+            .replace('<div class="col-start-2"><div class="md">', '<div class="col-start-2 md"><div>')
+            .replace('</div></div><div class="col-start-2"><div slot="actionRow">', '</div><div slot="actionRow">')
+        await open(THREAD, thread([unnamed, around]))
+        await settled()
+        expect(keptCopyOf('t1_a')).toBeTruthy()
+        expect(tombstone('t1_a').querySelector('.notice').hasAttribute('style')).toBe(false)
+        // Who wrote it in Reddit's row all the same
+        expect(bylineIn(tombstone('t1_a'))).toBeTruthy()
+        const host = keptCopyOf('t1_b')
+        expect(host).toBeTruthy()
+        expect(tombstone('t1_b').querySelector('.md').contains(host)).toBe(true)
+        expect(tombstone('t1_b').querySelectorAll('[data-rev-hidden]')).toHaveLength(1)
+        expect(tombstone('t1_b').querySelector('[data-rev-hidden]').getAttribute('slot')).toBe('commentMeta')
     })
 
     it('on old reddit, asks for a "[removed]" as a removal and a comment the thread left out as unsettled, and checks only that one', async () => {

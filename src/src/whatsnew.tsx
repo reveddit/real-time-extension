@@ -9,7 +9,7 @@ import { mountPage } from './ui/global'
 import { setArchiveSettings } from './storage'
 import { useArchiveOn } from './archive-on'
 import { inIncognitoContext } from './viewer'
-import { keptCopyHost } from './archive-fill'
+import { bylineApart, keptCopyHost } from './archive-fill'
 import { Card, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
 
@@ -111,11 +111,6 @@ const Thread = styled(Card)`
     padding-left: 20px;
     border-left: 2px solid var(--border);
   }
-  & .gone {
-    margin: 2px 0 0 0;
-    font-style: italic;
-    color: var(--text-secondary);
-  }
 `
 
 const Points = styled.ul`
@@ -177,12 +172,14 @@ function ArchiveSwitch() {
 }
 
 // A kept copy as a thread shows it, drawn by the same code the thread uses
-// (archive-fill.ts), under a moderator's tombstone
+// (archive-fill.ts): in place of a moderator's tombstone, who wrote it in the
+// row that said "[deleted]", its words where Reddit's notice was
 function KeptCopyPicture() {
+  const row = useRef<HTMLDivElement>(null)
   const place = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const now = Date.now()
-    const host = keptCopyHost({
+    const copy = {
       id: 't1_example',
       author: 'marmot_tuesday',
       html:
@@ -192,7 +189,9 @@ function KeptCopyPicture() {
       created: now - 5 * HOUR_MS,
       score: 41,
       removedAt: now - 2 * HOUR_MS,
-    })
+    }
+    const host = keptCopyHost(copy)
+    row.current?.replaceChildren(bylineApart(host, copy))
     place.current?.replaceChildren(host)
   }, [])
   return (
@@ -210,10 +209,7 @@ function KeptCopyPicture() {
             <div className="comment">
               <div className="avatar" />
               <div>
-                <div className="meta">
-                  <strong>[deleted]</strong> · 5 hr. ago
-                </div>
-                <p className="gone">Comment removed by moderator</p>
+                <div ref={row} />
                 <div ref={place} />
               </div>
             </div>

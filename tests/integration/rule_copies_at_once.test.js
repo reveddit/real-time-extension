@@ -68,7 +68,7 @@ const ROWS = [
         kept: [record('t1_rem')],
         page: () => oldThread([oldComment('t1_rem', { kind: 'removed' })]),
         within: 100,
-        shown: () => !!document.querySelector(`.thing.comment > .entry > .${KEPT_COPY}`),
+        shown: () => !!document.querySelector(`.thing.comment > .entry .${KEPT_COPY}`),
     },
     {
         way: 'a moderator’s tombstone, with the first send, on a thread missing more comments than a minute’s asks',

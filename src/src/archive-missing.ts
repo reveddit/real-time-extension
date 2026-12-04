@@ -194,7 +194,7 @@ const oldRedditView = (post: string, focus: string): PageView => {
         ids.add(id)
         const [ofPost] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
         // A "[removed]" filled in already shows the copy
-        const filled = el.querySelector(`:scope > .entry > .${KEPT_COPY}`)
+        const filled = el.querySelector(`:scope > .entry .${KEPT_COPY}`)
         if (isOldRedditRemoval(el) && ofPost === post && !filled) removals.push(id)
     })
     return {
