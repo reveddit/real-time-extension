@@ -71,18 +71,22 @@ describe("the what's-new page", () => {
         const page = await openWhatsNew()
         await vi.waitFor(() => expect(page.document.querySelector('.rev-kept-copy')).toBeTruthy())
         const copy = page.roots.get(page.document.querySelector('.rev-kept-copy'))
-        expect(copy.querySelector('.from').textContent).toBe('Reveddit Real-Time note')
-        expect(copy.querySelector('.label').textContent).toBe('Removed by moderators')
+        expect(copy.querySelector('.from')).toBeNull()
         expect(copy.querySelector('.check').hidden).toBe(true)
-        // Who wrote it in the comment's row, above the note, as in a thread
-        // where it takes the place of Reddit's "[deleted]"
+        // The copy's line in the comment's row, above its words, as in a
+        // thread where it takes the place of Reddit's "[deleted]": who wrote
+        // it, its label, which names the extension on hover, and when it was stored
         const byline = page.document.querySelector('.rev-kept-byline')
         expect(byline.nextElementSibling).toBeNull()
         expect(byline.parentElement.nextElementSibling.firstElementChild).toBe(page.document.querySelector('.rev-kept-copy'))
-        expect(page.roots.get(byline).querySelector('.author').textContent).toBe('u/marmot_tuesday · 41 points · 5 hours ago')
+        const line = page.roots.get(byline)
+        expect(line.querySelector('.author').textContent).toBe('u/marmot_tuesday · 41 points · 5 hours ago')
+        expect(line.querySelector('.label').textContent).toBe('Removed by moderators')
+        expect(line.querySelector('.label').title).toBe('Reveddit Real-Time note')
+        expect(line.querySelector('.detail').textContent).toBe('Your copy, stored 4 hours ago')
         // Off a thread's address its time links nowhere: the comment is made up
-        expect(page.roots.get(byline).querySelector('.when').tagName).toBe('SPAN')
-        expect(copy.querySelector('.author').hidden).toBe(true)
+        expect(line.querySelector('.when').tagName).toBe('SPAN')
+        expect(copy.querySelector('.head').hidden).toBe(true)
         expect(page.document.body.textContent).not.toContain('[deleted]')
         expect(page.document.body.textContent).not.toContain('Comment removed by moderator')
     })

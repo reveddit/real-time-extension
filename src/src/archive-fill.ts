@@ -2,13 +2,15 @@
 // (archive-page.ts) or old reddit's "[removed]", or where a thread no longer
 // shows the comment (archive-missing.ts). It renders inside a closed shadow
 // root on an element of its own, so Reddit's scripts can't read it through
-// the page, and the root carries its own styles. Its first line names the
-// extension and this browser, and nothing in it links to reveddit.com: the
-// copy is the reader's, not the site's. A filled copy takes the tombstone's
-// place (the user, 12-03): who wrote it where the tombstone says "[deleted]",
-// its words where Reddit's notice was. Each of Reddit's parts is hidden only
-// where it's found by what a fill reads already, and the copy shows as it did
-// beside them where one isn't.
+// the page, and the root carries its own styles. One line heads it: who wrote
+// it, its score and how long ago, then its label, which names the extension
+// when pointed at, and when it was stored, which says where when pointed at
+// (the user, 12-03 night). Nothing in it links to reveddit.com: the copy is
+// the reader's, not the site's. A filled copy takes the tombstone's place
+// (the user, 12-03): that line where the tombstone says "[deleted]", its words
+// where Reddit's notice was. Each of Reddit's parts is hidden only where it's
+// found by what a fill reads already, and the copy shows as it did beside
+// them where one isn't.
 import browser from 'webextension-polyfill'
 import { ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
@@ -20,11 +22,12 @@ import {
     PLACED,
     PLACED_CHILDREN,
     REVEDDIT_LINK,
+    unfoldComment,
 } from './comment-dom'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 
 export const KEPT_COPY = 'rev-kept-copy'
-// Who wrote a filled copy, in the row of Reddit's tombstone (bylineApart)
+// A filled copy's line, in the row of Reddit's tombstone (bylineApart)
 export const KEPT_BYLINE = 'rev-kept-byline'
 const REVEALED = 'revealed'
 const FOLDED = 'folded'
@@ -48,11 +51,31 @@ export const extensionNameLink = () => {
 // A line of its own in the note, the start of a copy's first line
 export const fromLine = (tag: 'p' | 'span' = 'p') => element(tag, 'from', extensionNameLink(), ' note')
 
-// A copy's time where it links to the comment's own page (authorLine): the
-// time's own color, underlined when pointed at, as Reddit's are
-const WHEN_LINK_STYLES = `
+// A copy's line (headLine): its time, where it links to the comment's own
+// page, in the time's own color, underlined when pointed at, as Reddit's are;
+// its label, a pill, red for a known removal; the rest grey. What tells more
+// when pointed at says so by the pointer.
+const HEAD_STYLES = `
+.name { font-weight: 600; }
+.detail, .aside, .when, .points { color: var(--color-neutral-content-weak, #787c7e); }
 a.when { text-decoration: none; }
 a.when:hover { text-decoration: underline; }
+.label {
+    display: inline-block;
+    margin: 0 2px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    color: #fff;
+    background: #c8322d;
+}
+.label[title], .detail[title] { cursor: help; }
+/* Where the line can't be one, it breaks between its parts, not inside one */
+.points, .when { white-space: nowrap; }
+.detail, .aside { display: inline-block; }
+.aside:empty { display: none; }
 `
 
 const STYLES = `
@@ -62,7 +85,7 @@ const STYLES = `
 .row { display: flex; align-items: flex-start; }
 .gutter { flex: none; width: var(--rev-text, 0px); }
 .row > .copy { flex: 1; min-width: 0; }
-/* Its two lines start where Reddit's words do, as a comment's lines. The words
+/* Its line starts where Reddit's words do, as a comment's line. The words
    kept have the red line and faint red tint of your own removed comments
    (content.css .rev-removed-highlight), the same while it isn't known whether a
    moderator removed it, only its label grey: one look for a removed comment,
@@ -83,28 +106,12 @@ const STYLES = `
     background: var(--rev-removed-tint, rgba(255, 88, 91, 0.05));
     padding: 4px 8px;
 }
-${FROM_STYLES}
+${HEAD_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
-.label {
-    display: inline-block;
-    margin: 0 2px;
-    padding: 0 7px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 16px;
-    color: #fff;
-    background: #c8322d;
-}
 .copy.unsettled .label { background: #65686b; }
-.detail, .aside, .when, .points { color: var(--color-neutral-content-weak, #787c7e); }
-${WHEN_LINK_STYLES}
-.aside:empty { display: none; }
-.author { margin: 0 0 4px; font-size: 12px; }
-.name { font-weight: 600; }
 .author .gone { color: var(--color-neutral-content-weak, #787c7e); }
 .byline { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; }
-.byline .author { margin: 0; }
+.byline .head { margin: 0; }
 .fold {
     flex: none;
     font: inherit;
@@ -156,15 +163,25 @@ ${WHEN_LINK_STYLES}
 .check[hidden] { display: none; }
 `
 
-// How long ago, to two units ("3 days, 4 hours ago"), as the extension's
-// pages say it. A time ahead of this browser's clock counts as now.
+// How long ago, to two units ("3 days, 4 hours ago"), as the user asked
+// (12-02), the date and time on hover. A time ahead of this browser's clock
+// counts as now.
 const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 1000))
 const fullTime = (ms: number) => new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
-export const copyDetail = (readAt: number) => `Your copy, kept in this browser when you read it ${ago(readAt)}.`
+// When the copy was stored, short in its line, and where, when pointed at
+export const copyDetail = (readAt: number) => `Your copy, stored ${ago(readAt)}`
+export const copyDetailTitle = (readAt: number) => `Stored locally in this browser when you read it, ${fullTime(readAt)}`
+const storedLine = (readAt: number) => {
+    const detail = element('span', 'detail', copyDetail(readAt))
+    detail.title = copyDetailTitle(readAt)
+    return detail
+}
 
 // What a copy's label says: a removal known by its tombstone or by a check;
 // before a check, or when one couldn't tell, that it's gone either way, with
-// what a check did beside it
+// what a check did beside it. Pointed at, it names the extension, which the
+// copy's line doesn't in words (the user, 12-03 night), and says what gone
+// either way means.
 export type CopyState = 'removed' | 'unsettled' | 'checking' | 'unknown'
 const LABEL: Record<CopyState, string> = {
     removed: 'Removed by moderators',
@@ -176,7 +193,9 @@ const ASIDE: Partial<Record<CopyState, string>> = {
     checking: 'Checking which…',
     unknown: "Reddit's page didn't say which.",
 }
-const EITHER = 'Not shown on Reddit: removed by a moderator, or deleted by its author'
+const FROM = 'Reveddit Real-Time note'
+const labelTitle = (state: CopyState) =>
+    state === 'removed' ? FROM : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
 
 // As Reddit names an account deleted since: no u/
 export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`)
@@ -197,7 +216,7 @@ const linkOf = (id: string): string | undefined => {
 // where that's known. A click there opens the page and never folds the
 // comment, whatever listens on the row of Reddit's that holds it.
 const authorLine = (copy: ShownCopy) => {
-    const line = element('p', 'author', element('span', 'name', authorOf(copy)))
+    const line = element('span', 'author', element('span', 'name', authorOf(copy)))
     if (copy.score !== undefined) {
         line.append(
             ' · ',
@@ -218,10 +237,11 @@ const authorLine = (copy: ShownCopy) => {
 }
 
 // Each copy's label, what a check did, and its check button, to change as a
-// check goes; who wrote it, the gutter beside it, and its fold where it has one
-// (makeFoldable, foldsWithComment)
+// check goes; its line, who wrote it, the gutter beside it, and its fold where
+// it has one (makeFoldable, foldsWithComment, foldsWithOldComment)
 interface Parts {
     box: HTMLElement
+    head: HTMLElement
     label: HTMLElement
     aside: HTMLElement
     check: HTMLElement
@@ -236,13 +256,14 @@ interface Parts {
 const parts = new WeakMap<HTMLElement, Parts>()
 
 // The copy on an element of its own, its words in a closed shadow root: a leaf
-// that holds only a line of the note's words, who wrote it and the words. What
-// goes beside it in the page, such as a placed copy's replies
-// (recovered-inserter.ts), stays outside, since a shadow host's own children
-// don't show without a slot. With onCheck, a copy not yet known removed has a
-// button to check which it was, right beside its label (the user, 12-03), as
-// is "Checking which…" while a check reads it, then why it's still unknown,
-// then when it was kept.
+// that holds only its line and its words. What goes beside it in the page,
+// such as a placed copy's replies (recovered-inserter.ts), stays outside,
+// since a shadow host's own children don't show without a slot. Its line is
+// one, as far as the width allows (the user, 12-03 night): who wrote it, its
+// score and how long ago, its label, and when it was stored. With onCheck, a
+// copy not yet known removed has a button to check which it was, right beside
+// its label (the user, 12-03), as is "Checking which…" while a check reads
+// it, then why it's still unknown.
 export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCheck?: () => void): HTMLElement {
     const host = element('div', KEPT_COPY)
     const root = host.attachShadow({ mode: 'closed' })
@@ -257,13 +278,13 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
         event.preventDefault()
         onCheck?.()
     })
-    const detail = element('span', 'detail', copyDetail(copy.readAt))
-    const head = element('p', 'head', fromLine('span'), ' ', label, ' ', check, ' ', aside, ' ', detail)
+    const detail = storedLine(copy.readAt)
     const author = authorLine(copy)
-    const box = element('div', 'copy', head, author, body)
+    const head = element('p', 'head', author, ' ', label, ' ', check, ' ', aside, ' ', detail)
+    const box = element('div', 'copy', head, body)
     const gutter = element('div', 'gutter')
     root.append(style, element('div', 'row', gutter, box))
-    parts.set(host, { box, label, aside, check, checks: !!onCheck, author, gutter, detail })
+    parts.set(host, { box, head, label, aside, check, checks: !!onCheck, author, gutter, detail })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -275,36 +296,31 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     return host
 }
 
-// Who wrote a copy, on an element of its own in the row of Reddit's tombstone,
-// where it says "[deleted]": on new reddit the copy's own line, who wrote it,
-// its score and how long ago; on old reddit the name alone, in the tagline
-// beside Reddit's own score and time, as old reddit names a comment's author
+// A filled copy's line, on an element of its own in the row of Reddit's
+// tombstone on new reddit, where it says "[deleted]"
 const BYLINE_STYLES = `
 :host { display: block; min-width: 0; }
-.author { margin: 0; font-size: 12px; line-height: 16px; }
-.name { font-weight: 600; }
-.points, .when { color: var(--color-neutral-content-weak, #787c7e); }
-${WHEN_LINK_STYLES}
+.head { margin: 0; font-size: 12px; line-height: 16px; }
+${HEAD_STYLES}
 `
-const OLD_BYLINE_STYLES = `
-:host { display: inline; }
-.name { font-weight: bold; color: #369; }
-`
-// The copy whose byline it is, and whose place a part of Reddit's is hidden for
+// The copy whose line it is, and whose place a part of Reddit's is hidden for
 const COPY_ID = 'data-rev-copy'
 
-// Takes who wrote a copy out of it, to an element of its own: for the row of
-// Reddit's tombstone it fills (inRedditRow), and for the what's-new page's
-// picture of a filled copy (whatsnew.tsx)
-export function bylineApart(host: HTMLElement, copy: ShownCopy, oldReddit = false): HTMLElement {
+// Takes a copy's line out of it, to an element of its own: for the row of
+// Reddit's tombstone it fills on new reddit (inRedditRow), and for the
+// what's-new page's picture of a filled copy (whatsnew.tsx). Its label says
+// what the copy's says, a filled copy's being known removed.
+export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
     const own = parts.get(host)
-    if (own) own.author.hidden = true
-    const byline = element(oldReddit ? 'span' : 'div', KEPT_BYLINE)
+    if (own) own.head.hidden = true
+    const byline = element('div', KEPT_BYLINE)
     byline.setAttribute(COPY_ID, copy.id)
     const root = byline.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
-    style.textContent = oldReddit ? OLD_BYLINE_STYLES : BYLINE_STYLES
-    root.append(style, oldReddit ? element('span', 'name', copy.author) : authorLine(copy))
+    style.textContent = BYLINE_STYLES
+    const label = element('span', 'label', own?.label.textContent || LABEL.removed)
+    label.title = own?.label.title || labelTitle('removed')
+    root.append(style, element('p', 'head', authorLine(copy), ' ', label, ' ', storedLine(copy.readAt)))
     return byline
 }
 
@@ -313,7 +329,7 @@ export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
     if (!own || own.buried) return
     own.label.textContent = LABEL[state]
-    own.label.title = state === 'removed' ? '' : EITHER
+    own.label.title = labelTitle(state)
     own.aside.textContent = ASIDE[state] || ''
     own.box.classList.toggle('unsettled', state !== 'removed')
     own.check.textContent = state === 'unknown' ? 'check again' : 'check which'
@@ -329,18 +345,18 @@ const showFold = (button: HTMLElement, round: boolean, folded: boolean) => {
     button.setAttribute('aria-label', button.title)
     button.setAttribute('aria-expanded', String(!folded))
 }
-// Before who wrote the copy, as old reddit's [–] is before who wrote a comment
+// Before the copy's line, as old reddit's [–] is before who wrote a comment
 const beforeAuthor = (own: Parts, button: HTMLElement) => {
     const byline = element('div', 'byline')
-    own.author.replaceWith(byline)
-    byline.append(button, own.author)
+    own.head.replaceWith(byline)
+    byline.append(button, own.head)
 }
 
 // A copy placed in the thread folds as Reddit's comments do: by a "[–]" before
-// who wrote it on old reddit, and on new reddit by a round "−" in its gutter,
+// its line on old reddit, and on new reddit by a round "−" in its gutter,
 // where Reddit's column of avatars has a folded comment's "+". Folded, it keeps
-// its first line and who wrote it, and hides its words, and onFold hides
-// what's placed under it (recovered-inserter.ts).
+// its line and hides its words, and onFold hides what's placed under it
+// (recovered-inserter.ts).
 export function makeFoldable(host: HTMLElement, round: boolean, onFold: (folded: boolean) => void) {
     const own = parts.get(host)
     if (!own || own.fold) return
@@ -360,10 +376,10 @@ export function makeFoldable(host: HTMLElement, round: boolean, onFold: (folded:
     fold(false)
 }
 
-// A filled copy folds with the comment it fills: its button before who wrote
-// it is that comment's own, and the copy goes and comes back with the
-// comment's words, as it's inside the comment on new reddit and follows it on
-// old (fillOldRedditTombstone). Reddit's own button opens it again.
+// A filled copy on new reddit whose line stays in it folds with the comment it
+// fills: its button before its line is that comment's own, and the copy goes
+// and comes back with the comment's words, as it's inside the comment.
+// Reddit's own button opens it again.
 function foldsWithComment(host: HTMLElement, comment: Element, round: boolean) {
     const own = parts.get(host)
     if (!own || own.fold) return
@@ -377,6 +393,31 @@ function foldsWithComment(host: HTMLElement, comment: Element, round: boolean) {
     own.fold = folded => {
         if (folded) collapseComment(comment)
     }
+}
+
+// A filled copy on old reddit folds as the comment it fills does, its line
+// staying, as a folded comment's tagline does, and its words going: by its
+// "[–]" before its line, which is that comment's own, and by anything else
+// that folds or opens the comment, which it follows. The tagline's own [–] is
+// hidden with the tagline where the copy's line takes its place.
+function foldsWithOldComment(host: HTMLElement, comment: Element) {
+    const own = parts.get(host)
+    if (!own || own.fold) return
+    const button = foldButton(false)
+    const folded = () => comment.classList.contains('collapsed')
+    const fold = (shut: boolean) => (shut ? collapseComment(comment) : unfoldComment(comment))
+    button.addEventListener('click', event => {
+        event.preventDefault()
+        fold(!folded())
+    })
+    beforeAuthor(own, button)
+    own.fold = fold
+    const follow = () => {
+        own.box.classList.toggle(FOLDED, folded())
+        showFold(button, false, folded())
+    }
+    new MutationObserver(follow).observe(comment, { attributes: true, attributeFilter: ['class'] })
+    follow()
 }
 
 // Opens a copy its own button folded, as when its line in the note is clicked
@@ -473,12 +514,11 @@ const layOutAs = (el: HTMLElement, line: Element) => {
     }
 }
 
-// Who wrote the copy, in place of the line of Reddit's tombstone that says
-// "[deleted]": new reddit's row of who wrote a comment, laid out as it was, or
-// the name in old reddit's tagline. The copy no longer says it itself. False
-// where there's no such line, and the copy keeps its own.
-// A line placed by its slot goes in the same slot: where the comment draws
-// its rows in its own shadow root, as Reddit's pages of 2025 did, a byline
+// The copy's line, in place of the row of new reddit's tombstone that says
+// "[deleted]", laid out as that row was. The copy no longer shows it itself.
+// False where there's no such row, and the copy keeps its own.
+// A row placed by its slot goes in the same slot: where the comment draws
+// its rows in its own shadow root, as Reddit's pages of 2025 did, a line
 // without one would land with the words, out of sight while the comment is
 // folded, and the folded comment would show no one.
 function inRedditRow(
@@ -486,11 +526,10 @@ function inRedditRow(
     copy: ShownCopy,
     line: Element | null | undefined,
     keep: (Element | null | undefined)[],
-    oldReddit: boolean,
 ): boolean {
     if (!hideable(line, keep)) return false
-    const byline = bylineApart(host, copy, oldReddit)
-    if (!oldReddit) layOutAs(byline, line)
+    const byline = bylineApart(host, copy)
+    layOutAs(byline, line)
     const slot = line.getAttribute('slot')
     if (slot) byline.setAttribute('slot', slot)
     hide(line, copy.id)
@@ -498,12 +537,12 @@ function inRedditRow(
     return true
 }
 
-// Puts the copy in the tombstone's place, its lines where the notice's started,
-// the line beside its words where the column they're both in does: above the
-// tombstone's buttons, the notice hidden, and who wrote it in the row that said
-// "[deleted]", which folds the comment, as a comment's row does. Where the
-// notice isn't found it stays, and where the row isn't, the copy says who
-// wrote it itself, below Reddit's row, and folds with the comment by a button
+// Puts the copy in the tombstone's place, its words where the notice's
+// started, the line beside them where the column they're both in does: above
+// the tombstone's buttons, the notice hidden, and the copy's line in the row
+// that said "[deleted]", which folds the comment, as a comment's row does.
+// Where the notice isn't found it stays, and where the row isn't, the copy
+// keeps its line, below Reddit's row, and folds with the comment by a button
 // of its own there. False when it's there already, or the tombstone has no
 // place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
@@ -519,7 +558,7 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
     const notice = ownPart(tombstone, '.md')
     if (hideable(notice, keep)) hide(notice, copy.id)
     const row = ownPart(tombstone, '[slot="commentMeta"]')
-    if (!inRedditRow(host, copy, row, keep, false)) foldsWithComment(host, tombstone, true)
+    if (!inRedditRow(host, copy, row, keep)) foldsWithComment(host, tombstone, true)
     noteShownCopy(copy.id, host)
     // Nothing beside the copy suggests reveddit.com had it
     tombstone.querySelectorAll(`.${REVEDDIT_LINK}`).forEach(link => {
@@ -529,30 +568,29 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 }
 
 // Old reddit's "[removed]" (archive-missing.ts), a moderator's removal whether
-// or not its author deleted it afterwards: the copy goes in the tombstone's
-// place, its words where the "[removed]" was, hidden, and who wrote it where
-// the tagline says "[deleted]", beside the tombstone's own [–], which folds it.
-// Where the tagline doesn't say it, the copy says who wrote it itself, its own
-// [–] before, and folds by either, whatever Reddit's styles hide. The
-// tombstone is opened so the copy shows at once, as a filled tombstone is on
-// new reddit. False when it's there already, or there's no place for it.
+// or not its author deleted it afterwards: the copy takes the tombstone's
+// place looking as a copy placed in the thread does (the user, 12-03 night),
+// its line where the tagline was and its words where the "[removed]" was. The
+// tagline is hidden, and the box of Reddit's that holds the "[removed]" with
+// it, outside which the copy goes, as a community's style may set that box
+// off, or else the "[removed]" alone. Each is hidden only where it's found,
+// the copy after the first found, and it folds as the comment does
+// (foldsWithOldComment). The tombstone is opened so the copy shows at once, as
+// a filled tombstone is on new reddit. False when it's there already, or
+// there's no place for it.
 export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`.${KEPT_COPY}`)) return false
-    const words = entry.querySelector('.usertext-body .md')
-    if (hideable(words, [])) {
-        words.after(host)
-        hide(words, copy.id)
-    } else entry.append(host)
+    const box = entry.querySelector(':scope > .usertext')
+    const words = hideable(box, []) ? box : entry.querySelector('.usertext-body .md')
+    const found = [entry.querySelector('.tagline'), words].filter((part): part is HTMLElement => hideable(part, []))
+    if (found.length) found[0].after(host)
+    else entry.append(host)
+    found.forEach(part => hide(part, copy.id))
     filledIn.set(host, tombstone)
-    const tagline = entry.querySelector('.tagline')
-    const deleted = tagline && Array.from(tagline.children).find(el => el.textContent?.trim() === DELETED_AUTHOR)
-    if (!inRedditRow(host, copy, deleted, [host], true)) foldsWithComment(host, tombstone, false)
+    foldsWithOldComment(host, tombstone)
     noteShownCopy(copy.id, host)
     openComment(tombstone)
-    const follow = () => (host.style.display = tombstone.classList.contains('collapsed') ? 'none' : '')
-    new MutationObserver(follow).observe(tombstone, { attributes: true, attributeFilter: ['class'] })
-    follow()
     return true
 }
 
@@ -567,10 +605,11 @@ function bury(host: HTMLElement) {
     own.checks = false
     own.check.hidden = true
     own.label.textContent = 'Deleted by its author'
-    own.label.title = ''
+    own.label.title = FROM
     own.aside.textContent = ''
     own.box.classList.add('unsettled')
     own.detail.textContent = 'Your copy is gone with it.'
+    own.detail.removeAttribute('title')
     own.author.replaceChildren(element('span', 'gone', DELETED_AUTHOR))
     own.box.querySelector(':scope > .body')?.remove()
 }

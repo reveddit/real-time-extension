@@ -172,7 +172,7 @@ function ArchiveSwitch() {
 }
 
 // A kept copy as a thread shows it, drawn by the same code the thread uses
-// (archive-fill.ts): in place of a moderator's tombstone, who wrote it in the
+// (archive-fill.ts): in place of a moderator's tombstone, its one line in the
 // row that said "[deleted]", its words where Reddit's notice was
 function KeptCopyPicture() {
   const row = useRef<HTMLDivElement>(null)

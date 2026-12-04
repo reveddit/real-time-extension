@@ -99,6 +99,15 @@ export function collapseComment(comment: Element) {
     if (button) button.textContent = '[+]'
 }
 
+// Opens an old reddit comment folded as a click on its own [+] does, by
+// Reddit's own control even where it's hidden, and by the markup where nothing
+// answers the click
+export function unfoldComment(comment: Element) {
+    if (!comment.classList.contains('collapsed')) return
+    comment.querySelector<HTMLElement>(':scope > .entry .expand')?.click()
+    expandComment(comment)
+}
+
 // A comment the community's moderators pinned to the top of the thread: old
 // reddit's thing is stickied, new reddit's has a stickied badge by who wrote it
 export const isStickied = (comment: Element) =>

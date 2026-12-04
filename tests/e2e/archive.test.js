@@ -249,8 +249,9 @@ test.describe('the personal archive', () => {
         const [copy] = await keptCopies(page)
         expect(copy.type).toBe('closed')
         expect(copy.text).toContain(WORDS)
-        expect(copy.text).toContain('Reveddit Real-Time note')
-        expect(copy.text).toMatch(/Your copy, kept in this browser when you read it .+ ago\./)
+        // Its line names the extension only on hover, and says when it was stored
+        expect(copy.text).not.toContain('Reveddit Real-Time')
+        expect(copy.text).toMatch(/Your copy, stored .+ ago/)
         expect(copy.text).not.toMatch(/reveddit\.com/i)
         // The page's own scripts get nothing through it
         expect(await page.evaluate(sel => document.querySelector(sel).shadowRoot, KEPT)).toBeNull()
@@ -264,7 +265,9 @@ test.describe('the personal archive', () => {
         await expect(page.getByText('Comment removed by moderator')).toBeHidden()
         await expect(row).toBeHidden()
         expect(await bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
-        expect(await onFilledCopy(page, A, 'author', display)).toBe('none')
+        expect(await onByline(page, A, 'label', textOfThis)).toBe('Removed by moderators')
+        expect(await onByline(page, A, 'detail', textOfThis)).toMatch(/^Your copy, stored .+ ago$/)
+        expect(await onFilledCopy(page, A, 'head', display)).toBe('none')
         await expect(page.getByText('A reply')).toBeVisible()
         // Turned off, the tombstone is Reddit's again, as it drew it
         await worker.evaluate(() => chrome.storage.local.set({ personal_archive: { on: false, days: 30, resetAt: 0 } }))
@@ -302,7 +305,8 @@ test.describe('the personal archive', () => {
         // Who wrote it, in the row Reddit's tombstone said "[deleted]" in,
         // starts where who wrote the comment beside it does in that one's row
         const theirs = await page.locator(`shreddit-comment[thingid="${B}"] [slot="commentMeta"] > span`).evaluate(inComment)
-        const ours = await onByline(page, A, 'author', inComment)
+        // The copy's line, which starts with who wrote it
+        const ours = await onByline(page, A, 'head', inComment)
         expect(ours.left).toBeCloseTo(theirs.left, 0)
         expect(ours.top).toBeCloseTo(theirs.top, 0)
     })
@@ -842,15 +846,19 @@ test.describe('the personal archive', () => {
         await expect(old.locator(`.rev-inserted-comment[data-rev-id="${C}"]`)).toBeVisible({ timeout: 30000 })
         const tombstone = old.locator(`.thing.comment[data-permalink*="/${B.slice(3)}/"]`)
         await expect(tombstone.locator(`> .entry ${KEPT}`)).toBeVisible({ timeout: 30000 })
-        // In the tombstone's place: its "[removed]" and the tagline's "[deleted]"
-        // out of sight, who wrote the copy in the tagline
+        // In the tombstone's place, as a placed copy looks: its "[removed]"
+        // and its tagline out of sight, the copy's own line where the tagline was
         await expect(tombstone.getByText('[removed]')).toBeHidden()
-        await expect(tombstone.locator('.tagline em')).toBeHidden()
-        const name = await onCopy(old, 'name', textOfThis, root => {
-            const [at] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
-            return nodesWhere(at, hasClass('rev-kept-byline'))[0]
-        })
-        expect(name).toBe('someone')
+        await expect(tombstone.locator('> .entry > .tagline')).toBeHidden()
+        const onOldFilled = (part, fn) =>
+            onCopy(old, part, fn, root => {
+                const [at] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
+                const [entry] = nodesWhere(at, hasClass('entry'))
+                return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
+            })
+        expect(await onOldFilled('name', textOfThis)).toBe('u/someone')
+        expect(await onOldFilled('fold', textOfThis)).toBe('[–]')
+        expect(await onOldFilled('head', display)).toBe('block')
         expect(await onPlacedCopy(old, C, 'label', textOfThis)).toBe('Removed or deleted')
         const ownOld = await old.locator(`.thing.comment[data-fullname="${OWN}"] > .entry`).evaluate(looks)
         sameLook(await onPlacedCopy(old, A, 'body', looks), ownOld)
