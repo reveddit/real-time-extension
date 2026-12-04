@@ -24,6 +24,7 @@ import {
     open,
     openNewReddit,
     settle,
+    slottedComment,
     slottedTombstone,
     SLOTTED_COMMENT,
     startRouter,
@@ -750,6 +751,89 @@ test.describe('the personal archive', () => {
         ]) {
             expect(await placed.evaluate(leftOf)).toBeCloseTo(edge, 0)
             expect(await onPlacedCopy(page, id, 'copy', leftOf)).toBeCloseTo(words, 0)
+        }
+    })
+
+    test('puts a reply back under its own comment where comments draw themselves in their own shadow roots, as on Reddit’s pages of 2025: past its buttons, ahead of its replies, lined up with them', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const D = 't1_ddd'
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([
+                comment(B, { score: 50, replies: comment(REPLY, { parent: B, score: 5 }) + comment(A, { parent: B, text: WORDS, score: 3 }) }),
+                comment(C, { score: 2, replies: comment(D, { parent: C, text: 'Words of D', score: 1 }) }),
+            ]),
+        )
+        await expect.poll(() => kept(worker), SAVED).toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
+        await first.close()
+        await answersCheckOf(context, A, B)
+        await answersCheckOf(context, D, C)
+        // What Reddit's page styles give the parts by their classes: the row
+        // of who wrote a comment set off by a margin, "ml-xs", as on those
+        // pages, and its words indented in their column
+        const styles =
+            '<style>shreddit-comment, shreddit-comment-tree { display: block } .ml-xs { margin-left: 8px }' +
+            ' [slot="comment"] > div, .md > div { margin: 0 8px }</style>'
+        // B shows one of its replies, after the box Reddit opens a reply in; C shows none
+        const shown = slottedComment(REPLY, { parent: B, score: 5, attributes: 'slot="children-t1_bbb-0"' })
+        const comments = [slottedComment(B, { score: 50, replyBox: true, replies: shown }), slottedComment(C, { score: 2 })]
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            SLOTTED_COMMENT +
+                styles +
+                thread(comments, { sort: 'CONFIDENCE' }).replaceAll('<div slot="commentMeta">', '<div slot="commentMeta" class="ml-xs">'),
+        )
+        const commentOf = id => page.locator(`shreddit-comment[thingid="${id}"]`)
+        const listOf = id => page.locator(`shreddit-comment[thingid="${id}"] > .rev-rec-children`)
+        const placedA = page.locator(`shreddit-comment[thingid="${B}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${A}"]`)
+        const placedD = page.locator(`shreddit-comment[thingid="${C}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`)
+        await expect(placedA).toBeVisible({ timeout: 30000 })
+        await expect(placedD).toBeVisible({ timeout: 30000 })
+        // Each list in the slot past its comment's buttons, where Reddit opens
+        // the box for a reply, after that box where there is one; never in a
+        // slot of Reddit's replies, whose own slots stay as they were
+        const placeOf = id =>
+            listOf(id).evaluate(list => ({
+                slot: list.getAttribute('slot'),
+                shownIn: list.assignedSlot?.name,
+                after: list.previousElementSibling.getAttribute('slot'),
+            }))
+        expect(await placeOf(B)).toEqual({ slot: 'next-reply', shownIn: 'next-reply', after: 'next-reply' })
+        expect(await placeOf(C)).toEqual({ slot: 'next-reply', shownIn: 'next-reply', after: 'actionRow' })
+        const reply = commentOf(REPLY)
+        expect(await reply.getAttribute('slot')).toBe('children-t1_bbb-0')
+        // Below B's buttons, above the reply Reddit shows
+        const verticalOf = el => {
+            const { top, bottom } = el.getBoundingClientRect()
+            return { top, bottom }
+        }
+        const copyA = await placedA.evaluate(verticalOf)
+        const buttons = page.locator(`shreddit-comment[thingid="${B}"] > [slot="actionRow"]`)
+        expect(copyA.top).toBeGreaterThanOrEqual((await buttons.evaluate(verticalOf)).bottom)
+        expect(copyA.bottom).toBeLessThanOrEqual((await reply.evaluate(verticalOf)).top)
+        // Each starts where a reply does, past its comment's column of
+        // avatars, its box where a reply's words do, its fold in the middle of
+        // the replies' column of avatars, and its list's line where the lines
+        // beside a comment's replies run, in the middle of its own column
+        const edge = await reply.evaluate(leftOf)
+        expect(edge).toBeCloseTo((await commentOf(B).evaluate(leftOf)) + 32, 0)
+        const words = (await reply.locator('[slot="comment"] > div').evaluate(leftOf)) - edge
+        const lineOf = list => list.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').left))
+        for (const [id, parent] of [
+            [A, B],
+            [D, C],
+        ]) {
+            const start = (await commentOf(parent).evaluate(leftOf)) + 32
+            expect(await page.locator(`.rev-inserted-comment[data-rev-id="${id}"]`).evaluate(leftOf)).toBeCloseTo(start, 0)
+            expect(await onPlacedCopy(page, id, 'copy', leftOf)).toBeCloseTo(start + words, 0)
+            expect(await onPlacedCopy(page, id, 'fold', middleOf)).toBeCloseTo(start + 16, 0)
+            expect(await lineOf(listOf(parent))).toBeCloseTo(start - 16, 0)
         }
     })
 
