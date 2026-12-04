@@ -226,7 +226,11 @@ const STYLES = `
 ${FROM_STYLES}
 .status { font-size: 14px; font-weight: 700; }
 .list { margin: 4px 0; padding-left: 18px; }
+/* A bullet lines up with its item's first line, where a button sits by its
+   own last line, so an entry that wraps would have its bullet beside its last
+   line. Set at the top of that line, the button starts beside its bullet */
 .jump {
+    vertical-align: top;
     margin: 0;
     padding: 0;
     font: inherit;

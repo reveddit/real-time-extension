@@ -202,6 +202,28 @@ const noteText = async page => {
     const [note] = nodesWhere(root, hasClass('rev-archive-note'))
     return note ? textOf(note).replace(/\s+/g, ' ') : ''
 }
+const onNote = (page, part, fn) => onCopy(page, part, fn, root => nodesWhere(root, hasClass('rev-archive-note'))[0])
+// Run on a line of the note's list: the top and bottom of each line its words
+// take, and how far down the page its item's bullet is in the middle, found as
+// the points left of the item that are the item's own
+const bulletAndLines = function () {
+    this.scrollIntoView({ block: 'center' })
+    const item = this.closest('li')
+    const words = document.createRange()
+    words.selectNodeContents(this)
+    const lines = [...words.getClientRects()].map(({ top, bottom }) => ({ top, bottom }))
+    const { left, top, bottom } = item.getBoundingClientRect()
+    const marked = []
+    for (let y = Math.floor(top); y <= bottom; y++) {
+        for (let x = left - 17; x < left; x++) {
+            if (this.getRootNode().elementFromPoint(x, y) === item) {
+                marked.push(y)
+                break
+            }
+        }
+    }
+    return { lines, bullet: marked.length ? (marked[0] + marked[marked.length - 1]) / 2 : null }
+}
 // The offer of the archive above a thread while it's off (archive-invite.ts):
 // its words, a part's own function run on it, and a person's click on a part,
 // at its middle, which a script's click isn't
@@ -713,6 +735,28 @@ test.describe('the personal archive', () => {
         expect(await placed.evaluate(leftOf)).toBeCloseTo(edge, 0)
         expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator('[slot="comment"] > div').evaluate(leftOf), 0)
         expect(await onPlacedCopy(page, A, 'fold', middleOf)).toBeCloseTo(edge + 16, 0)
+    })
+
+    test('lists a copy it puts back in the note above the comments, with its bullet beside the first of the lines it wraps onto', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const long = 'A comment long enough that its line in the note above the comments wraps onto a second line, then a third'
+        const first = await openNewReddit(context, THREAD, thread([comment(A, { text: long }), comment(B)]))
+        await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST })
+        await first.close()
+        await answersCheckOfA(context)
+        const page = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await expect.poll(() => noteText(page), { timeout: 30000 }).toContain("Reddit's page says moderators removed 1 comment")
+        expect(await noteText(page)).toContain('Your copy is back in its place:')
+        // A narrow column, where its line wraps
+        await page.addStyleTag({ content: '.rev-archive-note { width: 320px }' })
+        const { lines, bullet } = await onNote(page, 'jump', bulletAndLines)
+        expect(lines.length).toBeGreaterThan(1)
+        expect(bullet).toBeGreaterThan(lines[0].top)
+        expect(bullet).toBeLessThan(lines[0].bottom)
     })
 
     test('puts a reply back among the replies Reddit shows, or under a comment it shows none for, lined up with them', async ({
