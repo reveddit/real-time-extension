@@ -191,6 +191,27 @@ const lineUp = (el: HTMLElement, layout: Layout) => {
         el.style.setProperty(`--rev-${name}`, `${Math.round(value * 10) / 10}px`)
 }
 
+// The slot a list of copies goes in among a comment's parts on Reddit's pages
+// of 2025: past its buttons, where Reddit opens the box for a reply, or else
+// the buttons' own, where the drawn comment has no slot for that box. Only the
+// drawn comment tells, so until Reddit's script draws it the list waits in the
+// box's slot, which every build of that script seen draws (comment-client-js,
+// 2025). True once the comment is drawn.
+const slotPastButtons = (list: HTMLElement, comment: Element): boolean => {
+    const drawn = !!comment.shadowRoot?.querySelector('slot[name="actionRow"]')
+    const box = comment.shadowRoot?.querySelector('slot[name="next-reply"]')
+    list.setAttribute('slot', drawn && !box ? 'actionRow' : 'next-reply')
+    return drawn
+}
+// Slotted again until the comment is drawn, for half a minute: Reddit's script
+// may come well after the copies, on a slow connection
+const DRAW_WAIT_MS = 250
+const DRAW_TRIES = 120
+const slotOnceDrawn = (list: HTMLElement, comment: Element, tries = DRAW_TRIES) => {
+    if (slotPastButtons(list, comment) || tries <= 0 || !list.isConnected) return
+    setTimeout(() => slotOnceDrawn(list, comment, tries - 1), DRAW_WAIT_MS)
+}
+
 export class RecoveredCommentInserter {
     private placed = new Map<string, HTMLElement>()
 
@@ -284,12 +305,12 @@ export class RecoveredCommentInserter {
     // its parts and replies straight under it, each shown where its slot is
     // there, the list its replies show in too. So the copies' list goes in the
     // slot past its buttons, where Reddit opens the box for a reply: under the
-    // buttons, ahead of Reddit's replies. Never a slot named children, which
-    // is how Reddit's list of replies takes in a reply, renaming its slot.
-    // The slot starts where the comment's replies do, past its column of
-    // avatars, so the list reaches back to where their list would start, as
-    // far as they start past the edge of the comment they reply to, for its
-    // line and its copies to line up with them.
+    // buttons, ahead of Reddit's replies (slotPastButtons). Never a slot named
+    // children, which is how Reddit's list of replies takes in a reply,
+    // renaming its slot. The slot starts where the comment's replies do, past
+    // its column of avatars, so the list reaches back to where their list
+    // would start, as far as they start past the edge of the comment they
+    // reply to, for its line and its copies to line up with them.
     private slottedList(comment: Element, actionRow: Element, layout: Layout): HTMLElement {
         let list = comment.querySelector<HTMLElement>(`:scope > .${PLACED_CHILDREN}`)
         if (!list) {
@@ -297,11 +318,8 @@ export class RecoveredCommentInserter {
             list.className = PLACED_CHILDREN
             // Past the box for a reply too, which then opens above the copies
             ;(comment.querySelector(':scope > [slot="next-reply"]') || actionRow).after(list)
-        }
-        // Past the buttons themselves where there's no such slot, or no
-        // shadow root drawn yet to tell
-        const nextReply = comment.shadowRoot?.querySelector('slot[name="next-reply"]')
-        list.setAttribute('slot', nextReply ? 'next-reply' : actionRow.getAttribute('slot') || 'actionRow')
+            slotOnceDrawn(list, comment)
+        } else slotPastButtons(list, comment)
         lineUp(list, { ...layout, reply: layout.reply - this.lengths(list, false).lead })
         return list
     }

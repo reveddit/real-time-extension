@@ -81,33 +81,83 @@ export const comment = (
     )
 }
 
-// A moderator's tombstone as Reddit's pages of 2025 drew it (the copies of
-// r/AskHistorians threads saved from August 2025): its parts straight under
-// it, each placed by its slot in the comment's own shadow root, no details or
-// summary of its own, its replies after them. Collapsed, as r/AskHistorians
-// serves a removed comment. Other options are comment()'s.
-export const slottedTombstone = (id, { replies = '', ...options } = {}) => {
-    const html = comment(id, { ...options, kind: 'removed' })
-        .replace('<details role="article"><summary>', '')
+// A comment as Reddit's pages of 2025 drew it (the copies of r/AskHistorians
+// threads saved from August 2025): its parts straight under it, each placed
+// by its slot in the comment's own shadow root, no details or summary of its
+// own, then the box Reddit opens a reply in where replyBox is given, then its
+// replies, each in a slot named children-<its parent>-<n>. Other options are
+// comment()'s.
+export const slottedComment = (id, { replies = '', replyBox = false, ...options } = {}) => {
+    const html = comment(id, { ...options, replyList: false })
+        .replace(/<details role="article"( open)?><summary>/, '')
         .replace('</summary><div class="grid"><div class="col-start-2">', '')
-        .replace('</p></div></div></div><div class="col-start-2">', '</p></div></div>')
-        .replace('</div><div id="comment-children"></div></div></details>', '')
-    if (/details|summary|col-start-2|comment-children/.test(html)) throw new Error('slottedTombstone: comment() changed')
-    return html.replace(/<\/shreddit-comment>$/, () => `${replies}</shreddit-comment>`)
+        .replace('</div><div class="col-start-2">', '')
+        .replace('</div></div></details></shreddit-comment>', '</shreddit-comment>')
+    if (/details|summary|col-start-2|comment-children/.test(html)) throw new Error('slottedComment: comment() changed')
+    const box = replyBox ? `<div id="${id}-next-reply" slot="next-reply"></div>` : ''
+    return html.replace(/<\/shreddit-comment>$/, () => `${box}${replies}</shreddit-comment>`)
 }
-// That comment's own shadow root, for a page that runs it: its rows in a
-// summary, its words and buttons in the details. Its details fold while it's
-// collapsed, and it's collapsed while they're folded, by whatever folds them,
-// as Reddit's comment of 2025 keeps the two together (?open=${!collapsed},
-// and a toggle handler that sets collapsed from the details)
-export const SLOTTED_COMMENT =
-    `<script>customElements.define('shreddit-comment', class extends HTMLElement {` +
-    ` static observedAttributes = ['collapsed'];` +
-    ` constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<details open><summary>` +
-    `<slot name="commentAvatar"></slot><slot name="commentMeta"></slot></summary><slot></slot><slot name="actionRow"></slot></details>';` +
-    ` this.fold = this.shadowRoot.firstChild;` +
-    ` this.fold.addEventListener('toggle', () => this.toggleAttribute('collapsed', !this.fold.open)) }` +
-    ` attributeChangedCallback() { this.fold.open = !this.hasAttribute('collapsed') } })</script>`
+// A moderator's tombstone of those pages. Collapsed, as r/AskHistorians
+// serves a removed comment.
+export const slottedTombstone = (id, options = {}) => slottedComment(id, { ...options, kind: 'removed' })
+
+// That comment's own shadow root, for a page that runs it, laid out as
+// Reddit's comment of 2025 lays it out: a row of its avatar and who wrote it,
+// then a grid whose first column, 32px wide, is left for the lines beside its
+// replies, with its words, its buttons, the box for a reply and its replies
+// in the second, each reply in a slot of its own named as the reply's slot,
+// as Reddit's list of replies takes in an element whose slot starts with
+// children. Its details fold while it's collapsed, and it's collapsed while
+// they're folded, by whatever folds them, as Reddit's comment of 2025 keeps
+// the two together (?open=${!collapsed}, and a toggle handler that sets
+// collapsed from the details). Run in the page as written, so nothing in it
+// is what a test runner would compile.
+function defineSlottedComment() {
+    const grid = 'display: grid; grid-template-columns: 32px minmax(0, 1fr)'
+    const row = part => '<div></div><div style="min-width: 0">' + part + '</div>'
+    customElements.define(
+        'shreddit-comment',
+        class extends HTMLElement {
+            static get observedAttributes() {
+                return ['collapsed']
+            }
+            constructor() {
+                super()
+                this.attachShadow({ mode: 'open' }).innerHTML =
+                    '<details open><summary style="' +
+                    grid +
+                    '; list-style: none"><div><slot name="commentAvatar"></slot></div>' +
+                    '<div style="display: flex"><slot name="commentMeta"></slot></div></summary>' +
+                    '<div style="' +
+                    grid +
+                    '">' +
+                    row('<slot></slot><slot name="comment"></slot>') +
+                    row('<slot name="actionRow"></slot>') +
+                    row('<slot name="next-reply"></slot>') +
+                    '<div id="comment-children" style="display: contents"></div></div></details>'
+                this.fold = this.shadowRoot.querySelector('details')
+                this.fold.addEventListener('toggle', () => this.toggleAttribute('collapsed', !this.fold.open))
+                const replies = this.shadowRoot.getElementById('comment-children')
+                const takeIn = () => {
+                    for (const reply of this.querySelectorAll(':scope > [slot^="children"]')) {
+                        const name = reply.getAttribute('slot')
+                        if (!replies.querySelector('slot[name="' + name + '"]'))
+                            replies.insertAdjacentHTML('beforeend', row('<slot name="' + name + '"></slot>'))
+                    }
+                }
+                takeIn()
+                new MutationObserver(takeIn).observe(this, { childList: true })
+            }
+            attributeChangedCallback() {
+                this.fold.open = !this.hasAttribute('collapsed')
+            }
+        },
+    )
+}
+export const SLOTTED_COMMENT = `<script>(${defineSlottedComment})()</script>`
+// The same, drawn only once the page gets a draw-comments event, as where
+// Reddit's script comes after the extension has put its copies in
+export const SLOTTED_COMMENT_ON_CUE = `<script>addEventListener('draw-comments', () => (${defineSlottedComment})())</script>`
 
 const actionRow = (id, score, hidden) => {
     if (!hidden) return '<div slot="actionRow"></div>'

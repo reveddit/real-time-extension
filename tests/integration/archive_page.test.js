@@ -18,6 +18,7 @@ import {
     CREATED_MS,
     comment,
     commentTree,
+    slottedComment,
     slottedTombstone,
     thread,
     packedThread,
@@ -1016,6 +1017,79 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         note().querySelector('.jump').click()
         await vi.advanceTimersByTimeAsync(0)
         expect(proto.scrollIntoView.mock.contexts[0]).toBe(placed('t1_gone'))
+    })
+
+    // A comment as Reddit's script of 2025 draws it, in a shadow root of its
+    // own: its parts by their slots, then the slot of the box for a reply,
+    // where its template has one, then the list of its replies
+    const drawAsIn2025 = (id, { replyBox = true } = {}) => {
+        const root = tombstone(id).attachShadow({ mode: 'open' })
+        root.innerHTML =
+            '<details open><summary><slot name="commentMeta"></slot></summary><slot></slot><slot name="comment"></slot>' +
+            `<slot name="actionRow"></slot>${replyBox ? '<slot name="next-reply"></slot>' : ''}<div id="comment-children"></div></details>`
+    }
+    const partsOf = id =>
+        [...tombstone(id).children].map(el =>
+            el.classList.contains('rev-rec-children') ? `copies in ${el.getAttribute('slot')}` : el.getAttribute('slot'),
+        )
+
+    it('puts copies of replies under their own comment where it draws itself in its own shadow root, as on Reddit’s pages of 2025: in the slot past its buttons, after the box for a reply, ahead of its replies', async () => {
+        keptHere(
+            { id: 't1_gone', parent: 't1_a' },
+            { id: 't1_also', parent: 't1_a' },
+            { id: 't1_a', parent: POST },
+            { id: 't1_shown', parent: 't1_a' },
+        )
+        const shown = slottedComment('t1_shown', { parent: 't1_a', attributes: 'slot="children-t1_a-0"' })
+        await open(THREAD, thread([slottedComment('t1_a', { replyBox: true, replies: shown })]), { wait: false })
+        drawAsIn2025('t1_a')
+        await settle()
+        await settled()
+        // One list for both, among the comment's own parts, in the slot of the
+        // box for a reply, after that box: never a slot of Reddit's list of
+        // replies, which takes in any part whose slot starts with children,
+        // and the reply Reddit shows keeps its own
+        expect(partsOf('t1_a')).toEqual(['commentMeta', 'comment', 'actionRow', 'next-reply', 'copies in next-reply', 'children-t1_a-0'])
+        const list = tombstone('t1_a').querySelector(':scope > .rev-rec-children')
+        expect([...list.children].map(el => el.getAttribute('data-rev-id')).sort()).toEqual(['t1_also', 't1_gone'])
+        expect(list.previousElementSibling.id).toBe('t1_a-next-reply')
+        // That slot starts past the comment's column of avatars, as its
+        // replies do: the list reaches back as far, to where their list would
+        // start, so that its line and its copies line up with them
+        expect(list.style.getPropertyValue('--rev-reply')).toBe('-32px')
+    })
+
+    it('puts that list in the slot of the comment’s buttons, past them, where its drawn shadow root has no slot for the box for a reply, and chooses again once Reddit’s script draws a comment it hadn’t yet', async () => {
+        keptHere(
+            { id: 't1_gone', parent: 't1_a' },
+            { id: 't1_lost', parent: 't1_b' },
+            { id: 't1_left', parent: 't1_c' },
+            { id: 't1_a', parent: POST },
+            { id: 't1_b', parent: POST },
+            { id: 't1_c', parent: POST },
+        )
+        await open(THREAD, thread(['t1_a', 't1_b', 't1_c'].map(id => slottedComment(id))), { wait: false })
+        // t1_b and t1_c not drawn by Reddit's script yet
+        drawAsIn2025('t1_a', { replyBox: false })
+        await settle()
+        await settled()
+        const copies = [
+            ['t1_a', 't1_gone'],
+            ['t1_b', 't1_lost'],
+            ['t1_c', 't1_left'],
+        ]
+        for (const [parent, copy] of copies) expect(placed(copy).parentElement.parentElement).toBe(tombstone(parent))
+        const parts = slot => ['commentMeta', 'comment', 'actionRow', `copies in ${slot}`]
+        expect(partsOf('t1_a')).toEqual(parts('actionRow'))
+        // Not drawn yet, so no telling: the slot of the box for a reply, which
+        // Reddit's builds of 2025 draw, and so shown there once drawn
+        expect(partsOf('t1_b')).toEqual(parts('next-reply'))
+        expect(partsOf('t1_c')).toEqual(parts('next-reply'))
+        drawAsIn2025('t1_b')
+        drawAsIn2025('t1_c', { replyBox: false })
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(partsOf('t1_b')).toEqual(parts('next-reply'))
+        expect(partsOf('t1_c')).toEqual(parts('actionRow'))
     })
 
     it('hides a spoiler in the note’s line for a copy, as the copy hides it', async () => {
