@@ -23,7 +23,7 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
-2026/12/01 - 0.0.6.0
+2026/12/04 - 0.0.6.0
 - optional private copies of comments you read, shown after moderators remove them
 
 2026/11/30 - 0.0.5.39
