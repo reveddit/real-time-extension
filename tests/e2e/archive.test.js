@@ -1008,3 +1008,261 @@ test.describe('the personal archive', () => {
         expect(filled.tint).toBe(ownOld.tint)
     })
 })
+
+// The removals page (removals.tsx): what moderators removed after it was read,
+// by community, from the copies kept. Records beyond what a routed thread
+// keeps are written into the extension's own store once it has made it.
+test.describe('the removals page', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const NAME = 'Removed posts and comments you read'
+    const FORGET = { name: 'Forget this copy' }
+    const removal = (id, post, subreddit, removedAt) => ({
+        id,
+        post,
+        parent: post,
+        subreddit,
+        author: 'someone',
+        created: removedAt - 3 * DAY,
+        html: `<p>Words of ${id}</p>`,
+        firstSeen: removedAt - DAY,
+        readAt: removedAt - DAY,
+        lastSeen: removedAt,
+        bytes: 200,
+        removedAt,
+        how: 'check',
+    })
+    // In the worker, which opens the store as the extension made it
+    const seed = (worker, comments, threads = []) =>
+        worker.evaluate(
+            async ([comments, threads]) => {
+                const db = await new Promise((resolve, reject) => {
+                    const r = indexedDB.open('personal-archive')
+                    r.onsuccess = () => resolve(r.result)
+                    r.onerror = () => reject(r.error)
+                })
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(['comments', 'threads'], 'readwrite')
+                    comments.forEach(c => tx.objectStore('comments').put(c))
+                    threads.forEach(t => tx.objectStore('threads').put(t))
+                    tx.oncomplete = resolve
+                    tx.onerror = () => reject(tx.error)
+                })
+                db.close()
+            },
+            [comments, threads],
+        )
+    // The comments kept, by id, with their community
+    const communitiesKept = worker =>
+        worker.evaluate(async () => {
+            const db = await new Promise((resolve, reject) => {
+                    const r = indexedDB.open('personal-archive')
+                    r.onsuccess = () => resolve(r.result)
+                    r.onerror = () => reject(r.error)
+                })
+            const all = await new Promise(resolve => {
+                const r = db.transaction('comments').objectStore('comments').getAll()
+                r.onsuccess = () => resolve(r.result)
+            })
+            db.close()
+            return Object.fromEntries(all.map(c => [c.id, c.subreddit]))
+        })
+    // The extension makes its store at the page's first read
+    const madeEmpty = async openPage => {
+        const page = await openPage('removals.html')
+        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+        await page.close()
+    }
+    const ask = Array.from({ length: 60 }, (_, i) =>
+        removal(`t1_q${i.toString(36)}`, 't3_ask', 'AskHistorians', Date.now() - DAY - i * 1000),
+    )
+
+    test('lists removals by community, one or all, 50 at a time, and forgets a copy, which leaves an open thread too, and a community', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await readFirst(context, worker)
+        // A's tombstone, the next time: found removed, its copy in its place
+        const threadPage = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
+        await expect(threadPage.locator(KEPT)).toBeVisible()
+        await seed(worker, ask, [
+            { post: 't3_ask', subreddit: 'AskHistorians', lastVisit: Date.now() - DAY, count: 60, bytes: 12000, title: 'Why did the Romans build roads?' },
+        ])
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('heading', { name: NAME })).toBeVisible()
+        await expect(page.getByRole('button', FORGET)).toHaveCount(50)
+        // The newest removal's community first
+        const communities = page.locator('li')
+        await expect(communities).toHaveText([/^r\/pics\s*1 removed$/, /^r\/AskHistorians\s*60 removed$/])
+        // A first, newest found: its words as kept, the thread's title, how it was found
+        await expect(page.locator('.md-body').first()).toHaveText(WORDS)
+        await expect(page.getByText('On: Why was my post removed by moderators?')).toBeVisible()
+        await expect(page.getByText(/Found removed .+ ago, where the thread showed a moderator's removal\./)).toBeVisible()
+        await expect(page.getByText('On: Why did the Romans build roads?').first()).toBeVisible()
+        await expect(page.getByText(/Found removed 1 day ago, by its own page on Reddit\./).first()).toBeVisible()
+        // Its words in red, as the copies on Reddit's pages are
+        expect(await page.locator('.md-body').first().evaluate(el => getComputedStyle(el).borderLeftColor)).toBe('rgb(255, 88, 91)')
+        await page.getByRole('button', { name: 'show more' }).click()
+        await expect(page.getByRole('button', FORGET)).toHaveCount(61)
+        await expect(page.getByRole('button', { name: 'show more' })).toHaveCount(0)
+        // One community, in the address too
+        await page.getByRole('button', { name: 'r/AskHistorians' }).click()
+        await expect(page.getByRole('button', FORGET)).toHaveCount(50)
+        expect(new URL(page.url()).searchParams.get('sr')).toBe('AskHistorians')
+        await expect(page.getByText(WORDS)).toHaveCount(0)
+        await page.getByRole('button', { name: 'all communities' }).click()
+        await expect(page.locator('.md-body').first()).toHaveText(WORDS)
+        expect(new URL(page.url()).searchParams.get('sr')).toBeNull()
+        // Forgetting A's copy takes it down in the open thread too, giving
+        // back Reddit's tombstone, never as its author's deletion
+        await page.getByRole('button', FORGET).first().click()
+        await expect(page.getByText(WORDS)).toHaveCount(0)
+        await expect(threadPage.getByText('Comment removed by moderator')).toBeVisible()
+        await expect.poll(() => keptCopies(threadPage)).toEqual([])
+        expect(await communitiesKept(worker)).not.toHaveProperty(A)
+        // A community whole, after asking
+        await page.getByRole('button', { name: 'r/AskHistorians' }).click()
+        await page.getByRole('button', { name: 'Forget all copies from r/AskHistorians' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Forget all copies from r/AskHistorians' })
+        await expect(dialog).toBeVisible()
+        await expect(dialog).toContainText("not only the removed ones shown here. It can't be undone.")
+        await dialog.getByRole('button', { name: 'forget' }).click()
+        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+        expect(new URL(page.url()).searchParams.get('sr')).toBeNull()
+        expect(Object.values(await communitiesKept(worker))).not.toContain('AskHistorians')
+    })
+
+    test('opens from the popup’s icon, from options, and from the link in a thread’s note', async ({
+        context,
+        worker,
+        openPage,
+        extensionId,
+    }) => {
+        test.setTimeout(60000)
+        const at = `chrome-extension://${extensionId}/src/removals.html`
+        // No icon while the archive is off
+        const off = await openPage('popup.html')
+        await expect(off.getByRole('button', { name: 'History' })).toBeVisible()
+        await expect(off.getByRole('button', { name: NAME })).toHaveCount(0)
+        await turnOn(worker)
+        const popup = await openPage('popup.html')
+        const [fromPopup] = await Promise.all([context.waitForEvent('page'), popup.getByRole('button', { name: NAME }).click()])
+        await expect(fromPopup).toHaveURL(at)
+        await expect(fromPopup.getByRole('heading', { name: NAME })).toBeVisible()
+        const options = await openPage('options.html')
+        const [fromOptions] = await Promise.all([
+            context.waitForEvent('page'),
+            options.getByRole('link', { name: 'see the ones moderators removed ↗' }).click(),
+        ])
+        await expect(fromOptions).toHaveURL(at)
+        // A thread that no longer shows a comment read on it
+        await readFirst(context, worker)
+        const threadPage = await openNewReddit(context, THREAD, thread([comment(B)]))
+        await expect.poll(() => noteText(threadPage), { timeout: 15000 }).toContain('See the removed posts and comments you read in r/pics')
+        const [fromNote] = await Promise.all([
+            context.waitForEvent('page'),
+            onNote(threadPage, 'more', function () {
+                this.querySelector('a').click()
+            }),
+        ])
+        await expect(fromNote).toHaveURL(`${at}?sr=pics`)
+        await expect(fromNote.getByRole('heading', { name: 'r/pics' })).toBeVisible()
+    })
+
+    test('offers the copies while off, and says none yet once on', async ({ worker, openPage }) => {
+        const page = await openPage('removals.html')
+        await expect(page.getByText(/^When a moderator removes a comment you read on a Reddit thread/)).toBeVisible()
+        await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute('href', '/src/options.html#personal-archive')
+        await turnOn(worker)
+        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+    })
+
+    test('opens quickly with 5,000 copies kept', async ({ worker, openPage }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        const many = Array.from({ length: 5000 }, (_, i) =>
+            removal(`t1_n${i.toString(36)}`, `t3_p${(i % 250).toString(36)}`, `sub${i % 25}`, Date.now() - DAY - i * 1000),
+        )
+        await seed(worker, many)
+        const started = Date.now()
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('button', FORGET)).toHaveCount(50)
+        const took = Date.now() - started
+        await expect(page.locator('li')).toHaveCount(25)
+        console.log(`removals page with 5,000 copies: ${took} ms to its first 50`)
+        expect(took).toBeLessThan(3000)
+    })
+
+    test('upgrades 0.0.6.0’s store, its records untouched, before it first answers', async ({ worker, openPage }) => {
+        test.setTimeout(90000)
+        const COUNT = 20000
+        // Version 1 as 0.0.6.0 made it, before this version opens it
+        await worker.evaluate(async count => {
+            const db = await new Promise((resolve, reject) => {
+                const r = indexedDB.open('personal-archive', 1)
+                r.onupgradeneeded = () => {
+                    const store = r.result.createObjectStore('comments', { keyPath: 'id' })
+                    store.createIndex('post', 'post')
+                    store.createIndex('lastSeen', 'lastSeen')
+                    r.result.createObjectStore('threads', { keyPath: 'post' }).createIndex('lastVisit', 'lastVisit')
+                }
+                r.onsuccess = () => resolve(r.result)
+                r.onerror = () => reject(r.error)
+            })
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('comments', 'readwrite')
+                const now = Date.now()
+                for (let i = 0; i < count; i++) {
+                    tx.objectStore('comments').put({
+                        id: `t1_v${i.toString(36)}`,
+                        post: `t3_t${(i % 500).toString(36)}`,
+                        parent: `t3_t${(i % 500).toString(36)}`,
+                        subreddit: 'pics',
+                        author: 'someone',
+                        created: now - 3 * 86400000,
+                        html: `<p>${'Words read before, '.repeat(20)}</p>`,
+                        firstSeen: now - 86400000,
+                        readAt: now - 86400000,
+                        lastSeen: now - 86400000,
+                        bytes: 600,
+                        ...(i % 10 === 0 && { removedAt: now - i, checkedAt: now - i }),
+                    })
+                }
+                tx.oncomplete = resolve
+                tx.onerror = () => reject(tx.error)
+            })
+            db.close()
+        }, COUNT)
+        await turnOn(worker)
+        const started = Date.now()
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('button', FORGET)).toHaveCount(50)
+        const took = Date.now() - started
+        console.log(`version 1 to 2 with ${COUNT.toLocaleString('en-US')} comments: ${took} ms to the page's first 50`)
+        await expect(page.locator('li')).toHaveText([/^r\/pics\s*2,000 removed$/])
+        const after = await worker.evaluate(async () => {
+            const db = await new Promise((resolve, reject) => {
+                    const r = indexedDB.open('personal-archive')
+                    r.onsuccess = () => resolve(r.result)
+                    r.onerror = () => reject(r.error)
+                })
+            const tx = db.transaction(['comments', 'threads'])
+            const comments = tx.objectStore('comments')
+            const found = {
+                version: db.version,
+                indexes: Array.from(comments.indexNames).sort(),
+                count: await new Promise(resolve => (comments.count().onsuccess = e => resolve(e.target.result))),
+                first: await new Promise(resolve => (comments.get('t1_v0').onsuccess = e => resolve(e.target.result))),
+            }
+            db.close()
+            return found
+        })
+        expect(after).toMatchObject({ version: 2, indexes: ['goneAt', 'lastSeen', 'post', 'removedAt'], count: COUNT })
+        expect(after.first).toMatchObject({ id: 't1_v0', removedAt: expect.any(Number), checkedAt: expect.any(Number), bytes: 600 })
+        expect(after.first).not.toHaveProperty('how')
+        expect(took).toBeLessThan(15000)
+    })
+})
