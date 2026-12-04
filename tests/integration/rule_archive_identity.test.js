@@ -221,6 +221,33 @@ describe('the removals page, and the link that opens it', () => {
         expect(await kept()).toBe(0)
     })
 
+    // Open threads take the copies down as clearing takes them, never as an
+    // author's deletion, and hear nothing when nothing was forgotten
+    it('tells Reddit tabs what it forgot, by id and by community, never as deleted', async () => {
+        const told = []
+        const query = vi.spyOn(browserMock.tabs, 'query').mockResolvedValue([{ id: 7, url: WWW + THREAD }])
+        const send = vi.spyOn(browserMock.tabs, 'sendMessage').mockImplementation(async (id, message) => {
+            told.push([id, message])
+        })
+        try {
+            await removed()
+            expect(await background.send({ action: 'archive-forget', ids: ['t1_never'] }, removalsTab())).toEqual({ ok: true, forgotten: 0 })
+            expect(await background.send({ action: 'archive-forget', community: 'news' }, removalsTab())).toEqual({ ok: true, forgotten: 0 })
+            expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+            await vi.waitFor(() => expect(told).toHaveLength(1))
+            await removed()
+            expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+            await vi.waitFor(() => expect(told).toHaveLength(2))
+        } finally {
+            query.mockRestore()
+            send.mockRestore()
+        }
+        expect(told).toEqual([
+            [7, { action: 'archive-forgotten', ids: ['t1_a'] }],
+            [7, { action: 'archive-forgotten', ids: ['t1_a'] }],
+        ])
+    })
+
     it.each([
         ['a Firefox private window', { incognito: true }],
         ['a Firefox container tab', { cookieStoreId: 'firefox-container-1' }],
