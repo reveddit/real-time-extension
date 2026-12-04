@@ -30,6 +30,7 @@ import {
   useArchiveInvite,
 } from './popup-notices'
 import { reportProblem } from './popup-report'
+import { useArchiveOn } from './archive-on'
 
 declare const __LATEST_RELEASE__: { version: string; description: string } | null
 
@@ -111,6 +112,15 @@ const ClockIcon = () => (
   <Icon>
     <circle cx="12" cy="12" r="9" />
     <path d="M12 7v5l3 2" />
+  </Icon>
+)
+
+// A comment's speech bubble, crossed out: the removed posts and comments the
+// person read
+const RemovedIcon = () => (
+  <Icon>
+    <path d="M4 5h16v11H10l-4 3.5V16H4z" />
+    <path d="M9.5 8l5 5M14.5 8l-5 5" />
   </Icon>
 )
 
@@ -360,6 +370,9 @@ function Popup() {
   }
 
   const [invite, setInvite] = useArchiveInvite()
+  // The removals page's icon shows only while the archive is on, with no
+  // count or badge: nothing there should pull people back
+  const archiveOn = useArchiveOn()
   // The archive's own release, whose card is the invite while it shows
   const archiveRelease =
     showRelease && __LATEST_RELEASE__?.version === ARCHIVE_RELEASE ? __LATEST_RELEASE__.version : undefined
@@ -466,6 +479,7 @@ function Popup() {
     (userData?.otherUnseen.length ?? 0) > 0 || Object.values(userData?.users ?? {}).some(u => u.unseen.length > 0)
 
   const historyUrl = chrome.runtime.getURL('src/history.html')
+  const removalsUrl = chrome.runtime.getURL('src/removals.html')
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
 
   let otherUrl = chrome.runtime.getURL('src/other.html')
@@ -488,6 +502,18 @@ function Popup() {
           >
             <ClockIcon />
           </HeaderBtn>
+          {archiveOn && (
+            <HeaderBtn
+              title="Removed posts and comments you read"
+              aria-label="Removed posts and comments you read"
+              onClick={() => {
+                chrome.tabs.create({ url: removalsUrl })
+                window.close()
+              }}
+            >
+              <RemovedIcon />
+            </HeaderBtn>
+          )}
           <HeaderBtn
             title="News"
             aria-label="News"

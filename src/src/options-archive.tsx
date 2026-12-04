@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Button, SectionHeader } from './ui/components'
+import { BlueLink, Button, SectionHeader } from './ui/components'
 import {
   ARCHIVE_DAYS,
   ARCHIVE_SETTINGS_KEY,
@@ -86,6 +86,14 @@ export function PersonalArchive() {
                 ))}
               </select>
             </Field>
+            {settings.on && (
+              <Field>
+                <label>removed after you read them</label>
+                <BlueLink target="_blank" href="/src/removals.html">
+                  see the ones moderators removed ↗
+                </BlueLink>
+              </Field>
+            )}
           </FieldStack>
           <Note>
             When a Reddit thread no longer shows a comment you read, your copy shows in its place, marked as yours.

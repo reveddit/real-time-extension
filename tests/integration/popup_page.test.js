@@ -359,6 +359,31 @@ describe('the header', () => {
         expect(window.close).toHaveBeenCalledTimes(2)
     })
 
+    // No count or badge: nothing there should pull people back
+    it('opens the removals page from its own icon while the archive is on, and shows none while it’s off', async () => {
+        const NAME = 'Removed posts and comments you read'
+        const { document, window, storageChanged } = await openPopup({ local: { personal_archive: { on: true, days: 30 } } })
+        const icon = () => document.querySelector(`button[aria-label="${NAME}"]`)
+        await vi.waitFor(() => expect(icon()).toBeTruthy())
+        expect(icon().getAttribute('title')).toBe(NAME)
+        expect(icon().querySelector('svg')).toBeTruthy()
+        expect(icon().textContent).toBe('')
+        // Beside History
+        const icons = Array.from(document.querySelectorAll('button[aria-label]')).map(b => b.getAttribute('aria-label'))
+        expect(icons.indexOf(NAME)).toBe(icons.indexOf('History') + 1)
+        icon().click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL('src/removals.html') })
+        expect(window.close).toHaveBeenCalledTimes(1)
+        storageChanged({ personal_archive: { newValue: { on: false } } }, 'local')
+        await vi.waitFor(() => expect(icon()).toBeNull())
+    })
+
+    it('shows no removals icon while the archive was never turned on', async () => {
+        const { document } = await openPopup()
+        await vi.waitFor(() => expect(document.querySelector('button[aria-label="History"]')).toBeTruthy())
+        expect(document.querySelector('button[aria-label="Removed posts and comments you read"]')).toBeNull()
+    })
+
     // The way back to a message dismissed from the card
     it('opens the news page from its icon, and the popup closes', async () => {
         const { document, window } = await openPopup()

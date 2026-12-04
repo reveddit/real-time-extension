@@ -92,6 +92,17 @@ describe("the personal archive's section", () => {
         await vi.waitFor(() => expect(control('keep each copy for', 'select').value).toBe('90'))
     })
 
+    it('links to the removals page while it’s on, and not while it’s off', async () => {
+        const { document, storageChanged } = await openArchive({ personal_archive: { on: true } })
+        const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'see the ones moderators removed ↗')
+        await vi.waitFor(() => expect(link()).toBeTruthy())
+        expect(link().getAttribute('href')).toBe('/src/removals.html')
+        expect(link().getAttribute('target')).toBe('_blank')
+        expect(link().parentElement.textContent).toContain('removed after you read them')
+        storageChanged({ personal_archive: { newValue: { on: false } } }, 'local')
+        await vi.waitFor(() => expect(link()).toBeUndefined())
+    })
+
     it('says what clearing history leaves', async () => {
         const { document } = await openArchive({ personal_archive: { on: true } })
         expect(document.body.textContent).toContain("Clearing the browser's history or site data doesn't remove them")

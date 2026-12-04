@@ -107,6 +107,7 @@ const extensionPages = {
     options: './src/src/options.tsx',
     popup: './src/src/popup.tsx',
     history: './src/src/history.tsx',
+    removals: './src/src/removals.tsx',
     other: './src/src/other.tsx',
     welcome: './src/src/welcome.tsx',
     whatsnew: './src/src/whatsnew.tsx',
