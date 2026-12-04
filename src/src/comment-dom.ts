@@ -58,12 +58,20 @@ export function newRedditTombstone(comment: Element): 'removed' | 'deleted' | un
         : undefined
 }
 
+// The <details> a new reddit comment folds by: its own, or the one in the
+// shadow root it draws itself in, as on Reddit's pages of 2025, its own parts
+// slotted into it. Reddit's script follows the details' own toggle in both, so
+// opening or folding the details opens or folds the comment. None on old
+// reddit, and none on a comment not drawn yet, which stays as Reddit draws it.
+const detailsOf = (comment: Element): Element | null | undefined =>
+    comment.querySelector(':scope > details') || comment.shadowRoot?.querySelector('details')
+
 // Reddit collapses removed comments, and old reddit low-scored ones, with their
 // replies inside, so something placed in one needs it and all around it open.
 export function openComment(comment: Element) {
     let c: Element | null | undefined = comment
     for (; c; c = c.parentElement?.closest('shreddit-comment, .thing.comment')) {
-        c.querySelector(':scope > details')?.setAttribute('open', '')
+        detailsOf(c)?.setAttribute('open', '')
         expandComment(c)
     }
 }
@@ -75,7 +83,7 @@ export function openComment(comment: Element) {
 // answer the click by folding the comment itself a moment later, and a second
 // fold would open it again.
 export function collapseComment(comment: Element) {
-    const details = comment.querySelector(':scope > details')
+    const details = detailsOf(comment)
     if (details) {
         if (!details.hasAttribute('open')) return
         details.querySelector<HTMLElement>(':scope > summary')?.click()

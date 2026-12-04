@@ -567,6 +567,26 @@ describe('tombstones on new reddit', () => {
         expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
     })
 
+    it('opens a comment Reddit folded in its own shadow root, as on its pages of 2025, so the copy shows at once, and the comment it’s a reply in', async () => {
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.filter(id => id === 't1_reply').map(id => ({ ...copy, id })),
+            later: [],
+        })
+        const reply = slottedTombstone('t1_reply', { parent: 't1_removed', attributes: 'slot="children-t1_removed-0"' })
+        await open(THREAD, thread([slottedTombstone('t1_removed', { replies: reply })]), { wait: false })
+        // Each drawn by Reddit's script in its own shadow root, folded
+        const folds = ['t1_removed', 't1_reply'].map(id => {
+            const root = tombstone(id).attachShadow({ mode: 'open' })
+            root.innerHTML = '<details><summary><slot name="commentMeta"></slot></summary><slot></slot></details>'
+            return root.querySelector('details')
+        })
+        expect(keptCopyOf('t1_reply')).toBeNull()
+        await settle()
+        expect(keptCopyOf('t1_reply')).toBeTruthy()
+        expect(folds.map(details => details.hasAttribute('open'))).toEqual([true, true])
+    })
+
     it.each([
         ['turned off', { on: false, reset: true }],
         ['cleared', { on: true, reset: true }],
@@ -1630,6 +1650,30 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         details.querySelector(':scope > summary').addEventListener('click', () => pressed++)
         byline.click()
         expect(pressed).toBe(1)
+    })
+
+    it('where a comment draws itself in its own shadow root, as in 2025, and its row isn’t found, the copy’s own button folds it by the summary there', async () => {
+        keptHere({ id: 't1_rem', parent: POST })
+        // Its row in a slot of another name, so the copy keeps its own author line and button
+        const html = thread([slottedTombstone('t1_rem').replace('slot="commentMeta"', 'slot="meta"')])
+        await open(THREAD, html, { wait: false })
+        const root = tombstone('t1_rem').attachShadow({ mode: 'open' })
+        root.innerHTML = '<details><summary><slot name="meta"></slot></summary><slot></slot><slot name="actionRow"></slot></details>'
+        const details = root.querySelector('details')
+        await settle()
+        await settled()
+        const host = keptCopyOf('t1_rem')
+        expect(bylineIn(tombstone('t1_rem'))).toBeNull()
+        expect(details.hasAttribute('open')).toBe(true)
+        // A press on the copy's own button is one on Reddit's summary, as a
+        // person's on the row would be; where nothing answers it, the details
+        // fold once Reddit's script has had its turn
+        let pressed = 0
+        details.querySelector(':scope > summary').addEventListener('click', () => pressed++)
+        foldOf(host).click()
+        expect(pressed).toBe(1)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(details.hasAttribute('open')).toBe(false)
     })
 
     it('links the time in a filled copy’s byline to the comment’s own page, as Reddit’s row did', async () => {

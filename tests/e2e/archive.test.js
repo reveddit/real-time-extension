@@ -307,27 +307,39 @@ test.describe('the personal archive', () => {
         expect(ours.top).toBeCloseTo(theirs.top, 0)
     })
 
-    test("says who wrote a filled copy in its folded comment where the comment draws its rows in its own shadow root, as in 2025, and opens by a click there", async ({
+    test("opens a filled copy's comment that Reddit folded in its own shadow root, as in 2025, saying who wrote it in its row, where a click folds it again", async ({
         context,
         worker,
     }) => {
         await turnOn(worker)
         await readFirst(context, worker)
-        const page = await openNewReddit(context, THREAD, SLOTTED_COMMENT + thread([slottedTombstone(A)]))
+        // Both folded, as Reddit serves a removed comment on r/AskHistorians;
+        // only A was read, so only A has a copy
+        const page = await openNewReddit(context, THREAD, SLOTTED_COMMENT + thread([slottedTombstone(A), slottedTombstone(B)]))
+        const foldOf = id => () =>
+            page.locator(`shreddit-comment[thingid="${id}"]`).evaluate(el => ({
+                open: el.shadowRoot.querySelector('details').open,
+                collapsed: el.hasAttribute('collapsed'),
+            }))
+        const fold = foldOf(A)
         await expect.poll(() => bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
-        const opened = () =>
-            page.locator(`shreddit-comment[thingid="${A}"]`).evaluate(el => el.shadowRoot.querySelector('details').open)
-        // Folded, as Reddit folds a removed comment: who wrote it shows in the
-        // comment's summary, its words don't
-        expect(await opened()).toBe(false)
+        // Opened at once, so the copy's words show, and the comment's own fold
+        // follows its details, as Reddit's does; the one without a copy stays folded
+        await expect.poll(fold).toEqual({ open: true, collapsed: false })
+        expect(await foldOf(B)()).toEqual({ open: false, collapsed: true })
+        expect(await onFilledCopy(page, A, 'copy', shown)).toBe(true)
         expect(await onByline(page, A, 'author', shown)).toBe(true)
-        expect(await onFilledCopy(page, A, 'copy', shown)).toBe(false)
         // Reddit's own row, beside which the byline takes the same slot
         await expect(page.locator(`shreddit-comment[thingid="${A}"] > [slot="commentMeta"]:not(.rev-kept-byline)`)).toBeHidden()
-        // A person's click on who wrote it opens the comment, as one on Reddit's row does
-        const { x, y, width, height } = await onByline(page, A, 'author', rectOfThis)
+        // A person's click on who wrote it folds the comment, as one on Reddit's
+        // row does, and still says who wrote it there; another opens it again
+        const { x, y, width, height } = await onByline(page, A, 'name', rectOfThis)
         await page.mouse.click(x + width / 2, y + height / 2)
-        await expect.poll(opened).toBe(true)
+        await expect.poll(fold).toEqual({ open: false, collapsed: true })
+        expect(await onByline(page, A, 'author', shown)).toBe(true)
+        expect(await onFilledCopy(page, A, 'copy', shown)).toBe(false)
+        await page.mouse.click(x + width / 2, y + height / 2)
+        await expect.poll(fold).toEqual({ open: true, collapsed: false })
         expect(await onFilledCopy(page, A, 'copy', shown)).toBe(true)
     })
 
