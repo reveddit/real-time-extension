@@ -16,6 +16,8 @@ This extension can be installed directly via [Chrome](https://chrome.google.com/
 
 When a store doesn't offer it, or not its newest version yet, the [latest release](https://github.com/reveddit/real-time-extension/releases/latest) has the same files the stores got: [firefox.xpi](https://github.com/reveddit/real-time-extension/releases/latest/download/firefox.xpi), signed by Mozilla, and [chrome.zip](https://github.com/reveddit/real-time-extension/releases/latest/download/chrome.zip) or [edge.zip](https://github.com/reveddit/real-time-extension/releases/latest/download/edge.zip) to load in Chrome or Edge. These links always download the latest release's files. [INSTALL.md](INSTALL.md) has the steps.
 
+Loaded `dist-chrome/` or `dist-edge/` from a clone of this repository? The repository no longer holds those folders, so `git pull` deletes them and the browser stops loading the extension. Unzip `chrome.zip` or `edge.zip` into that same folder, which git now ignores, then click the extension's reload arrow on the browser's extensions page. If the extension is no longer listed, use Load unpacked on that folder again. Using the same folder keeps your settings. For Firefox, install `firefox.xpi`.
+
 ## Dev: Hot reloading
 
 Chrome: Run `yarn start`, load `dist-dev-chrome/` in the browser, and visit a targeted content URL. Subsequent code changes will rebuild the code, reload the extension in the browser, and reload any impacted tabs.
