@@ -161,11 +161,15 @@ function layoutOf(comment: Element, isNewReddit: boolean): Layout | undefined {
     if (isNewReddit) {
         const meta = ownPart(comment, '[slot="commentMeta"]')
         if (!drawn(meta)) return undefined
-        const avatar = leftOf(meta) - edge
+        // The row's space before who wrote it, its padding on Reddit's pages of
+        // 2026 and its margin on those of 2025, starts where its column of
+        // avatars ends
+        const style = getComputedStyle(meta)
+        const avatar = leftOf(meta) - px(style.marginLeft) - edge
         if (avatar <= 0) return undefined
         const replies = ownPart(comment, '#comment-children')
         const reply = drawn(replies) ? contentLeft(replies) - edge : 0
-        const inset = px(getComputedStyle(meta).paddingLeft)
+        const inset = px(style.marginLeft) + px(style.paddingLeft)
         return sane({ lead, text: avatar + inset, avatar, reply, line: avatar / 2 - reply, inset })
     }
     const entry = comment.querySelector(':scope > .entry')
@@ -269,9 +273,37 @@ export class RecoveredCommentInserter {
         // copies' own, past its words and buttons, lined up as its replies' is
         const layout = this.lengths(onPage.parentElement || onPage, !onPage.parentElement?.closest('shreddit-comment'))
         const actionRow = ownPart(onPage, '[slot="actionRow"]')
+        if (actionRow?.parentElement === onPage)
+            return { container: this.slottedList(onPage, actionRow, layout), top: false }
         const list = childDiv(actionRow?.parentElement?.parentElement || onPage, PLACED_CHILDREN)
         lineUp(list, layout)
         return { container: list, top: false }
+    }
+
+    // On Reddit's pages of 2025 a comment draws itself in its own shadow root,
+    // its parts and replies straight under it, each shown where its slot is
+    // there, the list its replies show in too. So the copies' list goes in the
+    // slot past its buttons, where Reddit opens the box for a reply: under the
+    // buttons, ahead of Reddit's replies. Never a slot named children, which
+    // is how Reddit's list of replies takes in a reply, renaming its slot.
+    // The slot starts where the comment's replies do, past its column of
+    // avatars, so the list reaches back to where their list would start, as
+    // far as they start past the edge of the comment they reply to, for its
+    // line and its copies to line up with them.
+    private slottedList(comment: Element, actionRow: Element, layout: Layout): HTMLElement {
+        let list = comment.querySelector<HTMLElement>(`:scope > .${PLACED_CHILDREN}`)
+        if (!list) {
+            list = document.createElement('div')
+            list.className = PLACED_CHILDREN
+            // Past the box for a reply too, which then opens above the copies
+            ;(comment.querySelector(':scope > [slot="next-reply"]') || actionRow).after(list)
+        }
+        // Past the buttons themselves where there's no such slot, or no
+        // shadow root drawn yet to tell
+        const nextReply = comment.shadowRoot?.querySelector('slot[name="next-reply"]')
+        list.setAttribute('slot', nextReply ? 'next-reply' : actionRow.getAttribute('slot') || 'actionRow')
+        lineUp(list, { ...layout, reply: layout.reply - this.lengths(list, false).lead })
+        return list
     }
 
     // Reddit's lengths at a level, the thread's or a reply's, read once for
