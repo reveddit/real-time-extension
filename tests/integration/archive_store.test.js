@@ -129,13 +129,29 @@ describe('the personal archive store', () => {
 
     it('drops copies only under their own post', async () => {
         await keepComments([comment('t1_a'), comment('t1_b')])
-        expect(await dropCopies('t3_other', ['t1_a'])).toBe(0)
+        expect(await dropCopies('t3_other', ['t1_a'])).toEqual([])
         // Once, though asked about twice
-        expect(await dropCopies('t3_post', ['t1_a', 't1_a'])).toBe(1)
+        expect(await dropCopies('t3_post', ['t1_a', 't1_a'])).toEqual(['t1_a'])
         expect(Object.keys(await stored())).toEqual(['t1_b'])
         expect((await archiveUsage()).comments).toBe(1)
         await dropCopies('t3_post', ['t1_b'])
         expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+    })
+
+    it('keeps a copy known removed when its author deletes the comment afterwards, which the user counts a removal', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b', { parent: 't1_a' }), comment('t1_c')])
+        await showCopies('t3_post', ['t1_a'], NOW)
+        // New reddit draws it "Comment deleted by user" (t1_n67nggh), asked
+        // about beside a fresh deletion
+        expect(await dropCopies('t3_post', ['t1_a', 't1_c'], NOW + DAY)).toEqual(['t1_c'])
+        const { t1_a: kept } = await stored()
+        expect(kept).toMatchObject({ author: 'someone', html: '<p>Words</p>', removedAt: NOW })
+        expect(kept).not.toHaveProperty('deletedAt')
+        expect((await archiveUsage()).comments).toBe(2)
+        // Old reddit's "[removed]" is filled with it still
+        expect(await showCopies('t3_post', ['t1_a'], NOW + 2 * DAY)).toEqual([
+            expect.objectContaining({ id: 't1_a', html: '<p>Words</p>', removedAt: NOW }),
+        ])
     })
 
     it("keeps a bare record of a comment its author deleted while a copy under it holds it up, with nothing it said or who said it", async () => {
@@ -147,7 +163,7 @@ describe('the personal archive store', () => {
             comment('t1_x'),
             comment('t1_y', { parent: 't1_x' }),
         ])
-        expect(await dropCopies('t3_post', ['t1_a', 't1_d'], NOW)).toBe(2)
+        expect(await dropCopies('t3_post', ['t1_a', 't1_d'], NOW)).toEqual(['t1_a', 't1_d'])
         const { t1_a: bare, ...rest } = await stored()
         expect(bare).toMatchObject({ id: 't1_a', parent: 't3_post', created: NOW - 2 * DAY, score: 7, deletedAt: NOW, author: '', html: '' })
         expect(JSON.stringify(bare)).not.toMatch(/Words|someone/)
@@ -165,13 +181,13 @@ describe('the personal archive store', () => {
         expect(shown).toMatchObject({ id: 't1_a', deletedAt: NOW, lastSeen: NOW + DAY })
         expect(shown).not.toHaveProperty('removedAt')
         // Dropped again, as Reddit's own tombstone shows: nothing more
-        expect(await dropCopies('t3_post', ['t1_a'], NOW + DAY)).toBe(0)
+        expect(await dropCopies('t3_post', ['t1_a'], NOW + DAY)).toEqual([])
         expect((await stored()).t1_a).toMatchObject({ deletedAt: NOW })
         // Dropped with all it holds up: a chain stays while one copy under it
         // does, and goes with the last
-        expect(await dropCopies('t3_post', ['t1_b'], NOW)).toBe(1)
+        expect(await dropCopies('t3_post', ['t1_b'], NOW)).toEqual(['t1_b'])
         expect((await stored()).t1_b).toMatchObject({ deletedAt: NOW })
-        expect(await dropCopies('t3_post', ['t1_x', 't1_y'], NOW)).toBe(2)
+        expect(await dropCopies('t3_post', ['t1_x', 't1_y'], NOW)).toEqual(['t1_x', 't1_y'])
         expect(Object.keys(await stored())).toEqual(['t1_a', 't1_b', 't1_c'])
         expect((await archiveUsage()).comments).toBe(1)
     })

@@ -200,6 +200,38 @@ describe('the background’s check', () => {
         expect(requests).toHaveLength(3)
     })
 
+    it('keeps a comment known removed that its author deleted afterwards, as a removal, and tells tabs only of the copies dropped', async () => {
+        await keepComments([record('t1_rem'), record('t1_reply', { parent: 't1_rem' }), record('t1_del')])
+        // Its tombstone showed it removed
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_rem'] }, fromThread)
+        const toTabs = []
+        const [query, sendMessage] = [browserMock.tabs.query, browserMock.tabs.sendMessage]
+        browserMock.tabs.query = async () => [{ id: 7, url: WWW + THREAD }]
+        browserMock.tabs.sendMessage = async (...args) => toTabs.push(args)
+        try {
+            // New reddit draws it "Comment deleted by user" (t1_n67nggh), beside a fresh deletion
+            const drop = { action: 'archive-drop', post: POST, ids: ['t1_rem', 't1_del'] }
+            expect(await background.send(drop, fromThread)).toEqual({ ok: true, dropped: 1 })
+            // Its own page draws it the same way, for a person's own check:
+            // still a removal, its copy shown
+            pages = { t1_rem: commentPage('t1_rem', { kind: 'deleted' }) }
+            const asked = { action: 'archive-check', post: POST, ids: ['t1_rem'], asked: true }
+            expect(await background.send(asked, fromThread)).toMatchObject({
+                ok: true,
+                verdicts: { t1_rem: 'removed' },
+                copies: [expect.objectContaining({ id: 't1_rem', html: '<p>Words</p>' })],
+            })
+        } finally {
+            Object.assign(browserMock.tabs, { query, sendMessage })
+        }
+        expect(requests).toHaveLength(1)
+        expect(toTabs).toEqual([[7, { action: 'archive-dropped', ids: ['t1_del'] }]])
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
+            { id: 't1_reply', parent: 't1_rem' },
+        ])
+    })
+
     it('shows the copy of a comment the thread no longer shows without taking it for a removal', async () => {
         await keepComments([record('t1_gone', { score: 42 }), record('t1_tomb')])
         const show = (ids, extra = {}) => background.send({ action: 'archive-show', post: POST, ids, ...extra }, fromThread)

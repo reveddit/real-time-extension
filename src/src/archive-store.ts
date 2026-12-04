@@ -245,17 +245,20 @@ export const showCopies = (post: string, ids: string[], now: number, removal = t
 // said it, so its page draws a tombstone there with those copies under it, as
 // Reddit leaves one (the user, 12-03). It leaves the count as a copy dropped
 // does. A bare record dropped again, as Reddit's own tombstone shows at each
-// visit, stays as it is. Returns how many copies it dropped.
-export const dropCopies = (post: string, ids: string[], now = Date.now()): Promise<number> =>
+// visit, stays as it is. A copy known removed stays too: a removal its author
+// deletes afterwards is still a moderator's removal (the user, 12-02), which
+// new reddit draws "Comment deleted by user" and old reddit "[removed]"
+// (t1_n67nggh). Returns the ids of the copies it dropped.
+export const dropCopies = (post: string, ids: string[], now = Date.now()): Promise<string[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const fresh: KeptComment[] = []
         for (const id of new Set(ids)) {
             const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post === post && !kept.deletedAt) fresh.push(kept)
+            if (kept?.post === post && !kept.deletedAt && !kept.removedAt) fresh.push(kept)
         }
         // Most drops are of comments dropped before: the thread is read only
         // for one dropped now
-        if (!fresh.length) return 0
+        if (!fresh.length) return []
         const dropping = new Set(fresh.map(kept => kept.id))
         const children = new Map<string, KeptComment[]>()
         for (const kept of (await request(store.index(BY_POST).getAll(post))) as KeptComment[]) {
@@ -298,7 +301,7 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
             addChange(changes, post, { count: -1, bytes: bare.bytes - kept.bytes })
         }
         await applyChanges(threads, changes)
-        return fresh.length
+        return [...dropping]
     })
 
 // The comments kept under a post, for its page to find the ones it no longer

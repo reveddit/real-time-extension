@@ -435,11 +435,12 @@ const shownCopies = async (post: string, ids: string[], now: number, removal = t
     )
 
 // Drops the copies, and a page showing one of them, in any tab, leaves a
-// tombstone in its place or takes it down (archive-fill.ts dropKeptCopies)
+// tombstone in its place or takes it down (archive-fill.ts dropKeptCopies).
+// Tabs hear only of the copies dropped, never of one kept as a removal.
 const dropAndTell = async (post: string, ids: string[]) => {
     const dropped = await inTurn(() => dropCopies(post, ids))
-    if (dropped) messageRedditTabs({ action: ARCHIVE_DROPPED, ids })
-    return dropped
+    if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    return dropped.length
 }
 
 // Checks stop with either remote switch: their own, and the one for all a
@@ -474,6 +475,10 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, stopped, gated } = read
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
+    // Only a person's own check reads a comment known removed. Its author
+    // deleting it afterwards leaves a moderator's removal (dropCopies), which
+    // new reddit's page draws as its author's deletion.
+    for (const kept of records) if (kept.removedAt && verdicts[kept.id] === 'deleted') verdicts[kept.id] = 'removed'
     const of = (verdict: CheckVerdict) => Object.keys(verdicts).filter(id => verdicts[id] === verdict)
     const [removed, deleted] = [of('removed'), of('deleted')]
     const unknown = gated ? ids.filter(id => !removed.includes(id) && !deleted.includes(id)) : of('unknown')
