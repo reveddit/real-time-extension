@@ -1051,25 +1051,37 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(list.style.getPropertyValue('--rev-reply')).toBe('-32px')
     })
 
-    it('puts that list in the slot of the comment’s buttons, past them, where its shadow root has no slot for the box for a reply, or isn’t drawn yet', async () => {
+    it('puts that list in the slot of the comment’s buttons, past them, where its drawn shadow root has no slot for the box for a reply, and chooses again once Reddit’s script draws a comment it hadn’t yet', async () => {
         keptHere(
             { id: 't1_gone', parent: 't1_a' },
             { id: 't1_lost', parent: 't1_b' },
+            { id: 't1_left', parent: 't1_c' },
             { id: 't1_a', parent: POST },
             { id: 't1_b', parent: POST },
+            { id: 't1_c', parent: POST },
         )
-        await open(THREAD, thread([slottedComment('t1_a'), slottedComment('t1_b')]), { wait: false })
-        // t1_b not drawn by Reddit's script yet
+        await open(THREAD, thread(['t1_a', 't1_b', 't1_c'].map(id => slottedComment(id))), { wait: false })
+        // t1_b and t1_c not drawn by Reddit's script yet
         drawAsIn2025('t1_a', { replyBox: false })
         await settle()
         await settled()
-        for (const [parent, copy] of [
+        const copies = [
             ['t1_a', 't1_gone'],
             ['t1_b', 't1_lost'],
-        ]) {
-            expect(placed(copy).parentElement.parentElement).toBe(tombstone(parent))
-            expect(partsOf(parent)).toEqual(['commentMeta', 'comment', 'actionRow', 'copies in actionRow'])
-        }
+            ['t1_c', 't1_left'],
+        ]
+        for (const [parent, copy] of copies) expect(placed(copy).parentElement.parentElement).toBe(tombstone(parent))
+        const parts = slot => ['commentMeta', 'comment', 'actionRow', `copies in ${slot}`]
+        expect(partsOf('t1_a')).toEqual(parts('actionRow'))
+        // Not drawn yet, so no telling: the slot of the box for a reply, which
+        // Reddit's builds of 2025 draw, and so shown there once drawn
+        expect(partsOf('t1_b')).toEqual(parts('next-reply'))
+        expect(partsOf('t1_c')).toEqual(parts('next-reply'))
+        drawAsIn2025('t1_b')
+        drawAsIn2025('t1_c', { replyBox: false })
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(partsOf('t1_b')).toEqual(parts('next-reply'))
+        expect(partsOf('t1_c')).toEqual(parts('actionRow'))
     })
 
     it('hides a spoiler in the note’s line for a copy, as the copy hides it', async () => {

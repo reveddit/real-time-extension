@@ -155,6 +155,9 @@ function defineSlottedComment() {
     )
 }
 export const SLOTTED_COMMENT = `<script>(${defineSlottedComment})()</script>`
+// The same, drawn only once the page gets a draw-comments event, as where
+// Reddit's script comes after the extension has put its copies in
+export const SLOTTED_COMMENT_ON_CUE = `<script>addEventListener('draw-comments', () => (${defineSlottedComment})())</script>`
 
 const actionRow = (id, score, hidden) => {
     if (!hidden) return '<div slot="actionRow"></div>'
