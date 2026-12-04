@@ -4,15 +4,18 @@
 // install it from outside the stores: the packages Chrome and Edge took, kept in
 // release-files/ when each store took them, and the Firefox package Mozilla
 // signed, downloaded from AMO once it's signed and checked against AMO's hash. It
-// waits until every store has the version, and tags the commit they got once
-// that commit is on GitHub's default branch: it never pushes. The release is made
-// as a draft, its files checked on GitHub, then published, so the latest release
-// always has every file. It's the latest at once, while a store may still be
-// reviewing the version: one a store refuses is pulled back by hand, by making
-// its release a pre-release, which GitHub never makes the latest, or deleting it.
-// publish:all runs it last. `--dry-run` makes every check and prints the release,
-// but changes nothing on GitHub. Through the gh CLI, signed in to an account that
-// can write to the repo.
+// waits until every store has the version, and tags the commit they got on
+// GitHub's default branch. When that commit isn't there yet, it pushes it there
+// first (pushCommit): that commit alone, only as a fast-forward of GitHub's
+// branch, and only when your own branch of that name has it. Otherwise it stops,
+// and the push is yours. The release is made as a draft, its files checked on
+// GitHub, then published, so the latest release always has every file. It's the
+// latest at once, while a store may still be reviewing the version: one a store
+// refuses is pulled back by hand, by making its release a pre-release, which
+// GitHub never makes the latest, or deleting it. publish:all runs it last.
+// `--dry-run` makes every check and prints the release and the push, but changes
+// nothing on GitHub. Through the gh CLI, signed in to an account that can write
+// to the repo, and git, which pushes to origin.
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -20,7 +23,7 @@ import { spawnSync } from 'child_process'
 import {
     ROOT, ARTIFACTS, DESCRIPTION, RELEASE_DIR, SETTINGS, c, getManifest, readDescription, readPublishStatus, writePublishStatus,
     extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
-    finishRun, stop,
+    finishRun, logPublishEvent, stop,
 } from './common.mjs'
 import { STORE_NAMES, RELEASE_FILES, releaseNote, compareVersions } from './settings.mjs'
 
@@ -32,6 +35,7 @@ const AMO_POLL_MS = Number(process.env.RELEASE_AMO_POLL_MS ?? 30 * 1000)
 const REPO = SETTINGS.githubRelease
 const short = commit => String(commit).slice(0, 7)
 const name = store => STORE_NAMES[store]
+const commits = n => `${n} commit${n === 1 ? '' : 's'}`
 
 // gh's answer. Without gh there's no release, so the run stops.
 function gh(args) {
@@ -62,6 +66,69 @@ function ghWrite(args, what, pushTag) {
           `Push the tag with ${c.bold(pushTag)}, then run ${c.bold('yarn publish:release')} again.`
         : `Run ${c.bold('yarn publish:release')} again: it finishes the draft.`
     stop(`${what}: ${r.err || r.out}`, hint, what)
+}
+
+// Whether `commit` is on GitHub's `branch`, by GitHub's own answer
+function onGitHub(commit, branch) {
+    const compare = gh(['api', `repos/${REPO}/compare/${commit}...${branch}`, '--jq', '.status'])
+    return compare.ok && ['ahead', 'identical'].includes(compare.out)
+}
+
+// Whether a push to origin goes to the release's repo, and nowhere else: every URL
+// git pushes origin to ends in its owner/name, on any host (an ssh alias, say)
+function originIsRepo() {
+    const urls = git('config', '--get-all', 'remote.origin.pushurl').out || git('config', '--get-all', 'remote.origin.url').out
+    const repoOf = url => url.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).slice(-2).join('/').toLowerCase()
+    const list = urls.split('\n').filter(Boolean)
+    return list.length > 0 && list.every(url => repoOf(url) === REPO.toLowerCase())
+}
+
+// Push the commit the stores got to GitHub's default branch, where the release's
+// tag goes: that commit alone (never a branch's tip, never forced), and only when
+// origin is the release's repo, your own `branch` has the commit, and it's a
+// fast-forward of GitHub's. Otherwise the run stops, and the push is yours. A dry
+// run says what it would push.
+function pushCommit(commit, branch) {
+    const leave = (why, reason = `commit not on GitHub: ${why}`) =>
+        stop(
+            `${short(commit)}, the commit the stores got, isn't on GitHub's ${branch} yet. It wasn't pushed: ${why}.`,
+            `Push it, then run ${c.bold('yarn publish:release')}.`,
+            reason,
+        )
+    const sha = git('rev-parse', '--verify', '--quiet', `${commit}^{commit}`).out
+    if (!sha) leave("this clone doesn't have it")
+    if (!originIsRepo()) leave(`origin here isn't ${REPO}`)
+    if (!git('merge-base', '--is-ancestor', sha, `refs/heads/${branch}`).ok) leave(`your ${branch} doesn't have it`)
+    // GitHub's branch as git sees it, at the remote the push goes to
+    const listed = git('ls-remote', 'origin', `refs/heads/${branch}`)
+    const tip = listed.out.split('\n').map(line => line.split('\t')).find(([, ref]) => ref === `refs/heads/${branch}`)?.[0]
+    if (!tip) leave(`git couldn't read GitHub's ${branch} (${listed.ok ? 'no such branch' : listed.err.split('\n')[0] || 'no answer'})`)
+    // There already, though GitHub's answer above didn't say so
+    if (git('merge-base', '--is-ancestor', sha, tip).ok) return
+    if (!git('merge-base', '--is-ancestor', tip, sha).ok) {
+        leave(`GitHub's ${branch} has commits it doesn't build on, so pushing it wouldn't be a fast-forward`)
+    }
+    const count = Number(git('rev-list', '--count', `${tip}..${sha}`).out)
+    const what = `${short(sha)}, the commit the stores got, to GitHub's ${branch}: ${commits(count)} GitHub doesn't have yet`
+    const push = ['push', '--no-follow-tags', 'origin', `${sha}:refs/heads/${branch}`]
+    if (DRY_RUN) {
+        console.log(c.dim(`  would push ${what}`))
+        console.log(c.dim(`  would run: git ${push.join(' ')}`))
+        return
+    }
+    console.log(c.cyan(`⬆ Pushing ${what}.`))
+    const pushed = spawnSync('git', push, { cwd: ROOT, stdio: 'inherit' })
+    if (pushed.signal === 'SIGINT') process.exit(130)
+    if (pushed.status !== 0) leave('the push failed (git says why above)', 'push failed')
+    logPublishEvent({ store: 'github', event: 'pushed', commit: short(sha), branch, commits: count })
+    if (!onGitHub(sha, branch)) {
+        stop(
+            `${short(sha)} was pushed, but GitHub doesn't show it on ${branch} yet.`,
+            `Run ${c.bold('yarn publish:release')} again in a minute.`,
+            'pushed commit not on GitHub yet',
+        )
+    }
+    console.log(c.green(`✔ GitHub's ${branch} is at ${short(sha)} now.`))
 }
 
 // The package `store` took, as kept when it took it. When no copy is kept (a
@@ -214,15 +281,10 @@ async function main() {
         )
     }
     const branch = repo.defaultBranchRef?.name
-    // The commit the stores got, on GitHub's default branch. Pushing is yours.
-    const compare = gh(['api', `repos/${REPO}/compare/${commit}...${branch}`, '--jq', '.status'])
-    if (!compare.ok || !['ahead', 'identical'].includes(compare.out)) {
-        stop(
-            `${short(commit)}, the commit the stores got, isn't on GitHub's ${branch} yet.`,
-            `Push it, then run ${c.bold('yarn publish:release')}.`,
-            'commit not on GitHub',
-        )
-    }
+    if (!branch) stop(`${REPO} has no default branch on GitHub yet.`, 'Push its first commit, then run it again.', 'no default branch')
+    // The commit the stores got, on GitHub's default branch: pushed there now when
+    // it isn't yet
+    if (!onGitHub(commit, branch)) pushCommit(commit, branch)
     // A tag for this version must be that commit. One already there (pushed by
     // hand, say) is used as it is, naming no target: a target whose workflow files
     // differ from the default branch's makes GitHub want gh's workflow permission.
@@ -256,7 +318,7 @@ async function main() {
     // note the extension doesn't show can be reworded after a store took it),
     // else as the commit the stores got had it
     const noteIn = text => releaseNote(text, version, SETTINGS.versionLine)
-    const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`))
+    const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`).out)
     const text = releaseText(note, files, commit, branch)
     const releases = ghJson(
         ['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease', '--limit', '100'],
@@ -296,7 +358,8 @@ async function main() {
 }
 
 function git(...args) {
-    return spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' }).stdout || ''
+    const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' })
+    return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }
 }
 
 function record(tag, url, commit) {

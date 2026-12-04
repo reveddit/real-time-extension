@@ -3,9 +3,10 @@
 // The publish flow end to end, with nothing sent anywhere. The real publish scripts
 // run in a scratch git repo set up with this repo's publish settings (shared.json)
 // and its .gitignore, against a fake yarn (the checks and the builds), fake pbcopy
-// and open, a fake gh for the GitHub release, a fake web-ext package for AMO, and a
-// fetch stub for the stores' APIs. The shared source runs them with each case in
-// PUBLISH_TEST_CASES instead.
+// and open, a fake gh for the GitHub release, a bare repo standing in for GitHub's
+// copy of the code, which the release pushes to, a fake web-ext package for AMO,
+// and a fetch stub for the stores' APIs. The shared source runs them with each case
+// in PUBLISH_TEST_CASES instead.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync, spawn, spawnSync } from 'child_process'
 import crypto from 'crypto'
@@ -31,8 +32,12 @@ const NAMES = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox' }
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
 // Without the GIT_* variables git hands a hook (GIT_INDEX_FILE, and GIT_DIR in a
 // worktree), which would point the scratch repo's git at the real one when a
-// pre-commit hook runs these tests
-const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+// pre-commit hook runs these tests. GIT_ALLOW_PROTOCOL: git reaches only local
+// paths, so no push or fetch here, or in the scripts, can reach a real remote.
+const GIT_ENV = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+    GIT_ALLOW_PROTOCOL: 'file',
+}
 
 // The settings under test: this repo's own, or each case the shared source lists
 const CASES = process.env.PUBLISH_TEST_CASES
@@ -61,9 +66,11 @@ echo "open $*" >> "$FAKE_LOG"
 `
 
 // gh, with GitHub's side kept in $FAKE_GH_STATE: { tags: { name: sha }, releases:
-// [{ tag, draft, prerelease, target, title, notes, latest, assets }] }. Like
-// GitHub, it refuses to make a draft or a pre-release Latest. FAKE_GH_PUSHED=no: the
-// commit isn't on GitHub. FAKE_GH_PERMISSION: the account's permission (ADMIN).
+// [{ tag, draft, prerelease, target, title, notes, latest, assets }] }, and the
+// repo's commits in $FAKE_GH_REMOTE, the bare repo origin's pushes reach. Like
+// GitHub, it refuses to make a draft or a pre-release Latest, or a release at a
+// commit it hasn't got. FAKE_GH_DOWN: GitHub doesn't answer. FAKE_GH_PERMISSION: the
+// account's permission (ADMIN). FAKE_GH_FAIL=compare: the compare API errs.
 // FAKE_GH_FAIL=upload: making a release leaves a draft with no files, as a failed
 // upload does. FAKE_GH_FAIL=workflow: a release naming a target commit is refused,
 // as GitHub refuses one whose workflow files differ without gh's workflow permission.
@@ -71,6 +78,7 @@ const FAKE_GH = `#!/usr/bin/env node
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { spawnSync } from 'child_process'
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FAKE_LOG, 'gh ' + args.join(' ') + '\\n')
 const file = process.env.FAKE_GH_STATE
@@ -80,6 +88,10 @@ const fail = message => {
     process.stderr.write(message + '\\n')
     process.exit(1)
 }
+if (process.env.FAKE_GH_DOWN) fail('error connecting to api.github.com')
+const github = (...a) => spawnSync('git', ['-C', process.env.FAKE_GH_REMOTE, ...a], { encoding: 'utf8' })
+const has = sha => github('cat-file', '-e', sha + '^{commit}').status === 0
+const before = (a, b) => github('merge-base', '--is-ancestor', a, b).status === 0
 const print = value => process.stdout.write((typeof value === 'string' ? value : JSON.stringify(value)) + '\\n')
 const flags = {}
 const positional = []
@@ -99,8 +111,14 @@ const [area, command] = args
 if (area === 'repo' && command === 'view') {
     print({ viewerPermission: process.env.FAKE_GH_PERMISSION || 'ADMIN', defaultBranchRef: { name: 'main' } })
 } else if (area === 'api' && command.includes('/compare/')) {
-    if (process.env.FAKE_GH_PUSHED === 'no') fail('gh: Not Found (HTTP 404)')
-    print('ahead')
+    // GitHub's answer from its copy of the repo: 404 for a commit it hasn't got
+    if (process.env.FAKE_GH_FAIL === 'compare') fail('gh: Server Error (HTTP 502)')
+    const [base, head] = command.split('/compare/')[1].split('...')
+    const tip = github('rev-parse', 'refs/heads/' + head).stdout.trim()
+    if (base === tip) print('identical')
+    else if (before(base, tip)) print('ahead')
+    else if (!has(base)) fail('gh: Not Found (HTTP 404)')
+    else print(before(tip, base) ? 'behind' : 'diverged')
 } else if (area === 'api' && command.includes('/commits/')) {
     const sha = state.tags[command.split('/commits/')[1]]
     if (!sha) fail('gh: No commit found for SHA (HTTP 422)')
@@ -114,6 +132,7 @@ if (area === 'repo' && command === 'view') {
 } else if (area === 'release' && command === 'create') {
     const [tag, ...files] = positional
     if (find(tag)) fail('a release with the same tag name already exists: ' + tag)
+    if (flags['--target'] && !has(flags['--target'])) fail('HTTP 422: Validation Failed (target_commitish is invalid)')
     if (process.env.FAKE_GH_FAIL === 'workflow' && flags['--target']) fail('! Failed to create release, "workflow" scope may be required.')
     const r = { tag, draft: flags['--draft'] === 'true', prerelease: flags['--prerelease'] === 'true', target: flags['--target'], title: flags['--title'], notes: fs.readFileSync(flags['--notes-file'], 'utf8'), assets: [], url: 'https://github.com/x/y/releases/tag/' + tag }
     state.releases.push(r)
@@ -323,7 +342,10 @@ describe.each(CASES)('publishing with $name', kase => {
     const BUILD = { chrome: 'build-chrome', edge: 'build-edge', firefox: 'build-firefox', ...settings.build }
     const sourceZip = settings.sourceZip || 'source.zip'
     const FAIL = { chrome: { FAKE_CHROME: 'fail' }, edge: { FAKE_EDGE: 'refuse-submit' }, firefox: { FAKE_AMO: 'fail' } }
-    let tmp, repo, log
+    // origin: the release's repo, on a host that never resolves. Only the scratch
+    // repo's url.<path>.insteadOf turns it into the bare repo standing in for GitHub.
+    const ORIGIN = `git@github.invalid:${settings.githubRelease}.git`
+    let tmp, repo, log, remote
 
     const write = (file, text) => {
         fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true })
@@ -331,7 +353,8 @@ describe.each(CASES)('publishing with $name', kase => {
     }
     const read = file => fs.readFileSync(path.join(repo, file), 'utf8')
     const exists = file => fs.existsSync(path.join(repo, file))
-    const git = (...args) => execFileSync('git', [...GIT_ID, ...args], { cwd: repo, encoding: 'utf8', env: GIT_ENV }).trim()
+    const gitIn = (dir, ...args) => execFileSync('git', [...GIT_ID, ...args], { cwd: dir, encoding: 'utf8', env: GIT_ENV }).trim()
+    const git = (...args) => gitIn(repo, ...args)
     const commitAll = message => {
         git('add', '-A')
         git('commit', '-qm', message)
@@ -409,6 +432,8 @@ describe.each(CASES)('publishing with $name', kase => {
             FIREFOX_JWT_ISSUER: 'issuer',
             FIREFOX_JWT_SECRET: 'secret',
             FAKE_GH_STATE: path.join(tmp, 'gh.json'),
+            FAKE_GH_REMOTE: remote,
+            GIT_ALLOW_PROTOCOL: GIT_ENV.GIT_ALLOW_PROTOCOL,
             ...extra,
         }
     }
@@ -459,6 +484,7 @@ describe.each(CASES)('publishing with $name', kase => {
     beforeEach(() => {
         tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-test-'))
         repo = path.join(tmp, 'repo')
+        remote = path.join(tmp, 'github.git')
         log = path.join(tmp, 'calls.log')
         fs.mkdirSync(path.join(tmp, 'bin'))
         fs.writeFileSync(path.join(tmp, 'bin', 'yarn'), fakeYarn(), { mode: 0o755 })
@@ -480,8 +506,15 @@ describe.each(CASES)('publishing with $name', kase => {
         write('.nvmrc', `${process.version.slice(1)}\n`)
         for (const file of outsideFiles()) write(file, 'not the extension\n')
         // no template: git copies no hook samples, which a sandbox may not let it write
-        git('init', '-q', '--template=')
+        git('init', '-q', '--template=', '--initial-branch=main')
         commitAll('start')
+        // GitHub's copy, which has this first commit, and origin, as git remote add
+        // and git config would write them (one git run here, not three, in every test)
+        git('clone', '-q', '--bare', '--template=', repo, remote)
+        fs.appendFileSync(
+            path.join(repo, '.git', 'config'),
+            `[remote "origin"]\n\turl = ${ORIGIN}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[url "${remote}"]\n\tinsteadOf = ${ORIGIN}\n`,
+        )
     })
 
     afterEach(() => {
@@ -948,6 +981,9 @@ describe.each(CASES)('publishing with $name', kase => {
         const ghWrites = lines => lines.filter(line => /^gh release (create|upload|edit) /.test(line))
         const zipStores = stores.filter(store => store !== 'firefox')
         const kept = store => path.join('release-files', VERSION, RELEASE_FILES[store])
+        const short = sha => sha.slice(0, 7)
+        // The commit GitHub's main is at
+        const githubMain = () => gitIn(remote, 'rev-parse', 'refs/heads/main')
 
         it('is made once every store has the version, with the packages they got, at the commit they got', SLOW, () => {
             const builtFrom = git('rev-parse', 'HEAD')
@@ -983,20 +1019,107 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(again.calls).toEqual([])
         })
 
-        it('waits for the commit to be on GitHub, which it never pushes, and yarn publish:release makes it later', SLOW, () => {
-            const r = run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' })
-            expect(r.code).toBe(0)
-            expect(published()).toEqual(sorted(stores))
-            expect(r.out).toContain("isn't on GitHub's main yet")
-            expect(r.out).toContain('yarn publish:release')
-            expect(ghWrites(r.calls)).toEqual([])
-            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed', reason: 'commit not on GitHub' })
+        describe("when GitHub's main doesn't have the commit the stores got", () => {
+            // Two commits GitHub doesn't have: the stores get the second
+            const commitTwo = () => {
+                for (const n of [2, 3]) {
+                    write('src/main.ts', `export const main = ${n}\n`)
+                    commitAll(`main ${n}`)
+                }
+                return git('rev-parse', 'HEAD')
+            }
+            // The release stopped with the message it gave before it pushed, and why it didn't push
+            const leftToYou = (r, builtFrom, why) => {
+                expect(r.out).toContain(`${short(builtFrom)}, the commit the stores got, isn't on GitHub's main yet. It wasn't pushed: ${why}.`)
+                expect(r.out).toContain('Push it, then run')
+                expect(ghWrites(r.calls)).toEqual([])
+                expect(events().some(e => e.event === 'pushed')).toBe(false)
+                expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed', reason: `commit not on GitHub: ${why}` })
+            }
 
-            const later = run('publish-release.mjs')
-            expect(later.code).toBe(0)
-            expect(gh().releases[0].draft).toBe(false)
-            expect(built(later.calls)).toEqual([])
-            expect(events().at(-1)).toMatchObject({ store: 'github', event: 'released' })
+            it('publish:all pushes it there, saying what it pushes, then makes the release', SLOW, () => {
+                const builtFrom = commitTwo()
+                const r = run('publish-all.mjs')
+                expect(r.code).toBe(0)
+                expect(r.out).toContain(`Pushing ${short(builtFrom)}, the commit the stores got, to GitHub's main: 2 commits GitHub doesn't have yet.`)
+                expect(githubMain()).toBe(builtFrom)
+                expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false, target: builtFrom })
+                const github = events().filter(e => e.store === 'github')
+                expect(github.map(e => e.event)).toEqual(['started', 'pushed', 'released'])
+                expect(github[1]).toMatchObject({ commit: short(builtFrom), branch: 'main', commits: 2 })
+                expect(run('publish-log.mjs').out).toContain('2 commits to main')
+            })
+
+            // One check fails at each step while the others pass, so each step shows
+            // that check alone keeping the commit off GitHub
+            it("leaves the push to you while your main lacks it, origin is another repo, it wouldn't fast-forward or GitHub refuses it, then pushes that commit alone", SLOW, () => {
+                const start = githubMain()
+                git('checkout', '-q', '-b', 'side')
+                const builtFrom = commitTwo()
+                const first = run('publish-all.mjs')
+                expect(first.code).toBe(0)
+                expect(published()).toEqual(sorted(stores))
+                leftToYou(first, builtFrom, "your main doesn't have it")
+                git('checkout', '-q', 'main')
+                git('merge', '-q', '--ff-only', 'side')
+
+                // origin is another repo, which a push would reach here too
+                const elsewhere = 'git@github.invalid:someone/else.git'
+                git('remote', 'set-url', 'origin', elsewhere)
+                git('config', '--add', `url.${remote}.insteadOf`, elsewhere)
+                const notOrigin = run('publish-release.mjs')
+                expect(notOrigin.code).toBe(1)
+                leftToYou(notOrigin, builtFrom, `origin here isn't ${settings.githubRelease}`)
+                git('remote', 'set-url', 'origin', ORIGIN)
+
+                // GitHub's main has a commit pushed from another clone
+                const other = path.join(tmp, 'other')
+                gitIn(tmp, 'clone', '-q', remote, other)
+                fs.writeFileSync(path.join(other, 'elsewhere.txt'), 'pushed from another clone\n')
+                gitIn(other, 'add', '-A')
+                gitIn(other, 'commit', '-qm', 'elsewhere')
+                gitIn(other, 'push', '-q', 'origin', 'main')
+                const theirs = githubMain()
+                const diverged = run('publish-release.mjs')
+                expect(diverged.code).toBe(1)
+                leftToYou(diverged, builtFrom, "GitHub's main has commits it doesn't build on, so pushing it wouldn't be a fast-forward")
+                expect(githubMain()).toBe(theirs)
+                gitIn(remote, 'update-ref', 'refs/heads/main', start)
+
+                // GitHub refuses the push, as its branch protection would
+                const hook = path.join(remote, 'hooks', 'pre-receive')
+                fs.mkdirSync(path.dirname(hook), { recursive: true })
+                fs.writeFileSync(hook, '#!/bin/sh\necho "main is protected" >&2\nexit 1\n', { mode: 0o755 })
+                gitIn(remote, 'config', 'core.hooksPath', path.dirname(hook))
+                const refused = run('publish-release.mjs')
+                expect(refused.code).toBe(1)
+                expect(refused.out).toContain(`Pushing ${short(builtFrom)}`)
+                expect(refused.out).toContain('main is protected')
+                expect(refused.out).toContain("It wasn't pushed: the push failed")
+                expect(ghWrites(refused.calls)).toEqual([])
+                expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed', reason: 'push failed' })
+                fs.rmSync(hook)
+                expect(githubMain()).toBe(start)
+                expect(events().some(e => e.event === 'pushed')).toBe(false)
+
+                // Then yarn publish:release pushes that commit, not your main's later one
+                write('NOTES.md', 'a later commit\n')
+                commitAll('later')
+                const later = run('publish-release.mjs')
+                expect(later.code).toBe(0)
+                expect(later.out).toContain(`Pushing ${short(builtFrom)}, the commit the stores got, to GitHub's main: 2 commits GitHub doesn't have yet.`)
+                expect(githubMain()).toBe(builtFrom)
+                expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false, target: builtFrom })
+                expect(events().filter(e => e.store === 'github').slice(-3).map(e => e.event)).toEqual(['started', 'pushed', 'released'])
+            })
+        })
+
+        it("pushes nothing when GitHub's main has the commit, though GitHub's compare API errs", SLOW, () => {
+            const r = run('publish-all.mjs', { FAKE_GH_FAIL: 'compare' })
+            expect(r.code).toBe(0)
+            expect(r.out).not.toContain('Pushing')
+            expect(events().some(e => e.event === 'pushed')).toBe(false)
+            expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
         })
 
         it('needs every store to have the version first', SLOW, () => {
@@ -1029,7 +1152,8 @@ describe.each(CASES)('publishing with $name', kase => {
 
         it.runIf(zipStores.length)('uses the packages the stores took, and rebuilds one only while the code is the same', SLOW, () => {
             const store = zipStores[0]
-            expect(run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' }).code).toBe(0)
+            // The release waits: GitHub doesn't answer
+            expect(run('publish-all.mjs', { FAKE_GH_DOWN: '1' }).code).toBe(0)
             write(kept(store), 'changed\n')
             const changed = run('publish-release.mjs')
             expect(changed.code).toBe(1)
@@ -1062,16 +1186,25 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(asset.digest).toBe(`sha256:${sha256(fs.readFileSync(path.join(repo, kept(store))))}`)
         })
 
-        it('--dry-run makes every check and changes nothing on GitHub', SLOW, () => {
-            expect(run('publish-all.mjs', { FAKE_GH_PUSHED: 'no' }).code).toBe(0)
+        it('--dry-run makes every check, says what it would push, and changes nothing on GitHub', SLOW, () => {
+            write('src/main.ts', 'export const main = 2\n')
+            commitAll('not on GitHub yet')
+            const builtFrom = git('rev-parse', 'HEAD')
+            const before = githubMain()
+            // The release waits: GitHub doesn't answer
+            expect(run('publish-all.mjs', { FAKE_GH_DOWN: '1' }).code).toBe(0)
             const dry = run('publish-release.mjs', {}, ['--dry-run'])
             expect(dry.code).toBe(0)
+            expect(dry.out).toContain(`would push ${short(builtFrom)}, the commit the stores got, to GitHub's main: 1 commit GitHub doesn't have yet`)
+            expect(dry.out).toContain(`would run: git push --no-follow-tags origin ${builtFrom}:refs/heads/main`)
             expect(dry.out).toContain(`${TAG} is ready to release`)
             for (const store of stores) expect(dry.out).toContain(RELEASE_FILES[store])
             expect(dry.out).toContain(`would run: gh release create ${TAG}`)
             expect(ghWrites(dry.calls)).toEqual([])
+            expect(githubMain()).toBe(before)
             expect(fs.existsSync(path.join(tmp, 'gh.json'))).toBe(false)
             expect(status().release).toBeUndefined()
+            // A dry run logs nothing: the last entry is the run GitHub didn't answer
             expect(events().at(-1)).toMatchObject({ store: 'github', event: 'failed' })
         })
 

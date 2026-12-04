@@ -7,14 +7,14 @@
     "publish": {
       "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
       "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
-      "scripts/publishing/__tests__/publish.test.mjs": "393f43e7b2be8daf40ab36065198010c2d085b17989e458ac5ad83b4408414b8",
+      "scripts/publishing/__tests__/publish.test.mjs": "d633266e454b495db937b320f2e31dc8cb993bb162d8c2e32be9748fb51a5e00",
       "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
-      "scripts/publishing/publish-all.mjs": "8567991515015c33df967bc6ae147b9b1d0bd56aea126e4e977cef3f22709fd1",
+      "scripts/publishing/publish-all.mjs": "c4d1cfbd9148fb92f9217bbf32a66565bfaa73c4c3b83fa27f5bbc00d01ae94c",
       "scripts/publishing/publish-chrome.mjs": "25ad848cf8bdafd117d91b38e0aa385793fc960fb0afd202be8e03d0944965ed",
       "scripts/publishing/publish-edge.mjs": "9689a2ed4d677e151ff13b937f431bb99258cf55c036dbcdcb96a509d91c2116",
       "scripts/publishing/publish-firefox.mjs": "692d5eee22dc39fd94bc609a4b4299265ee6aff8f79ddfce0186958e0cb55795",
-      "scripts/publishing/publish-log.mjs": "f177848c1b4338180ef0a4e9b2843bfb35153d3aaf5360147df7a26c5e8dc16b",
-      "scripts/publishing/publish-release.mjs": "0ac2173ebf2e58c094a779fa211a5fe744b194d0fd8a5e12557ce27cb92a17ca",
+      "scripts/publishing/publish-log.mjs": "0af7e6f94c22aa022b6823922c70f11b997348f63cd4dfa41fb62b378c076916",
+      "scripts/publishing/publish-release.mjs": "c27d60a1a71d6fc7983c620b228a83aa3ed801859f053c3b598d9b51df17a7f2",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
       "scripts/publishing/settings.mjs": "41ea51f6468f8e0677f4d1da5c64fce35b4346c16be186ffe3c894cf1bbe9380"
     }

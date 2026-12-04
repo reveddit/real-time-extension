@@ -7,7 +7,8 @@
 // the others, and each store that takes the version is recorded (common.mjs), so
 // running this again publishes only to the stores still missing it, and skips the
 // checks that passed for this code. Once every store has the version, it makes the
-// version's GitHub release (publish-release.mjs), on a rerun too. Ctrl+C, at a
+// version's GitHub release (publish-release.mjs), on a rerun too, pushing the
+// commit the stores got to GitHub first when it isn't there yet. Ctrl+C, at a
 // store's prompt too, kills the current child and aborts.
 import { spawn, spawnSync } from 'child_process'
 import path from 'path'
@@ -86,8 +87,9 @@ function runCheck(status, check) {
 }
 
 // The version's GitHub release, once every store has it. When it can't be made yet
-// (the commit isn't pushed, Mozilla hasn't signed it), the stores' run still
-// stands: it says what's left, and yarn publish:release or a rerun makes it.
+// (the commit isn't on GitHub and isn't safe to push, Mozilla hasn't signed it),
+// the stores' run still stands: it says what's left, and yarn publish:release or a
+// rerun makes it.
 async function release() {
     if (readPublishStatus().release) return
     console.log('')
