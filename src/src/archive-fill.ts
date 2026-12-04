@@ -420,14 +420,18 @@ function restoreTombstone(tombstone: ParentNode, id?: string) {
 export const restoreTombstones = () => restoreTombstone(document)
 
 // Its layout, for an element that stands in for a line of Reddit's: the
-// line's padding and its place in the row, read before the line is hidden, so
-// its words start where the line's did. Nothing is read where nothing lays the
-// page out.
+// line's padding, margins and place in the row, read before the line is
+// hidden, so its words start where the line's did. Nothing is read where
+// nothing lays the page out.
 const LAID_OUT = [
     'paddingTop',
     'paddingRight',
     'paddingBottom',
     'paddingLeft',
+    'marginTop',
+    'marginRight',
+    'marginBottom',
+    'marginLeft',
     'gridColumnStart',
     'gridColumnEnd',
     'gridRowStart',
@@ -446,6 +450,10 @@ const layOutAs = (el: HTMLElement, line: Element) => {
 // "[deleted]": new reddit's row of who wrote a comment, laid out as it was, or
 // the name in old reddit's tagline. The copy no longer says it itself. False
 // where there's no such line, and the copy keeps its own.
+// A line placed by its slot goes in the same slot: where the comment draws
+// its rows in its own shadow root, as Reddit's pages of 2025 did, a byline
+// without one would land with the words, out of sight while the comment is
+// folded, and the folded comment would show no one.
 function inRedditRow(
     host: HTMLElement,
     copy: ShownCopy,
@@ -456,6 +464,8 @@ function inRedditRow(
     if (!hideable(line, keep)) return false
     const byline = bylineApart(host, copy, oldReddit)
     if (!oldReddit) layOutAs(byline, line)
+    const slot = line.getAttribute('slot')
+    if (slot) byline.setAttribute('slot', slot)
     hide(line, copy.id)
     line.after(byline)
     return true

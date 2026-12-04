@@ -81,6 +81,27 @@ export const comment = (
     )
 }
 
+// A moderator's tombstone as Reddit's pages of 2025 drew it (the copies of
+// r/AskHistorians threads saved from August 2025): its parts straight under
+// it, each placed by its slot in the comment's own shadow root, no details or
+// summary of its own
+export const slottedTombstone = id => {
+    const html = comment(id, { kind: 'removed' })
+        .replace('<details role="article"><summary>', '')
+        .replace('</summary><div class="grid"><div class="col-start-2">', '')
+        .replace('</p></div></div></div><div class="col-start-2">', '</p></div></div>')
+        .replace('</div><div id="comment-children"></div></div></details>', '')
+    if (/details|summary|col-start-2|comment-children/.test(html)) throw new Error('slottedTombstone: comment() changed')
+    return html
+}
+// That comment's own shadow root, for a page that runs it: its rows in a
+// summary, its words and buttons in the details, folded, as Reddit folds a
+// removed comment on r/AskHistorians
+export const SLOTTED_COMMENT =
+    `<script>customElements.define('shreddit-comment', class extends HTMLElement { constructor() { super();` +
+    ` this.attachShadow({ mode: 'open' }).innerHTML = '<details><summary><slot name="commentAvatar"></slot>` +
+    `<slot name="commentMeta"></slot></summary><slot></slot><slot name="actionRow"></slot></details>' } })</script>`
+
 const actionRow = (id, score, hidden) => {
     if (!hidden) return '<div slot="actionRow"></div>'
     const row = `<shreddit-comment-action-row slot="actionRow" comment-id="${id}" score="${score}" is-score-hidden></shreddit-comment-action-row>`

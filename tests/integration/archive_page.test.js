@@ -18,6 +18,7 @@ import {
     CREATED_MS,
     comment,
     commentTree,
+    slottedTombstone,
     thread,
     packedThread,
     oldComment,
@@ -534,12 +535,36 @@ describe('tombstones on new reddit', () => {
     it('takes Reddit’s row and notice out of sight while the copy is in their place', async () => {
         withCopy()
         await open(THREAD, thread([comment('t1_removed', { kind: 'removed' })]))
-        expect(leftIn('t1_removed').map(el => el.getAttribute('slot') || el.className)).toEqual([
+        expect(leftIn('t1_removed').map(el => el.className || el.getAttribute('slot'))).toEqual([
             'commentMeta',
             'rev-kept-byline',
             'md',
         ])
         expect(tombstone('t1_removed').querySelector('.md').getAttribute('data-rev-hidden')).toBe('t1_removed')
+    })
+
+    it('puts who wrote it in the slot of Reddit’s row where the comment draws its rows in its own shadow root, as on Reddit’s pages of 2025', async () => {
+        withCopy()
+        const html = thread([slottedTombstone('t1_removed')])
+        await open(THREAD, html)
+        const own = tombstone('t1_removed')
+        expect([...own.children].map(el => el.className || el.getAttribute('slot'))).toEqual([
+            'commentMeta',
+            'rev-kept-byline',
+            'md',
+            KEPT_COPY,
+            'actionRow',
+        ])
+        const [row, byline, notice, host] = own.children
+        expect([row.style.display, notice.style.display]).toEqual(['none', 'none'])
+        // In the row's slot, Reddit's folded comment still says who wrote it;
+        // the copy goes with the words, as the notice did
+        expect([byline.getAttribute('slot'), byline.getAttribute('data-rev-copy')]).toEqual(['commentMeta', 't1_removed'])
+        expect(host.hasAttribute('slot')).toBe(false)
+        // Turned off, Reddit's tombstone as it drew it
+        tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, on: false, reset: true }))
+        expect(leftIn('t1_removed')).toEqual([])
+        expect(asShown('t1_removed')).toEqual(asDrawn(html, 't1_removed'))
     })
 
     it.each([

@@ -24,6 +24,8 @@ import {
     open,
     openNewReddit,
     settle,
+    slottedTombstone,
+    SLOTTED_COMMENT,
     startRouter,
     visit,
 } from './reddit.js'
@@ -148,6 +150,11 @@ const press = function () {
 const display = function () {
     return getComputedStyle(this).display
 }
+// Whether a part is drawn: not in a folded details either, which keeps its
+// boxes in Chrome
+const shown = function (el) {
+    return (el || this).checkVisibility()
+}
 const textOfThis = function () {
     return this.textContent
 }
@@ -250,7 +257,10 @@ test.describe('the personal archive', () => {
         // In the tombstone's place: Reddit's notice and its row saying
         // "[deleted]" out of sight, who wrote the copy in that row, and its
         // reply below
-        const row = page.locator(`shreddit-comment[thingid="${A}"] > details > summary > [slot="commentMeta"]`)
+        // Reddit's own row, beside which the byline takes the same slot
+        const row = page.locator(
+            `shreddit-comment[thingid="${A}"] > details > summary > [slot="commentMeta"]:not(.rev-kept-byline)`,
+        )
         await expect(page.getByText('Comment removed by moderator')).toBeHidden()
         await expect(row).toBeHidden()
         expect(await bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
@@ -271,14 +281,18 @@ test.describe('the personal archive', () => {
     }) => {
         await turnOn(worker)
         await readFirst(context, worker)
+        // Each row set off by padding and a margin of its class, as the pages of
+        // 2025 set it off by "ml-xs": nothing the byline gets by the row's slot
+        const byClass = '<style>[slot="commentMeta"].ml-xs { padding-left: 4px; margin: 2px 0 0 4px }</style>'
         const page = await openNewReddit(
             context,
             THREAD,
             NEW_REDDIT_LAYOUT +
+                byClass +
                 thread([
                     comment(A, { kind: 'removed', replies: comment(REPLY, { parent: A, text: 'A reply' }) }),
                     comment(B, { text: 'Words of B' }),
-                ]),
+                ]).replaceAll('<div slot="commentMeta">', '<div slot="commentMeta" class="ml-xs">'),
         )
         await expect(page.locator(KEPT)).toBeVisible()
         // Its lines start where Reddit's words do, which Reddit indents in their column
@@ -291,6 +305,30 @@ test.describe('the personal archive', () => {
         const ours = await onByline(page, A, 'author', inComment)
         expect(ours.left).toBeCloseTo(theirs.left, 0)
         expect(ours.top).toBeCloseTo(theirs.top, 0)
+    })
+
+    test("says who wrote a filled copy in its folded comment where the comment draws its rows in its own shadow root, as in 2025, and opens by a click there", async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, SLOTTED_COMMENT + thread([slottedTombstone(A)]))
+        await expect.poll(() => bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
+        const opened = () =>
+            page.locator(`shreddit-comment[thingid="${A}"]`).evaluate(el => el.shadowRoot.querySelector('details').open)
+        // Folded, as Reddit folds a removed comment: who wrote it shows in the
+        // comment's summary, its words don't
+        expect(await opened()).toBe(false)
+        expect(await onByline(page, A, 'author', shown)).toBe(true)
+        expect(await onFilledCopy(page, A, 'copy', shown)).toBe(false)
+        // Reddit's own row, beside which the byline takes the same slot
+        await expect(page.locator(`shreddit-comment[thingid="${A}"] > [slot="commentMeta"]:not(.rev-kept-byline)`)).toBeHidden()
+        // A person's click on who wrote it opens the comment, as one on Reddit's row does
+        const { x, y, width, height } = await onByline(page, A, 'author', rectOfThis)
+        await page.mouse.click(x + width / 2, y + height / 2)
+        await expect.poll(opened).toBe(true)
+        expect(await onFilledCopy(page, A, 'copy', shown)).toBe(true)
     })
 
     test("shows nothing for an author's deletion, and lets the copy go", async ({ context, worker }) => {
