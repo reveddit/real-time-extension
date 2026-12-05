@@ -324,6 +324,27 @@ describe('the store’s posts', () => {
         expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_b.bytes + kept.t3_c.bytes })
     })
 
+    it('drops a watched person’s post known removed on its author’s deletion, and with watchedOnly only a watched person’s, removal or not (Step 4d)', async () => {
+        const marks = { watched: new Set(['poster']), paused: new Set() }
+        await keepPosts(
+            [post('t3_a'), post('t3_b'), post('t3_c', { author: 'other' }), post('t3_d', { author: 'other' })],
+            'thread',
+            marks,
+        )
+        await changePost('t3_a', { removedAt: NOW - HOUR, how: 'thread' })
+        await changePost('t3_c', { removedAt: NOW - HOUR, how: 'thread' })
+        expect((await stored()).t3_a.watched).toBe(true)
+        expect(await dropPost('t3_a')).toBe(true)
+        expect(await dropPost('t3_c')).toBe(false)
+        // A removal's mark with the author gone: only a watched person's goes
+        expect(await dropPost('t3_c', true)).toBe(false)
+        expect(await dropPost('t3_d', true)).toBe(false)
+        expect(await dropPost('t3_b', true)).toBe(true)
+        const kept = await stored()
+        expect(Object.keys(kept).sort()).toEqual(['t3_c', 't3_d'])
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_c.bytes + kept.t3_d.bytes })
+    })
+
     it('prunes posts not seen for the days chosen, counted apart', async () => {
         await keepPosts([post('t3_old', { seen: NOW - 31 * DAY }), post('t3_new', { seen: NOW - DAY })], 'thread')
         expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 1, postsBySize: 0 })
@@ -784,10 +805,10 @@ describe('a thread page’s removed post', () => {
                 boxText: '<em>[removed]</em>',
             }),
         ],
-    ])('shows the copy of a post removed and then deleted, a removal, on %s', async (_, newReddit, post) => {
+    ])('shows the copy of a post removed and then deleted, a removal, asking with its author gone, on %s', async (_, newReddit, post) => {
         showing(keptCopy({ removedAt: LOADED }))
         await open(THREAD, newReddit ? post + commentTree([]) : oldPage(post), { newReddit })
-        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true }])
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true, authorGone: true }])
         expect(sentOf('archive-post-drop')).toEqual([])
         expect(part('.label').textContent).toBe('Removed by moderators')
     })
@@ -812,6 +833,38 @@ describe('a thread page’s removed post', () => {
         showing(keptCopy())
         await open(THREAD, newReddit ? post + NOTE + commentTree([]) : oldPage(post), { newReddit })
         expect(sentOf('archive-post-drop')).toEqual([{ action: 'archive-post-drop', post: POST }])
+        expect(asked()).toEqual([])
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+        await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+        expect(sentOf('archive-post-drop')).toHaveLength(1)
+    })
+
+    // Step 4d: a watched person's copy goes on a removal's mark with its
+    // author gone (finding 174), which only the background can tell
+    it('draws nothing when the background answers that a watched person’s copy went, and leaves the note', async () => {
+        answers['archive-post-show'] = { ok: true, dropped: 1 }
+        await open(
+            THREAD,
+            newPost({ postTitle: STAND_IN, author: '[deleted]', banner: BANNER, text: undefined }) + NOTE + commentTree([]),
+        )
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true, authorGone: true }])
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+    })
+
+    it.each([
+        ['under Reddit’s title, on new reddit', true, newPost({ postTitle: '[ Removed by Reddit ]', author: '[deleted]', text: undefined })],
+        ['under Reddit’s title, on old reddit', false, oldPostThing({ author: '', title: '[ Removed by Reddit ]', text: undefined })],
+        [
+            'in Reddit’s box, on old reddit',
+            false,
+            oldPostThing({ author: '', text: undefined, boxText: '<em>[removed]</em>', takedown: true }),
+        ],
+    ])('drops only a watched person’s copy of a post %s with its author gone, asking nothing and drawing nothing', async (_, newReddit, post) => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, newReddit ? post + NOTE + commentTree([]) : oldPage(post), { newReddit })
+        expect(sentOf('archive-post-drop')).toEqual([{ action: 'archive-post-drop', post: POST, watchedOnly: true }])
         expect(asked()).toEqual([])
         expect(copyHost()).toBeNull()
         expect(note().style.display).not.toBe('none')
@@ -1196,14 +1249,18 @@ describe('what a thread page’s post shows', () => {
         [
             'the moderators’ title, its author gone since',
             { postTitle: '[ Removed by moderator ]', author: '[deleted]', banner: BANNER },
-            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED, authorGone: true },
         ],
         [
             'Reddit’s title',
             { postTitle: '[ Removed by Reddit ]', banner: BANNER },
             { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN },
         ],
-        ['Reddit’s title, its author gone', { postTitle: '[ Removed by Reddit ]', author: '[deleted]' }, undefined],
+        [
+            'Reddit’s title, its author gone',
+            { postTitle: '[ Removed by Reddit ]', author: '[deleted]' },
+            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN, authorGone: true },
+        ],
         ['another stand-in', { postTitle: '[deleted by user]' }, undefined],
         ['a banner alone', { banner: BANNER }, { state: 'banner' }],
         ['a banner, its author gone', { banner: BANNER, author: '[deleted]' }, { state: 'deleted' }],
@@ -1236,7 +1293,7 @@ describe('what a thread page’s post shows', () => {
                 text: undefined,
                 boxText: '<em>[removed]</em>',
             },
-            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED, authorGone: true },
         ],
         [
             'Reddit’s title',
@@ -1253,7 +1310,26 @@ describe('what a thread page’s post shows', () => {
             { text: undefined, boxText: '<em>[removed]</em>', takedown: true, edited: true },
             { state: 'removed', byReddit: true, edited: EDITED_UNTIMED },
         ],
-        ['Reddit’s title, its author gone', { title: '[ Removed by Reddit ]', author: '', text: undefined }, undefined],
+        [
+            'Reddit’s title, its author gone',
+            { title: '[ Removed by Reddit ]', author: '', text: undefined },
+            { state: 'removed', byReddit: true, edited: NOT_EDITED, authorGone: true },
+        ],
+        [
+            '"[removed]", its author gone',
+            { author: '', text: undefined, boxText: '<em>[removed]</em>' },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED, authorGone: true },
+        ],
+        [
+            'Reddit’s box, its author gone',
+            { author: '', text: undefined, boxText: '<em>[removed]</em>', takedown: true },
+            { state: 'removed', byReddit: true, edited: NOT_EDITED, authorGone: true },
+        ],
+        [
+            'the moderators’ title over Reddit’s box, its author gone',
+            { author: '', title: '[ Removed by moderator ]', text: undefined, boxText: '<em>[removed]</em>', takedown: true },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED, authorGone: true },
+        ],
         ['"[deleted]"', { text: undefined, boxText: '<em>[deleted]</em>' }, { state: 'deleted' }],
         [
             'a link post its author deleted, drawn with the class deleted',

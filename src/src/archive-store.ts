@@ -584,12 +584,15 @@ export const showPost = (post: string, removed: boolean, now: number): Promise<K
 
 // A post its author deleted, as its thread page shows: its copy goes, deleted
 // outright, as nothing hangs under a post's record, unless it's a known
-// removal, which stays one (the user, 12-02, as for comments). Returns
-// whether it went.
-export const dropPost = (post: string): Promise<boolean> =>
+// removal, which stays one (the user, 12-02, as for comments), but not one
+// marked watched, whose author's deletion wins (Step 4). watchedOnly: only a
+// copy marked watched goes, a known removal too, for a removal's mark shown
+// with the post's author gone, which is the deletion only of a watched
+// person's (finding 174). Returns whether it went.
+export const dropPost = (post: string, watchedOnly = false): Promise<boolean> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         const kept: KeptPost | undefined = await request(store.get(post))
-        if (!kept || kept.removedAt) return false
+        if (!kept || (watchedOnly ? !kept.watched : kept.removedAt && !kept.watched)) return false
         store.delete(post)
         await addToPostTotals(totals, -1, -kept.bytes)
         return true
@@ -736,7 +739,7 @@ const keptPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[]): Pr
 // marked gone, with how 'check' where nothing said how yet, so its copy stays
 // grey "Removed or held for review" and is read again a day later at the
 // soonest; its author's deletion, the copy deleted outright, unless it's a
-// known removal, as dropPost; live, marked so, and what was found before
+// known removal not marked watched, as dropPost; live, marked so, and what was found before
 // cleared, a removal too, as markLive; unknown, not read again on its own for
 // a day (dueForCheck). Returns the removals' records, for their copies, and
 // the ids of the copies deleted.
@@ -766,7 +769,7 @@ const recordPostChecksWhere = (
             if (!kept || !inScope(kept)) continue
             const was = kept.bytes
             if (verdict === 'deleted') {
-                if (kept.removedAt) continue
+                if (kept.removedAt && !kept.watched) continue
                 store.delete(id)
                 count--
                 bytes -= was
@@ -913,13 +916,15 @@ const showWhere = async (
 // visit, stays as it is. A copy known removed stays too: a removal its author
 // deletes afterwards is still a moderator's removal (the user, 12-02), which
 // new reddit draws "Comment deleted by user" and old reddit "[removed]"
-// (t1_n67nggh). Returns the ids of the copies it dropped.
+// (t1_n67nggh); but not one marked watched, whose author's deletion wins
+// (Step 4's "The author's deletion wins"), as every drop here is a deletion
+// found. Returns the ids of the copies it dropped.
 export const dropCopies = (post: string, ids: string[], now = Date.now()): Promise<string[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const fresh: KeptComment[] = []
         for (const id of new Set(ids)) {
             const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post === post && !kept.deletedAt && !kept.removedAt) fresh.push(kept)
+            if (kept?.post === post && !kept.deletedAt && (!kept.removedAt || kept.watched)) fresh.push(kept)
         }
         // Most drops are of comments dropped before: the thread is read only
         // for one dropped now

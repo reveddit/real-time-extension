@@ -670,11 +670,18 @@ export const buildPostThreadUrl = (subreddit: string, postId: string): string | 
 // title (save 15), a mark that means removed decides (removalMarks on the
 // post's element, removalClasses on old reddit's .thing, or the moderators'
 // stand-in), so does a deletion, and anything else is unknown, never live
-// (K2).
+// (K2). For a copy marked watched, a removal's mark with the post's author
+// gone is its author's deletion, which wins: deleted (Step 4, finding 174).
+// A removed post whose account was deleted later reads the same, and goes
+// too, which fails closed.
 interface OwnPostRead {
     verdict: CheckVerdict
     // A moderator's mark that means removed
     marked: boolean
+    // A removal's mark with the post's author gone: the moderators' or
+    // Reddit's title stand-in, old reddit's "[removed]" or its admin_takedown
+    // box, or a moderator's mark that means removed
+    goneMark: boolean
 }
 const squashText = (markup: string) =>
     decodeEntities(markup.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, ' '))
@@ -707,9 +714,11 @@ const newRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
         const author = ownAttr(attrs, 'author') || ''
         const authorGone = !author || author === DELETED_AUTHOR || hasBareAttr(m[1], 'is-author-deleted')
         const banner = [...own.matchAll(SLOT_TAG_REGEX)].some(tag => postBannerSlots.includes(tag[2]))
+        const marked = hasRemovalMark(m[1], removalMarks)
         return {
             verdict: newRedditPostVerdict(title, author, authorGone, banner),
-            marked: hasRemovalMark(m[1], removalMarks),
+            marked,
+            goneMark: authorGone && (isRedditRemovalText(title) || isModeratorTitleStandIn(title) || marked),
         }
     }
     return undefined
@@ -747,16 +756,25 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
             if (classes.includes('deleted')) return 'deleted'
             return fullname ? 'live' : 'unknown'
         })()
-        return { verdict, marked: markup.removalClasses.some(name => classes.includes(name)) }
+        const marked = markup.removalClasses.some(name => classes.includes(name))
+        const goneMark =
+            authorGone &&
+            (isRedditRemovalText(title) ||
+                isModeratorTitleStandIn(title) ||
+                boxWords === '[removed]' ||
+                takedown ||
+                marked)
+        return { verdict, marked, goneMark }
     }
     return undefined
 }
 const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
 // Whether a page was served for the post: its own element is on it
 export const postPageServed = (html: string, postId: string): boolean => !!ownPostOf(html, postId)
-export const readOwnPost = (html: string, postId: string): CheckVerdict => {
+export const readOwnPost = (html: string, postId: string, watched = false): CheckVerdict => {
     const read = ownPostOf(html, postId)
     if (!read) return 'unknown'
+    if (watched && read.goneMark) return 'deleted'
     if (!isModeratorView(html)) return read.verdict
     if (read.marked) return 'removed'
     return read.verdict === 'removed' || read.verdict === 'deleted' ? read.verdict : 'unknown'

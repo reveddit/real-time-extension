@@ -46,14 +46,16 @@ const POST = /^t3_[a-z0-9]{1,20}$/
 
 // What a page shows of a post: read live, with what's kept of it; removed,
 // by moderators (their title stand-in, or old reddit's "[removed]") or by
-// Reddit itself (its title stand-in, or old reddit's admin_takedown box, with
-// the author kept), with the edit the page shows of its text (none, when, or
-// edited at a time it doesn't give; on new reddit, that it can't show one);
-// under Reddit's banner alone, with its author kept, removed or held for
-// review; or deleted by its author.
+// Reddit itself (its title stand-in, or old reddit's admin_takedown box),
+// with the edit the page shows of its text (none, when, or edited at a time
+// it doesn't give; on new reddit, that it can't show one), and whether its
+// author is gone, which for a watched person's copy is their deletion
+// (authorGone, finding 174); under Reddit's banner alone, with its author
+// kept, removed or held for review; or deleted by its author.
 export type PostOnPage =
     | { state: 'live'; post: PagePost }
-    | { state: 'removed'; byReddit: boolean; edited: number }
+    // authorGone: shown with the post's author gone, a watched person's deletion (finding 174)
+    | { state: 'removed'; byReddit: boolean; edited: number; authorGone?: true }
     | { state: 'banner' }
     | { state: 'deleted' }
 
@@ -115,13 +117,27 @@ const newRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
     const authorGone = !author || author === DELETED_AUTHOR || el.hasAttribute('is-author-deleted')
     if (author === VIEWER_BLOCKED || (!authorGone && isOwn(author, reader))) return undefined
     // Reddit's stand-in with the author kept is its own removal, whose edit
-    // the page can't show; with the author gone nothing says whose it is
+    // the page can't show; with the author gone nothing says whose it is, but
+    // a watched person's copy goes (authorGone, finding 174)
     if (isRedditRemovalText(title)) {
-        return authorGone ? undefined : ({ state: 'removed', byReddit: true, edited: EDIT_UNSHOWN } as const)
+        return {
+            state: 'removed',
+            byReddit: true,
+            edited: EDIT_UNSHOWN,
+            ...(authorGone && { authorGone: true as const }),
+        } as const
     }
     // The moderators' stand-in, whatever its author: a post removed and then
-    // deleted keeps it (P2, 1pq8228)
-    if (isModeratorTitleStandIn(title)) return { state: 'removed', byReddit: false, edited: NOT_EDITED } as const
+    // deleted keeps it (P2, 1pq8228), a removal, but for a watched person's
+    // copy, whose deletion wins (authorGone, finding 174)
+    if (isModeratorTitleStandIn(title)) {
+        return {
+            state: 'removed',
+            byReddit: false,
+            edited: NOT_EDITED,
+            ...(authorGone && { authorGone: true as const }),
+        } as const
+    }
     if (isTitleStandIn(title)) return undefined
     if (hasBanner(el)) return authorGone ? ({ state: 'deleted' } as const) : ({ state: 'banner' } as const)
     const link = el.getAttribute('content-href') || ''
@@ -164,14 +180,29 @@ const oldRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
             edited: edit ? utcMs(edit.getAttribute('datetime')) || EDITED_UNTIMED : NOT_EDITED,
         } as const
     }
-    if (isRedditRemovalText(title)) return undefined
+    // With the author gone, Reddit's stand-in says nothing of whose it is, but
+    // a watched person's copy goes (authorGone, finding 174)
+    if (isRedditRemovalText(title)) {
+        return { state: 'removed', byReddit: true, edited: NOT_EDITED, authorGone: true } as const
+    }
     // The moderators' stand-in, or "[removed]" in a box Reddit didn't mark as
-    // its own, whatever its author (the user's 12-02 call, as for comments)
+    // its own, whatever its author (the user's 12-02 call, as for comments),
+    // and with the author gone a watched person's deletion (finding 174)
     if (isModeratorTitleStandIn(title) || (boxWords === '[removed]' && !isOldRedditTakedown(el))) {
-        return { state: 'removed', byReddit: false, edited: NOT_EDITED } as const
+        return {
+            state: 'removed',
+            byReddit: false,
+            edited: NOT_EDITED,
+            ...(authorGone && { authorGone: true as const }),
+        } as const
+    }
+    // Reddit's box with the author gone says nothing of whose it is either,
+    // but a watched person's copy goes (finding 174)
+    if (isOldRedditTakedown(el)) {
+        return { state: 'removed', byReddit: true, edited: NOT_EDITED, authorGone: true } as const
     }
     if (boxWords === '[deleted]') return { state: 'deleted' } as const
-    if (isTitleStandIn(title) || isOldRedditTakedown(el) || (box && !md && boxWords)) return undefined
+    if (isTitleStandIn(title) || (box && !md && boxWords)) return undefined
     // Its author deleted it: old reddit draws it with the class deleted and no
     // fullname (P2, save 65), and a link or title-only post has no words box
     // to say "[deleted]" (Review 40's note after its held lows). A thing with

@@ -321,6 +321,55 @@ describe("a post's own page", () => {
         expect(readOwnPost(page(options) + menu, POST)).toBe(verdict)
     })
 
+    // A copy marked watched (Step 4d): a removal's mark with the post's author
+    // gone is its author's deletion, which wins (finding 174), on both sites
+    // and on a moderator's view; anything else reads as for any copy
+    it.each([
+        [
+            'removed and then deleted: the moderators’ title, its author gone, under the banner (1pq8228)',
+            { postTitle: '[ Removed by moderator ]', author: '[deleted]', banner: BANNER },
+            'removed',
+            'deleted',
+        ],
+        ['under Reddit’s own title, its author gone', { postTitle: '[ Removed by Reddit ]', author: '[deleted]' }, 'unknown', 'deleted'],
+        ['under the moderators’ title, its author kept', { postTitle: '[ Removed by moderator ]' }, 'removed', 'removed'],
+        ['under Reddit’s own title, its author kept', { postTitle: '[ Removed by Reddit ]' }, 'unknown', 'unknown'],
+        ['under Reddit’s banner alone, its author kept', { banner: BANNER }, 'held', 'held'],
+        ['by an account deleted since: [deleted], no banner', { author: '[deleted]', authorDeleted: true }, 'live', 'live'],
+    ])('reads new reddit’s post %s, the same for a copy marked watched or as its deletion', (_, options, verdict, watched) => {
+        expect(readOwnPost(page(options), POST)).toBe(verdict)
+        expect(readOwnPost(page(options), POST, true)).toBe(watched)
+    })
+
+    it.each([
+        [
+            'removed and then deleted: class deleted, no fullname, the moderators’ title, “[removed]” (1pq8228)',
+            { deleted: true, title: '[ Removed by moderator ]', boxText: '<em>[removed]</em>' },
+            'removed',
+            'deleted',
+        ],
+        ['holding “[removed]”, its author gone', { author: '', boxText: '<em>[removed]</em>' }, 'removed', 'deleted'],
+        ['under Reddit’s own title, its author gone', { author: '', title: '[ Removed by Reddit ]' }, 'unknown', 'deleted'],
+        ['Reddit’s box marked admin_takedown, its author gone', { author: '', boxText: '[removed]', takedown: true }, 'unknown', 'deleted'],
+        ['Reddit’s box marked admin_takedown holding nothing, its author gone', { author: '', boxText: '', takedown: true }, 'unknown', 'deleted'],
+        ['holding “[removed]”, its author kept', { boxText: '<em>[removed]</em>' }, 'removed', 'removed'],
+        ['Reddit’s box marked admin_takedown, its author kept', { boxText: '[removed]', takedown: true }, 'unknown', 'unknown'],
+        ['live, by an account deleted since', { author: '', text: '<p>Words</p>' }, 'live', 'live'],
+    ])('reads old reddit’s post %s, the same for a copy marked watched or as its deletion', (_, options, verdict, watched) => {
+        expect(readOwnPost(oldPage(options), POST)).toBe(verdict)
+        expect(readOwnPost(oldPage(options), POST, true)).toBe(watched)
+    })
+
+    it.each([
+        ['marked removed, its author gone', { attributes: 'moderation-verdict="MOD_REMOVED"', author: '[deleted]' }, 'removed', 'deleted'],
+        ['marked removed, its author kept', { attributes: 'moderation-verdict="MOD_REMOVED"' }, 'removed', 'removed'],
+        ['with no mark, by an account deleted since', { author: '[deleted]', authorDeleted: true }, 'unknown', 'unknown'],
+    ])('reads a moderator’s view of a post %s, the same for a copy marked watched or as its deletion', (_, options, verdict, watched) => {
+        const menu = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+        expect(readOwnPost(page(options) + menu, POST)).toBe(verdict)
+        expect(readOwnPost(page(options) + menu, POST, true)).toBe(watched)
+    })
+
     it('reads its own www thread page, the form the site links to, and builds none for a bad name', () => {
         expect(buildPostThreadUrl('pics', POST)).toBe(`https://www.reddit.com/r/pics/comments/${POST.slice(3)}/`)
         expect(buildPostThreadUrl('a b', POST)).toBeNull()
@@ -493,6 +542,48 @@ describe('the background’s check', () => {
         expect(await keptOfPost(POST)).toEqual([
             { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
             { id: 't1_reply', parent: 't1_rem' },
+        ])
+    })
+
+    // Step 4d: a watched person's copy, marked, goes on its author's
+    // deletion, a known removal too, never turned into 'removed' (finding 46)
+    it('drops a watched person’s comment known removed that its author deleted afterwards, by its tombstone or an asked check, and keeps another’s', async () => {
+        const marks = { watched: new Set(['someone']), paused: new Set() }
+        await keepComments(
+            [record('t1_rem'), record('t1_rem2'), record('t1_other', { author: 'other' })],
+            new Map(),
+            'thread',
+            marks,
+        )
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_rem', 't1_rem2', 't1_other'] }, fromThread)
+        const toTabs = []
+        const [query, sendMessage] = [browserMock.tabs.query, browserMock.tabs.sendMessage]
+        browserMock.tabs.query = async () => [{ id: 7, url: WWW + THREAD }]
+        browserMock.tabs.sendMessage = async (...args) => toTabs.push(args)
+        try {
+            // Its "deleted by user" tombstone, beside another's known removal
+            const drop = { action: 'archive-drop', post: POST, ids: ['t1_rem', 't1_other'] }
+            expect(await background.send(drop, fromThread)).toEqual({ ok: true, dropped: 1 })
+            // Its own page drawn as its author's deletion, for a person's own check
+            pages = {
+                t1_rem2: commentPage('t1_rem2', { kind: 'deleted' }),
+                t1_other: commentPage('t1_other', { kind: 'deleted' }),
+            }
+            const asked = { action: 'archive-check', post: POST, ids: ['t1_rem2', 't1_other'], asked: true }
+            expect(await background.send(asked, fromThread)).toMatchObject({
+                ok: true,
+                verdicts: { t1_rem2: 'deleted', t1_other: 'removed' },
+                copies: [expect.objectContaining({ id: 't1_other' })],
+            })
+        } finally {
+            Object.assign(browserMock.tabs, { query, sendMessage })
+        }
+        expect(toTabs).toEqual([
+            [7, { action: 'archive-dropped', ids: ['t1_rem'] }],
+            [7, { action: 'archive-dropped', ids: ['t1_rem2'] }],
+        ])
+        expect(await keptOfPost(POST)).toEqual([
+            { id: 't1_other', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
         ])
     })
 

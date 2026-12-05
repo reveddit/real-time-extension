@@ -213,17 +213,20 @@ class Arrival {
     // read. What it shows is acted on as a batch goes: read live, it's kept
     // with the comments; shown removed, by the moderators' mark or by a
     // banner alone, its copy is asked for and drawn under it, an ask the
-    // background puts off counting as not made; deleted by its author, its
-    // copy goes. Only after a live read does a later batch act again: once a
-    // removal, a banner or a deletion is acted on, or a read made nothing of
-    // the post, later reads change nothing. Reddit's own removal of a post
-    // waits for its part of the plan.
+    // background puts off counting as not made, and under the moderators'
+    // mark with its author gone the ask says so, as a watched person's copy
+    // then goes instead (finding 174); deleted by its author, its copy goes.
+    // Only after a live read does a later batch act again: once a removal, a
+    // banner or a deletion is acted on, or a read made nothing of the post,
+    // later reads change nothing. Reddit's own removal of a post, with its
+    // author kept, waits for its part of the plan; with its author gone, only
+    // a watched person's copy goes, as their deletion.
     private postLooked = false
     private postEl?: Element
     private postSeen = 0
     private postRead?: PostOnPage
     private postDue = false
-    private postDone?: 'live' | 'removed' | 'banner' | 'deleted'
+    private postDone?: 'live' | 'removed' | 'banner' | 'deleted' | 'gone'
     private postWatch?: MutationObserver
     private postToSave?: PagePost
     // Moderators' tombstones, and comments Reddit's mark is on, by id: to ask
@@ -332,24 +335,33 @@ class Arrival {
             this.postDone ??= 'live'
             return
         }
-        const state = shown?.state === 'removed' ? (shown.byReddit ? undefined : 'removed') : shown?.state
+        // Reddit's removal with its author kept waits for its part of the plan;
+        // with the author gone it's 'gone', which drops only a watched
+        // person's copy, and the moderators' with the author gone asks saying
+        // so, as a watched person's copy goes then (finding 174)
+        const gone = shown?.state === 'removed' && shown.authorGone === true
+        const state =
+            shown?.state === 'removed' ? (shown.byReddit ? (gone ? 'gone' : undefined) : 'removed') : shown?.state
         if (!state || state === this.postDone) {
             this.postDue = false
             return
         }
-        if (state === 'deleted') {
+        if (state === 'deleted' || state === 'gone') {
             this.postDue = false
             this.postDone = state
-            message({ action: ARCHIVE_POST_DROP, post: this.ctx.post })
+            message({ action: ARCHIVE_POST_DROP, post: this.ctx.post, ...(state === 'gone' && { watchedOnly: true }) })
             return
         }
         if (!ask || Date.now() < this.askAfter) return
         const before = this.postDone
         this.postDue = false
         this.postDone = state
-        message({ action: ARCHIVE_POST_SHOW, post: this.ctx.post, removed: state === 'removed' }).then(answer =>
-            this.postAnswered(answer, before),
-        )
+        message({
+            action: ARCHIVE_POST_SHOW,
+            post: this.ctx.post,
+            removed: state === 'removed',
+            ...(gone && { authorGone: true }),
+        }).then(answer => this.postAnswered(answer, before))
     }
 
     // The copy, under the post, if the page still shows it: red for a known

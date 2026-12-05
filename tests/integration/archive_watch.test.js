@@ -18,7 +18,7 @@ import { loadBackground } from '../mocks/background.js'
 import { POST, THREAD } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies } from '../../src/src/archive-store'
+import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies, showPost } from '../../src/src/archive-store'
 
 const WWW = 'https://www.reddit.com'
 const NOW = Date.now()
@@ -418,5 +418,99 @@ describe('the removals page’s person', () => {
     ])('refuses %s, and forgets nothing', async (_, request) => {
         expect(await background.send(request, removalsTab())).toEqual(FORBIDDEN)
         expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_a', 't1_o', 't1_w'])
+    })
+})
+
+// Step 4's "The author's deletion wins": a watched person's copy, marked, goes
+// on any deletion found, a known removal too, where another's known removal
+// stays one (Step 4d)
+describe('a watched person’s deletion, which wins', () => {
+    beforeEach(async () => {
+        expect(await watch('start', 'someone')).toEqual({ ok: true })
+        told = []
+    })
+    const show = (ids, extra = {}) =>
+        background.send({ action: 'archive-show', post: POST, ids, ...extra }, tabSender(THREAD))
+    const showListed = (ids, extra = {}) =>
+        background.send({ action: 'archive-listing-show', community: 'pics', ids, ...extra }, tabSender(LISTING))
+    const postFromThread = p =>
+        background.send({ action: 'archive-save', comments: [], post: POST, posts: [p] }, tabSender(THREAD))
+    const removedPost = async (author = 'someone') => {
+        await postFromThread(post(POST, { author }))
+        await showPost(POST, true, NOW)
+        expect((await stored('posts'))[POST]).toMatchObject({ removedAt: NOW, ...(author === 'someone' && { watched: true }) })
+    }
+    const postAsk = extra => background.send({ action: 'archive-post-show', post: POST, ...extra }, tabSender(THREAD))
+    const postDrop = extra => background.send({ action: 'archive-post-drop', post: POST, ...extra }, tabSender(THREAD))
+
+    it('drops a known removal of theirs that Reddit’s mark, edited since its copy was read, shows erased, where another’s stays shown', async () => {
+        await fromThread([comment('t1_a'), comment('t1_o', { author: 'other' })])
+        await show(['t1_a', 't1_o'])
+        const edited = Date.now() + HOUR
+        const answer = await show(['t1_a', 't1_o'], { reddit: { t1_a: edited, t1_o: edited } })
+        expect(answer.copies.map(copy => copy.id)).toEqual(['t1_o'])
+        await vi.waitFor(() => expect(told).toContainEqual({ action: 'archive-dropped', ids: ['t1_a'] }))
+        const kept = await stored('comments')
+        expect(kept.t1_a).toBeUndefined()
+        expect(kept.t1_o).toMatchObject({ removedAt: expect.any(Number) })
+        expect(kept.t1_o).not.toHaveProperty('byReddit')
+    })
+
+    it('drops one a community’s comment page lists erased the same way, and one its person’s profile page lists erased', async () => {
+        await fromListing([comment('t1_l'), comment('t1_lo', { author: 'other' }), comment('t1_p')])
+        await showCopies(POST, ['t1_l', 't1_lo', 't1_p'], NOW, 'thread')
+        const edited = Date.now() + HOUR
+        const answer = await showListed(['t1_l', 't1_lo'], { reddit: { t1_l: edited, t1_lo: edited } })
+        expect(answer.copies.map(copy => copy.id)).toEqual(['t1_lo'])
+        const drop = { action: 'archive-profile-drop', owner: 'someone', ids: ['t1_p'] }
+        expect(await background.send(drop, tabSender(PROFILE))).toEqual({ ok: true, dropped: 1 })
+        const kept = await stored('comments')
+        expect(Object.keys(kept)).toEqual(['t1_lo'])
+        expect(kept.t1_lo).toMatchObject({ removedAt: NOW })
+    })
+
+    it('drops their post when its thread page shows the moderators’ mark with its author gone, drawing nothing, known removal or not', async () => {
+        await removedPost()
+        expect(await postAsk({ removed: true, authorGone: true })).toEqual({ ok: true, dropped: 1 })
+        await vi.waitFor(() => expect(told).toContainEqual({ action: 'archive-dropped', ids: [POST] }))
+        expect(await stored('posts')).toEqual({})
+        await postFromThread(post(POST))
+        expect(await postAsk({ removed: true, authorGone: true })).toEqual({ ok: true, dropped: 1 })
+        expect(await stored('posts')).toEqual({})
+    })
+
+    it('shows another’s post there as the removal it marks', async () => {
+        await postFromThread(post(POST, { author: 'other' }))
+        expect(await postAsk({ removed: true, authorGone: true })).toEqual({
+            ok: true,
+            copy: expect.objectContaining({ id: POST, removedAt: expect.any(Number) }),
+        })
+        expect((await stored('posts'))[POST]).toMatchObject({ removedAt: expect.any(Number) })
+    })
+
+    it('drops only their post on Reddit’s mark with its author gone, and their known removal on its author’s deletion', async () => {
+        await removedPost('other')
+        expect(await postDrop({ watchedOnly: true })).toEqual({ ok: true, dropped: 0 })
+        expect(await postDrop()).toEqual({ ok: true, dropped: 0 })
+        expect((await stored('posts'))[POST]).toMatchObject({ removedAt: NOW })
+        await clearArchive()
+        await postFromThread(post(POST))
+        expect(await postDrop({ watchedOnly: true })).toEqual({ ok: true, dropped: 1 })
+        await removedPost()
+        expect(await postDrop()).toEqual({ ok: true, dropped: 1 })
+        expect(await stored('posts')).toEqual({})
+    })
+
+    it.each([
+        ['authorGone false', { action: 'archive-post-show', removed: true, authorGone: false }],
+        ['authorGone as a word', { action: 'archive-post-show', removed: true, authorGone: 'yes' }],
+        ['authorGone on a post not shown removed', { action: 'archive-post-show', removed: false, authorGone: true }],
+        ['watchedOnly as a number', { action: 'archive-post-drop', watchedOnly: 1 }],
+        ['watchedOnly on an ask', { action: 'archive-post-show', removed: true, watchedOnly: true }],
+        ['authorGone on a drop', { action: 'archive-post-drop', authorGone: true }],
+    ])('refuses a post’s ask or drop with %s, and drops nothing', async (_, request) => {
+        await postFromThread(post(POST))
+        expect(await background.send({ ...request, post: POST }, tabSender(THREAD))).toEqual(FORBIDDEN)
+        expect(Object.keys(await stored('posts'))).toEqual([POST])
     })
 })

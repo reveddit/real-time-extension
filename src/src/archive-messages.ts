@@ -52,7 +52,10 @@ export const ARCHIVE_POSTS_SHOW = 'archive-posts-show'
 export const ARCHIVE_POSTS_CHECK = 'archive-posts-check'
 // And a thread page's post: the copy of one its page shows removed, by the
 // moderators' mark (removed: true) or by Reddit's banner alone, drawn under
-// the post; and a drop of the copy of one its author deleted
+// the post; and a drop of the copy of one its author deleted. A removal's mark
+// with the post's author gone is a watched person's deletion for a copy marked
+// watched (Step 4, finding 174): the moderators' mark asks with authorGone,
+// and Reddit's drops with watchedOnly.
 export const ARCHIVE_POST_SHOW = 'archive-post-show'
 export const ARCHIVE_POST_DROP = 'archive-post-drop'
 // Step 4: a person's profile page (archive-profile.ts), bound to the person

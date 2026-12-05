@@ -62,7 +62,8 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // One comment's own page, and what its element says; or a post's (Step 3),
 // named as its own post, its thread page, and what its element says there
-// (parse_html/new.ts readOwnPost). A page served for another comment or
+// (parse_html/new.ts readOwnPost), for a copy marked watched by its rule for
+// a watched person's post (finding 174). A page served for another comment or
 // post, or none, moves the signed-out fetcher to its next route. The full
 // page, not page-verify's svc partial, which isn't measured to carry the
 // comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
@@ -71,6 +72,7 @@ const readOwnPage = async (
     id: string,
     post: string,
     subreddit: string,
+    watched: boolean,
 ): Promise<OwnCommentRead> => {
     const isPost = id === post
     const url = isPost
@@ -81,7 +83,7 @@ const readOwnPage = async (
         ? (html: string) => postPageServed(html, id)
         : (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
     const readPage = (html: string): OwnCommentRead =>
-        isPost ? { verdict: readOwnPost(html, id) } : readOwnComment(html, id)
+        isPost ? { verdict: readOwnPost(html, id, watched) } : readOwnComment(html, id)
     const html = await fetchHtml(url, servedFor)
     const read = readPage(html)
     if (read.verdict !== 'unknown' || servedFor(html)) return read
@@ -290,7 +292,7 @@ type OwnPagesRead =
 // any other thread, as a community's comment page asks about many, wait
 // (held low 15), since a gate may be one thread's alone, as an adult post's.
 export const readOwnPages = async (
-    comments: { id: string; post: string; subreddit: string }[],
+    comments: { id: string; post: string; subreddit: string; watched?: true }[],
     stillWanted: () => Promise<boolean>,
 ): Promise<OwnPagesRead> => {
     if (checking) return { error: 'busy' }
@@ -311,7 +313,7 @@ export const readOwnPages = async (
         const signedOutFetch = async () => (signedOut ??= (await getWwwHtmlFetcher({ kind: 'archive' })).fetchHtml)
         while (queue.length) {
             const comment = queue[0]
-            const { id, post, subreddit } = comment
+            const { id, post, subreddit, watched } = comment
             // Never longer than the gap, whatever the clock did since
             const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
             if (wait > 0) await sleep(wait)
@@ -326,7 +328,7 @@ export const readOwnPages = async (
             reads++
             session?.set({ [LAST_READ_KEY]: lastReadAt }).catch(() => {})
             try {
-                const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit)
+                const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit, watched === true)
                 queue.shift()
                 verdicts[id] = verdict
                 if (edited !== undefined) edits[id] = edited

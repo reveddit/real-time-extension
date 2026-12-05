@@ -24,6 +24,7 @@ import {
     closeArchiveStore,
     keepComments,
     keepPosts,
+    markWatched,
     postsGaps,
     recordPostChecks,
     showListedPosts,
@@ -636,6 +637,26 @@ describe('a community’s new posts on new reddit, read again', () => {
         const kept = await stored()
         expect(kept[idOf(103)]).toMatchObject({ removedAt: NOW + HOUR, how: 'thread' })
         expect(kept[idOf(102)].goneAt).toBeUndefined()
+    })
+
+    // Step 4d: a watched person's post goes on its author's deletion, a known
+    // removal too, and so does one its page shows removed with its author
+    // gone (finding 174)
+    it('drops a watched person’s post when its person asks, a known removal under the deletion banner and one its page shows removed and then deleted', async () => {
+        await load(feed(range(100, 105)))
+        await markWatched('poster')
+        await showPost(idOf(103), true, NOW + HOUR)
+        pages[idOf(103)] = postPage(103, { author: '[deleted]', banner: BANNER })
+        pages[idOf(102)] = postPage(102, { postTitle: STAND_IN, author: '[deleted]', banner: BANNER })
+        const check = await handleArchiveMessage(
+            { action: 'archive-posts-check', community: 'pics', ids: [idOf(103), idOf(102)], asked: true },
+            fromPage(here),
+        )
+        expect(check).toMatchObject({ ok: true, verdicts: { [idOf(103)]: 'deleted', [idOf(102)]: 'deleted' }, copies: [] })
+        const kept = await stored()
+        expect(idOf(103) in kept).toBe(false)
+        expect(idOf(102) in kept).toBe(false)
+        expect(kept[idOf(101)]).toMatchObject({ watched: true })
     })
 
     it('judges nothing on a moderator’s view, nor a list it can’t read whole or one past the address’s after=', async () => {

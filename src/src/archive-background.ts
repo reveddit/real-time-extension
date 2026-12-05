@@ -691,20 +691,31 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     // A thread page's post its page shows removed, whose copy is asked for as a
     // tombstone's is, from that thread's page; or its author's deletion,
     // dropped by the page of its thread or one Reddit moved on from. Both stop
-    // with the remote switch for all a page's tombstones lead to.
+    // with the remote switch for all a page's tombstones lead to. A removal's
+    // mark shown with the post's author gone is the deletion of a copy marked
+    // watched, which goes, never drawn (finding 174): the moderators' mark
+    // asks with authorGone, any other copy shown as the removal, and Reddit's
+    // drops watchedOnly, as it says nothing of any other.
     if (action === ARCHIVE_POST_SHOW || action === ARCHIVE_POST_DROP) {
-        const { post, removed } = request
-        if (!POST.test(post) || (action === ARCHIVE_POST_SHOW && typeof removed !== 'boolean')) return FORBIDDEN
+        const { post, removed, authorGone, watchedOnly } = request
+        if (
+            !POST.test(post) ||
+            ![authorGone, watchedOnly].every(flag => flag === undefined || flag === true) ||
+            (action === ARCHIVE_POST_SHOW ? watchedOnly !== undefined : authorGone !== undefined)
+        ) {
+            return FORBIDDEN
+        }
+        if (action === ARCHIVE_POST_SHOW && (typeof removed !== 'boolean' || (authorGone && !removed))) return FORBIDDEN
         const own =
             action === ARCHIVE_POST_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
         if (!own) return FORBIDDEN
         if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
             return action === ARCHIVE_POST_DROP ? { ok: true, dropped: 0 } : { ok: true }
         }
-        if (action === ARCHIVE_POST_DROP) {
-            const dropped = await inTurn(() => dropPost(post))
+        if (action === ARCHIVE_POST_DROP || authorGone) {
+            const dropped = await inTurn(() => dropPost(post, watchedOnly === true || authorGone === true))
             if (dropped) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: [post] })
-            return { ok: true, dropped: dropped ? 1 : 0 }
+            if (action === ARCHIVE_POST_DROP || dropped) return { ok: true, dropped: dropped ? 1 : 0 }
         }
         if (!takeAsks(asked.tombstones, tab.id, 1, now)) return { ok: true, later: true }
         const kept = await inTurn(() => showPost(post, removed, now))
@@ -832,16 +843,16 @@ const shownCopies = async (
 // each with the edit it shows. The edit rule comes first, before anything is
 // marked, in the same turn: a copy past it is its author's erasure, dropped
 // as a deletion's is (dropCopies, and tabs hear ARCHIVE_DROPPED), unless it's
-// a known removal already, which stays as it was. The rest of Reddit's set
-// byReddit, and the moderators' clear it.
+// a known removal already, which stays as it was, but not one marked watched,
+// whose author's erasure wins (Step 4, held low 122). The rest of Reddit's
+// set byReddit, and the moderators' clear it.
 const removalsShown = async (post: string, ids: string[], marks: Record<string, number>, now: number) => {
     const { dropped, shown } = await inTurn(async () => {
         const named = ids.filter(id => id in marks)
         const records = named.length ? await keptUnder(post, named) : []
-        const erased = records.filter(kept => !kept.removedAt && pastEditRule(marks[kept.id], kept.readAt))
-        const stays = new Set(
-            records.filter(kept => kept.removedAt && pastEditRule(marks[kept.id], kept.readAt)).map(kept => kept.id),
-        )
+        const past = records.filter(kept => pastEditRule(marks[kept.id], kept.readAt))
+        const erased = past.filter(kept => !kept.removedAt || kept.watched)
+        const stays = new Set(past.filter(kept => kept.removedAt && !kept.watched).map(kept => kept.id))
         const dropped = erased.length
             ? await dropCopiesOf(
                   byPost(
@@ -936,7 +947,8 @@ const idsOf = (verdicts: Record<string, CheckVerdict>, verdict: CheckVerdict) =>
 // erasure; and only a person's own check reads a comment known removed, whose
 // author deleting it afterwards leaves the removal as it was (dropCopies),
 // which new reddit's page draws as its author's deletion: the moderators', or
-// Reddit's own
+// Reddit's own. A copy marked watched is never so kept: its author's deletion
+// wins, and dropCopies drops it (Step 4, finding 46).
 const weighVerdicts = (
     records: KeptComment[],
     { verdicts, edits }: { verdicts: Record<string, CheckVerdict>; edits: Record<string, number> },
@@ -945,7 +957,9 @@ const weighVerdicts = (
         if (verdicts[kept.id] === 'reddit' && pastEditRule(edits[kept.id] ?? 0, kept.readAt)) {
             verdicts[kept.id] = 'deleted'
         }
-        if (kept.removedAt && verdicts[kept.id] === 'deleted') verdicts[kept.id] = kept.byReddit ? 'reddit' : 'removed'
+        if (kept.removedAt && !kept.watched && verdicts[kept.id] === 'deleted') {
+            verdicts[kept.id] = kept.byReddit ? 'reddit' : 'removed'
+        }
     }
     return verdicts
 }
@@ -1144,13 +1158,14 @@ const listedShown = async (community: string, ids: string[], now: number): Promi
 }
 
 // The comments it lists with Reddit's mark: the edit rule first, as on a
-// thread's page (removalsShown), then the rest marked Reddit's removals
+// thread's page (removalsShown), a watched person's erasure winning there too,
+// then the rest marked Reddit's removals
 const listedRemovalsShown = async (community: string, ids: string[], marks: Record<string, number>, now: number) => {
     const { dropped, shown, titles } = await inTurn(async () => {
         const records = await keptInCommunity(community, ids)
         const past = records.filter(kept => pastEditRule(marks[kept.id], kept.readAt))
-        const erased = past.filter(kept => !kept.removedAt)
-        const stays = new Set(past.filter(kept => kept.removedAt).map(kept => kept.id))
+        const erased = past.filter(kept => !kept.removedAt || kept.watched)
+        const stays = new Set(past.filter(kept => kept.removedAt && !kept.watched).map(kept => kept.id))
         const dropped = erased.length
             ? await dropCopiesOf(
                   byPost(
@@ -1496,7 +1511,9 @@ const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number
 // pages (checkListedComments): one its page asks for on its own takes from
 // it, and what the hour has no room for waits ('hourly'); a person's own isn't
 // counted. A known removal stays one under a banner or its author's deletion,
-// as a comment's does (weighVerdicts). Each verdict goes into the store
+// as a comment's does (weighVerdicts), but a copy marked watched goes on its
+// author's deletion, which for it includes a removal's mark shown with the
+// author gone (readOwnPost, finding 174). Each verdict goes into the store
 // (recordPostChecks), and a deletion tells Reddit's tabs, whose copies come
 // down.
 const checkListedPosts = async (
@@ -1515,7 +1532,7 @@ const checkListedPosts = async (
     const reading = records.slice(0, granted)
     const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
         ? await readOwnPages(
-              reading.map(post => ({ id: post.id, post: post.id, subreddit: post.subreddit })),
+              reading.map(post => ({ id: post.id, post: post.id, subreddit: post.subreddit, watched: post.watched })),
               stillWanted,
           )
         : { verdicts: {}, edits: {}, later: [], reads: 0 }
@@ -1526,7 +1543,7 @@ const checkListedPosts = async (
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
     for (const post of reading) {
         const verdict = verdicts[post.id]
-        if (post.removedAt && (verdict === 'deleted' || verdict === 'held')) {
+        if (post.removedAt && ((verdict === 'deleted' && !post.watched) || verdict === 'held')) {
             verdicts[post.id] = post.byReddit ? 'reddit' : 'removed'
         }
     }
