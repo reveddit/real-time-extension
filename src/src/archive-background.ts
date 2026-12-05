@@ -288,6 +288,8 @@ export const archiveSettingsChanged = (changes: Record<string, chrome.storage.St
 
 const ID = /^t1_[a-z0-9]{1,20}$/
 const POST = /^t3_[a-z0-9]{1,20}$/
+// A comment or a post, as the removals page forgets either
+const ITEM = /^t[13]_[a-z0-9]{1,20}$/
 // A name, or "[deleted]" for an account deleted since, whose comments Reddit still shows
 const AUTHOR = /^(?:[\w-]{1,32}|\[deleted\])$/
 // A name, or a community's id where Reddit shows that for its name (r/a:t5_k1hhx, 2026-12-01)
@@ -1244,7 +1246,7 @@ const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         const kept =
             !!resetAt &&
             (await archiveUsage().then(
-                usage => usage.comments > 0,
+                usage => usage.comments + usage.posts > 0,
                 () => false,
             ))
         return { ok: false, error: 'off', ...(kept && { kept: true }) }
@@ -1258,7 +1260,7 @@ const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         return { ok: true, ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE)) }
     }
     const { ids, community } = request
-    if (ids !== undefined ? !isIds(ids) || community !== undefined : !isCommunity(community)) return FORBIDDEN
+    if (ids !== undefined ? !isIds(ids, ITEM) || community !== undefined : !isCommunity(community)) return FORBIDDEN
     const forgotten = await inTurn(() => forgetCopies(ids !== undefined ? { ids } : { community }))
     if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
     dlog('ui', `[reveddit] personal archive: ${forgotten.length} forgotten from the removals page`)

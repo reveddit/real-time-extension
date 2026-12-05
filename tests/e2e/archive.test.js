@@ -1338,6 +1338,26 @@ test.describe('the removals page', () => {
             },
             [comments, threads],
         )
+    // A post's copy (Step 3), with the posts' running total, as the store keeps them
+    const seedPosts = (worker, posts) =>
+        worker.evaluate(async posts => {
+            const db = await new Promise((resolve, reject) => {
+                const r = indexedDB.open('personal-archive')
+                r.onsuccess = () => resolve(r.result)
+                r.onerror = () => reject(r.error)
+            })
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(['posts', 'totals'], 'readwrite')
+                posts.forEach(p => tx.objectStore('posts').put(p))
+                tx.objectStore('totals').put(
+                    { count: posts.length, bytes: posts.reduce((sum, p) => sum + p.bytes, 0) },
+                    'posts',
+                )
+                tx.oncomplete = resolve
+                tx.onerror = () => reject(tx.error)
+            })
+            db.close()
+        }, posts)
     // The comments kept, by id, with their community
     const communitiesKept = worker =>
         worker.evaluate(async () => {
@@ -1437,6 +1457,59 @@ test.describe('the removals page', () => {
         ).toBeVisible()
         expect(new URL(page.url()).searchParams.get('sr')).toBeNull()
         expect(Object.values(await communitiesKept(worker))).not.toContain('AskHistorians')
+    })
+
+    // Step 3: a removed post's own card, in Chromium's layout
+    test('shows a removed post as its own card, its link by its domain with no referrer, and forgets it', async ({
+        worker,
+        openPage,
+    }) => {
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        const removedAt = Date.now() - DAY
+        await seedPosts(worker, [
+            {
+                id: 't3_rp',
+                subreddit: 'AskHistorians',
+                community: 'askhistorians',
+                author: 'op',
+                created: removedAt - 3 * DAY,
+                title: 'Why did the Romans build roads?',
+                html: '<p>Words of t3_rp</p>',
+                link: 'https://www.example.com/story',
+                score: 7,
+                firstSeen: removedAt - DAY,
+                readAt: removedAt - DAY,
+                lastSeen: removedAt,
+                bytes: 300,
+                removedAt,
+                how: 'check',
+            },
+        ])
+        const page = await openPage('removals.html')
+        await expect(page.locator('li')).toHaveText([/^r\/AskHistorians\s*1 removed$/])
+        await expect(page.getByText('post by u/op in r/AskHistorians')).toBeVisible()
+        await expect(page.getByText('Why did the Romans build roads?')).toBeVisible()
+        await expect(page.getByText(/^On:/)).toHaveCount(0)
+        await expect(page.getByText(/Found removed 1 day ago, by its own page on Reddit\./)).toBeVisible()
+        const away = page.getByRole('link', { name: 'example.com' })
+        await expect(away).toHaveAttribute('href', 'https://www.example.com/story')
+        await expect(away).toHaveAttribute('target', '_blank')
+        await expect(away).toHaveAttribute('rel', 'noopener noreferrer')
+        expect(await away.evaluate(a => a.referrerPolicy)).toBe('no-referrer')
+        await expect(page.getByRole('link', { name: 'Open on Reddit ↗' })).toHaveAttribute(
+            'href',
+            'https://www.reddit.com/comments/rp',
+        )
+        // Its words in red, as a comment's are
+        await expect(page.locator('.md-body')).toHaveText('Words of t3_rp')
+        expect(await page.locator('.md-body').evaluate(el => getComputedStyle(el).borderLeftColor)).toBe(
+            'rgb(255, 88, 91)',
+        )
+        await page.getByRole('button', FORGET).click()
+        await expect(
+            page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),
+        ).toBeVisible()
     })
 
     test('opens from the popup’s icon, from options, and from the link in a thread’s note', async ({

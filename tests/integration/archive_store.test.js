@@ -19,6 +19,9 @@ import {
     keptRemovals,
     forgetCopies,
     keptInCommunity,
+    keepPosts,
+    showPost,
+    recordPostChecks,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -516,6 +519,68 @@ describe('the removals page’s read', () => {
         )
         expect((await keptRemovals('pics', 0, 50)).copies.map(c => c.id)).toEqual(['t1_p2', 't1_p1'])
         expect(await keptRemovals('nowhere', 0, 50)).toMatchObject({ copies: [], total: 0 })
+    })
+
+    // Step 3: posts with the comments, newest found first, a post with its own
+    // title and link; one under Reddit's banner alone only counted
+    it('lists removed posts with the comments, newest found first, and counts one under Reddit’s banner alone', async () => {
+        const post = (id, changes = {}) => ({
+            id,
+            subreddit: 'pics',
+            author: 'op',
+            created: NOW - 2 * DAY,
+            title: `Title of ${id}`,
+            html: '<p>Post words</p>',
+            seen: NOW - DAY,
+            ...changes,
+        })
+        await keepComments([comment('t1_a'), comment('t1_b', { subreddit: 'news', post: 't3_n', parent: 't3_n' })])
+        await keepPosts(
+            [
+                post('t3_p', { link: 'https://example.com/story', score: 7 }),
+                post('t3_q', { subreddit: 'News' }),
+                post('t3_held'),
+                post('t3_live'),
+                post('t3_kept'),
+            ],
+            'thread',
+        )
+        await found('t3_post', ['t1_a'], NOW - 2000)
+        await found('t3_n', ['t1_b'], NOW - 4000)
+        await showPost('t3_p', true, NOW - 1000)
+        await recordPostChecks('news', { t3_q: 'removed' }, NOW - 3000)
+        await showPost('t3_held', false, NOW)
+        // Under the banner, then found live by a check
+        await showPost('t3_live', false, NOW)
+        await recordPostChecks('pics', { t3_live: 'live' }, NOW + 1000)
+        const all = await keptRemovals('', 0, 50)
+        // news shows by its newest record's name, a post's
+        expect(all.communities).toEqual([
+            { name: 'pics', removed: 2, unconfirmed: 1 },
+            { name: 'News', removed: 2, unconfirmed: 0 },
+        ])
+        expect(all.total).toBe(4)
+        expect(all.copies.map(c => c.id)).toEqual(['t3_p', 't1_a', 't3_q', 't1_b'])
+        expect(all.copies[0]).toEqual({
+            id: 't3_p',
+            post: 't3_p',
+            subreddit: 'pics',
+            author: 'op',
+            created: NOW - 2 * DAY,
+            score: 7,
+            html: '<p>Post words</p>',
+            readAt: NOW - DAY,
+            removedAt: NOW - 1000,
+            how: 'thread',
+            title: 'Title of t3_p',
+            link: 'https://example.com/story',
+        })
+        expect(all.copies[2]).toMatchObject({ id: 't3_q', post: 't3_q', how: 'check', title: 'Title of t3_q' })
+        expect(all.copies[2]).not.toHaveProperty('link')
+        // A page at a time across both kinds, and one community's alone
+        expect((await keptRemovals('', 1, 2)).copies.map(c => c.id)).toEqual(['t1_a', 't3_q'])
+        expect(await keptRemovals('NEWS', 0, 50)).toMatchObject({ total: 2 })
+        expect((await keptRemovals('NEWS', 0, 50)).copies.map(c => c.id)).toEqual(['t3_q', 't1_b'])
     })
 
     it('counts comments missing and not known why, as a number, and lists none of them', async () => {

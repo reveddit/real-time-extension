@@ -11,7 +11,17 @@ import 'fake-indexeddb/auto'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { DOMParser } from 'linkedom'
 import { openPage } from '../mocks/extension-page.js'
-import { keepComments, showCopies, keptRemovals, forgetCopies, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import {
+    keepComments,
+    showCopies,
+    keptRemovals,
+    forgetCopies,
+    clearArchive,
+    closeArchiveStore,
+    keepPosts,
+    showPost,
+    recordPostChecks,
+} from '../../src/src/archive-store'
 
 const PAGE = 'chrome-extension://fakeid/src/removals.html'
 const DAY = 24 * 60 * 60 * 1000
@@ -23,6 +33,18 @@ const comment = (id, changes = {}) => ({
     subreddit: 'pics',
     author: 'someone',
     created: NOW - 3 * DAY,
+    html: `<p>Words of ${id}</p>`,
+    seen: NOW - 2 * DAY,
+    ...changes,
+})
+
+// A post as its thread page read it (Step 3)
+const post = (id, changes = {}) => ({
+    id,
+    subreddit: 'pics',
+    author: 'op',
+    created: NOW - 3 * DAY,
+    title: 'Why did the Romans build roads?',
     html: `<p>Words of ${id}</p>`,
     seen: NOW - 2 * DAY,
     ...changes,
@@ -257,12 +279,16 @@ describe('the removals page', () => {
         await keepComments([comment('t1_a'), comment('t1_b'), comment('t1_c', { subreddit: 'news', post: 't3_n', parent: 't3_n' })])
         await showCopies('t3_post', ['t1_a'], NOW, 'thread')
         await showCopies('t3_n', ['t1_c'], NOW - 1000, 'thread')
+        // A post of it, removed, kept with no words to show
+        await keepPosts([post('t3_p', { html: undefined })], 'new')
+        await showPost('t3_p', true, NOW - 2000)
         const { words, button, text, document } = await openRemovals('?sr=pics')
         await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a']))
+        expect(text()).toContain('Why did the Romans build roads?')
         button('Forget all copies from r/pics').click()
         await vi.waitFor(() => expect(document.querySelector('dialog').open).toBe(true))
         expect(text()).toContain(
-            "This deletes every comment you read in r/pics that's kept in this browser, not only the removed ones shown here. It can't be undone.",
+            "This deletes every post and comment you read in r/pics that's kept in this browser, not only the removed ones shown here. It can't be undone.",
         )
         button('cancel').click()
         await vi.waitFor(() => expect(document.querySelector('dialog').open).toBe(false))
@@ -273,6 +299,83 @@ describe('the removals page', () => {
         await vi.waitFor(() => expect(words()).toEqual(['Words of t1_c']))
         expect(asked.filter(m => m.action === 'archive-forget')).toEqual([{ action: 'archive-forget', community: 'pics' }])
         expect(text()).not.toContain('r/pics')
+        expect(text()).not.toContain('Why did the Romans build roads?')
+    })
+
+    // Step 3: a removed post among the comments, newest found first, as its
+    // own card; one under Reddit's banner alone only counted
+    it('lists a removed post among the comments as its own card: title, link, words, posted, and where it was found', async () => {
+        await keepComments([comment('t1_a')], new Map([['t3_post', 'A picture of a cat']]))
+        await keepPosts(
+            [
+                post('t3_p', { link: 'https://www.example.com/story', score: 7 }),
+                post('t3_q', { title: 'A link alone', html: undefined, link: 'https://example.org/' }),
+                post('t3_held'),
+            ],
+            'thread',
+        )
+        await showCopies('t3_post', ['t1_a'], NOW - 2 * 60 * 60 * 1000, 'thread')
+        await showPost('t3_p', true, NOW - 60 * 60 * 1000)
+        await recordPostChecks('pics', { t3_q: 'removed' }, NOW - 3 * 60 * 60 * 1000)
+        await showPost('t3_held', false, NOW)
+        const { text, words, cards, document } = await openRemovals()
+        await vi.waitFor(() => expect(cards()).toBe(3))
+        const communities = Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
+        expect(communities).toEqual(['r/pics 3 removed · 1 not confirmed'])
+        const unconfirmed = Array.from(document.querySelectorAll('li span[title]')).map(span => span.getAttribute('title'))
+        expect(unconfirmed).toEqual([
+            "Posts and comments you read there that Reddit's pages no longer show, or show under its notice alone: " +
+                'removed by moderators or by Reddit, deleted by their authors, or held for review, not yet known which',
+        ])
+        // Newest found first; the link alone has no words to show
+        expect(words()).toEqual(['Words of t3_p', 'Words of t1_a'])
+        const cardTexts = Array.from(document.querySelectorAll('button'))
+            .filter(b => b.textContent === 'Forget this copy')
+            .map(b => b.closest('div').parentElement.textContent)
+        expect(cardTexts[0]).toContain('post by u/op in r/pics')
+        expect(cardTexts[0]).toContain('posted 3 days ago')
+        expect(cardTexts[0]).toContain('7 points')
+        expect(cardTexts[0]).toContain('Why did the Romans build roads?')
+        expect(cardTexts[0]).not.toContain('On:')
+        expect(cardTexts[0]).toMatch(
+            /Your copy, kept in this browser when you read it 2 days ago\. Found removed 1 hour ago, where the thread showed a moderator's removal\./,
+        )
+        expect(cardTexts[1]).toContain('comment by u/someone in r/pics')
+        expect(cardTexts[1]).toContain('On: A picture of a cat')
+        expect(cardTexts[2]).toContain('A link alone')
+        expect(cardTexts[2]).toMatch(/Found removed 3 hours ago, by its own page on Reddit\./)
+        // The link by its domain, in a tab of its own, with no referrer
+        const away = Array.from(document.querySelectorAll('a')).filter(a => /^example\.(com|org)$/.test(a.textContent))
+        expect(away.map(a => [a.textContent, a.getAttribute('href')])).toEqual([
+            ['example.com', 'https://www.example.com/story'],
+            ['example.org', 'https://example.org/'],
+        ])
+        for (const a of away) {
+            expect(a.getAttribute('target')).toBe('_blank')
+            expect(a.getAttribute('rel')).toBe('noopener noreferrer')
+            // React sets it as referrerPolicy, which a browser's HTML page
+            // lowercases and linkedom keeps as given
+            expect(a.getAttribute('referrerpolicy') ?? a.getAttribute('referrerPolicy')).toBe('no-referrer')
+        }
+        const links = Array.from(document.querySelectorAll('a')).filter(a => a.textContent === 'Open on Reddit ↗')
+        expect(links.map(a => a.getAttribute('href'))).toEqual([
+            'https://www.reddit.com/comments/p',
+            'https://www.reddit.com/comments/post/-/a?context=3',
+            'https://www.reddit.com/comments/q',
+        ])
+        expect(text()).not.toContain('Words of t3_held')
+        expect(text()).not.toMatch(/monitor|track|alert|archive/i)
+    })
+
+    it('forgets a post’s copy, and tells the background which', async () => {
+        await keepPosts([post('t3_p')], 'thread')
+        await showPost('t3_p', true, NOW)
+        const { words, buttons, cards } = await openRemovals()
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t3_p']))
+        buttons('Forget this copy')[0].click()
+        await vi.waitFor(() => expect(cards()).toBe(0))
+        expect(asked).toContainEqual({ action: 'archive-forget', ids: ['t3_p'] })
+        expect((await keptRemovals('', 0, 50)).total).toBe(0)
     })
 
     it('says none yet when nothing was found removed', async () => {

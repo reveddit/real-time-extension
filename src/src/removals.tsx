@@ -1,8 +1,9 @@
 // "Removed posts and comments you read" (SUBREDDIT-REMOVALS-PLAN-2026-12.md,
-// Step 1): other people's comments that moderators or Reddit removed after the
-// person read them, by community, from the copies the personal archive keeps. Built
-// only from what the archive found on thread pages: it reads nothing of
-// Reddit's. It looks like History, which is the person's own posts and
+// Steps 1 and 3): other people's posts and comments that moderators or Reddit
+// removed after the person read them, by community, from the copies the
+// personal archive keeps. Built only from what the archive found on Reddit's
+// pages as the person read them, and by its checks: it reads nothing of
+// Reddit's itself. It looks like History, which is the person's own posts and
 // comments, but stays apart from it, and its words avoid "monitor", "track",
 // "alert" and "archive". Not web-accessible: a thread's note opens it through
 // the background (OPEN_REMOVALS). Everything it shows comes from the
@@ -38,12 +39,15 @@ import {
   REDDIT_REMOVAL_WARNING,
   REMOVALS_PAGE_SIZE,
   communityLabel,
+  isExternalLink,
   RemovalsCommunity,
   RemovedCopy,
 } from './archive-messages'
 
 const SR_PARAM = 'sr'
 const REDDIT = 'https://www.reddit.com/'
+// A post's copy (Step 3), which is its own thread
+const POST_ID = /^t3_[a-z0-9]{1,20}$/
 
 // The background's answer (archive-background.ts removalsPage), or none
 interface Answer {
@@ -206,9 +210,23 @@ const Row = styled.div`
   gap: ${tokens.space.md};
   margin: ${tokens.space.sm} 0;
 `
+// A post's own title, as kept, never Reddit's stand-in for it
+const PostTitle = styled.p`
+  margin: ${tokens.space.sm} 0 ${tokens.space.xs} 0;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+`
 
+// A removal's card. A post's names its own title, and its link by the link's
+// domain, opened in a new tab with no referrer and only over http or https off
+// Reddit's hosts, as it was kept; its words show when any were kept, which a
+// link or title-only post, or one only seen on old reddit's pages of posts,
+// hasn't. A comment's names its thread.
 function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: string) => void }) {
-  const link = redditItemUrl(copy.id, copy.post)
+  const isPost = POST_ID.test(copy.id)
+  const link = isPost ? redditItemUrl(copy.id) : redditItemUrl(copy.id, copy.post)
+  const away = isPost && isExternalLink(copy.link) ? copy.link : undefined
   const [warned, setWarned] = useState(false)
   return (
     <Card>
@@ -229,26 +247,40 @@ function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: str
           </Badge>
         )}
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
-          comment by <Author>{authorName(copy.author)}</Author> in{' '}
+          {isPost ? 'post' : 'comment'} by <Author>{authorName(copy.author)}</Author> in{' '}
           <Subreddit>{communityLabel(copy.subreddit)}</Subreddit>
         </span>
       </CardHeader>
       {copy.byReddit && warned && <CardLine>{REDDIT_REMOVAL_WARNING}</CardLine>}
       <CardMeta>
-        {copy.created ? <span title={fullTime(copy.created)}>written {ago(copy.created)}</span> : null}
+        {copy.created ? (
+          <span title={fullTime(copy.created)}>
+            {isPost ? 'posted' : 'written'} {ago(copy.created)}
+          </span>
+        ) : null}
         {copy.score !== undefined && (
           <span>
             {copy.score.toLocaleString('en-US')} {copy.score === 1 ? 'point' : 'points'}
           </span>
         )}
       </CardMeta>
-      <Words html={copy.html} />
-      <CardLine>
-        On:{' '}
-        <BlueLink href={link} target="_blank" rel="noreferrer">
-          {copy.title || `a thread in ${communityLabel(copy.subreddit)}`}
-        </BlueLink>
-      </CardLine>
+      {isPost && <PostTitle>{copy.title}</PostTitle>}
+      {away && (
+        <CardLine>
+          <BlueLink href={away} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+            {new URL(away).hostname.replace(/^www\./, '')}
+          </BlueLink>
+        </CardLine>
+      )}
+      {(!isPost || copy.html) && <Words html={copy.html} />}
+      {!isPost && (
+        <CardLine>
+          On:{' '}
+          <BlueLink href={link} target="_blank" rel="noreferrer">
+            {copy.title || `a thread in ${communityLabel(copy.subreddit)}`}
+          </BlueLink>
+        </CardLine>
+      )}
       <CardLine title={`Read ${fullTime(copy.readAt)}, found removed ${fullTime(copy.removedAt)}`}>
         {keptLine(copy)}
       </CardLine>
@@ -422,8 +454,9 @@ function Removals() {
                   {c.unconfirmed > 0 && (
                     <span
                       title={
-                        "Comments you read there that Reddit's threads no longer show, " +
-                        'removed by moderators or by Reddit, or deleted by their authors, not yet known which'
+                        "Posts and comments you read there that Reddit's pages no longer show, or show under its " +
+                        'notice alone: removed by moderators or by Reddit, deleted by their authors, or held for ' +
+                        'review, not yet known which'
                       }
                     >
                       {' '}
@@ -462,7 +495,7 @@ function Removals() {
           anchor={forgetFrom}
           title={`Forget all copies from ${communityLabel(chosen)}`}
           text={
-            `This deletes every comment you read in ${communityLabel(chosen)} that's kept in this browser, ` +
+            `This deletes every post and comment you read in ${communityLabel(chosen)} that's kept in this browser, ` +
             "not only the removed ones shown here. It can't be undone."
           }
           confirmLabel="forget"

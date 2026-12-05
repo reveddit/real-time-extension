@@ -441,6 +441,54 @@ describe('the removals page, and the link that opens it', () => {
         ])
     })
 
+    // Step 3: a post's copy is listed and forgotten as a comment's is
+    it('lists a removed post with the comments, and forgets its copy by its id, telling Reddit tabs', async () => {
+        const told = []
+        const query = vi.spyOn(browserMock.tabs, 'query').mockResolvedValue([{ id: 7, url: WWW + THREAD }])
+        const send = vi.spyOn(browserMock.tabs, 'sendMessage').mockImplementation(async (id, message) => {
+            told.push([id, message])
+        })
+        try {
+            await removed()
+            await background.send(MESSAGES['archive-post-show'], tabSender(WWW + THREAD))
+            const listed = await background.send({ action: 'archive-removals' }, removalsTab())
+            expect(listed).toMatchObject({ ok: true, communities: [{ name: 'pics', removed: 2, unconfirmed: 0 }], total: 2 })
+            expect(listed.copies.find(copy => copy.id === POST)).toMatchObject({
+                post: POST,
+                title: 'Why did the Romans build roads?',
+                link: 'https://example.com/story',
+                how: 'thread',
+            })
+            expect(await background.send({ action: 'archive-forget', ids: [POST] }, removalsTab())).toEqual({
+                ok: true,
+                forgotten: 1,
+            })
+            await vi.waitFor(() => expect(told).toHaveLength(1))
+        } finally {
+            query.mockRestore()
+            send.mockRestore()
+        }
+        expect(told).toEqual([[7, { action: 'archive-forgotten', ids: [POST] }]])
+        expect(await keptPosts()).toBe(0)
+        expect(await kept()).toBe(1)
+    })
+
+    // Off after copies were kept, it says they stay: posts alone count
+    it('tells it while off that the copies kept stay, when only posts were kept', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: NOW - 60 * 60 * 1000 } })
+        _resetArchiveBackground()
+        await background.send(MESSAGES['archive-posts-save'], tabSender(WWW + POSTS_PAGE))
+        expect(await keptPosts()).toBe(1)
+        expect(await kept()).toBe(0)
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: NOW - 60 * 60 * 1000 } })
+        _resetArchiveBackground()
+        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({
+            ok: false,
+            error: 'off',
+            kept: true,
+        })
+    })
+
     it.each([
         ['a Firefox private window', { incognito: true }],
         ['a Firefox container tab', { cookieStoreId: 'firefox-container-1' }],
@@ -483,7 +531,7 @@ describe('the removals page, and the link that opens it', () => {
         ['a forget of nothing named', { action: 'archive-forget' }],
         ['a forget of ids and a community at once', { action: 'archive-forget', ids: ['t1_a'], community: 'pics' }],
         ['a forget of ids not a list', { action: 'archive-forget', ids: 't1_a' }],
-        ['a forget of a post', { action: 'archive-forget', ids: [POST] }],
+        ['a forget of an account', { action: 'archive-forget', ids: ['t2_someone'] }],
         ['a forget of every community', { action: 'archive-forget', community: '' }],
     ])('refuses %s, and forgets nothing', async (_, message) => {
         await removed()

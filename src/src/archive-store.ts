@@ -979,25 +979,37 @@ export const seenSince = (since: number): Promise<number> =>
         request(store.index(BY_LAST_SEEN).count(IDBKeyRange.lowerBound(since))),
     )
 
-// The removals page's read: each community with a kept comment found removed
-// or missing, the newest removal's first, with how many of each; and one
-// community's removals, named in any case, or all of them, newest found
-// first, a page at a time, with their threads' titles. A community shows by
-// the name its newest record gives it. A bare record is no removal.
+// The removals page's read: each community with a kept comment or post found
+// removed or missing, the newest removal's first, with how many of each; and
+// one community's removals, named in any case, or all of them, newest found
+// first, comments and posts together (Step 3), a page at a time, a comment
+// with its thread's title and a post with its own and its link. A community
+// shows by the name its newest record gives it. A bare record is no removal,
+// and a post under Reddit's banner alone is only counted, as a missing
+// comment is.
 export const keptRemovals = (
     community: string,
     offset: number,
     limit: number,
 ): Promise<{ communities: RemovalsCommunity[]; copies: RemovedCopy[]; total: number }> =>
-    inTransaction('readonly', async (store, threads) => {
+    inTransaction('readonly', async (store, threads, _stretches, posts) => {
         // Found removed, newest first, and missing but not known why: each
-        // index holds only those
-        const removals = ((await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[])
-            .filter(kept => !kept.deletedAt)
-            .reverse()
-        const missing = ((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[])
-            .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt)
-            .reverse()
+        // index holds only those. Each kind is read newest first, then the two
+        // merged, keeping that order where two were found at once.
+        const removals = [
+            ...((await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[])
+                .filter(kept => !kept.deletedAt)
+                .reverse(),
+            ...((await request(posts.index(BY_REMOVED_AT).getAll())) as KeptPost[]).reverse(),
+        ].sort((a, b) => b.removedAt! - a.removedAt!)
+        const missing = [
+            ...((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[])
+                .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt)
+                .reverse(),
+            ...((await request(posts.index(BY_GONE_AT).getAll())) as KeptPost[])
+                .filter(kept => !kept.removedAt && !kept.liveAt)
+                .reverse(),
+        ].sort((a, b) => b.goneAt! - a.goneAt!)
         type Counted = RemovalsCommunity & { newest: number; lastGone: number }
         const counts = new Map<string, Counted>()
         const countOf = (name: string) => {
@@ -1023,14 +1035,15 @@ export const keptRemovals = (
         const matching = wanted ? removals.filter(kept => kept.subreddit.toLowerCase() === wanted) : removals
         const page = matching.slice(offset, offset + limit)
         const titles = new Map<string, string>()
-        for (const post of new Set(page.map(kept => kept.post))) {
-            const thread: KeptThread | undefined = await request(threads.get(post))
-            if (thread?.title) titles.set(post, thread.title)
+        for (const kept of page) {
+            if (!('post' in kept) || titles.has(kept.post)) continue
+            const thread: KeptThread | undefined = await request(threads.get(kept.post))
+            if (thread?.title) titles.set(kept.post, thread.title)
         }
-        const copies = page.map(
-            ({ id, post, subreddit, author, created, score, html, readAt, removedAt, how, byReddit }) => ({
+        const copies = page.map((kept): RemovedCopy => {
+            const { id, subreddit, author, created, score, html, readAt, removedAt, how, byReddit } = kept
+            const shown = {
                 id,
-                post,
                 subreddit,
                 author,
                 ...(created && { created }),
@@ -1040,9 +1053,14 @@ export const keptRemovals = (
                 removedAt: removedAt!,
                 ...(how && { how }),
                 ...(byReddit && { byReddit }),
-                ...(titles.has(post) && { title: titles.get(post) }),
-            }),
-        )
+            }
+            // A post is its own thread: its title is its own, and its link
+            // where it has one
+            if (!('post' in kept)) {
+                return { ...shown, post: id, title: kept.title, ...(kept.link && { link: kept.link }) }
+            }
+            return { ...shown, post: kept.post, ...(titles.has(kept.post) && { title: titles.get(kept.post) }) }
+        })
         return { communities, copies, total: matching.length }
     })
 

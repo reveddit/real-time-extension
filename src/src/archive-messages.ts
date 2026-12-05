@@ -341,9 +341,11 @@ export interface ListingStretch {
 // A community as Reddit names it: a profile's (u_name) as u/name
 export const communityLabel = (name: string) => (name.startsWith('u_') ? `u/${name.slice(2)}` : `r/${name}`)
 
-// What the removals page gets: each community with a kept comment found
-// removed, or missing and not known why, as a number; and a page of removals,
-// newest found first, with their threads' titles where kept
+// What the removals page gets: each community with a kept comment or post
+// found removed, or missing and not known why, as a number; and a page of
+// removals, newest found first: a comment with its thread's title where kept,
+// a post (a t3_ id, its own post) with its own title and its link where it
+// has one (isExternalLink)
 export interface RemovalsCommunity {
     name: string
     removed: number
@@ -362,4 +364,5 @@ export interface RemovedCopy {
     how?: RemovalHow
     byReddit?: true
     title?: string
+    link?: string
 }
