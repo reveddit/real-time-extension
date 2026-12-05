@@ -24,6 +24,7 @@ import {
     packedThread,
     oldComment,
     oldThread,
+    WORD_FORMS,
 } from '../reddit-markup.js'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import {
@@ -225,6 +226,15 @@ describe('saving what a new reddit thread shows', () => {
         ])
         // A picture left alone isn't nothing, and words around a stand-in are words
         expect(savedIds()).toEqual(['t1_picture', 't1_quoting'])
+    })
+
+    // The same forms a check of a comment's own page reads (archive_check.test.js)
+    it('takes each form of a comment’s words as a check reads it: erased, Reddit’s stand-in, or kept', async () => {
+        const forms = WORD_FORMS.map(([, options, page], i) => ({ id: `t1_form${i}`, options, page }))
+        await open(THREAD, thread(forms.map(({ id, options }) => comment(id, options))))
+        const ids = page => forms.filter(form => form.page === page).map(form => form.id)
+        expect(sentOf('archive-drop').flatMap(m => m.ids)).toEqual(ids('erased'))
+        expect(savedIds()).toEqual(ids('kept'))
     })
 
     it('keeps a collapsed comment, whose words are still on the page', async () => {

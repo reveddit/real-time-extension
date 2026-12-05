@@ -184,6 +184,34 @@ export const commentPage = (id, { post = POST, ...options } = {}) =>
     comment(id, { post, ...options, attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' ') }) +
     `</shreddit-comment-tree>`
 
+// A live author's comment, its words in each form an author's edit or Reddit
+// leaves them (comment's options), with how a thread page takes it
+// (archive-page.ts): erased, so its copy goes as a deletion's does; Reddit's
+// stand-in, neither kept nor dropped; or kept, as words of its own. A check of
+// its own page reads 'live' only what a thread page keeps (K1).
+export const WORD_FORMS = [
+    ['"[deleted]"', { text: '[deleted]' }, 'erased'],
+    ['"[removed]"', { text: '[removed]' }, 'erased'],
+    ['" [Deleted] ", in another case', { text: ' [Deleted] ' }, 'erased'],
+    ['"[REMOVED]"', { text: '[REMOVED]' }, 'erased'],
+    ['nothing but empty wrappers', { html: '<p> </p><div></div>' }, 'erased'],
+    ['only a space written as "&nbsp;"', { html: '<p>&nbsp;</p>' }, 'erased'],
+    ['only spaces written by their numbers', { html: '<p>&#160;&#x2003;</p>' }, 'erased'],
+    ['"[deleted]" written with an entity', { html: '<p>&#91;deleted]</p>' }, 'erased'],
+    ['Reddit’s stand-in', { text: '[ Removed by Reddit ]' }, 'stand-in'],
+    ['Reddit’s stand-in with its reason', { text: '[ Removed by Reddit on account of violating the content policy. ]' }, 'stand-in'],
+    [
+        'Reddit’s stand-in with its link',
+        {
+            html: '<p>[ Removed by Reddit on account of violating the <a href="https://www.redditinc.com/policies/content-policy">content policy</a>. ]</p>',
+        },
+        'stand-in',
+    ],
+    ['a picture alone', { html: '<p><img src="https://i.redd.it/x.gif"></p>' }, 'kept'],
+    ['words around "[deleted]"', { text: 'it said [deleted] before' }, 'kept'],
+    ['words with an entity', { text: 'fish &amp; chips' }, 'kept'],
+]
+
 // A new reddit page as served: the comment tree packed in a <template>, which
 // Reddit's script unpacks after the page loads
 export const packedThread = (comments, { post = POST } = {}) =>

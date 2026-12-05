@@ -13,7 +13,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { res, blockPage } from '../mocks/responses.js'
-import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment } from '../reddit-markup.js'
+import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment, WORD_FORMS } from '../reddit-markup.js'
 import { ownCommentVerdict } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
@@ -47,6 +47,12 @@ describe("a comment's own page", () => {
         ['Reddit’s challenge', '<html><body><form><input name="jsc_token" value="x"></form>js_challenge</body></html>', 'unknown'],
     ])('reads %s', (_, html, verdict) => {
         expect(ownCommentVerdict(html, ID)).toBe(verdict)
+    })
+
+    // Never Reddit's stand-in or what an author's edit erased, which a thread
+    // page doesn't keep as words: those read unknown, never live
+    it.each(WORD_FORMS)('reads %s with a live author as a thread page takes it', (_, options, page) => {
+        expect(ownCommentVerdict(commentPage(ID, options), ID)).toBe(page === 'kept' ? 'live' : 'unknown')
     })
 
     it('reads the attributes in any case, as Reddit serves them (thingId, postId)', () => {

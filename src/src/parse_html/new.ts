@@ -25,7 +25,7 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
-import { DELETED_AUTHOR, isPlaceholderText, VIEWER_BLOCKED } from '../common'
+import { DELETED_AUTHOR, isErasedText, isPlaceholderText, VIEWER_BLOCKED } from '../common'
 import { CheckVerdict } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
@@ -441,19 +441,39 @@ const hasBareAttr = (tagAttrs: string, name: string): boolean =>
     )
 // Where a comment's own part ends: its first reply, or its end
 const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
-// Words of a comment's own, in its own part: something in its text slot, a
-// picture alone too, but never only Reddit's stand-in ("[ Removed by Reddit ]")
-// nor empty wrappers
+// Words of a comment's own, in its own part, as a thread page takes them
+// (archive-page.ts): something in its text slot, a picture alone too, but never
+// only Reddit's stand-in ("[ Removed by Reddit ]") nor what an author's edit
+// erased: "[deleted]" or "[removed]" in any case (isErasedText), or nothing but
+// empty wrappers and spaces, "&nbsp;" too
 const MEDIA_TAG_REGEX = /<(?!(?:div|span|p|br)\b)[a-z]/i
+// Characters written as entities, read as a page's text reads them
+const NAMED_ENTITIES: Record<string, string> = {
+    nbsp: ' ',
+    ensp: ' ',
+    emsp: ' ',
+    thinsp: ' ',
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+}
+const decodeEntities = (text: string) =>
+    text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (entity, hex, decimal, name) => {
+        if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? entity
+        const code = hex ? parseInt(hex, 16) : parseInt(decimal, 10)
+        return code <= 0x10ffff ? String.fromCodePoint(code) : entity
+    })
 const hasOwnWords = (own: string, slots: string[]): boolean => {
     for (const m of own.matchAll(SLOT_TAG_REGEX)) {
         if (!slots.includes(m[2])) continue
         const inner = elementInner(own, (m.index || 0) + m[0].length, m[1]).replace(/<!--[\s\S]*?-->/g, '')
-        const text = inner
-            .replace(/<[^>]*>/g, ' ')
+        const text = decodeEntities(inner.replace(/<[^>]*>/g, ' '))
             .replace(/\s+/g, ' ')
             .trim()
-        if (text ? !isPlaceholderText(text) && text !== VIEWER_BLOCKED : MEDIA_TAG_REGEX.test(inner)) return true
+        const words = !isPlaceholderText(text) && !isErasedText(text) && text !== VIEWER_BLOCKED
+        if (text ? words : MEDIA_TAG_REGEX.test(inner)) return true
     }
     return false
 }
@@ -469,6 +489,8 @@ export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict
         const rest = html.slice((m.index || 0) + m[0].length)
         const end = rest.search(OWN_PART_END_REGEX)
         const own = end < 0 ? rest : rest.slice(0, end)
+        // A real author with Reddit's stand-in or erased words reads unknown,
+        // never live
         if (author !== DELETED_AUTHOR) {
             return author && !author.startsWith('[') && hasOwnWords(own, markup.commentTextSlots) ? 'live' : 'unknown'
         }
