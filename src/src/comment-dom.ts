@@ -88,6 +88,23 @@ export function newRedditMark(comment: Element): number | undefined {
     return edit ? utcMs(edit.getAttribute('ts')) || EDITED_UNTIMED : NOT_EDITED
 }
 
+// A moderator's view: any element of the page, template markup included,
+// carrying one of moderatorViewAttributes, as old reddit's data-can-ban on
+// every comment of a moderator's listing (the moderator round, save 06) and
+// new reddit's mod-mode on the moderators' menus drawn with a post. Nothing is
+// kept or judged on a community's comment page or pages of posts so shown,
+// nor of a thread page's post (SUBREDDIT-REMOVALS-PLAN-2026-12.md, Steps 2 and 3).
+export const isModeratorView = () => {
+    const selector = getMarkupConfig()
+        .moderatorViewAttributes.map(name => `[${name.toLowerCase()}]`)
+        .join(', ')
+    if (!selector) return false
+    if (document.querySelector(selector)) return true
+    return Array.from(document.querySelectorAll('template')).some(
+        template => !!(template as HTMLTemplateElement).content?.querySelector(selector),
+    )
+}
+
 // Old reddit's mark of Reddit's own removal: the comment's words box
 // (.entry .usertext-body) carries a class of Reddit's own, admin_takedown
 // (markup-config.ts redditRemovalClasses), whatever it holds, which no author

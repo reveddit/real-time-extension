@@ -33,6 +33,7 @@ import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEP
 import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
+import { threadPost, threadPostEl } from './archive-posts'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -47,6 +48,7 @@ import {
     MAX_TITLE,
     listingCommunity,
     PageComment,
+    PagePost,
     ShownCopy,
 } from './archive-messages'
 
@@ -197,6 +199,10 @@ class Arrival {
     private toSave: PageComment[] = []
     // The thread's title, once the page shows it, sent with its comments
     private title = ''
+    // The post at the top (Step 3): looked at once the page shows it, and
+    // never one Back put back. Read live, it's kept with the comments.
+    private postLooked = false
+    private postToSave?: PagePost
     // Moderators' tombstones, and comments Reddit's mark is on, by id: to ask
     // about, and asked about
     private toAsk = new Map<string, Element>()
@@ -220,6 +226,7 @@ class Arrival {
         this.missing = new MissingComments(isNewReddit, ctx.post, ctx.focus, ctx.subreddit)
         const selector = isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT
         document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
+        this.lookAtPost(presentSeen)
         this.watch = observe(document, selector, el => {
             if (!this.stopped && this.take(el, Date.now())) this.readSoon()
         })
@@ -252,6 +259,21 @@ class Arrival {
         met.add(el)
         this.queue.set(el, seen)
         return true
+    }
+
+    // The post, once its element is on the page: kept when read live
+    private lookAtPost(seen: number) {
+        if (this.postLooked || this.stopped) return
+        const el = threadPostEl(this.isNewReddit, this.ctx.post)
+        if (!el) return
+        this.postLooked = true
+        if (met.has(el)) return
+        met.add(el)
+        const shown = threadPost(this.isNewReddit, el, this.ctx, seen)
+        if (shown?.state === 'live') {
+            this.postToSave = shown.post
+            this.sendSoon()
+        }
     }
 
     private whenHidden = () => {
@@ -327,7 +349,13 @@ class Arrival {
         getFullIDsFromPath(window.location.pathname)[0] === this.ctx.post
 
     private sendSoon() {
-        if (this.sendTimer || this.stopped || !(this.toSave.length || this.toAsk.size || this.toDrop.size)) return
+        if (
+            this.sendTimer ||
+            this.stopped ||
+            !(this.toSave.length || this.toAsk.size || this.toDrop.size || this.postToSave)
+        ) {
+            return
+        }
         this.sendTimer = setTimeout(() => {
             this.sendTimer = undefined
             this.send()
@@ -340,10 +368,18 @@ class Arrival {
             this.stop(false)
             return
         }
+        this.lookAtPost(Date.now())
         if (this.toSave.length) this.title ||= threadTitle(this.isNewReddit, this.ctx.post)
         const title = this.title ? { post: this.ctx.post, title: this.title } : {}
+        // The post goes with the first batch, or on its own
+        const posts = this.postToSave ? { post: this.ctx.post, posts: [this.postToSave] } : {}
+        this.postToSave = undefined
+        if (posts.posts && !this.toSave.length) message({ action: ARCHIVE_SAVE, comments: [], ...title, ...posts })
+        let first = true
         while (this.toSave.length) {
-            message({ action: ARCHIVE_SAVE, comments: this.toSave.splice(0, MAX_SAVE_BATCH), ...title })
+            const batch = this.toSave.splice(0, MAX_SAVE_BATCH)
+            message({ action: ARCHIVE_SAVE, comments: batch, ...title, ...(first && posts) })
+            first = false
         }
         while (this.toDrop.size) {
             const ids = [...this.toDrop].slice(0, MAX_ASKED)
@@ -418,6 +454,7 @@ class Arrival {
         this.marks.clear()
         this.toDrop.clear()
         this.toSave = []
+        this.postToSave = undefined
     }
 }
 

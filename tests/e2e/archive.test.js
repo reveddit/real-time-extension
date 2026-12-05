@@ -1586,7 +1586,7 @@ test.describe('the removals page', () => {
         })
         expect(after).toMatchObject({
             version: 2,
-            stores: ['comments', 'stretches', 'threads'],
+            stores: ['comments', 'posts', 'stretches', 'threads', 'totals'],
             indexes: ['communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
             count: COUNT,
         })

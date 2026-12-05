@@ -17,6 +17,7 @@
 // community the tab shows (archive-background.ts).
 import { getFullIDsFromPath, isTitleStandIn, VIEWER_BLOCKED, DELETED_AUTHOR } from './common'
 import {
+    isModeratorView,
     isOldRedditTakedown,
     oldRedditMark,
     oldRedditMarkedRemoved,
@@ -164,20 +165,6 @@ const renderLine = () =>
     getMarkupConfig()
         .renderLineClasses.map(name => document.getElementsByClassName(name)[0])
         .find(Boolean)?.textContent
-// A moderator's view: any element of the page, template markup included,
-// carrying one of moderatorViewAttributes, as old reddit's data-can-ban on
-// every comment of a moderator's listing (the moderator round, save 06)
-const isModeratorView = () => {
-    const selector = getMarkupConfig()
-        .moderatorViewAttributes.map(name => `[${name.toLowerCase()}]`)
-        .join(', ')
-    if (!selector) return false
-    if (document.querySelector(selector)) return true
-    return Array.from(document.querySelectorAll('template')).some(
-        template => !!(template as HTMLTemplateElement).content?.querySelector(selector),
-    )
-}
-
 // A comment the list shows, with what the judge reads of it
 interface Thing {
     el: HTMLElement

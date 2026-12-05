@@ -1,0 +1,651 @@
+// The personal archive's posts (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md):
+// the store's posts (archive-store.ts keepPosts) and what a thread page reads
+// of its post at the top (archive-posts.ts, archive-page.ts), on pages built
+// like Reddit's (../reddit-markup.js) and a fake IndexedDB.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { parseHTML, DOMParser } from 'linkedom'
+import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import {
+    POST,
+    THREAD,
+    SUBREDDIT,
+    CREATED_MS,
+    comment,
+    commentTree,
+    postElement,
+    oldComment,
+    oldPost,
+    oldThread,
+} from '../reddit-markup.js'
+import { setMarkupConfig } from '../../src/src/markup-config'
+import {
+    archiveUsage,
+    clearArchive,
+    closeArchiveStore,
+    forgetCopies,
+    keepComments,
+    keepPosts,
+    pruneArchive,
+} from '../../src/src/archive-store'
+
+const { startArchive, _resetArchivePage, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+const { threadPost, threadPostEl } = await import('../../src/src/archive-posts')
+const { NOT_EDITED, EDITED_UNTIMED, EDIT_UNSHOWN } = await import('../../src/src/archive-messages')
+
+const DAY = 24 * 60 * 60 * 1000
+const HOUR = 60 * 60 * 1000
+const NOW = Date.UTC(2026, 10, 30, 12)
+
+// --- The store ---
+
+const post = (id, changes = {}) => ({
+    id,
+    subreddit: 'Pics',
+    author: 'poster',
+    created: NOW - 2 * DAY,
+    title: 'A question about the Romans',
+    html: '<p>What did they eat?</p>',
+    seen: NOW - DAY,
+    ...changes,
+})
+const comment_ = (id, changes = {}) => ({
+    id,
+    post: 't3_thread',
+    parent: 't3_thread',
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - 2 * DAY,
+    html: '<p>Words</p>',
+    seen: NOW - DAY,
+    ...changes,
+})
+
+const openDb = () =>
+    new Promise((resolve, reject) => {
+        const r = indexedDB.open('personal-archive')
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = () => reject(r.error)
+    })
+// Everything in a store, by key
+const stored = async (name = 'posts', key = 'id') => {
+    const db = await openDb()
+    const all = await new Promise(resolve => {
+        const r = db.transaction(name).objectStore(name).getAll()
+        r.onsuccess = () => resolve(r.result)
+    })
+    db.close()
+    return Object.fromEntries(all.map(record => [record[key], record]))
+}
+// A post's record changed as a later step's reads change it (its removal
+// found, a check's answer), written straight to the store
+const changePost = async (id, changes) => {
+    const db = await openDb()
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction('posts', 'readwrite')
+        const store = tx.objectStore('posts')
+        const r = store.get(id)
+        r.onsuccess = () => store.put({ ...r.result, ...changes })
+        tx.oncomplete = resolve
+        tx.onerror = () => reject(tx.error)
+    })
+    db.close()
+}
+
+describe('the store’s posts', () => {
+    beforeEach(async () => {
+        closeArchiveStore()
+        await new Promise(resolve => {
+            const r = indexedDB.deleteDatabase('personal-archive')
+            r.onsuccess = r.onerror = r.onblocked = resolve
+        })
+    })
+    afterEach(() => closeArchiveStore())
+
+    it('keeps a post a thread page showed, its community lowercased, counted apart from comments', async () => {
+        expect(await keepPosts([post('t3_a', { link: 'https://example.com/story', score: 12 })], 'thread')).toBe(1)
+        const { t3_a } = await stored()
+        expect(t3_a).toEqual({
+            id: 't3_a',
+            subreddit: 'Pics',
+            community: 'pics',
+            author: 'poster',
+            created: NOW - 2 * DAY,
+            title: 'A question about the Romans',
+            html: '<p>What did they eat?</p>',
+            link: 'https://example.com/story',
+            score: 12,
+            firstSeen: NOW - DAY,
+            readAt: NOW - DAY,
+            lastSeen: NOW - DAY,
+            bytes: expect.any(Number),
+        })
+        await keepComments([comment_('t1_a')])
+        const { t1_a } = await stored('comments')
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: t1_a.bytes + t3_a.bytes })
+    })
+
+    it('takes a later read’s text and moves when its text was read, and leaves an earlier one’s', async () => {
+        await keepPosts([post('t3_a', { html: '<p>First</p>', seen: NOW - DAY })], 'thread')
+        await keepPosts([post('t3_a', { html: '<p>Edited</p>', seen: NOW - HOUR })], 'thread')
+        await keepPosts([post('t3_a', { html: '<p>Older</p>', seen: NOW - 2 * HOUR })], 'thread')
+        expect((await stored()).t3_a).toMatchObject({
+            html: '<p>Edited</p>',
+            firstSeen: NOW - DAY,
+            readAt: NOW - HOUR,
+            lastSeen: NOW - HOUR,
+        })
+    })
+
+    it('moves only when it was seen for a read that lists it without its text, as old reddit’s pages of posts do', async () => {
+        await keepPosts([post('t3_a', { seen: NOW - DAY, score: 12 })], 'thread')
+        const { html: _, ...listed } = post('t3_a', { seen: NOW - HOUR, score: 40, author: '[deleted]' })
+        await keepPosts([listed], 'new')
+        const { t3_a } = await stored()
+        expect(t3_a).toMatchObject({
+            html: '<p>What did they eat?</p>',
+            author: 'poster',
+            score: 12,
+            firstSeen: NOW - DAY,
+            readAt: NOW - DAY,
+            lastSeen: NOW - HOUR,
+        })
+        expect(t3_a).not.toHaveProperty('textUnread')
+        // First kept from such a read: no text yet, read when first seen
+        await keepPosts([{ ...listed, id: 't3_b' }], 'new')
+        expect((await stored()).t3_b).toMatchObject({
+            html: '',
+            author: '[deleted]',
+            score: 40,
+            readAt: NOW - HOUR,
+            listingOnly: true,
+            textUnread: true,
+        })
+    })
+
+    it('takes the text of a read made before the textless one it was first kept from, with that read’s time', async () => {
+        const { html: _, ...listed } = post('t3_a', { seen: NOW - HOUR, score: 40 })
+        await keepPosts([listed], 'new')
+        await keepPosts([post('t3_a', { seen: NOW - 2 * HOUR, score: 30 })], 'thread')
+        const { t3_a } = await stored()
+        expect(t3_a).toMatchObject({
+            html: '<p>What did they eat?</p>',
+            score: 30,
+            firstSeen: NOW - 2 * HOUR,
+            readAt: NOW - 2 * HOUR,
+            lastSeen: NOW - HOUR,
+        })
+        expect(t3_a).not.toHaveProperty('textUnread')
+        expect(t3_a).not.toHaveProperty('listingOnly')
+        // Then an older read of its text leaves the one it has
+        await keepPosts([post('t3_a', { html: '<p>Older</p>', seen: NOW - 3 * HOUR })], 'thread')
+        expect((await stored()).t3_a).toMatchObject({ html: '<p>What did they eat?</p>', readAt: NOW - 2 * HOUR })
+    })
+
+    it('keeps its first title and link, and never a title Reddit put in place of its own', async () => {
+        await keepPosts([post('t3_a', { link: 'https://example.com/one' })], 'thread')
+        await keepPosts(
+            [post('t3_a', { title: 'Another title', link: 'https://example.com/two', seen: NOW - HOUR })],
+            'thread',
+        )
+        await keepPosts([post('t3_a', { title: '[ Removed by moderator ]', seen: NOW })], 'thread')
+        await keepPosts([post('t3_b', { title: '[ Removed by Reddit ]' })], 'thread')
+        const kept = await stored()
+        expect(kept.t3_a).toMatchObject({
+            title: 'A question about the Romans',
+            link: 'https://example.com/one',
+            lastSeen: NOW - HOUR,
+        })
+        expect(kept.t3_b).toBeUndefined()
+        expect((await archiveUsage()).posts).toBe(1)
+    })
+
+    it('clears a removal, its going missing, a check’s answers and its live mark found before a later read, and keeps those found after', async () => {
+        await keepPosts([post('t3_a'), post('t3_b')], 'thread')
+        const found = {
+            removedAt: NOW - 2 * HOUR,
+            how: 'thread',
+            byReddit: true,
+            goneAt: NOW - 2 * HOUR,
+            checkedAt: NOW - 2 * HOUR,
+        }
+        await changePost('t3_a', found)
+        await changePost('t3_b', { ...found, liveAt: NOW - 2 * HOUR })
+        await keepPosts([post('t3_a', { seen: NOW - HOUR }), post('t3_b', { seen: NOW - 3 * HOUR })], 'new')
+        const kept = await stored()
+        expect(kept.t3_a).not.toHaveProperty('removedAt')
+        expect(kept.t3_a).not.toHaveProperty('how')
+        expect(kept.t3_a).not.toHaveProperty('byReddit')
+        expect(kept.t3_a).not.toHaveProperty('goneAt')
+        expect(kept.t3_a).not.toHaveProperty('checkedAt')
+        expect(kept.t3_b).toMatchObject({
+            removedAt: NOW - 2 * HOUR,
+            how: 'thread',
+            byReddit: true,
+            goneAt: NOW - 2 * HOUR,
+            liveAt: NOW - 2 * HOUR,
+        })
+    })
+
+    it('marks a post listed or glimpsed until its thread, or for a glimpse the new posts, shows it', async () => {
+        await keepPosts([post('t3_new'), post('t3_ranked'), post('t3_both')], 'ranked')
+        await keepPosts([post('t3_new', { id: 't3_new' })], 'new')
+        await keepPosts([post('t3_both', { seen: NOW - HOUR })], 'thread')
+        await keepPosts([post('t3_listed')], 'new')
+        await keepPosts([post('t3_listed', { seen: NOW - HOUR })], 'ranked')
+        const kept = await stored()
+        expect(kept.t3_ranked).toMatchObject({ listingOnly: true, glimpsed: true })
+        expect(kept.t3_new).toMatchObject({ listingOnly: true })
+        expect(kept.t3_new).not.toHaveProperty('glimpsed')
+        expect(kept.t3_both).not.toHaveProperty('listingOnly')
+        expect(kept.t3_both).not.toHaveProperty('glimpsed')
+        expect(kept.t3_listed).toMatchObject({ listingOnly: true })
+        expect(kept.t3_listed).not.toHaveProperty('glimpsed')
+    })
+
+    it('forgets posts by id and with their community’s copies, in any case, and clears them all', async () => {
+        await keepPosts([post('t3_a'), post('t3_b'), post('t3_c', { subreddit: 'news' })], 'thread')
+        await keepComments([comment_('t1_a')])
+        expect(await forgetCopies({ ids: ['t3_a'] })).toEqual(['t3_a'])
+        expect(await archiveUsage()).toMatchObject({ comments: 1, posts: 2 })
+        expect((await forgetCopies({ community: 'PICS' })).sort()).toEqual(['t1_a', 't3_b'])
+        expect(Object.keys(await stored())).toEqual(['t3_c'])
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 1, bytes: (await stored()).t3_c.bytes })
+        await clearArchive()
+        expect(await stored()).toEqual({})
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 0, bytes: 0 })
+    })
+
+    it('prunes posts not seen for the days chosen, counted apart', async () => {
+        await keepPosts([post('t3_old', { seen: NOW - 31 * DAY }), post('t3_new', { seen: NOW - DAY })], 'thread')
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 1, postsBySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t3_new'])
+        expect((await archiveUsage()).posts).toBe(1)
+    })
+
+    it('drops posts only glimpsed first when over the cap, so they never push out a thread', async () => {
+        // A thread visited long ago, and many glimpsed posts seen since
+        await keepComments([comment_('t1_a', { seen: NOW - 20 * DAY })])
+        const glimpses = Array.from({ length: 6 }, (_, i) => post(`t3_g${i}`, { seen: NOW - (10 - i) * DAY }))
+        await keepPosts(glimpses, 'ranked')
+        // One glimpsed post known removed stays with the rest
+        await changePost('t3_g0', { removedAt: NOW - DAY, how: 'thread' })
+        const { t1_a } = await stored('comments')
+        const cap = t1_a.bytes + (await stored()).t3_g0.bytes
+        const { postsBySize, bySize } = await pruneArchive(30, cap, NOW)
+        expect({ postsBySize, bySize }).toEqual({ postsBySize: 5, bySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t3_g0'])
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
+    })
+
+    it('drops threads and the other posts over the cap in one order, the longest unseen first', async () => {
+        await keepComments([comment_('t1_old', { post: 't3_t1', seen: NOW - 9 * DAY })])
+        await keepPosts([post('t3_p1', { seen: NOW - 8 * DAY })], 'thread')
+        await keepComments([comment_('t1_mid', { post: 't3_t2', seen: NOW - 7 * DAY })])
+        await keepPosts([post('t3_p2', { seen: NOW - 6 * DAY })], 'new')
+        const { t1_mid } = await stored('comments')
+        const { t3_p2 } = await stored()
+        expect(await pruneArchive(30, t1_mid.bytes + t3_p2.bytes, NOW)).toEqual({
+            byAge: 0,
+            bySize: 1,
+            postsByAge: 0,
+            postsBySize: 1,
+        })
+        expect(Object.keys(await stored())).toEqual(['t3_p2'])
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_mid'])
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: t1_mid.bytes + t3_p2.bytes })
+    })
+})
+
+// --- A thread page's post ---
+
+let sent, answers
+const sentOf = action => sent.filter(m => m.action === action)
+const postsSent = () => sentOf('archive-save').flatMap(m => m.posts || [])
+let window, document
+const open = async (path, body, { newReddit = true } = {}) => {
+    ;({ window, document } = parseHTML(
+        `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`,
+        { location: { pathname: path } },
+    ))
+    for (const [name, value] of Object.entries({
+        window,
+        document,
+        MutationObserver: window.MutationObserver,
+        Node: window.Node,
+        DOMParser,
+    })) {
+        vi.stubGlobal(name, value)
+    }
+    await startArchive(newReddit)
+    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+}
+const LOADED = CREATED_MS + HOUR
+const TEXT =
+    '<p>Read <object role="none"><a href="https://example.com/source">this source</a></object> first.</p>' +
+    '<p><img src="https://preview.redd.it/photo.jpg"> and <img src="https://example.com/photo.jpg"></p>'
+const KEPT_TEXT =
+    '<div><p>Read <a href="https://example.com/source">this source</a> first.</p>' +
+    '<p>[image] and <a href="https://example.com/photo.jpg">[image]</a></p></div>'
+// Old reddit's text is its .md's children, as a comment's words there are
+const KEPT_OLD_TEXT = KEPT_TEXT.slice('<div>'.length, -'</div>'.length)
+const newPost = (options = {}) =>
+    postElement(POST, {
+        author: 'op',
+        postTitle: 'Why did the  Romans build roads?',
+        created: '2026-11-27T07:00:00.123000+0000',
+        score: 7,
+        text: TEXT,
+        ...options,
+    })
+const oldPostThing = (options = {}) =>
+    oldPost(POST, {
+        title: 'Why did the Romans build roads?',
+        created: Date.UTC(2026, 10, 27, 7, 0, 0, 123),
+        score: 7,
+        url: `/r/${SUBREDDIT}/comments/abc123/a_title/`,
+        text: TEXT,
+        ...options,
+    })
+
+describe('a thread page’s post', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: LOADED })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        sent = []
+        answers = { 'archive-state': { ok: true, on: true } }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(structuredClone(message))
+            const answer = answers[message.action]
+            return typeof answer === 'function' ? answer(message) : answer
+        }
+        browserMock.runtime.onMessage = { addListener: () => {} }
+    })
+    afterEach(() => {
+        _resetArchivePage()
+        setMarkupConfig({})
+        vi.useRealTimers()
+    })
+
+    const expected = {
+        id: POST,
+        subreddit: SUBREDDIT,
+        author: 'op',
+        created: Date.UTC(2026, 10, 27, 7, 0, 0, 123),
+        title: 'Why did the Romans build roads?',
+        html: KEPT_TEXT,
+        score: 7,
+        seen: expect.any(Number),
+    }
+
+    it('keeps new reddit’s post with its first save: its title, author, time, score and text, its links’ wrappers kept and no link to Reddit’s media', async () => {
+        await open(THREAD, newPost() + commentTree([comment('t1_a')]))
+        expect(sentOf('archive-save')).toEqual([
+            expect.objectContaining({
+                comments: [expect.objectContaining({ id: 't1_a' })],
+                post: POST,
+                posts: [expected],
+            }),
+        ])
+    })
+
+    it('keeps old reddit’s post from its .thing, its text open in its expando', async () => {
+        await open(THREAD, oldThread([oldComment('t1_a')], { postThing: oldPostThing() }), { newReddit: false })
+        expect(postsSent()).toEqual([{ ...expected, html: KEPT_OLD_TEXT }])
+    })
+
+    it('sends the post on its own when no comment is kept, once a page', async () => {
+        await open(THREAD, newPost() + commentTree([]))
+        await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+        expect(sentOf('archive-save')).toEqual([
+            { action: 'archive-save', comments: [], post: POST, posts: [expected] },
+        ])
+    })
+
+    it.each([
+        ['a link that leaves Reddit', 'https://example.com/story', { link: 'https://example.com/story' }],
+        ['its own address', `https://www.reddit.com/r/${SUBREDDIT}/comments/abc123/a_title/`, {}],
+        ['an image on Reddit’s host', 'https://i.redd.it/abc.jpeg', {}],
+        ['a video on Reddit’s host', 'https://v.redd.it/abc', {}],
+        ['a gallery', 'https://www.reddit.com/gallery/abc123', {}],
+        ['a script', 'javascript:alert(1)', {}],
+    ])('keeps %s only when it leaves Reddit', async (_, link, kept) => {
+        await open(THREAD, newPost({ link, text: undefined }) + commentTree([]))
+        const [read] = postsSent()
+        expect(read).toEqual({ ...expected, html: '', ...kept })
+    })
+
+    it('keeps a picture or video in its text as a label, linked only over http or https off Reddit’s hosts', async () => {
+        const text =
+            '<p><img src="mailto:someone@example.com"> <img src="//i.redd.it/abc.png"> ' +
+            '<video src="http://example.com/clip.mp4"></video> <img src="https://cdn.redditmedia.com/x.png"></p>'
+        await open(THREAD, newPost({ text }) + commentTree([]))
+        expect(postsSent().map(read => read.html)).toEqual([
+            '<div><p>[image] [image] <a href="http://example.com/clip.mp4">[video]</a> [image]</p></div>',
+        ])
+    })
+
+    it('keeps no link in its text to Reddit’s media, as new reddit links a picture, and keeps its other links', async () => {
+        const text =
+            '<figure class="rte-media"><a href="https://preview.redd.it/abc.png?width=3024&amp;s=1" rel="noopener ugc">' +
+            '<img src="https://preview.redd.it/abc.png"></a></figure>' +
+            '<p><a href="https://www.reddit.com/gallery/abc">a gallery</a>, <a href="https://v.redd.it/xyz">a video</a> ' +
+            'and <a href="https://www.reddit.com/r/pics/comments/xyz/a/">a thread</a></p>'
+        await open(THREAD, newPost({ text }) + commentTree([]))
+        expect(postsSent().map(read => read.html)).toEqual([
+            '<div><a rel="noopener ugc">[image]</a><p><a>a gallery</a>, <a>a video</a> ' +
+                'and <a href="https://www.reddit.com/r/pics/comments/xyz/a/">a thread</a></p></div>',
+        ])
+    })
+
+    it('keeps a deleted account’s post, which Reddit still shows whole', async () => {
+        await open(THREAD, newPost({ author: '[deleted]', authorDeleted: true }) + commentTree([]))
+        expect(postsSent()).toEqual([{ ...expected, author: '[deleted]' }])
+        _resetArchivePage()
+        sent = []
+        await open(THREAD, oldThread([], { postThing: oldPostThing({ author: '' }) }), { newReddit: false })
+        expect(postsSent()).toEqual([{ ...expected, author: '[deleted]', html: KEPT_OLD_TEXT }])
+    })
+
+    it.each([
+        ['the reader’s own', { author: 'Me' }],
+        ['under the moderators’ title', { postTitle: '[ Removed by moderator ]' }],
+        ['under Reddit’s title', { postTitle: '[ Removed by Reddit ]' }],
+        ['under another of Reddit’s stand-ins', { postTitle: '[deleted by user]' }],
+        ['under Reddit’s banner', { banner: 'Sorry, this post has been removed by the moderators of r/pics.' }],
+        [
+            'deleted, under the banner',
+            { author: '[deleted]', authorDeleted: true, banner: 'Sorry, this post was deleted.' },
+        ],
+        ['by someone the reader blocked', { author: '[unavailable]' }],
+    ])('keeps no post %s on new reddit, and the comments still', async (_, options) => {
+        await open(THREAD, newPost(options) + commentTree([comment('t1_a')]))
+        expect(postsSent()).toEqual([])
+        expect(
+            sentOf('archive-save')
+                .flatMap(m => m.comments)
+                .map(c => c.id),
+        ).toEqual(['t1_a'])
+    })
+
+    it.each([
+        ['the reader’s own', { author: 'me' }],
+        ['under the moderators’ title', { title: '[ Removed by moderator ]', text: undefined }],
+        ['under Reddit’s title', { title: '[ Removed by Reddit ]', text: undefined }],
+        ['whose words box holds "[removed]"', { text: undefined, boxText: '<em>[removed]</em>' }],
+        ['whose words box holds "[deleted]"', { text: undefined, boxText: '<em>[deleted]</em>' }],
+        ['whose words box Reddit marked its own removal', { takedown: true }],
+        [
+            'removed and then deleted',
+            {
+                deleted: true,
+                author: '',
+                title: '[ Removed by moderator ]',
+                text: undefined,
+                boxText: '<em>[removed]</em>',
+            },
+        ],
+        [
+            'its author deleted, a link post drawn with the class deleted and no words box',
+            { deleted: true, author: '', text: undefined, url: 'https://example.com/story' },
+        ],
+    ])('keeps no post %s on old reddit, and the comments still', async (_, options) => {
+        await open(THREAD, oldThread([oldComment('t1_a')], { postThing: oldPostThing(options) }), { newReddit: false })
+        expect(postsSent()).toEqual([])
+        expect(
+            sentOf('archive-save')
+                .flatMap(m => m.comments)
+                .map(c => c.id),
+        ).toEqual(['t1_a'])
+    })
+
+    it('keeps no post on a moderator’s view, and the comments still', async () => {
+        const menu = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+        await open(THREAD, newPost() + menu + commentTree([comment('t1_a')]))
+        expect(postsSent()).toEqual([])
+        expect(
+            sentOf('archive-save')
+                .flatMap(m => m.comments)
+                .map(c => c.id),
+        ).toEqual(['t1_a'])
+        _resetArchivePage()
+        sent = []
+        const thing = oldPostThing().replace('data-subreddit-type', 'data-can-ban="true" data-subreddit-type')
+        await open(THREAD, oldThread([oldComment('t1_a')], { postThing: thing }), { newReddit: false })
+        expect(postsSent()).toEqual([])
+        expect(
+            sentOf('archive-save')
+                .flatMap(m => m.comments)
+                .map(c => c.id),
+        ).toEqual(['t1_a'])
+    })
+
+    it('reads a post the page draws after it loads, at its next save', async () => {
+        await open(THREAD, commentTree([]))
+        expect(postsSent()).toEqual([])
+        const box = document.createElement('div')
+        box.innerHTML = newPost()
+        document.querySelector('main').prepend(...box.childNodes)
+        const tree = document.querySelector('shreddit-comment-tree')
+        const more = document.createElement('div')
+        more.innerHTML = comment('t1_late')
+        tree.append(...more.childNodes)
+        await vi.advanceTimersByTimeAsync(50)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+        // Read at the save the late comment started: one wait after the arrival's own
+        expect(postsSent()).toEqual([{ ...expected, seen: LOADED + 60 + 2 * SEND_EVERY_MS }])
+    })
+})
+
+// What the post at the top of a thread page shows (archive-posts.ts
+// threadPost), the states a later piece acts on: read live, removed by
+// moderators or by Reddit with the edit the page shows, under a banner alone,
+// deleted by its author, or nothing to go by
+describe('what a thread page’s post shows', () => {
+    afterEach(() => vi.unstubAllGlobals())
+    const shownOn = (newReddit, body) => {
+        ;({ window, document } = parseHTML(
+            `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><main>${body}</main></body></html>`,
+        ))
+        vi.stubGlobal('window', window)
+        vi.stubGlobal('document', document)
+        const el = threadPostEl(newReddit, POST)
+        return el && threadPost(newReddit, el, { post: POST, subreddit: SUBREDDIT, me: 'me' }, NOW)
+    }
+    const BANNER = 'Sorry, this post has been removed.'
+    const LIVE = { state: 'live', post: expect.objectContaining({ id: POST, seen: NOW }) }
+
+    it.each([
+        ['read live', {}, LIVE],
+        ['a deleted account’s, read live', { author: '[deleted]', authorDeleted: true }, LIVE],
+        [
+            'the moderators’ title',
+            { postTitle: '[ Removed by moderator ]' },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+        ],
+        [
+            'the moderators’ title, its author gone since',
+            { postTitle: '[ Removed by moderator ]', author: '[deleted]', banner: BANNER },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+        ],
+        [
+            'Reddit’s title',
+            { postTitle: '[ Removed by Reddit ]', banner: BANNER },
+            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN },
+        ],
+        ['Reddit’s title, its author gone', { postTitle: '[ Removed by Reddit ]', author: '[deleted]' }, undefined],
+        ['another stand-in', { postTitle: '[deleted by user]' }, undefined],
+        ['a banner alone', { banner: BANNER }, { state: 'banner' }],
+        ['a banner, its author gone', { banner: BANNER, author: '[deleted]' }, { state: 'deleted' }],
+        ['the reader’s own', { author: 'Me' }, undefined],
+    ])('on new reddit: %s', (_, options, state) => {
+        expect(shownOn(true, postElement(POST, { author: 'op', postTitle: 'A title', ...options }))).toEqual(state)
+    })
+
+    const old = options =>
+        oldThread([], { postThing: oldPost(POST, { title: 'A title', text: '<p>Words</p>', ...options }) })
+    it.each([
+        ['read live', {}, LIVE],
+        ['a deleted account’s, read live', { author: '' }, LIVE],
+        [
+            'the moderators’ title',
+            { title: '[ Removed by moderator ]', text: undefined },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+        ],
+        [
+            '"[removed]"',
+            { text: undefined, boxText: '<em>[removed]</em>' },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+        ],
+        [
+            'removed and then deleted',
+            {
+                deleted: true,
+                author: '',
+                title: '[ Removed by moderator ]',
+                text: undefined,
+                boxText: '<em>[removed]</em>',
+            },
+            { state: 'removed', byReddit: false, edited: NOT_EDITED },
+        ],
+        [
+            'Reddit’s title',
+            { title: '[ Removed by Reddit ]', text: undefined },
+            { state: 'removed', byReddit: true, edited: NOT_EDITED },
+        ],
+        [
+            'Reddit’s box, its text edited at a time shown',
+            { text: undefined, boxText: '<em>[removed]</em>', takedown: true, edited: '2026-11-28T10:00:00+00:00' },
+            { state: 'removed', byReddit: true, edited: Date.UTC(2026, 10, 28, 10) },
+        ],
+        [
+            'Reddit’s box, its text edited at a time not shown',
+            { text: undefined, boxText: '<em>[removed]</em>', takedown: true, edited: true },
+            { state: 'removed', byReddit: true, edited: EDITED_UNTIMED },
+        ],
+        ['Reddit’s title, its author gone', { title: '[ Removed by Reddit ]', author: '', text: undefined }, undefined],
+        ['"[deleted]"', { text: undefined, boxText: '<em>[deleted]</em>' }, { state: 'deleted' }],
+        [
+            'a link post its author deleted, drawn with the class deleted',
+            { deleted: true, author: '', text: undefined, url: 'https://example.com/story' },
+            { state: 'deleted' },
+        ],
+        ['words in its box not known', { text: undefined, boxText: '<em>[gone]</em>' }, undefined],
+        ['the reader’s own', { author: 'me' }, undefined],
+    ])('on old reddit: %s', (_, options, state) => {
+        expect(shownOn(false, old(options))).toEqual(state)
+    })
+
+    it('reads nothing on old reddit of a post with no fullname and no class deleted, a shape not seen', () => {
+        const thing = oldPost(POST, { title: 'A title', url: 'https://example.com/story' }).replace(
+            ` data-fullname="${POST}"`,
+            '',
+        )
+        expect(shownOn(false, oldThread([], { postThing: thing }))).toBeUndefined()
+    })
+})

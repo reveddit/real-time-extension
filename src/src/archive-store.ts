@@ -11,7 +11,10 @@
 // when they were found removed and when they went missing too, for the
 // removals page (removals.tsx), and by community and time, for a community's
 // comment page (Step 2, archive-listing.ts), whose first pages' stretches a
-// third store keeps, for the note's link back.
+// third store keeps, for the note's link back. Step 3's posts have a store of
+// their own, apart from threads, whose lastVisit a post glimpsed on a list
+// mustn't move, with a running count and size in a fifth (totals), so the cap
+// and the usage line read no post records.
 import {
     compareIds,
     KeptRef,
@@ -21,10 +24,13 @@ import {
     ListingStretch,
     MAX_GAPS,
     PageComment,
+    PagePost,
+    PostSource,
     RemovalHow,
     RemovalsCommunity,
     RemovedCopy,
 } from './archive-messages'
+import { isTitleStandIn } from './common'
 
 const DB_NAME = 'personal-archive'
 const DB_VERSION = 2
@@ -42,6 +48,12 @@ const BY_GONE_AT = 'goneAt'
 const BY_COMMUNITY_CREATED = 'communityCreated'
 // Each community's first-page stretches, by the community lowercased
 const STRETCHES = 'stretches'
+// Step 3's posts, by id, found as comments are: by when they were found
+// removed or missing, by community and time, and by when they were last seen.
+// Their running count and size sit in totals, under POST_TOTALS.
+const POSTS = 'posts'
+const TOTALS = 'totals'
+const POST_TOTALS = 'posts'
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export interface KeptComment extends Omit<PageComment, 'seen'> {
@@ -94,6 +106,39 @@ interface KeptThread {
 }
 type ThreadChange = Pick<KeptThread, 'subreddit' | 'lastVisit' | 'count' | 'bytes' | 'title'>
 
+// A post as kept (Step 3): its title, never one of Reddit's stand-ins, and
+// once kept never replaced, as authors can't edit titles; its text as last
+// read, '' where it has none or no read showed it; its link only off Reddit.
+// readAt is when its text was last read: a read that lists a post without its
+// text moves firstSeen and lastSeen alone, and is a live read all the same
+// for the removal fields. The removal fields are the comments'.
+export interface KeptPost extends Omit<PagePost, 'seen' | 'html'> {
+    community: string
+    html: string
+    // Read only on pages of posts, never on its thread page
+    listingOnly?: true
+    // Kept only from a community's hot, top or rising, never its thread page
+    // or its new posts: the size pass drops these first
+    glimpsed?: true
+    // No read so far showed its text: readAt is when it was first seen
+    // (Review 39, finding 167), and any read of its text is taken
+    textUnread?: true
+    firstSeen: number
+    readAt: number
+    lastSeen: number
+    removedAt?: number
+    how?: RemovalHow
+    byReddit?: true
+    checkedAt?: number
+    goneAt?: number
+    liveAt?: number
+    bytes: number
+}
+interface Totals {
+    count: number
+    bytes: number
+}
+
 // A community's first-page stretches (archive-messages.ts ListingStretch): the
 // latest and the one before it
 interface KeptStretches {
@@ -135,6 +180,12 @@ const open = (): Promise<IDBDatabase> => {
                 comments.createIndex(BY_GONE_AT, 'goneAt')
                 comments.createIndex(BY_COMMUNITY_CREATED, ['community', 'created'])
                 db.createObjectStore(STRETCHES, { keyPath: 'community' })
+                const posts = db.createObjectStore(POSTS, { keyPath: 'id' })
+                posts.createIndex(BY_REMOVED_AT, 'removedAt')
+                posts.createIndex(BY_GONE_AT, 'goneAt')
+                posts.createIndex(BY_COMMUNITY_CREATED, ['community', 'created'])
+                posts.createIndex(BY_LAST_SEEN, 'lastSeen')
+                db.createObjectStore(TOTALS)
                 // Records version 1 kept: each its community. Its bytes stay
                 // as counted, as sizes are approximate.
                 if (event.oldVersion >= 1) {
@@ -171,7 +222,7 @@ const open = (): Promise<IDBDatabase> => {
 
 // A connection closing under it before its close event says so: once more,
 // with a new one
-const STORES = [COMMENTS, THREADS, STRETCHES]
+const STORES = [COMMENTS, THREADS, STRETCHES, POSTS, TOTALS]
 const transaction = async (mode: IDBTransactionMode) => {
     try {
         return (await open()).transaction(STORES, mode)
@@ -192,7 +243,13 @@ export const closeArchiveStore = () => {
 // run awaits only this store's requests.
 const inTransaction = async <T>(
     mode: IDBTransactionMode,
-    run: (comments: IDBObjectStore, threads: IDBObjectStore, stretches: IDBObjectStore) => Promise<T>,
+    run: (
+        comments: IDBObjectStore,
+        threads: IDBObjectStore,
+        stretches: IDBObjectStore,
+        posts: IDBObjectStore,
+        totals: IDBObjectStore,
+    ) => Promise<T>,
 ): Promise<T> => {
     const tx = await transaction(mode)
     const done = new Promise<void>((resolve, reject) => {
@@ -201,7 +258,13 @@ const inTransaction = async <T>(
     })
     let result: T
     try {
-        result = await run(tx.objectStore(COMMENTS), tx.objectStore(THREADS), tx.objectStore(STRETCHES))
+        result = await run(
+            tx.objectStore(COMMENTS),
+            tx.objectStore(THREADS),
+            tx.objectStore(STRETCHES),
+            tx.objectStore(POSTS),
+            tx.objectStore(TOTALS),
+        )
     } catch (e) {
         try {
             tx.abort()
@@ -230,6 +293,17 @@ const walk = (r: IDBRequest<IDBCursorWithValue | null>, visit: (cursor: IDBCurso
 
 const encoder = new TextEncoder()
 const sizeOf = (record: object) => encoder.encode(JSON.stringify(record)).length
+
+// The posts' running count and size
+const postTotals = async (totals: IDBObjectStore): Promise<Totals> => {
+    const kept = (await request(totals.get(POST_TOTALS))) as Totals | undefined
+    return { count: kept?.count || 0, bytes: kept?.bytes || 0 }
+}
+const addToPostTotals = async (totals: IDBObjectStore, count: number, bytes: number) => {
+    if (!count && !bytes) return
+    const was = await postTotals(totals)
+    totals.put({ count: Math.max(0, was.count + count), bytes: Math.max(0, was.bytes + bytes) }, POST_TOTALS)
+}
 
 const addChange = (changes: Map<string, ThreadChange>, post: string, change: Partial<ThreadChange>) => {
     const was = changes.get(post) || { subreddit: '', lastVisit: 0, count: 0, bytes: 0 }
@@ -337,6 +411,70 @@ export const keepComments = (
             if (thread && !thread.title) threads.put({ ...thread, title })
         }
         await applyChanges(threads, changes)
+        return kept
+    })
+
+// The posts a page showed live (Step 3): a thread page's post, or the cards of
+// a community's pages of posts (from). A read that shows a post's text keeps
+// it, and moves readAt, unless an earlier read's is newer; one that lists the
+// post without it (html left out) leaves the text and readAt as they were. A
+// title is kept once and never replaced, and never one of Reddit's stand-ins:
+// a read showing one isn't live and keeps nothing. Any read clears a removal,
+// a check's answers and the post's going missing found before it, as for
+// comments. A post read on its thread page is no longer one only listed, nor
+// one read on hot, top or rising (glimpsed) once its thread or the new posts
+// showed it. Returns how many it kept.
+export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        let kept = 0
+        let count = 0
+        let bytes = 0
+        for (const { seen, html, ...post } of posts) {
+            if (isTitleStandIn(post.title)) continue
+            const was: KeptPost | undefined = await request(store.get(post.id))
+            // A read of the whole post, the latest or the first with its
+            // text, gives the text, author and score; one that lists it
+            // without its text moves only when it was seen, unless it's the
+            // first (SUBREDDIT-REMOVALS-PLAN-2026-12.md, Step 3's store)
+            const takeText = html !== undefined && (!was || !!was.textUnread || seen >= was.readAt)
+            const fresh = takeText || !was
+            const score = fresh ? (post.score ?? was?.score) : was.score
+            const link = was?.link || post.link
+            const subreddit = was?.subreddit || post.subreddit
+            const record: KeptPost = {
+                id: post.id,
+                subreddit,
+                community: subreddit.toLowerCase(),
+                author: fresh ? post.author : was.author,
+                created: was?.created || post.created,
+                title: was?.title || post.title,
+                html: takeText ? html : (was?.html ?? ''),
+                ...(link && { link }),
+                ...(score !== undefined && { score }),
+                ...(from !== 'thread' && (!was || was.listingOnly) && { listingOnly: true as const }),
+                ...(from === 'ranked' && (!was || was.glimpsed) && { glimpsed: true as const }),
+                ...(!takeText && (!was || was.textUnread) && { textUnread: true as const }),
+                firstSeen: Math.min(was?.firstSeen ?? seen, seen),
+                readAt: takeText || !was ? seen : was.readAt,
+                lastSeen: Math.max(was?.lastSeen ?? 0, seen),
+                // Read live again after its copy showed, so it's back
+                ...(was?.removedAt &&
+                    was.removedAt > seen && {
+                        removedAt: was.removedAt,
+                        ...(was.how && { how: was.how }),
+                        ...(was.byReddit && { byReddit: true as const }),
+                    }),
+                ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
+                ...(was?.liveAt && was.liveAt > seen && { liveAt: was.liveAt }),
+                bytes: 0,
+            }
+            record.bytes = sizeOf(record)
+            store.put(record)
+            count += was ? 0 : 1
+            bytes += record.bytes - (was?.bytes || 0)
+            kept++
+        }
+        await addToPostTotals(totals, count, bytes)
         return kept
     })
 
@@ -631,13 +769,20 @@ export const markLive = (post: string, ids: string[], now: number): Promise<void
         }
     })
 
-export const archiveUsage = (): Promise<{ comments: number; bytes: number }> =>
-    inTransaction('readonly', async (_store, threads) =>
-        ((await request(threads.getAll())) as KeptThread[]).reduce(
-            (usage, thread) => ({ comments: usage.comments + thread.count, bytes: usage.bytes + thread.bytes }),
-            { comments: 0, bytes: 0 },
-        ),
-    )
+// The comments and posts kept and their size, from the threads' and the
+// posts' running totals
+export const archiveUsage = (): Promise<{ comments: number; posts: number; bytes: number }> =>
+    inTransaction('readonly', async (_store, threads, _stretches, _posts, totals) => {
+        const posts = await postTotals(totals)
+        return ((await request(threads.getAll())) as KeptThread[]).reduce(
+            (usage, thread) => ({
+                ...usage,
+                comments: usage.comments + thread.count,
+                bytes: usage.bytes + thread.bytes,
+            }),
+            { comments: 0, posts: posts.count, bytes: posts.bytes },
+        )
+    })
 
 // How many were read or shown since then, for the daily line
 export const seenSince = (since: number): Promise<number> =>
@@ -719,7 +864,7 @@ export const keptRemovals = (
 // and any other the removals page lists under that name. Returns the ids
 // forgotten.
 export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: string }): Promise<string[]> =>
-    inTransaction('readwrite', async (store, threads, stretches) => {
+    inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         const forgotten = new Set<string>()
         const changes = new Map<string, ThreadChange>()
         const forget = (kept: KeptComment) => {
@@ -729,9 +874,21 @@ export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: s
             // A bare record was never counted
             addChange(changes, kept.post, { count: kept.deletedAt ? 0 : -1, bytes: -kept.bytes })
         }
+        // A post's copy (Step 3), out of the posts' totals
+        let postCount = 0
+        let postBytes = 0
+        const forgetPost = (kept: KeptPost) => {
+            if (forgotten.has(kept.id)) return
+            forgotten.add(kept.id)
+            posts.delete(kept.id)
+            postCount--
+            postBytes -= kept.bytes
+        }
         for (const id of new Set(ids || [])) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept) forget(kept)
+            const post: KeptPost | undefined = await request(posts.get(id))
+            if (post) forgetPost(post)
         }
         const wanted = community?.toLowerCase()
         if (wanted) {
@@ -750,23 +907,35 @@ export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: s
             }
             // Its comment page's stretches go with its copies
             stretches.delete(wanted)
+            // And its posts, kept under the name it's asked by in any case
+            const range = IDBKeyRange.bound([wanted, -Infinity], [wanted, Infinity])
+            for (const post of (await request(posts.index(BY_COMMUNITY_CREATED).getAll(range))) as KeptPost[]) {
+                forgetPost(post)
+            }
         }
         await applyChanges(threads, changes)
+        await addToPostTotals(totals, postCount, postBytes)
         return [...forgotten]
     })
 
 export const clearArchive = (): Promise<void> =>
-    inTransaction('readwrite', async (store, threads, stretches) => {
+    inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         store.clear()
         threads.clear()
         stretches.clear()
+        posts.clear()
+        totals.clear()
     })
 
-// Comments not seen for days go, then whole threads, the longest unvisited
-// first, until the rest fit in capBytes. A community's comment-page stretches
-// read longer ago than the days go too.
+// Comments and posts not seen for days go. Then, over capBytes: first the
+// posts only glimpsed on a community's hot, top or rising, never read on
+// their thread or its new posts and not known removed, the longest unseen
+// first, so they never push out a thread; then whole threads, by their last
+// visit, and the other posts, by when they were last seen, in one order, the
+// oldest first, until the rest fit. A community's comment-page stretches read
+// longer ago than the days go too. Counts comments and posts apart.
 export const pruneArchive = (days: number, capBytes: number, now: number) =>
-    inTransaction('readwrite', async (store, threads, stretches) => {
+    inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         const since = now - days * DAY_MS
         await walk(stretches.openCursor(), cursor => {
             const kept = cursor.value as KeptStretches
@@ -776,7 +945,7 @@ export const pruneArchive = (days: number, capBytes: number, now: number) =>
         })
         const changes = new Map<string, ThreadChange>()
         let byAge = 0
-        await walk(store.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(now - days * DAY_MS, true)), cursor => {
+        await walk(store.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(since, true)), cursor => {
             const kept = cursor.value as KeptComment
             cursor.delete()
             // A bare record was never counted
@@ -784,21 +953,56 @@ export const pruneArchive = (days: number, capBytes: number, now: number) =>
             if (!kept.deletedAt) byAge++
         })
         await applyChanges(threads, changes)
-        let bytes = ((await request(threads.getAll())) as KeptThread[]).reduce((sum, t) => sum + t.bytes, 0)
-        const over: KeptThread[] = []
+        let postsByAge = 0
+        let postBytesGone = 0
+        await walk(posts.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(since, true)), cursor => {
+            postBytesGone += (cursor.value as KeptPost).bytes
+            cursor.delete()
+            postsByAge++
+        })
+        await addToPostTotals(totals, -postsByAge, -postBytesGone)
+        const threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
+        let bytes = threadsByVisit.reduce((sum, t) => sum + t.bytes, 0) + (await postTotals(totals)).bytes
+        let postsBySize = 0
+        postBytesGone = 0
+        const dropPost = (cursor: IDBCursorWithValue) => {
+            const kept = cursor.value as KeptPost
+            cursor.delete()
+            postsBySize++
+            postBytesGone += kept.bytes
+            bytes -= kept.bytes
+        }
         if (bytes > capBytes) {
-            await walk(threads.index(BY_LAST_VISIT).openCursor(), cursor => {
-                const thread = cursor.value as KeptThread
-                over.push(thread)
-                bytes -= thread.bytes
+            await walk(posts.index(BY_LAST_SEEN).openCursor(), cursor => {
+                const kept = cursor.value as KeptPost
+                if (kept.glimpsed && !kept.removedAt) dropPost(cursor)
                 return bytes > capBytes
             })
         }
+        const over: KeptThread[] = []
+        let next = 0
+        const threadsUntil = (time: number) => {
+            while (bytes > capBytes && next < threadsByVisit.length && threadsByVisit[next].lastVisit <= time) {
+                over.push(threadsByVisit[next])
+                bytes -= threadsByVisit[next++].bytes
+            }
+        }
+        if (bytes > capBytes) {
+            await walk(posts.index(BY_LAST_SEEN).openCursor(), cursor => {
+                const kept = cursor.value as KeptPost
+                threadsUntil(kept.lastSeen)
+                if (bytes <= capBytes) return false
+                dropPost(cursor)
+                return bytes > capBytes
+            })
+            threadsUntil(Infinity)
+        }
+        await addToPostTotals(totals, -postsBySize, -postBytesGone)
         let bySize = 0
         for (const thread of over) {
             for (const id of await request(store.index(BY_POST).getAllKeys(thread.post))) store.delete(id)
             threads.delete(thread.post)
             bySize += thread.count
         }
-        return { byAge, bySize }
+        return { byAge, bySize, postsByAge, postsBySize }
     })

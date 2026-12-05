@@ -2,9 +2,11 @@
 // (archive-page.ts) sends the comments it reads and asks about tombstones; the
 // options page asks for the usage line and clears; the removals page asks for
 // its removals and forgets. The background
-// (archive-background.ts) answers each only after its guard. Its one import,
-// isFresh, the content script carries already: none of the background's code.
+// (archive-background.ts) answers each only after its guard. Its imports,
+// isFresh and isRedditHost, the content script carries already: none of the
+// background's code.
 import { isFresh } from './logged-in-fetch'
+import { isRedditHost } from './dom-helpers'
 
 // From a Reddit tab
 export const ARCHIVE_STATE = 'archive-state'
@@ -117,6 +119,11 @@ export type RemovalHow = 'thread' | 'check'
 // was (UTC ms), or edited at a time the page doesn't give
 export const NOT_EDITED = 0
 export const EDITED_UNTIMED = -1
+// A post on new reddit, whose pages show a post's edit nowhere (Step 3): its
+// text stays on a copy without the watched mark, whose words are the ones its
+// reader last saw, and goes from one with it (Review 36, finding 150). Never
+// past the rule for any other copy (pastEditRule).
+export const EDIT_UNSHOWN = -2
 // The edit rule: an author can type Reddit's stand-in too, which erases their
 // words. Reddit's replacement isn't an edit, so its mark counts only on a
 // comment not edited since its copy's words were last read live (readAt). One
@@ -145,6 +152,46 @@ export interface KeptRef {
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
 export const MAX_KEPT_HTML = 40000
+
+// A post as a page shows it (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md): a
+// thread page's post at the top, or a card on a community's page of posts.
+// html is its text as kept, '' where it has none, and left out where the read
+// doesn't show it, as old reddit's pages of posts don't: such a read moves
+// neither the kept text nor readAt. link is where it leads, only off Reddit
+// (isExternalLink). seen is when it was read there.
+export interface PagePost {
+    id: string
+    subreddit: string
+    author: string
+    created: number
+    title: string
+    html?: string
+    link?: string
+    score?: number
+    seen: number
+}
+// Where a post was read: its thread page, a community's new posts, or its
+// hot, top or rising, whose posts are only glimpsed (the size pass drops
+// those first)
+export type PostSource = 'thread' | 'new' | 'ranked'
+// The longest a post's kept text may be: Reddit allows 40,000 characters of
+// it, which runs longer as HTML. Past it, its words alone.
+export const MAX_KEPT_POST_HTML = 120000
+// A link a kept post may carry: http or https, leaving Reddit, of a sane
+// length. A post's link to Reddit's own hosts, its media's among them
+// (dom-helpers.ts isRedditHost), isn't kept, so a media post keeps its title
+// and any text alone. Drawn with its domain, opened in a new tab with no
+// opener and no referrer, and never fetched.
+export const MAX_LINK = 2000
+export const isExternalLink = (link: unknown): link is string => {
+    if (typeof link !== 'string' || !link || link.length > MAX_LINK || /\s/.test(link)) return false
+    try {
+        const { protocol, hostname } = new URL(link)
+        return (protocol === 'https:' || protocol === 'http:') && !!hostname && !isRedditHost(hostname)
+    } catch {
+        return false
+    }
+}
 
 // A comment as a thread page shows it, or a community's comment page lists
 // it, whose parent it doesn't give. seen is when it was read there.

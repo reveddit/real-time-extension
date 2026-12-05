@@ -50,6 +50,8 @@ import {
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
+    MAX_KEPT_POST_HTML,
+    isExternalLink,
     MAX_TITLE,
     MAX_CHECKED_AT_ONCE,
     MAX_LISTED,
@@ -63,11 +65,13 @@ import {
     CheckVerdict,
     ListedComment,
     PageComment,
+    PagePost,
     RemovalHow,
     ShownCopy,
 } from './archive-messages'
 import {
     keepComments,
+    keepPosts,
     showCopies,
     showListedCopies,
     dropCopies,
@@ -269,6 +273,21 @@ const isPageComment = (c: any): c is PageComment =>
     isScore(c.score) &&
     isTime(c.seen) &&
     c.html.length <= MAX_KEPT_HTML
+// A post as a page read it live (Step 3): never with one of Reddit's title
+// stand-ins, which a live post doesn't show, and with a link only off Reddit
+const isPagePost = (p: any): p is PagePost =>
+    !!p &&
+    typeof p === 'object' &&
+    [p.id, p.subreddit, p.author].every(value => typeof value === 'string') &&
+    POST.test(p.id) &&
+    SUBREDDIT.test(p.subreddit) &&
+    AUTHOR.test(p.author) &&
+    isTitle(p.title) &&
+    isTime(p.created) &&
+    isScore(p.score) &&
+    isTime(p.seen) &&
+    (p.html === undefined || (typeof p.html === 'string' && p.html.length <= MAX_KEPT_POST_HTML)) &&
+    (p.link === undefined || isExternalLink(p.link))
 const isIds = (ids: unknown): ids is string[] =>
     Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
 const isCommunity = (name: unknown): name is string => typeof name === 'string' && SUBREDDIT.test(name)
@@ -480,6 +499,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     if (action === ARCHIVE_SAVE) {
         const comments = request.comments
         if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
+        // The thread's post, read live at its top (Step 3): one at most
+        const posts = request.posts ?? []
+        if (!Array.isArray(posts) || posts.length > 1) return FORBIDDEN
         const at = Date.now()
         const threads = threadsFor(tab, url, at)
         // The thread's title, kept for the removals page: only for a thread
@@ -503,8 +525,19 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                         c.seen >= resetAt &&
                         c.seen <= at + MINUTE_MS,
                 )
-                if (!fit.length && !(on && titles.size)) return 0
-                const saved = await keepComments(fit, titles)
+                // The same for the post, which must be the thread's own
+                const fitPosts = posts.filter(
+                    p =>
+                        on &&
+                        isPagePost(p) &&
+                        p.id === request.post &&
+                        threads.includes(p.id) &&
+                        p.seen >= resetAt &&
+                        p.seen <= at + MINUTE_MS,
+                )
+                if (!fit.length && !fitPosts.length && !(on && titles.size)) return 0
+                const saved = fit.length || titles.size ? await keepComments(fit, titles) : 0
+                if (fitPosts.length) await keepPosts(fitPosts, 'thread')
                 await keepUnderCap(at)
                 return saved
             }),

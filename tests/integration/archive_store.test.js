@@ -76,7 +76,7 @@ describe('the personal archive store', () => {
         })
         expect(kept.t1_a.bytes).toBeGreaterThan(100)
         expect(kept.t1_a).not.toHaveProperty('seen')
-        expect(await archiveUsage()).toEqual({ comments: 2, bytes: kept.t1_a.bytes + kept.t1_b.bytes })
+        expect(await archiveUsage()).toEqual({ comments: 2, posts: 0, bytes: kept.t1_a.bytes + kept.t1_b.bytes })
     })
 
     it('takes a later read’s words, keeps when it was first seen, and keeps a parent it knew', async () => {
@@ -142,7 +142,7 @@ describe('the personal archive store', () => {
         expect(Object.keys(await stored())).toEqual(['t1_b'])
         expect((await archiveUsage()).comments).toBe(1)
         await dropCopies('t3_post', ['t1_b'])
-        expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 0, bytes: 0 })
     })
 
     it('keeps a copy known removed when its author deletes the comment afterwards, which the user counts a removal', async () => {
@@ -227,9 +227,9 @@ describe('the personal archive store', () => {
             comment('t1_b', { parent: 't1_a', seen: NOW - DAY }),
         ])
         await dropCopies('t3_post', ['t1_a'], NOW - 29 * DAY)
-        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0 })
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored())).toEqual(['t1_a', 't1_b'])
-        expect(await pruneArchive(28, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0 })
+        expect(await pruneArchive(28, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored())).toEqual(['t1_b'])
         expect((await archiveUsage()).comments).toBe(1)
     })
@@ -240,13 +240,13 @@ describe('the personal archive store', () => {
             comment('t1_new', { seen: NOW - 29 * DAY }),
             comment('t1_gone', { post: 't3_other', seen: NOW - 40 * DAY }),
         ])
-        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 2, bySize: 0 })
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 2, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored())).toEqual(['t1_new'])
         expect((await archiveUsage()).comments).toBe(1)
         // Shown in place since then counts as seen
         await keepComments([comment('t1_shown', { seen: NOW - 20 * DAY })])
         await showCopies('t3_post', ['t1_shown'], NOW, 'thread')
-        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0 })
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored())).toEqual(['t1_shown'])
     })
 
@@ -259,9 +259,9 @@ describe('the personal archive store', () => {
         ])
         const { bytes } = await archiveUsage()
         const each = bytes / 4
-        expect(await pruneArchive(30, Math.ceil(bytes - each), NOW)).toEqual({ byAge: 0, bySize: 1 })
+        expect(await pruneArchive(30, Math.ceil(bytes - each), NOW)).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored()).sort()).toEqual(['t1_b1', 't1_c1', 't1_c2'])
-        expect(await pruneArchive(30, Math.ceil(2.5 * each), NOW)).toEqual({ byAge: 0, bySize: 1 })
+        expect(await pruneArchive(30, Math.ceil(2.5 * each), NOW)).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
         expect(Object.keys(await stored()).sort()).toEqual(['t1_c1', 't1_c2'])
         expect((await archiveUsage()).comments).toBe(2)
     })
@@ -275,7 +275,7 @@ describe('the personal archive store', () => {
         await keepComments([comment('t1_a'), comment('t1_b', { post: 't3_other' })])
         await clearArchive()
         expect(await stored()).toEqual({})
-        expect(await archiveUsage()).toEqual({ comments: 0, bytes: 0 })
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 0, bytes: 0 })
     })
 })
 
@@ -375,21 +375,23 @@ const indexesOf = async () => {
         r.onsuccess = () => resolve(r.result)
         r.onerror = () => reject(r.error)
     })
-    const tx = db.transaction(['comments', 'threads'])
+    const tx = db.transaction(['comments', 'threads', 'posts'])
     const found = {
         version: db.version,
         stores: Array.from(db.objectStoreNames).sort(),
         comments: Array.from(tx.objectStore('comments').indexNames).sort(),
         threads: Array.from(tx.objectStore('threads').indexNames).sort(),
+        posts: Array.from(tx.objectStore('posts').indexNames).sort(),
     }
     db.close()
     return found
 }
 const VERSION_2 = {
     version: 2,
-    stores: ['comments', 'stretches', 'threads'],
+    stores: ['comments', 'posts', 'stretches', 'threads', 'totals'],
     comments: ['communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
     threads: ['lastVisit'],
+    posts: ['communityCreated', 'goneAt', 'lastSeen', 'removedAt'],
 }
 
 describe('version 2 of the store (the removals page)', () => {
@@ -413,7 +415,7 @@ describe('version 2 of the store (the removals page)', () => {
         ]
         await makeVersion1(comments, threadRecords)
         // The store's first open upgrades it
-        expect(await archiveUsage()).toEqual({ comments: 3, bytes: 600 })
+        expect(await archiveUsage()).toEqual({ comments: 3, posts: 0, bytes: 600 })
         closeArchiveStore()
         expect(await indexesOf()).toEqual(VERSION_2)
         // Each record's community is its subreddit lowercased, and nothing else changes
@@ -560,9 +562,9 @@ describe('the removals page’s read', () => {
     it('keeps a removal the days chosen from when it was found, read long before', async () => {
         await keepComments([comment('t1_a', { seen: NOW - 20 * DAY }), comment('t1_b', { seen: NOW - 20 * DAY })])
         await found('t3_post', ['t1_a'], NOW - DAY)
-        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0 })
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_a'])
-        expect(await pruneArchive(7, Infinity, NOW + 7 * DAY)).toEqual({ byAge: 1, bySize: 0 })
+        expect(await pruneArchive(7, Infinity, NOW + 7 * DAY)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect(await keptRemovals('', 0, 50)).toEqual({ communities: [], copies: [], total: 0 })
     })
 

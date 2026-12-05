@@ -14,14 +14,38 @@ export const CREATED_MS = Date.UTC(2026, 10, 27, 7, 52, 53, 242)
 
 const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/comment/${id.slice(3)}/`
 
-// The title is why a post's own words must not count
+// The title is why a post's own words must not count. A post as a thread page
+// or a community's card draws it (Step 3; the saves of 2025-03-20 and 12-04)
+// also gives postTitle as its post-title attribute, created (ISO, to the
+// millisecond) as created-timestamp, link as content-href, score, its
+// subreddit-name, text in its text-body slot, and authorDeleted marks a
+// deleted account's post is-author-deleted.
 export const postElement = (
     id,
-    { banner, author = 'someone', title = 'Why was my post removed by moderators?' } = {},
+    {
+        banner,
+        author = 'someone',
+        title = 'Why was my post removed by moderators?',
+        postTitle,
+        created,
+        link,
+        score,
+        text,
+        authorDeleted = false,
+        attributes = '',
+    } = {},
 ) =>
     `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/" ` +
-    `subreddit-prefixed-name="r/${SUBREDDIT}">` +
+    `subreddit-prefixed-name="r/${SUBREDDIT}"` +
+    (postTitle !== undefined ? ` post-title="${postTitle}" subreddit-name="${SUBREDDIT}"` : '') +
+    (created ? ` created-timestamp="${created}"` : '') +
+    (link ? ` content-href="${link}"` : '') +
+    (score !== undefined ? ` score="${score}"` : '') +
+    (authorDeleted ? ' is-author-deleted' : '') +
+    (attributes ? ` ${attributes}` : '') +
+    `>` +
     `<h1 slot="title">${title}</h1>` +
+    (text !== undefined ? `<div slot="text-body"><div class="md">${text}</div></div>` : '') +
     (banner ? `<div slot="post-removed-banner"><span>${banner}</span></div>` : '') +
     `</shreddit-post>`
 
@@ -360,17 +384,53 @@ const oldScores = (score, vote) => {
     )
 }
 
-// An old reddit thread, its sort menu showing the sort given (best, top, new,
-// old, controversial, q&a) where given
-export const oldThread = (comments, { post = POST, sort, title } = {}) =>
-    `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
-    `<div class=" thing id-${post} link self" data-fullname="${post}" data-subreddit="${SUBREDDIT}" ` +
-    `data-subreddit-type="public" data-nsfw="false">` +
-    (title
-        ? `<div class="entry unvoted"><div class="top-matter"><p class="title">` +
-          `<a class="title may-blank" href="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/">${title}</a></p></div></div>`
+// Old reddit's post on its thread page, as P1 and P2's saves (12-04, 12-05)
+// show it: a .thing.link with its fullname, author, time in milliseconds, link
+// and score, its title, and on a text post its words box, open in its expando,
+// holding text in a .md, or boxText alone, as "[removed]" and "[deleted]"
+// stand there with no .md. takedown marks that box admin_takedown, Reddit's
+// own removal (item 7). Without author, an account deleted since; deleted
+// draws a post removed and then deleted: class deleted, and no fullname or
+// author, its id only in its permalink.
+export const oldPost = (
+    post,
+    { author = 'op', title, created, url, score, text, boxText, takedown = false, edited, deleted = false } = {},
+) =>
+    `<div class=" thing id-${post} link self${deleted ? ' deleted' : ''}"` +
+    (deleted ? '' : ` data-fullname="${post}"`) +
+    ` data-permalink="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/"` +
+    (author && !deleted ? ` data-author="${author}"` : '') +
+    (created ? ` data-timestamp="${created}"` : '') +
+    (url ? ` data-url="${url}"` : '') +
+    (score !== undefined ? ` data-score="${score}"` : '') +
+    ` data-subreddit="${SUBREDDIT}" data-subreddit-type="public" data-nsfw="false">` +
+    `<div class="entry unvoted"><div class="top-matter">` +
+    (title !== undefined
+        ? `<p class="title"><a class="title may-blank" href="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/">${title}</a></p>`
         : '') +
-    `</div></div>` +
+    `<p class="tagline">submitted by <a class="author">${author || '[deleted]'}</a>` +
+    (edited ? `<time class="edited-timestamp" datetime="${edited === true ? '' : edited}">*</time>` : '') +
+    `</p></div>` +
+    (text !== undefined || boxText !== undefined
+        ? `<div class="expando"><form class="usertext"><div class="usertext-body may-blank-within md-container${takedown ? ' admin_takedown' : ''}">` +
+          (text !== undefined ? `<div class="md">${text}</div>` : boxText) +
+          `</div></form></div>`
+        : '') +
+    `</div></div>`
+
+// An old reddit thread, its sort menu showing the sort given (best, top, new,
+// old, controversial, q&a) where given; postThing in place of its post
+export const oldThread = (comments, { post = POST, sort, title, postThing } = {}) =>
+    `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
+    (postThing ??
+        `<div class=" thing id-${post} link self" data-fullname="${post}" data-subreddit="${SUBREDDIT}" ` +
+            `data-subreddit-type="public" data-nsfw="false">` +
+            (title
+                ? `<div class="entry unvoted"><div class="top-matter"><p class="title">` +
+                  `<a class="title may-blank" href="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/">${title}</a></p></div></div>`
+                : '') +
+            `</div>`) +
+    `</div>` +
     `<div class="commentarea">` +
     (sort
         ? `<div class="menuarea"><div class="spacer"><span class="dropdown-title lightdrop">sorted by: </span>` +

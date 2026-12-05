@@ -5,7 +5,9 @@
 // Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
 // without a tab. Chrome's incognito copy, whose database is its own and empty,
 // answers nothing. A tab's comments are kept only under the thread it shows,
-// or the one it just left, and never move a kept comment to another post.
+// or the one it just left, and never move a kept comment to another post. Its
+// post, read live at its top, is kept only with a save that names it, under the
+// thread the tab shows.
 // Where a private window's or container's tab goes isn't noted at all.
 //
 // A community's comment page (archive-listing.ts) has old reddit's markup only on
@@ -22,7 +24,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import browserMock, { __resetStorage, __getLocalStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { THREAD, OTHER_THREAD, POST, OTHER_POST } from '../reddit-markup.js'
-import { ARCHIVE_PAGE_ACTIONS, MAX_KEPT_HTML } from '../../src/src/archive-messages'
+import { ARCHIVE_PAGE_ACTIONS, MAX_KEPT_HTML, MAX_KEPT_POST_HTML } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground, _archiveLimits, noteTabAddress } from '../../src/src/archive-background'
 import { archiveUsage, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
@@ -40,9 +42,22 @@ const record = (id, post = POST, changes = {}) => ({
     seen: NOW - 1000,
     ...changes,
 })
+// A thread's post as its page read it live (archive-posts.ts)
+const postRecord = (changes = {}) => ({
+    id: POST,
+    subreddit: 'pics',
+    author: 'op',
+    created: NOW - 120000,
+    title: 'Why did the Romans build roads?',
+    html: '<p>Text</p>',
+    link: 'https://example.com/story',
+    score: 7,
+    seen: NOW - 1000,
+    ...changes,
+})
 const MESSAGES = {
     'archive-state': { action: 'archive-state' },
-    'archive-save': { action: 'archive-save', comments: [record('t1_a')] },
+    'archive-save': { action: 'archive-save', comments: [record('t1_a')], post: POST, posts: [postRecord()] },
     'archive-show': { action: 'archive-show', post: POST, ids: ['t1_a'] },
     'archive-drop': { action: 'archive-drop', post: POST, ids: ['t1_a'] },
     'archive-kept': { action: 'archive-kept', post: POST },
@@ -115,6 +130,7 @@ afterEach(() => {
 })
 
 const kept = async () => (await archiveUsage()).comments
+const keptPosts = async () => (await archiveUsage()).posts
 
 describe('who may reach the personal archive', () => {
     // Each sender at the address its message comes from
@@ -134,6 +150,7 @@ describe('who may reach the personal archive', () => {
     it.each(cases)('refuses %s from %s, and keeps nothing', async (action, _, sender) => {
         expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
         expect(await kept()).toBe(0)
+        expect(await keptPosts()).toBe(0)
     })
 
     // sh.reddit.com is new reddit for an account set to old reddit
@@ -261,6 +278,7 @@ describe('who may reach the personal archive', () => {
             )
         }
         expect(await kept()).toBe(0)
+        expect(await keptPosts()).toBe(0)
     })
 })
 
@@ -307,10 +325,11 @@ describe('the removals page, and the link that opens it', () => {
                 forgotten: 1,
             })
             await vi.waitFor(() => expect(told).toHaveLength(1))
+            // The thread's post with it (Step 3)
             await removed()
             expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual({
                 ok: true,
-                forgotten: 1,
+                forgotten: 2,
             })
             await vi.waitFor(() => expect(told).toHaveLength(2))
         } finally {
@@ -319,7 +338,7 @@ describe('the removals page, and the link that opens it', () => {
         }
         expect(told).toEqual([
             [7, { action: 'archive-forgotten', ids: ['t1_a'] }],
-            [7, { action: 'archive-forgotten', ids: ['t1_a'] }],
+            [7, { action: 'archive-forgotten', ids: ['t1_a', POST] }],
         ])
     })
 
@@ -417,6 +436,60 @@ describe("where a tab goes is noted only in this browser's own identity", () => 
         background.tabMoved(5, WWW + THREAD, tab)
         await new Promise(resolve => setTimeout(resolve, 0))
         expect(Object.keys(session)).toEqual(noted ? ['personal_archive_tab_posts'] : [])
+    })
+})
+
+describe("a thread's post goes under its own thread", () => {
+    const save = (changes, message = {}, url = WWW + THREAD) =>
+        background.send(
+            {
+                action: 'archive-save',
+                comments: [record('t1_a')],
+                post: POST,
+                posts: [postRecord(changes)],
+                ...message,
+            },
+            tabSender(url),
+        )
+
+    it('keeps the post of the thread the tab shows, with its comments, and alone', async () => {
+        expect(await save({})).toEqual({ ok: true, kept: 1 })
+        expect(await archiveUsage()).toMatchObject({ comments: 1, posts: 1 })
+        await clearArchive()
+        expect(await save({}, { comments: [] })).toEqual({ ok: true, kept: 0 })
+        expect(await archiveUsage()).toMatchObject({ comments: 0, posts: 1 })
+    })
+
+    it('refuses more than one post, or posts that are not a list, and keeps nothing of the save', async () => {
+        for (const posts of [[postRecord(), postRecord()], postRecord(), 'posts']) {
+            expect(await save({}, { posts })).toEqual(FORBIDDEN)
+        }
+        expect(await archiveUsage()).toMatchObject({ comments: 0, posts: 0 })
+    })
+
+    // The comments still kept
+    it.each([
+        ['another thread than the one the save names', { id: OTHER_POST }, {}],
+        ['a thread the tab never showed', { id: OTHER_POST }, { post: OTHER_POST }],
+        ['no thread named', {}, { post: undefined }],
+        ['the moderators’ title stand-in', { title: '[ Removed by moderator ]' }, {}],
+        ['Reddit’s title stand-in', { title: '[ Removed by Reddit ]' }, {}],
+        ['a title of control characters', { title: 'A\u0000title' }, {}],
+        ['a link onto Reddit', { link: 'https://i.redd.it/abc.jpeg' }, {}],
+        ['a link that runs script', { link: 'javascript:alert(1)' }, {}],
+        ['a text past the cap', { html: 'x'.repeat(MAX_KEPT_POST_HTML + 1) }, {}],
+        ['an author that is not a name', { author: 'two words' }, {}],
+        ['a time to come', { seen: NOW + 10 * 60000 }, {}],
+    ])('drops a post of %s', async (_, changes, message) => {
+        expect(await save(changes, message)).toEqual({ ok: true, kept: 1 })
+        expect(await archiveUsage()).toMatchObject({ comments: 1, posts: 0 })
+    })
+
+    it('drops a post read before the archive was last cleared', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: NOW } })
+        _resetArchiveBackground()
+        expect(await save({ seen: NOW - 1000 }, { comments: [] })).toEqual({ ok: true, kept: 0 })
+        expect(await keptPosts()).toBe(0)
     })
 })
 

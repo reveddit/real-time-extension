@@ -83,34 +83,86 @@ const mediaLabel = (el: Element) =>
               : '[video]'
           : undefined
 
+// A post's text (keptPostHTML) is kept as a comment's is, but for two things.
+// Reddit wraps each link in a card's text in <object role="none">, which
+// otherwise goes with all it holds: there its words stay. And a picture or
+// video stays a label with no link unless it's on http or https off Reddit's
+// own hosts, as a post keeps no link to Reddit's media
+// (SUBREDDIT-REMOVALS-PLAN-2026-12.md, Step 3; Review 2's held low 28).
+type KeepAs = 'comment' | 'post'
+// Reddit's own hosts, its media's among them (i.redd.it, v.redd.it,
+// preview.redd.it, its galleries)
+const REDDIT_HOSTS = ['reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com', 'reddituploads.com']
+export const isRedditHost = (hostname: string) => {
+    const host = hostname.toLowerCase().replace(/\.$/, '')
+    return REDDIT_HOSTS.some(reddit => host === reddit || host.endsWith(`.${reddit}`))
+}
+// Reddit's own media, which a post's text links to as new reddit draws a
+// picture in it (a figure's link to preview.redd.it around the image): its
+// media hosts, and its galleries and media viewer on reddit.com
+const REDDIT_MEDIA_HOSTS = ['redd.it', 'redditmedia.com', 'reddituploads.com', 'redditstatic.com']
+const isRedditMediaAddress = (value: string) => {
+    try {
+        const { hostname, pathname } = new URL(value, 'https://www.reddit.com/')
+        const host = hostname.toLowerCase().replace(/\.$/, '')
+        return (
+            REDDIT_MEDIA_HOSTS.some(media => host === media || host.endsWith(`.${media}`)) ||
+            (isRedditHost(host) && /^\/(?:gallery|media)(?:\/|$)/i.test(pathname))
+        )
+    } catch {
+        return true
+    }
+}
+const isPostMediaLink = (src: string) => {
+    try {
+        const { protocol, hostname } = new URL(src, 'https://www.reddit.com/')
+        return ['http:', 'https:'].includes(protocol) && !isRedditHost(hostname)
+    } catch {
+        return false
+    }
+}
+
 // New nodes in doc made of only what markdown makes: another tag gives way to
 // its words, links and images keep only web addresses, and no other attribute
 // (onerror, style) comes along. Keeping a comment (keep) also turns its images,
 // GIFs and videos into links, so showing it later fetches nothing, keeps new
-// reddit's spoilers, and drops the page's own classes.
-function markdownNodes(parent: Node, doc: Document = document, keep = false, inLink = false): Node[] {
+// reddit's spoilers, and drops the page's own classes; keeping a post's text
+// (keepAs 'post') keeps the words of its links' <object> wrappers too, and
+// its links to Reddit's own media lose their addresses.
+function markdownNodes(
+    parent: Node,
+    doc: Document = document,
+    keep = false,
+    inLink = false,
+    keepAs: KeepAs = 'comment',
+): Node[] {
     return Array.from(parent.childNodes).flatMap((node): Node[] => {
         if (node.nodeType === node.TEXT_NODE) return [doc.createTextNode(node.textContent || '')]
         if (node.nodeType !== node.ELEMENT_NODE) return []
         const el = node as Element
-        if (el.namespaceURI !== HTML_NS || DROPPED_TAGS.has(el.localName)) return []
+        if (el.namespaceURI !== HTML_NS) return []
+        if (keepAs === 'post' && el.localName === 'object') return markdownNodes(el, doc, keep, inLink, keepAs)
+        if (DROPPED_TAGS.has(el.localName)) return []
         const isLink = inLink || el.localName === 'a'
         const label = keep ? mediaLabel(el) : undefined
         if (label) {
             const src = el.getAttribute('src') || ''
-            if (inLink || !isWebAddress(src)) return [doc.createTextNode(label)]
+            if (inLink || !isWebAddress(src) || (keepAs === 'post' && !isPostMediaLink(src))) {
+                return [doc.createTextNode(label)]
+            }
             const link = doc.createElement('a')
             link.setAttribute('href', src)
             link.textContent = label
             return [link]
         }
-        const children = markdownNodes(el, doc, keep, isLink)
+        const children = markdownNodes(el, doc, keep, isLink, keepAs)
         const spoiler = keep && el.localName === NEW_REDDIT_SPOILER
         if (!spoiler && !MARKDOWN_TAGS.has(el.localName)) return children
         const copy = doc.createElement(spoiler ? 'span' : el.localName)
         for (const { name, value } of Array.from(el.attributes)) {
             if (!MARKDOWN_ATTRIBUTES.has(name) || (keep && name === 'class')) continue
             if ((name === 'href' || name === 'src') && !isWebAddress(value)) continue
+            if (keepAs === 'post' && name === 'href' && isRedditMediaAddress(value)) continue
             copy.setAttribute(name, value)
         }
         if (spoiler || (keep && el.classList.contains(SPOILER_CLASS))) copy.setAttribute('class', SPOILER_CLASS)
@@ -129,8 +181,15 @@ export function keptCommentHTML(source: Element): string {
     box.append(...markdownNodes(source, box.ownerDocument, true))
     return box.innerHTML
 }
+// A post's text, kept as a comment's words are, with its links' <object>
+// wrappers kept and no link to Reddit's own media
+export function keptPostHTML(source: Element): string {
+    const box = inertBox()
+    box.append(...markdownNodes(source, box.ownerDocument, true, false, 'post'))
+    return box.innerHTML
+}
 // Its words alone, in one paragraph: for a comment whose reduced HTML runs too
-// long, such as a big table
+// long, such as a big table, and a post's text too
 export function keptCommentText(source: Element): string {
     const box = inertBox()
     const words = box.ownerDocument.createElement('p')

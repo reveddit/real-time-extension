@@ -483,7 +483,9 @@ describe('tombstones on new reddit', () => {
             throw new Error('asked')
         }
         await open(THREAD, thread([change(comment('t1_x', options))]))
-        expect(sent.filter(m => !['archive-state', 'archive-kept'].includes(m.action))).toEqual([])
+        // The thread's post, read live at its top, is kept on its own (Step 3)
+        const postOnly = m => m.action === 'archive-save' && !m.comments.length && m.posts?.length === 1
+        expect(sent.filter(m => !['archive-state', 'archive-kept'].includes(m.action) && !postOnly(m))).toEqual([])
     })
 
     it('fills in nothing for an author’s deletion, and drops its copy', async () => {
@@ -977,9 +979,11 @@ describe('a thread’s title, sent with its comments for the removals page', () 
         expect(titlesSent()).toEqual([{ post: undefined, title: undefined }])
     })
 
-    it('sends none with nothing to save', async () => {
+    it('sends none with no comment to save, only the post read live at the top (Step 3)', async () => {
         await open(THREAD, thread([comment('t1_rem', { kind: 'removed' })]))
-        expect(sentOf('archive-save')).toEqual([])
+        expect(sentOf('archive-save')).toEqual([
+            { action: 'archive-save', comments: [], post: POST, posts: [expect.objectContaining({ id: POST })] },
+        ])
     })
 })
 

@@ -240,6 +240,11 @@ export const isPlaceholderText = (text = ''): boolean =>
 // reason and a link
 export const isRedditRemovalText = (text = ''): boolean =>
     /^\[ ?removed by reddit(?:[^[\]]|\[[^[\]]*\]\([^()]*\))*\]$/i.test(text)
+// The title Reddit puts in place of a post's own when moderators removed it,
+// "[ Removed by moderator ]" (P1 of SUBREDDIT-REMOVALS-PLAN-2026-12.md, 12-04),
+// which a post removed and then deleted keeps (P2, 12-05). Never words an
+// author's edit leaves, as authors can't edit titles.
+export const isModeratorTitleStandIn = (title = ''): boolean => /^\[ ?removed by moderator ?\]$/i.test(title)
 // Words an author's edit erased: "[deleted]" or "[removed]", in any case, as an
 // author may type them, or Reddit's own forms typed as words. On a page, a
 // thread page drops such a copy as a deletion's (archive-page.ts isErased),
