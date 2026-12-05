@@ -1,8 +1,9 @@
 // The personal archive's posts (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md):
 // what a page shows of a post, read from the page alone. A thread page's post
 // at the top, on new reddit its <shreddit-post>, on old reddit the .thing.link
-// in #siteTable. Never on a moderator's view, never the reader's own post,
-// which History has, nor one Reddit hides from them.
+// in #siteTable; and the cards on a community's pages of posts, the same
+// elements (PostsPage). Never on a moderator's view, never the reader's own
+// post, which History has, nor one Reddit hides from them.
 import {
     DELETED_AUTHOR,
     getFullIDsFromPath,
@@ -13,15 +14,21 @@ import {
 } from './common'
 import { attributeOf, isModeratorView, isOldRedditTakedown, utcMs } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
-import { keptCommentText, keptPostHTML } from './dom-helpers'
+import { keptCommentText, keptPostHTML, observe } from './dom-helpers'
+import { message } from './archive-missing'
+import { orphaned } from './run-token'
 import {
+    ARCHIVE_POSTS_SAVE,
     EDITED_UNTIMED,
     EDIT_UNSHOWN,
     isExternalLink,
+    ListedPostSource,
     MAX_KEPT_POST_HTML,
+    MAX_SAVE_BATCH,
     MAX_TITLE,
     NOT_EDITED,
     PagePost,
+    SEND_EVERY_MS,
 } from './archive-messages'
 
 const POST = /^t3_[a-z0-9]{1,20}$/
@@ -77,6 +84,18 @@ export const oldRedditPostEl = (post: string) =>
 const hasBanner = (el: Element) =>
     getMarkupConfig().postBannerSlots.some(slot => !!el.querySelector(`:scope > [slot="${slot}"]`))
 
+// New reddit's text of a post, on its thread page and on its cards alike: the
+// "-post-rtjson-content" box in its text slot, which on a card sits inside a
+// link to the thread (Phase 0, saves 27 to 31 and 37 to 46b). With no text
+// slot the post has no text; a slot without that box is a shape not seen,
+// whose text isn't read.
+const newRedditText = (el: Element, post: string): string | undefined => {
+    const slot = el.querySelector(':scope > [slot="text-body"]')
+    if (!slot) return ''
+    const box = slot.querySelector(`[id="${post}-post-rtjson-content"]`)
+    return box ? keptText(box) : undefined
+}
+
 // A thread page's post on new reddit
 const newRedditPost = (el: Element, post: string, subreddit: string, reader: Reader, seen: number) => {
     const title = titleOf(squash(el.getAttribute('post-title')) || textOf(el.querySelector(':scope > [slot="title"]')))
@@ -95,6 +114,7 @@ const newRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
     if (isTitleStandIn(title)) return undefined
     if (hasBanner(el)) return authorGone ? ({ state: 'deleted' } as const) : ({ state: 'banner' } as const)
     const link = el.getAttribute('content-href') || ''
+    const html = newRedditText(el, post)
     const read: PagePost = {
         id: post,
         subreddit:
@@ -102,7 +122,7 @@ const newRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
         author: authorGone ? DELETED_AUTHOR : author,
         created: utcMs(el.getAttribute('created-timestamp')),
         title,
-        html: keptText(el.querySelector(':scope > [slot="text-body"]')),
+        ...(html !== undefined && { html }),
         ...(isExternalLink(link) && { link }),
         ...(scoreOf(el.getAttribute('score')) !== undefined && { score: scoreOf(el.getAttribute('score')) }),
         seen,
@@ -179,4 +199,164 @@ export const threadPost = (
 ): PostOnPage | undefined => {
     if (isModeratorView()) return undefined
     return (isNewReddit ? newRedditPost : oldRedditPost)(el, post, subreddit, { me }, seen)
+}
+
+// --- A community's pages of posts ---
+
+// A card: new reddit's <shreddit-post>, each in an <article> of the feed or of
+// a batch Reddit's script adds (Phase 0, saves 04, 12 and 27 to 31; its ads
+// are <shreddit-ad-post>, never read); old reddit's .thing.link in #siteTable,
+// never a promoted one
+const NEW_REDDIT_CARD = 'article > shreddit-post'
+const OLD_REDDIT_CARD = '#siteTable > .thing.link'
+// The layout every saved card had, which draws a post's whole text (P3)
+const WHOLE_TEXT_VIEW = 'cardView'
+const sameCommunity = (subreddit: string, community: string) => subreddit.toLowerCase() === community.toLowerCase()
+
+// What a card shows of its post read live, of the community the page is. Its
+// text comes only from new reddit's cards in the layout and the shape every
+// saved card with a text had: the text's box directly in its text slot (P3).
+// Any other card is a read that lists the post: old reddit's, whose text opens
+// only on a click; another layout, which may leave the text out; a pinned
+// post's slim card, whose slot sits deeper (save 31); and a card with no text
+// slot, which can't say a text is gone. So no card writes an empty text over a
+// kept one.
+export const cardPost = (
+    isNewReddit: boolean,
+    el: Element,
+    community: string,
+    me: string,
+    seen: number,
+): PagePost | undefined => {
+    const id = isNewReddit
+        ? attributeOf(el, getMarkupConfig().postIdAttributes)
+        : el.getAttribute('data-fullname') || ''
+    if (!POST.test(id) || (!isNewReddit && el.getAttribute('data-promoted') === 'true')) return undefined
+    const shown = (isNewReddit ? newRedditPost : oldRedditPost)(el, id, community, { me }, seen)
+    if (shown?.state !== 'live' || !sameCommunity(shown.post.subreddit, community)) return undefined
+    if (isNewReddit && el.getAttribute('view-type') === WHOLE_TEXT_VIEW && shown.post.html) return shown.post
+    const { html: _, ...listed } = shown.post
+    return listed
+}
+
+// The longest a slice of reading runs, idle or not
+const SLICE_MS = 10
+type Deadline = { timeRemaining: () => number }
+const whenIdle = (task: (deadline: Deadline) => void) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(task, { timeout: 2000 })
+    else setTimeout(() => task({ timeRemaining: () => SLICE_MS }), 0)
+}
+
+// One arrival on a community's page of posts (its front page, new, hot, best,
+// top or rising): the cards the server sent and those Reddit's script adds as
+// the person scrolls, read in idle slices and sent every few seconds, and at
+// once when the tab is hidden or the next arrival starts. A card met before in
+// this document, as Back puts a left page's nodes back, isn't read again.
+// Nothing on a moderator's view, whose cards carry the moderators' menus.
+export class PostsPage {
+    readonly path = window.location.pathname
+    stopped = false
+    private queue = new Map<Element, number>()
+    private reading = false
+    private toSave: PagePost[] = []
+    private sendTimer?: ReturnType<typeof setTimeout>
+    private watch?: MutationObserver
+
+    constructor(
+        private isNewReddit: boolean,
+        // As the address names it
+        private community: string,
+        private from: ListedPostSource,
+        private me: string,
+        private met: WeakSet<Element>,
+        presentSeen: number,
+    ) {
+        if (isModeratorView()) {
+            this.stopped = true
+            return
+        }
+        const selector = isNewReddit ? NEW_REDDIT_CARD : OLD_REDDIT_CARD
+        document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
+        this.watch = observe(document, selector, el => {
+            if (!this.stopped && this.take(el, Date.now())) this.readSoon()
+        })
+        document.addEventListener('visibilitychange', this.whenHidden)
+        window.addEventListener('pagehide', this.whenLeft)
+        this.readSoon()
+    }
+
+    // Shown again from the back/forward cache: the same cards, read already
+    recount() {}
+    // Its cards draw no copies yet
+    dropped() {}
+    forgotten() {}
+
+    private take(el: Element, seen: number) {
+        if (this.met.has(el)) return false
+        this.met.add(el)
+        this.queue.set(el, seen)
+        return true
+    }
+
+    private whenHidden = () => {
+        if (document.visibilityState === 'hidden') this.send()
+    }
+    private whenLeft = () => this.send()
+
+    private readSoon() {
+        if (this.reading || this.stopped || !this.queue.size) return
+        this.reading = true
+        whenIdle(deadline => {
+            this.reading = false
+            if (this.stopped) return
+            // A moderator's menus drawn since: nothing of this page is kept
+            if (isModeratorView()) {
+                this.stop(false)
+                return
+            }
+            const until = performance.now() + Math.min(Math.max(deadline.timeRemaining(), 2), SLICE_MS)
+            for (const [el, seen] of this.queue) {
+                this.queue.delete(el)
+                const post = el.isConnected && cardPost(this.isNewReddit, el, this.community, this.me, seen)
+                if (post) this.toSave.push(post)
+                if (performance.now() >= until) break
+            }
+            this.sendSoon()
+            this.readSoon()
+        })
+    }
+
+    private sendSoon() {
+        if (this.sendTimer || this.stopped || !this.toSave.length) return
+        this.sendTimer = setTimeout(() => {
+            this.sendTimer = undefined
+            this.send()
+        }, SEND_EVERY_MS)
+    }
+
+    send() {
+        if (this.stopped) return
+        if (orphaned()) {
+            this.stop(false)
+            return
+        }
+        while (this.toSave.length) {
+            const posts = this.toSave.splice(0, MAX_SAVE_BATCH)
+            message({ action: ARCHIVE_POSTS_SAVE, community: this.community, from: this.from, posts })
+        }
+    }
+
+    // Moving to another page sends what was read; turning the archive off or
+    // clearing it drops that too
+    stop(sendFirst = true) {
+        if (this.stopped) return
+        if (sendFirst) this.send()
+        this.stopped = true
+        this.watch?.disconnect()
+        clearTimeout(this.sendTimer)
+        document.removeEventListener('visibilitychange', this.whenHidden)
+        window.removeEventListener('pagehide', this.whenLeft)
+        this.queue.clear()
+        this.toSave = []
+    }
 }

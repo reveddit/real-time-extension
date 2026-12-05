@@ -70,6 +70,11 @@ const ARCHIVE_MESSAGE = {
     'archive-listing-show': { community: 'pics', ids: ['t1_a'], unsettled: true },
     'archive-listing-check': { community: 'pics', ids: ['t1_a'] },
     'archive-listing-drop': { community: 'pics', ids: ['t1_a'] },
+    'archive-posts-save': {
+        community: 'pics',
+        from: 'new',
+        posts: [{ id: 't3_a', subreddit: 'pics', author: 'a', created: 1000, title: 'A title', score: 1, seen: 2000 }],
+    },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
@@ -117,6 +122,17 @@ describe('what reveddit.com can ask the extension', () => {
         await background.send(withArchive('archive-listing-gaps'), { tab: { id: 6, url }, frameId: 0, url })
         await background.send(withArchive('archive-listing-show'), { tab: { id: 6, url }, frameId: 0, url })
         expect(storeCalls().sort()).toEqual(['listingGaps', 'showListedCopies'])
+    })
+
+    it('and so does a community’s page of posts', async () => {
+        const url = 'https://www.reddit.com/r/pics/new/'
+        expect(
+            await background.send(withArchive('archive-posts-save'), { tab: { id: 7, url }, frameId: 0, url }),
+        ).toEqual({
+            ok: true,
+            kept: 1,
+        })
+        expect(storeCalls().sort()).toEqual(['archiveUsage', 'keepPosts'])
     })
 
     it("lists only www.reveddit.com in the manifest, and the bridge's code never imports the archive", () => {

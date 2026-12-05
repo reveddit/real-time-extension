@@ -18,7 +18,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import { parseHTML, DOMParser } from 'linkedom'
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
-import { THREAD, comment, thread, listed, oldListing } from '../reddit-markup.js'
+import { THREAD, comment, thread, listed, oldListing, postElement, postsFeed } from '../reddit-markup.js'
 
 const SRC = new URL('../../src/src/', import.meta.url)
 const ENTRIES = ['content.ts', 'content-revddit-start.ts']
@@ -176,6 +176,47 @@ describe("the archive's page code", () => {
             'archive-listing-gaps',
             'archive-listing-show',
         ])
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
+
+    // Step 3b: a community's page of posts (archive-posts.ts)
+    it("writes nothing itself on a community's page of posts either", async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const { document, window } = parseHTML(
+            `<html device="desktop"><body><main>${postsFeed(
+                [postElement('t3_a', { card: true }), postElement('t3_b', { card: true })],
+                { ads: 1 },
+            )}</main></body></html>`,
+            { location: { pathname: '/r/pics/new/', search: '', origin: 'https://www.reddit.com' } },
+        )
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            return { ok: true, kept: 2 }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+        await startArchive(true)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
+        expect(sent).toEqual(['archive-state', 'archive-posts-save'])
         for (const write of writes) expect(write).not.toHaveBeenCalled()
         expect(indexedDB.open).not.toHaveBeenCalled()
     })

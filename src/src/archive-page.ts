@@ -33,7 +33,7 @@ import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEP
 import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
-import { threadPost, threadPostEl } from './archive-posts'
+import { PostsPage, threadPost, threadPostEl } from './archive-posts'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -49,12 +49,14 @@ import {
     listingCommunity,
     PageComment,
     PagePost,
+    postsPageOf,
+    SEND_EVERY_MS,
     ShownCopy,
 } from './archive-messages'
 
 // Comments kept from one page arrival, counted again from the next
 export const MAX_PER_ARRIVAL = 3000
-export const SEND_EVERY_MS = 3000
+export { SEND_EVERY_MS }
 // The background answers a few dozen tombstones a minute; the rest wait
 const ASK_AGAIN_MS = 60 * 1000
 // The longest a slice of reading runs, idle or not
@@ -458,8 +460,8 @@ class Arrival {
     }
 }
 
-// The watch of the page now: a thread's, or a community's comment page's
-// (archive-listing.ts)
+// The watch of the page now: a thread's, a community's comment page's
+// (archive-listing.ts), or one of its pages of posts (archive-posts.ts)
 interface PageWatch {
     readonly path: string
     stopped: boolean
@@ -518,10 +520,12 @@ export async function startArchive(isNewReddit: boolean) {
     firstArrival = false
     const path = window.location.pathname
     const [post, comment, , subreddit] = getFullIDsFromPath(path)
-    // Threads, and old reddit's comment page of one community (Step 2), not
-    // profiles or other listings. New reddit has no such page.
+    // Threads, old reddit's comment page of one community (Step 2), which new
+    // reddit hasn't, and one community's pages of posts on either (Step 3);
+    // not profiles or other listings
     const community = isNewReddit ? '' : listingCommunity(path)
-    if (!community && (!post || !subreddit)) return
+    const postsPage = post ? undefined : postsPageOf(path)
+    if (!community && !postsPage && (!post || !subreddit)) return
     const start = starts
     const [state, stored] = await Promise.all([
         message({ action: ARCHIVE_STATE }),
@@ -540,11 +544,13 @@ export async function startArchive(isNewReddit: boolean) {
     const me = String(stored.last_logged_in_user || '')
     current = community
         ? new CommentPage(community, me, presentSeen)
-        : new Arrival(
-              isNewReddit,
-              { post: post!, subreddit: subreddit!, single: !!comment, focus: comment || '', me },
-              presentSeen,
-          )
+        : postsPage
+          ? new PostsPage(isNewReddit, postsPage.community, postsPage.from, me, met, presentSeen)
+          : new Arrival(
+                isNewReddit,
+                { post: post!, subreddit: subreddit!, single: !!comment, focus: comment || '', me },
+                presentSeen,
+            )
 }
 
 // What an earlier run of this script left on the page, as when an update

@@ -40,6 +40,9 @@ export const ARCHIVE_LISTING_GAPS = 'archive-listing-gaps'
 export const ARCHIVE_LISTING_SHOW = 'archive-listing-show'
 export const ARCHIVE_LISTING_CHECK = 'archive-listing-check'
 export const ARCHIVE_LISTING_DROP = 'archive-listing-drop'
+// Step 3: a community's pages of posts (archive-posts.ts PostsPage), bound to
+// the community its tab shows: saving the posts its cards show
+export const ARCHIVE_POSTS_SAVE = 'archive-posts-save'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -62,6 +65,7 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_LISTING_SHOW,
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
+    ARCHIVE_POSTS_SAVE,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -86,6 +90,9 @@ export const THREAD_INVITE_CLOSED = 'archive_thread_invite_closed'
 
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
+// How often a page sends what it read: every few seconds while it reads, and
+// at once when its tab is hidden or it's left
+export const SEND_EVERY_MS = 3000
 export const MAX_ASKED = 50
 // Removals the removals page shows at a time
 export const REMOVALS_PAGE_SIZE = 50
@@ -171,9 +178,10 @@ export interface PagePost {
     seen: number
 }
 // Where a post was read: its thread page, a community's new posts, or its
-// hot, top or rising, whose posts are only glimpsed (the size pass drops
-// those first)
+// front page, hot, best, top or rising, whose posts are only glimpsed (the
+// size pass drops those first)
 export type PostSource = 'thread' | 'new' | 'ranked'
+export type ListedPostSource = Exclude<PostSource, 'thread'>
 // The longest a post's kept text may be: Reddit allows 40,000 characters of
 // it, which runs longer as HTML. Past it, its words alone.
 export const MAX_KEPT_POST_HTML = 120000
@@ -267,6 +275,16 @@ const NOT_LISTINGS = ['all', 'popular', 'friends', 'mod']
 export const listingCommunity = (path: string): string => {
     const name = LISTING_PATH.exec(path)?.[1] || ''
     return name && !NOT_LISTINGS.includes(name.toLowerCase()) ? name : ''
+}
+// The community whose page of posts a path is, and how it lists them: its new
+// posts by time, or its front page, hot, best, top or rising by rank (Step 3,
+// and Review 2's held low 34 for the front page and best). Never r/all,
+// r/popular, r/friends or r/mod, nor communities combined.
+const POSTS_PATH = /^\/r\/([A-Za-z0-9_]{1,32})(?:\/(?:(new|hot|best|top|rising)\/?)?)?$/
+export const postsPageOf = (path: string): { community: string; from: ListedPostSource } | undefined => {
+    const [, name, sort] = POSTS_PATH.exec(path) || []
+    if (!name || NOT_LISTINGS.includes(name.toLowerCase())) return undefined
+    return { community: name, from: sort === 'new' ? 'new' : 'ranked' }
 }
 // A kept comment of the page's community posted inside its stretch that it
 // doesn't list, by the judge's rule (archive-store.ts listingGaps)

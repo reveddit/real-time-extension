@@ -12,6 +12,8 @@
 //
 // A community's comment page (archive-listing.ts) has old reddit's markup only on
 // www and old reddit: its messages come from there, bound to that community.
+// Its pages of posts (archive-posts.ts) are on www, old and sh reddit, their
+// saves bound to that community the same way.
 //
 // Each row is one sender, or one way a batch meets the tab's threads. Add a row
 // for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
@@ -82,13 +84,20 @@ const MESSAGES = {
     'archive-listing-show': { action: 'archive-listing-show', community: 'pics', ids: ['t1_a'], unsettled: true },
     'archive-listing-check': { action: 'archive-listing-check', community: 'pics', ids: ['t1_a'] },
     'archive-listing-drop': { action: 'archive-listing-drop', community: 'pics', ids: ['t1_a'] },
+    'archive-posts-save': { action: 'archive-posts-save', community: 'pics', from: 'new', posts: [postRecord()] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 // A community's comment page, and the address each message comes from
 const LISTING = '/r/pics/comments/'
 const LISTING_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-listing-'))
-const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => !LISTING_ACTIONS.includes(action))
-const addressOf = action => (LISTING_ACTIONS.includes(action) ? LISTING : THREAD)
+// And its page of new posts
+const POSTS_PAGE = '/r/pics/new/'
+const POSTS_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-posts-'))
+const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
+    action => !LISTING_ACTIONS.includes(action) && !POSTS_ACTIONS.includes(action),
+)
+const addressOf = action =>
+    LISTING_ACTIONS.includes(action) ? LISTING : POSTS_ACTIONS.includes(action) ? POSTS_PAGE : THREAD
 
 // A tab's content script, as the browser describes it
 const tabSender = (url, tab = {}, frameId = 0) => ({
@@ -182,6 +191,44 @@ describe('who may reach the personal archive', () => {
                 if (address.endsWith('?limit=100')) expect(answer).toMatchObject({ ok: true })
                 else expect(answer).toEqual(FORBIDDEN)
             }
+        },
+    )
+
+    // Each refused address is a tab of its own, which never showed the page
+    it.each(POSTS_ACTIONS)(
+        'takes %s from a www, an old reddit and an sh reddit page of posts, and from no other page',
+        async action => {
+            const pages = [
+                '/r/pics/',
+                '/r/pics/new/',
+                '/r/Pics/hot/',
+                '/r/pics/best/',
+                '/r/pics/top/',
+                '/r/pics/rising',
+            ]
+            for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
+                for (const page of pages) {
+                    expect(await background.send(MESSAGES[action], tabSender(host + page))).toEqual({
+                        ok: true,
+                        kept: 1,
+                    })
+                }
+            }
+            const others = [
+                WWW + THREAD,
+                WWW + LISTING,
+                WWW + '/r/news/new/',
+                WWW + '/r/all/new/',
+                WWW + '/r/popular/',
+                WWW + '/r/pics+news/new/',
+                WWW + '/r/pics/controversial/',
+                WWW + '/user/someone/submitted/',
+                'https://chat.reddit.com/r/pics/new/',
+            ]
+            for (const [i, address] of others.entries()) {
+                expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
+            }
+            expect(await keptPosts()).toBe(1)
         },
     )
 
@@ -489,6 +536,83 @@ describe("a thread's post goes under its own thread", () => {
         __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: NOW } })
         _resetArchiveBackground()
         expect(await save({ seen: NOW - 1000 }, { comments: [] })).toEqual({ ok: true, kept: 0 })
+        expect(await keptPosts()).toBe(0)
+    })
+})
+
+describe("a page of posts' saves go under its own community", () => {
+    const save = (posts, message = {}, url = WWW + POSTS_PAGE) =>
+        background.send(
+            { action: 'archive-posts-save', community: 'pics', from: 'new', posts, ...message },
+            tabSender(url),
+        )
+
+    it('keeps the posts of its community, as Reddit names it in any case, and drops the rest of its batch', async () => {
+        expect(
+            await save([
+                postRecord(),
+                postRecord({ id: 't3_b', subreddit: 'news' }),
+                postRecord({ id: 't3_c', subreddit: 'PICS' }),
+            ]),
+        ).toEqual({ ok: true, kept: 2 })
+        expect(await keptPosts()).toBe(2)
+    })
+
+    // Its comments are a thread page's: never kept from here
+    it('refuses a batch of the wrong shape whole: too many, not a list, or listed neither new nor ranked', async () => {
+        const many = Array.from({ length: 101 }, (_, i) => postRecord({ id: `t3_m${i}` }))
+        for (const [posts, message] of [
+            [many, {}],
+            [postRecord(), {}],
+            [[postRecord()], { from: 'thread' }],
+            [[postRecord()], { from: undefined }],
+            [[postRecord()], { community: 'a b' }],
+        ]) {
+            expect(await save(posts, message)).toEqual(FORBIDDEN)
+        }
+        expect(await keptPosts()).toBe(0)
+    })
+
+    it.each([
+        ['the moderators’ title stand-in', { title: '[ Removed by moderator ]' }],
+        ['a link onto Reddit', { link: 'https://v.redd.it/abc' }],
+        ['a text past the cap', { html: 'x'.repeat(MAX_KEPT_POST_HTML + 1) }],
+        ['a time to come', { seen: NOW + 10 * 60000 }],
+        ['a comment’s id', { id: 't1_a' }],
+    ])('drops a post with %s, and keeps the rest', async (_, changes) => {
+        expect(await save([postRecord(changes), postRecord({ id: 't3_b' })])).toEqual({ ok: true, kept: 1 })
+        expect(await keptPosts()).toBe(1)
+    })
+
+    it('keeps a post old reddit lists without its text', async () => {
+        const { html, ...listed } = postRecord()
+        expect(await save([listed], {}, 'https://old.reddit.com' + POSTS_PAGE)).toEqual({ ok: true, kept: 1 })
+    })
+
+    it('lands the last batch of a page of posts its tab just left for a thread, and none a minute later', async () => {
+        await background.send({ action: 'archive-state' }, tabSender(WWW + POSTS_PAGE))
+        background.tabMoved(5, WWW + THREAD)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(await save([postRecord()], {}, WWW + THREAD)).toEqual({ ok: true, kept: 1 })
+        const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60000)
+        try {
+            expect(await save([postRecord({ id: 't3_b', seen: NOW })], {}, WWW + THREAD)).toEqual(FORBIDDEN)
+        } finally {
+            later.mockRestore()
+        }
+        expect(await keptPosts()).toBe(1)
+    })
+
+    it('keeps nothing while the remote switch for listings is off', async () => {
+        await browserMock.storage.local.set({ dev_disable_archive_listing: true })
+        expect(await save([postRecord()])).toEqual({ ok: false, error: 'off' })
+        expect(await keptPosts()).toBe(0)
+    })
+
+    it('drops a post read before the archive was last cleared', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: NOW } })
+        _resetArchiveBackground()
+        expect(await save([postRecord({ seen: NOW - 1000 })])).toEqual({ ok: true, kept: 0 })
         expect(await keptPosts()).toBe(0)
     })
 })

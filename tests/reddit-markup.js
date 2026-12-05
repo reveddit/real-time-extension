@@ -19,7 +19,21 @@ const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/com
 // also gives postTitle as its post-title attribute, created (ISO, to the
 // millisecond) as created-timestamp, link as content-href, score, its
 // subreddit-name, text in its text-body slot, and authorDeleted marks a
-// deleted account's post is-author-deleted.
+// deleted account's post is-author-deleted. A card is drawn in view, the
+// layout every saved card had, cardView, unless told another; slim draws a
+// pinned post's slim card, its text slot three divs down (save 31).
+// A post's text as new reddit draws it (Phase 0, saves 27 to 31 and 37 to 46b):
+// a text-body element holding the rtjson box, which on a card on a page of
+// posts sits inside a link to the thread. text null draws the slot alone.
+const postText = (id, text, card, subreddit) =>
+    `<shreddit-post-text-body slot="text-body" post-id="${id}">` +
+    (card ? `<a slot="text-body" href="/r/${subreddit}/comments/${id.slice(3)}/a_title/">` : '<div slot="text-body">') +
+    `<div class="overflow-hidden" data-post-click-location="text-body">` +
+    (text === null ? '' : `<div id="${id}-post-rtjson-content" class="md text-14-scalable">${text}</div>`) +
+    `</div>` +
+    (card ? '</a>' : '</div>') +
+    `</shreddit-post-text-body>`
+
 export const postElement = (
     id,
     {
@@ -31,21 +45,31 @@ export const postElement = (
         link,
         score,
         text,
+        card = false,
+        view = 'cardView',
+        slim = false,
+        subreddit = SUBREDDIT,
         authorDeleted = false,
         attributes = '',
     } = {},
 ) =>
-    `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/" ` +
-    `subreddit-prefixed-name="r/${SUBREDDIT}"` +
-    (postTitle !== undefined ? ` post-title="${postTitle}" subreddit-name="${SUBREDDIT}"` : '') +
+    `<shreddit-post id="${id}" author="${author}" permalink="/r/${subreddit}/comments/${id.slice(3)}/a_title/" ` +
+    `subreddit-prefixed-name="r/${subreddit}"` +
+    (postTitle !== undefined ? ` post-title="${postTitle}" subreddit-name="${subreddit}"` : '') +
     (created ? ` created-timestamp="${created}"` : '') +
     (link ? ` content-href="${link}"` : '') +
     (score !== undefined ? ` score="${score}"` : '') +
     (authorDeleted ? ' is-author-deleted' : '') +
+    (card ? ` view-type="${view}" view-context="SubredditFeed"` : '') +
+    (slim ? ' is-slim-card stickied highlighted' : '') +
     (attributes ? ` ${attributes}` : '') +
     `>` +
     `<h1 slot="title">${title}</h1>` +
-    (text !== undefined ? `<div slot="text-body"><div class="md">${text}</div></div>` : '') +
+    (text === undefined
+        ? ''
+        : slim
+          ? `<div><div><div>${postText(id, text, card, subreddit)}</div></div></div>`
+          : postText(id, text, card, subreddit)) +
     (banner ? `<div slot="post-removed-banner"><span>${banner}</span></div>` : '') +
     `</shreddit-post>`
 
@@ -394,19 +418,32 @@ const oldScores = (score, vote) => {
 // author, its id only in its permalink.
 export const oldPost = (
     post,
-    { author = 'op', title, created, url, score, text, boxText, takedown = false, edited, deleted = false } = {},
+    {
+        author = 'op',
+        title,
+        created,
+        url,
+        score,
+        text,
+        boxText,
+        takedown = false,
+        edited,
+        deleted = false,
+        promoted = false,
+        subreddit = SUBREDDIT,
+    } = {},
 ) =>
-    `<div class=" thing id-${post} link self${deleted ? ' deleted' : ''}"` +
+    `<div class=" thing id-${post} link self${deleted ? ' deleted' : ''}" data-promoted="${promoted}"` +
     (deleted ? '' : ` data-fullname="${post}"`) +
-    ` data-permalink="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/"` +
+    ` data-permalink="/r/${subreddit}/comments/${post.slice(3)}/a_title/"` +
     (author && !deleted ? ` data-author="${author}"` : '') +
     (created ? ` data-timestamp="${created}"` : '') +
     (url ? ` data-url="${url}"` : '') +
     (score !== undefined ? ` data-score="${score}"` : '') +
-    ` data-subreddit="${SUBREDDIT}" data-subreddit-type="public" data-nsfw="false">` +
+    ` data-subreddit="${subreddit}" data-subreddit-type="public" data-nsfw="false">` +
     `<div class="entry unvoted"><div class="top-matter">` +
     (title !== undefined
-        ? `<p class="title"><a class="title may-blank" href="/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/">${title}</a></p>`
+        ? `<p class="title"><a class="title may-blank" href="/r/${subreddit}/comments/${post.slice(3)}/a_title/">${title}</a></p>`
         : '') +
     `<p class="tagline">submitted by <a class="author">${author || '[deleted]'}</a>` +
     (edited ? `<time class="edited-timestamp" datetime="${edited === true ? '' : edited}">*</time>` : '') +
@@ -473,3 +510,16 @@ export const oldListing = (comments, { rendered, after, subreddit = SUBREDDIT } 
         : '') +
     `</div></div>` +
     (rendered === undefined ? '' : renderLine(rendered))
+
+// A community's page of posts on new reddit (Phase 0, saves 27 to 31): each
+// card a <shreddit-post> in an <article> in the feed, its text in a link to the
+// thread, and its ads <shreddit-ad-post> among them
+export const postsFeed = (cards, { ads = 0 } = {}) =>
+    `<shreddit-feed>${[]
+        .concat(cards)
+        .map(card => `<article>${card}</article>`)
+        .join('')}${'<shreddit-ad-post id="t3_ad" post-title="An ad"></shreddit-ad-post>'.repeat(ads)}</shreddit-feed>`
+// And on old reddit (saves 05 and 32): its things in #siteTable, no text
+export const oldPostsPage = things =>
+    `<div id="header"></div><div class="content" role="main">` +
+    `<div id="siteTable" class="sitetable linklisting">${[].concat(things).join('')}</div></div>`

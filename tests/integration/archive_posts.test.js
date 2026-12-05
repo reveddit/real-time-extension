@@ -20,7 +20,9 @@ import {
     postElement,
     oldComment,
     oldPost,
+    oldPostsPage,
     oldThread,
+    postsFeed,
 } from '../reddit-markup.js'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import {
@@ -33,7 +35,7 @@ import {
     pruneArchive,
 } from '../../src/src/archive-store'
 
-const { startArchive, _resetArchivePage, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+const { startArchive, _resetArchivePage, stopArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
 const { threadPost, threadPostEl } = await import('../../src/src/archive-posts')
 const { NOT_EDITED, EDITED_UNTIMED, EDIT_UNSHOWN } = await import('../../src/src/archive-messages')
 
@@ -329,11 +331,10 @@ const LOADED = CREATED_MS + HOUR
 const TEXT =
     '<p>Read <object role="none"><a href="https://example.com/source">this source</a></object> first.</p>' +
     '<p><img src="https://preview.redd.it/photo.jpg"> and <img src="https://example.com/photo.jpg"></p>'
+// The text box's children, on both sites, as a comment's words are kept
 const KEPT_TEXT =
-    '<div><p>Read <a href="https://example.com/source">this source</a> first.</p>' +
-    '<p>[image] and <a href="https://example.com/photo.jpg">[image]</a></p></div>'
-// Old reddit's text is its .md's children, as a comment's words there are
-const KEPT_OLD_TEXT = KEPT_TEXT.slice('<div>'.length, -'</div>'.length)
+    '<p>Read <a href="https://example.com/source">this source</a> first.</p>' +
+    '<p>[image] and <a href="https://example.com/photo.jpg">[image]</a></p>'
 const newPost = (options = {}) =>
     postElement(POST, {
         author: 'op',
@@ -396,7 +397,7 @@ describe('a thread page’s post', () => {
 
     it('keeps old reddit’s post from its .thing, its text open in its expando', async () => {
         await open(THREAD, oldThread([oldComment('t1_a')], { postThing: oldPostThing() }), { newReddit: false })
-        expect(postsSent()).toEqual([{ ...expected, html: KEPT_OLD_TEXT }])
+        expect(postsSent()).toEqual([{ ...expected, html: KEPT_TEXT }])
     })
 
     it('sends the post on its own when no comment is kept, once a page', async () => {
@@ -426,7 +427,7 @@ describe('a thread page’s post', () => {
             '<video src="http://example.com/clip.mp4"></video> <img src="https://cdn.redditmedia.com/x.png"></p>'
         await open(THREAD, newPost({ text }) + commentTree([]))
         expect(postsSent().map(read => read.html)).toEqual([
-            '<div><p>[image] [image] <a href="http://example.com/clip.mp4">[video]</a> [image]</p></div>',
+            '<p>[image] [image] <a href="http://example.com/clip.mp4">[video]</a> [image]</p>',
         ])
     })
 
@@ -438,9 +439,15 @@ describe('a thread page’s post', () => {
             'and <a href="https://www.reddit.com/r/pics/comments/xyz/a/">a thread</a></p>'
         await open(THREAD, newPost({ text }) + commentTree([]))
         expect(postsSent().map(read => read.html)).toEqual([
-            '<div><a rel="noopener ugc">[image]</a><p><a>a gallery</a>, <a>a video</a> ' +
-                'and <a href="https://www.reddit.com/r/pics/comments/xyz/a/">a thread</a></p></div>',
+            '<a rel="noopener ugc">[image]</a><p><a>a gallery</a>, <a>a video</a> ' +
+                'and <a href="https://www.reddit.com/r/pics/comments/xyz/a/">a thread</a></p>',
         ])
+    })
+
+    it('reads no text where its text slot holds no box Reddit draws text in, a shape not seen', async () => {
+        await open(THREAD, newPost({ text: null }) + commentTree([]))
+        const { html, ...expectedTextless } = expected
+        expect(postsSent()).toEqual([expectedTextless])
     })
 
     it('keeps a deleted account’s post, which Reddit still shows whole', async () => {
@@ -449,7 +456,7 @@ describe('a thread page’s post', () => {
         _resetArchivePage()
         sent = []
         await open(THREAD, oldThread([], { postThing: oldPostThing({ author: '' }) }), { newReddit: false })
-        expect(postsSent()).toEqual([{ ...expected, author: '[deleted]', html: KEPT_OLD_TEXT }])
+        expect(postsSent()).toEqual([{ ...expected, author: '[deleted]', html: KEPT_TEXT }])
     })
 
     it.each([
@@ -539,6 +546,269 @@ describe('a thread page’s post', () => {
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
         // Read at the save the late comment started: one wait after the arrival's own
         expect(postsSent()).toEqual([{ ...expected, seen: LOADED + 60 + 2 * SEND_EVERY_MS }])
+    })
+})
+
+// The cards on a community's pages of posts (archive-posts.ts PostsPage), on
+// pages built like Phase 0's saves 27 to 32: kept as they're read, each with its
+// whole text on new reddit and none on old reddit
+describe('a community’s pages of posts', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: LOADED })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        sent = []
+        answers = { 'archive-state': { ok: true, on: true } }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(structuredClone(message))
+            const answer = answers[message.action]
+            return typeof answer === 'function' ? answer(message) : answer
+        }
+        browserMock.runtime.onMessage = { addListener: () => {} }
+    })
+    afterEach(() => {
+        _resetArchivePage()
+        setMarkupConfig({})
+        vi.useRealTimers()
+    })
+
+    const MADE = Date.UTC(2026, 10, 27, 7, 0, 0, 123)
+    const card = (id, options = {}) =>
+        postElement(id, {
+            card: true,
+            author: 'poster',
+            postTitle: 'A question about the Romans',
+            created: '2026-11-27T07:00:00.123000+0000',
+            score: 3,
+            text: TEXT,
+            ...options,
+        })
+    const cardRead = (id, changes = {}) => ({
+        id,
+        subreddit: SUBREDDIT,
+        author: 'poster',
+        created: MADE,
+        title: 'A question about the Romans',
+        html: KEPT_TEXT,
+        score: 3,
+        seen: expect.any(Number),
+        ...changes,
+    })
+    const thing = (id, options = {}) =>
+        oldPost(id, {
+            author: 'poster',
+            title: 'A question about the Romans',
+            created: MADE,
+            score: 3,
+            url: `/r/${SUBREDDIT}/comments/${id.slice(3)}/a_title/`,
+            ...options,
+        })
+    const { html: _, ...listedRead } = cardRead('t3_x')
+    const thingRead = (id, changes = {}) => ({ ...listedRead, id, ...changes })
+    // A card read without its text, as one that lists the post
+    const listedCard = thingRead
+    const savesOf = () => sentOf('archive-posts-save')
+    const idsSent = () => savesOf().flatMap(m => m.posts.map(p => p.id))
+    const MENU = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+    const add = html => {
+        const box = document.createElement('div')
+        box.innerHTML = html
+        document.querySelector('shreddit-feed').append(...box.childNodes)
+    }
+    const settle = async () => {
+        await vi.advanceTimersByTimeAsync(50)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+    }
+
+    it('keeps the cards of new reddit’s new posts, a text whole with its links’ words, and no ad', async () => {
+        const link = 'https://example.com/story'
+        await open('/r/pics/new/', postsFeed([card('t3_a'), card('t3_b', { text: undefined, link })], { ads: 1 }))
+        expect(savesOf()).toEqual([
+            {
+                action: 'archive-posts-save',
+                community: 'pics',
+                from: 'new',
+                posts: [cardRead('t3_a'), listedCard('t3_b', { link })],
+            },
+        ])
+    })
+
+    it.each([
+        ['/r/pics/', 'pics', 'ranked'],
+        ['/r/pics', 'pics', 'ranked'],
+        ['/r/Pics/hot/', 'Pics', 'ranked'],
+        ['/r/pics/best/', 'pics', 'ranked'],
+        ['/r/pics/top/', 'pics', 'ranked'],
+        ['/r/pics/rising', 'pics', 'ranked'],
+        ['/r/pics/new', 'pics', 'new'],
+    ])('keeps the cards of %s, as its community’s and listed %s', async (path, community, from) => {
+        await open(path, postsFeed([card('t3_a')]))
+        expect(savesOf()).toEqual([{ action: 'archive-posts-save', community, from, posts: [cardRead('t3_a')] }])
+    })
+
+    it.each([
+        '/r/all/new/',
+        '/r/popular/',
+        '/r/pics+news/new/',
+        '/r/mod/new/',
+        '/r/pics/controversial/',
+        '/r/pics/comments/',
+        '/user/someone/submitted/',
+        '/',
+    ])('keeps nothing from %s', async path => {
+        await open(path, postsFeed([card('t3_a')]))
+        expect(sent.filter(m => m.action !== 'archive-state')).toEqual([])
+    })
+
+    it.each([
+        ['the reader’s own', { author: 'Me' }],
+        ['under the moderators’ title', { postTitle: '[ Removed by moderator ]', text: undefined }],
+        ['under Reddit’s title', { postTitle: '[ Removed by Reddit ]', text: undefined }],
+        ['by someone the reader blocked', { author: '[unavailable]' }],
+        ['of another community', { subreddit: 'news' }],
+        ['under a banner', { banner: 'Sorry, this post has been removed.' }],
+    ])('keeps no card %s on new reddit, and the rest still', async (_, options) => {
+        await open('/r/pics/new/', postsFeed([card('t3_a', options), card('t3_b')]))
+        expect(idsSent()).toEqual(['t3_b'])
+    })
+
+    it('keeps a deleted account’s card, which Reddit still shows whole, and reads no text from a slot with no text box', async () => {
+        await open(
+            '/r/pics/new/',
+            postsFeed([card('t3_a', { author: '[deleted]', authorDeleted: true }), card('t3_b', { text: null })]),
+        )
+        const { html, ...textless } = cardRead('t3_b')
+        expect(savesOf().flatMap(m => m.posts)).toEqual([cardRead('t3_a', { author: '[deleted]' }), textless])
+    })
+
+    // Save 31's pinned slim card holds its text three divs down, and two of
+    // its cards have no text slot, as a title alone has none: a card that
+    // can't show its text whole reads as a listing, whose read never clears
+    // a text the thread page kept (Review of 3b, S3b-M1)
+    it('keeps a pinned post’s slim card and a card with no text slot without their text, never an empty one', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a', { slim: true }), card('t3_b', { text: undefined })]))
+        const posts = savesOf().flatMap(m => m.posts)
+        expect(posts).toEqual([listedCard('t3_a'), listedCard('t3_b')])
+        closeArchiveStore()
+        await new Promise(resolve => {
+            const r = indexedDB.deleteDatabase('personal-archive')
+            r.onsuccess = r.onerror = r.onblocked = resolve
+        })
+        const whole = { ...listedCard('t3_a'), html: KEPT_TEXT, seen: LOADED - HOUR }
+        try {
+            await keepPosts([whole, { ...whole, id: 't3_b', html: '<p>Words</p>' }], 'thread')
+            await keepPosts(posts, 'new')
+            const kept = await stored()
+            expect(kept.t3_a).toMatchObject({ html: KEPT_TEXT, readAt: LOADED - HOUR })
+            expect(kept.t3_b).toMatchObject({ html: '<p>Words</p>', readAt: LOADED - HOUR })
+            expect(kept.t3_a.textUnread).toBeUndefined()
+        } finally {
+            closeArchiveStore()
+        }
+    })
+
+    // Every card saved was in Reddit's card layout, which draws the whole text.
+    // Another (its compact one, say) may leave the text out: read as a post
+    // with none, the card would write an empty text over a kept one.
+    it('keeps a card in another layout without its text, and reads no post drawn outside a card', async () => {
+        await open(
+            '/r/pics/new/',
+            postsFeed([card('t3_a', { view: 'compactView' }), card('t3_b', { view: 'compactView', text: undefined })]) +
+                postElement('t3_c', { postTitle: 'A thread drawn on the page', text: TEXT }),
+        )
+        const { html, ...textless } = cardRead('t3_a')
+        expect(savesOf().flatMap(m => m.posts)).toEqual([textless, { ...textless, id: 't3_b' }])
+    })
+
+    it('keeps old reddit’s cards without their text, which opens only on a click, and no promoted post', async () => {
+        const link = 'https://example.com/story'
+        await open(
+            '/r/pics/new/',
+            oldPostsPage([thing('t3_a'), thing('t3_ad', { promoted: true }), thing('t3_b', { url: link })]),
+            { newReddit: false },
+        )
+        expect(savesOf()).toEqual([
+            {
+                action: 'archive-posts-save',
+                community: 'pics',
+                from: 'new',
+                posts: [thingRead('t3_a'), thingRead('t3_b', { link })],
+            },
+        ])
+    })
+
+    it.each([
+        ['the reader’s own', { author: 'me' }],
+        ['under the moderators’ title', { title: '[ Removed by moderator ]' }],
+        ['its author deleted', { deleted: true, author: '' }],
+        ['of another community', { subreddit: 'news' }],
+    ])('keeps no card %s on old reddit, and the rest still', async (_, options) => {
+        await open('/r/pics/hot/', oldPostsPage([thing('t3_a', options), thing('t3_b')]), { newReddit: false })
+        expect(savesOf().map(m => m.from)).toEqual(['ranked'])
+        expect(idsSent()).toEqual(['t3_b'])
+    })
+
+    it('reads the cards Reddit adds as the person scrolls, each when it came, and no ad among them', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a')]))
+        const added = Date.now()
+        add(
+            `<article>${card('t3_b')}</article><shreddit-ad-post id="t3_ad2"></shreddit-ad-post><article>${card('t3_c')}</article>`,
+        )
+        await settle()
+        expect(savesOf().map(m => m.posts.map(p => p.id))).toEqual([['t3_a'], ['t3_b', 't3_c']])
+        expect(savesOf()[1].posts.map(p => p.seen)).toEqual([added, added])
+    })
+
+    it('sends what it read at once when the tab is hidden', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a')]))
+        add(`<article>${card('t3_b')}</article>`)
+        await vi.advanceTimersByTimeAsync(50)
+        expect(idsSent()).toEqual(['t3_a'])
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        document.dispatchEvent(new window.Event('visibilitychange'))
+        expect(idsSent()).toEqual(['t3_a', 't3_b'])
+    })
+
+    it('reads nothing again from the cards Back puts back, and reads a card Reddit draws anew', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a')]))
+        const main = document.querySelector('main')
+        const left = [...main.childNodes]
+        left.forEach(node => node.remove())
+        window.location.pathname = '/r/pics/hot/'
+        await startArchive(true)
+        await settle()
+        window.location.pathname = '/r/pics/new/'
+        main.append(...left)
+        await startArchive(true)
+        await settle()
+        expect(idsSent()).toEqual(['t3_a'])
+        add(`<article>${card('t3_a', { score: 9 })}</article>`)
+        await settle()
+        expect(savesOf().map(m => m.posts.map(p => p.score))).toEqual([[3], [9]])
+    })
+
+    it('sends what it read when the next page starts', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a')]))
+        add(`<article>${card('t3_b')}</article>`)
+        await vi.advanceTimersByTimeAsync(50)
+        stopArchive()
+        expect(idsSent()).toEqual(['t3_a', 't3_b'])
+    })
+
+    it('keeps nothing on a moderator’s view, whose menus come with each card, on either site', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a').replace('</shreddit-post>', `${MENU}</shreddit-post>`)]))
+        expect(savesOf()).toEqual([])
+        _resetArchivePage()
+        sent = []
+        const canBan = thing('t3_a').replace(' data-promoted', ' data-can-ban="true" data-promoted')
+        await open('/r/pics/new/', oldPostsPage([canBan]), { newReddit: false })
+        expect(savesOf()).toEqual([])
+    })
+
+    it('keeps nothing more once a moderator’s menus are drawn after it starts', async () => {
+        await open('/r/pics/new/', postsFeed([card('t3_a')]))
+        add(`<article>${card('t3_b').replace('</shreddit-post>', `${MENU}</shreddit-post>`)}</article>`)
+        await settle()
+        expect(idsSent()).toEqual(['t3_a'])
     })
 })
 

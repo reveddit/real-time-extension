@@ -398,6 +398,19 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
     const LISTING_URL = 'https://old.reddit.com/r/secretsub/comments/'
     const listingTab = { tab: { id: 6, url: LISTING_URL }, frameId: 0, url: LISTING_URL }
     const listedRead = i => ({ ...read(i), parent: '' })
+    // Its page of new posts, and a post it lists
+    const POSTS_URL = 'https://www.reddit.com/r/secretsub/new/'
+    const postsTab = { tab: { id: 7, url: POSTS_URL }, frameId: 0, url: POSTS_URL }
+    const listedPost = i => ({
+        id: `t3_post${i.toString(36)}`,
+        subreddit: 'secretsub',
+        author: 'someauthor',
+        created: Date.now() - 60000,
+        title: 'A title someone read',
+        html: '<p>Words someone read</p>',
+        score: 1,
+        seen: Date.now(),
+    })
     const NAMED = /t1_|t3_|abc123|secretsub|someauthor|comments\//
     const REMOVALS_URL = 'chrome-extension://fakeid/src/removals.html'
     const removalsPage = { url: REMOVALS_URL, tab: { id: 8, url: REMOVALS_URL } }
@@ -482,8 +495,30 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
                 ),
         ],
         [
+            "a page of new posts' batch every 3 seconds",
+            i =>
+                background.send(
+                    {
+                        action: 'archive-posts-save',
+                        community: 'secretsub',
+                        from: 'new',
+                        posts: [listedPost(i), listedPost(i + 1000)],
+                    },
+                    postsTab,
+                ),
+        ],
+        [
             'a batch every 3 seconds that a full disk refuses',
             i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
+            fullDisk,
+        ],
+        [
+            "a page of posts' batch every 3 seconds that a full disk refuses",
+            i =>
+                background.send(
+                    { action: 'archive-posts-save', community: 'secretsub', from: 'new', posts: [listedPost(i)] },
+                    postsTab,
+                ),
             fullDisk,
         ],
     ]

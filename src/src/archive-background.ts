@@ -46,6 +46,7 @@ import {
     ARCHIVE_LISTING_SHOW,
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
+    ARCHIVE_POSTS_SAVE,
     ARCHIVE_ACTIONS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
@@ -62,6 +63,7 @@ import {
     isEditSeen,
     listingCommunity,
     pastEditRule,
+    postsPageOf,
     CheckVerdict,
     ListedComment,
     PageComment,
@@ -172,14 +174,20 @@ const postOf = (url: string | undefined) => (isArchivePage(url) && getFullIDsFro
 // reddit serves new reddit, which has none. Never a post's id.
 const LISTING_HOSTS = ['www.reddit.com', 'old.reddit.com']
 const listingPlace = (community: string) => `listing:${community.toLowerCase()}`
-// The place an address shows: its post, or its community's comment page
+// A community's pages of posts (Step 3), on any archive host: new reddit's on
+// www and sh, old reddit's on old and on www for an account set to it
+const postsPlace = (community: string) => `posts:${community.toLowerCase()}`
+// The place an address shows: its post, its community's comment page, or its
+// community's pages of posts
 const placeOf = (url: string | undefined): string => {
     const post = postOf(url)
     if (post) return post
     try {
         const { hostname, pathname } = new URL(url || '')
         const community = LISTING_HOSTS.includes(hostname) ? listingCommunity(pathname) : ''
-        return community ? listingPlace(community) : ''
+        if (community) return listingPlace(community)
+        const postsPage = ARCHIVE_HOSTS.includes(hostname) ? postsPageOf(pathname) : undefined
+        return postsPage ? postsPlace(postsPage.community) : ''
     } catch {
         return ''
     }
@@ -496,6 +504,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     }
     if (action === ARCHIVE_STATE) return { ok: true, on: true }
     if (LISTING_ACTIONS.includes(action)) return listingMessage(request, tab, url, now)
+    if (action === ARCHIVE_POSTS_SAVE) return saveListedPosts(request, tab, url, now)
     if (action === ARCHIVE_SAVE) {
         const comments = request.comments
         if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
@@ -901,6 +910,39 @@ const listingMessage = async (request: any, tab: chrome.tabs.Tab & { id: number 
             : await listedShown(community, shown, now),
         later: ids.slice(granted),
     }
+}
+
+// The posts a community's page of posts shows (Step 3), each of that
+// community, bound to it as a comment page's saves are, and off with the
+// listings' remote switch. Its new posts, or its other pages, whose posts are
+// only glimpsed; old reddit's cards come without their text.
+const saveListedPosts = async (request: any, tab: chrome.tabs.Tab & { id: number }, url: string, now: number) => {
+    const { community, from, posts } = request
+    if (!isCommunity(community) || (from !== 'new' && from !== 'ranked')) return FORBIDDEN
+    if (!Array.isArray(posts) || posts.length > MAX_SAVE_BATCH) return FORBIDDEN
+    if (!threadsFor(tab, url, now).includes(postsPlace(community))) return FORBIDDEN
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_LISTING_KEY, MECHANISM_ARCHIVE_LISTING, false)) {
+        return { ok: false, error: 'off' }
+    }
+    const wanted = community.toLowerCase()
+    const at = Date.now()
+    return savedAnswer(() =>
+        inTurn(async () => {
+            const { on, resetAt } = await currentSettings()
+            const fit = posts.filter(
+                p =>
+                    on &&
+                    isPagePost(p) &&
+                    p.subreddit.toLowerCase() === wanted &&
+                    p.seen >= resetAt &&
+                    p.seen <= at + MINUTE_MS,
+            )
+            if (!fit.length) return 0
+            const kept = await keepPosts(fit, from)
+            await keepUnderCap(at)
+            return kept
+        }),
+    )
 }
 
 // The comments a community's comment page lists, each with no parent, as the
