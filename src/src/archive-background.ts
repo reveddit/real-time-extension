@@ -47,6 +47,7 @@ import {
     ARCHIVE_CLEAR,
     ARCHIVE_REMOVALS,
     ARCHIVE_FORGET,
+    ARCHIVE_WATCH,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
@@ -67,6 +68,7 @@ import {
     ARCHIVE_PROFILE_SHOW,
     ARCHIVE_PROFILE_CHECK,
     ARCHIVE_ACTIONS,
+    ARCHIVE_HOSTS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_KEPT_HTML,
@@ -77,6 +79,11 @@ import {
     MAX_LISTED,
     LISTING_CHECKS_PER_HOUR,
     REMOVALS_PAGE_SIZE,
+    MAX_WATCHED,
+    WATCHED_KEY,
+    isRedditName,
+    watchedOf,
+    WatchedPerson,
     dueForCheck,
     inListOrder,
     isEditSeen,
@@ -124,8 +131,11 @@ import {
     markLive,
     keptRemovals,
     forgetCopies,
+    markWatched,
+    removedOf,
     KeptComment,
     KeptPost,
+    WatchMarks,
 } from './archive-store'
 import { readOwnPages } from './archive-check'
 
@@ -153,7 +163,6 @@ export const isArchiveAction = (action: unknown) => ARCHIVE_ACTIONS.includes(act
 // sh.reddit.com, where an account set to old reddit still gets new reddit.
 // More than monitoring's tabs (www-fetcher.ts isSupportedRedditTab): an sh
 // tab can't fetch www for monitoring, but its threads are the same.
-const ARCHIVE_HOSTS = ['www.reddit.com', 'old.reddit.com', 'sh.reddit.com']
 const isArchivePage = (url: string | undefined): boolean => {
     try {
         return ARCHIVE_HOSTS.includes(new URL(url || '').hostname)
@@ -550,6 +559,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     }
     if ('extensionPage' in sender) {
         if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET) return removalsPage(request, sender.tab)
+        if (action === ARCHIVE_WATCH) return watchMessage(request, sender.tab)
         if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
         if (action === ARCHIVE_CLEAR) {
             await inTurn(async () => {
@@ -633,8 +643,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                         p.seen <= at + MINUTE_MS,
                 )
                 if (!fit.length && !fitPosts.length && !(on && titles.size)) return 0
-                const saved = fit.length || titles.size ? await keepComments(fit, titles) : 0
-                if (fitPosts.length) await keepPosts(fitPosts, 'thread')
+                const marks = await watchMarks()
+                const saved = fit.length || titles.size ? await keepComments(fit, titles, 'thread', marks) : 0
+                if (fitPosts.length) await keepPosts(fitPosts, 'thread', marks)
                 await keepUnderCap(at)
                 return saved
             }),
@@ -1080,7 +1091,7 @@ const saveListedPosts = async (request: any, tab: chrome.tabs.Tab & { id: number
                     p.seen <= at + MINUTE_MS,
             )
             if (!fit.length) return 0
-            const kept = await keepPosts(fit, from)
+            const kept = await keepPosts(fit, from, await watchMarks())
             await keepUnderCap(at)
             return kept
         }),
@@ -1118,7 +1129,7 @@ const saveListed = async (request: any, community: string) => {
             for (const [post, title] of Object.entries(titles || {})) {
                 if (POST.test(post) && isTitle(title) && fit.some(c => c.post === post)) kept.set(post, title)
             }
-            const saved = await keepComments(fit, kept, 'listing')
+            const saved = await keepComments(fit, kept, 'listing', await watchMarks())
             await keepUnderCap(at)
             return saved
         }),
@@ -1226,13 +1237,96 @@ const isMe = async (name: string) => {
     const me = String(stored.last_logged_in_user || '')
     return !!me && me.toLowerCase() === name.toLowerCase()
 }
-// Whether a person's profile page is kept: with the profiles switch on, never
-// the person's own, and never with the remote switch off
-const profileKept = async (owner: string, settingsNow: ArchiveSettings) =>
-    settingsNow.on &&
-    settingsNow.profiles &&
-    !(await isMe(owner)) &&
-    !(await isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false))
+// Whether a person's profile page is kept: with the profiles switch on, or
+// while they're watched whatever it says (Step 4's "Three ways in"); never
+// while they're paused, nor the person's own, nor with the remote switch off
+const profileKept = async (owner: string, settingsNow: ArchiveSettings) => {
+    if (!settingsNow.on || (await isMe(owner))) return false
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false)) return false
+    const watched = watchedNamed(await readWatched(), owner)
+    return !watched?.paused && (settingsNow.profiles || !!watched)
+}
+
+// --- Watching (Step 4's "Watching") ---
+
+// The people watched (archive-messages.ts watchedOf), read afresh each time
+const readWatched = async (): Promise<WatchedPerson[]> => {
+    const stored: Record<string, unknown> = await browser.storage.local
+        .get({ [WATCHED_KEY]: [] })
+        .catch(() => ({ [WATCHED_KEY]: [] }))
+    return watchedOf(stored[WATCHED_KEY])
+}
+const writeWatched = (people: WatchedPerson[]) => browser.storage.local.set({ [WATCHED_KEY]: people })
+const watchedNamed = (people: WatchedPerson[], name: string) =>
+    people.find(person => person.name.toLowerCase() === name.toLowerCase())
+// Whose copies keeping marks, and whose it skips (archive-store.ts WatchMarks)
+const watchMarks = async (): Promise<WatchMarks> => {
+    const people = await readWatched()
+    return {
+        watched: new Set(people.map(person => person.name.toLowerCase())),
+        paused: new Set(people.filter(person => person.paused).map(person => person.name.toLowerCase())),
+    }
+}
+
+// The removals page's people watched (removals.tsx), in a tab of this
+// browser's own identity, as its removals are, and only while the archive is
+// on, whose copies watching keeps. A start names a person as Reddit names one,
+// never the person signed in, at most 10 at once, and marks every copy of
+// theirs kept already; one of a paused person starts them again. A stop
+// deletes the copies kept only while watching them, outright, as forgetting
+// does, and tells Reddit tabs so. Their profile tabs hear of either, as of the
+// profiles switch. Its log lines name no one.
+const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
+    if (tab?.id === undefined) return FORBIDDEN
+    if (isOtherIdentity(tab)) return { ok: false, private: true }
+    const { op, name } = request
+    if (op === 'list' ? name !== undefined : (op !== 'start' && op !== 'stop') || !isRedditName(name)) {
+        return FORBIDDEN
+    }
+    if (!(await currentSettings()).on) return { ok: false, error: 'off' }
+    if (op === 'list') {
+        const people = await readWatched()
+        const removed = await removedOf(people.map(person => person.name))
+        const stored: Record<string, unknown> = await browser.storage.local
+            .get({ last_logged_in_user: '' })
+            .catch(() => ({ last_logged_in_user: '' }))
+        return {
+            ok: true,
+            people: people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) || 0 })),
+            me: String(stored.last_logged_in_user || ''),
+        }
+    }
+    if (op === 'start') {
+        const answer = await inTurn(async (): Promise<{ ok: boolean; error?: string; started?: true }> => {
+            if (await isMe(name)) return { ok: false, error: 'me' }
+            const people = await readWatched()
+            const was = watchedNamed(people, name)
+            if (was && !was.paused) return { ok: true }
+            if (!was && people.length >= MAX_WATCHED) return { ok: false, error: 'full' }
+            const started: WatchedPerson = { name: was?.name ?? name, since: Date.now() }
+            await writeWatched(was ? people.map(person => (person === was ? started : person)) : [...people, started])
+            await markWatched(name)
+            return { ok: true, started: true }
+        })
+        if (!answer.started) return answer
+        messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: name })
+        dlog('ui', '[reveddit] personal archive: a watch started from the removals page')
+        return { ok: true }
+    }
+    const forgotten = await inTurn(async () => {
+        const people = await readWatched()
+        const left = people.filter(person => person.name.toLowerCase() !== name.toLowerCase())
+        if (left.length !== people.length) await writeWatched(left)
+        return forgetCopies({ author: name, watchOnly: true })
+    })
+    if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
+    messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: name })
+    dlog(
+        'ui',
+        `[reveddit] personal archive: a watch stopped from the removals page, ${forgotten.length} kept only while watching forgotten`,
+    )
+    return { ok: true, forgotten: forgotten.length }
+}
 
 // Each message is bound to the person whose profile page the tab shows, or one
 // it just left, as a thread's saves are: only their posts and comments, each
@@ -1284,8 +1378,9 @@ const profileMessage = async (request: any, tab: chrome.tabs.Tab & { id: number 
             for (const [post, title] of Object.entries(titles || {})) {
                 if (POST.test(post) && isTitle(title) && fit.some(c => c.post === post)) kept.set(post, title)
             }
-            const saved = fit.length ? await keepComments(fit, kept, 'profile') : 0
-            const savedPosts = fitPosts.length ? await keepPosts(fitPosts, 'profile') : 0
+            const marks = await watchMarks()
+            const saved = fit.length ? await keepComments(fit, kept, 'profile', marks) : 0
+            const savedPosts = fitPosts.length ? await keepPosts(fitPosts, 'profile', marks) : 0
             await keepUnderCap(at)
             return saved + savedPosts
         }),
@@ -1488,15 +1583,28 @@ const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
     }
     if (request.action === ARCHIVE_REMOVALS) {
         const community = request.community ?? ''
+        const author = request.author ?? ''
         const offset = request.offset ?? 0
         if ((community !== '' && !isCommunity(community)) || !Number.isSafeInteger(offset) || offset < 0) {
             return FORBIDDEN
         }
-        return { ok: true, ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE)) }
+        // A person's (Step 4), apart from any community
+        if (author !== '' && (!isRedditName(author) || community !== '')) return FORBIDDEN
+        return { ok: true, ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE, author)) }
     }
-    const { ids, community } = request
-    if (ids !== undefined ? !isIds(ids, ITEM) || community !== undefined : !isCommunity(community)) return FORBIDDEN
-    const forgotten = await inTurn(() => forgetCopies(ids !== undefined ? { ids } : { community }))
+    const { ids, community, author } = request
+    const named = [ids, community, author].filter(value => value !== undefined).length
+    if (
+        named !== 1 ||
+        (ids !== undefined && !isIds(ids, ITEM)) ||
+        (community !== undefined && !isCommunity(community)) ||
+        (author !== undefined && !isRedditName(author))
+    ) {
+        return FORBIDDEN
+    }
+    const forgotten = await inTurn(() =>
+        forgetCopies(ids !== undefined ? { ids } : community !== undefined ? { community } : { author }),
+    )
     if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
     dlog('ui', `[reveddit] personal archive: ${forgotten.length} forgotten from the removals page`)
     return { ok: true, forgotten: forgotten.length }

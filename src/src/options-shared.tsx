@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import styled from '@emotion/styled'
 import { Button } from './ui/components'
 import { tokens } from './ui/tokens'
@@ -93,12 +93,17 @@ const DIALOG_EDGE_PX = 8
 // The page's own dialog rather than the browser's confirm(): Esc or cancel
 // closes it, continue goes ahead. It opens over the button that asked for it,
 // not in the middle of the page: Firefox shows options inside about:addons in
-// a frame as tall as the whole page, where the middle is off screen.
-export function ConfirmDialog({ anchor, title, text, confirmLabel, onConfirm, onCancel }: {
+// a frame as tall as the whole page, where the middle is off screen. A note
+// goes under the text, and an action in place of continue, where there's
+// nothing to go ahead with here (the removals page's watch while the archive
+// is off).
+export function ConfirmDialog({ anchor, title, text, note, confirmLabel, action, onConfirm, onCancel }: {
   anchor: HTMLElement | null
   title: string
   text: string
+  note?: string
   confirmLabel: string
+  action?: ReactNode
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -121,9 +126,10 @@ export function ConfirmDialog({ anchor, title, text, confirmLabel, onConfirm, on
     <Dialog ref={ref} aria-label={title} onCancel={e => { e.preventDefault(); onCancel() }}>
       <h3>{title}</h3>
       <p>{text}</p>
+      {note && <p>{note}</p>}
       <DialogActions>
         <Button variant="secondary" onClick={onCancel}>cancel</Button>
-        <Button variant="primary" onClick={onConfirm} autoFocus>{confirmLabel}</Button>
+        {action ?? <Button variant="primary" onClick={onConfirm} autoFocus>{confirmLabel}</Button>}
       </DialogActions>
     </Dialog>
   )

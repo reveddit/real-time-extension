@@ -3,7 +3,9 @@
 // browser's own identity: not a Firefox private window or container, which
 // share this background and its database, not reveddit.com, not another
 // Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
-// without a tab. Chrome's incognito copy, whose database is its own and empty,
+// without a tab; the removals page's own messages, its removals, forgetting and
+// the people watched (Step 4), need its tab in this browser's own identity.
+// Chrome's incognito copy, whose database is its own and empty,
 // answers nothing. A tab's comments are kept only under the thread it shows,
 // or the one it just left, and never move a kept comment to another post. Its
 // post, read live at its top, is kept only with a save that names it, under the
@@ -467,6 +469,10 @@ describe('who may reach the personal archive', () => {
         for (const action of ['archive-usage', 'archive-clear', 'archive-removals', 'archive-forget']) {
             expect(await background.send({ action, ids: ['t1_a'] }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
         }
+        expect(
+            await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, tabSender(WWW + THREAD)),
+        ).toEqual(FORBIDDEN)
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
         for (const action of ARCHIVE_PAGE_ACTIONS) {
             expect(await background.send(MESSAGES[action], { url: OPTIONS_PAGE })).toEqual(FORBIDDEN)
         }
@@ -616,25 +622,38 @@ describe('the removals page, and the link that opens it', () => {
     it.each([
         ['a Firefox private window', { incognito: true }],
         ['a Firefox container tab', { cookieStoreId: 'firefox-container-1' }],
-    ])('tells it in %s that private windows keep no copies, and gives or forgets nothing', async (_, tab) => {
+    ])('tells it in %s that private windows keep no copies, gives or forgets nothing and watches no one', async (_, tab) => {
         await removed()
         for (const message of [
             { action: 'archive-removals' },
+            { action: 'archive-removals', author: 'someone' },
             { action: 'archive-forget', ids: ['t1_a'] },
             { action: 'archive-forget', community: 'pics' },
+            { action: 'archive-forget', author: 'someone' },
+            { action: 'archive-watch', op: 'list' },
+            { action: 'archive-watch', op: 'start', name: 'someone' },
+            { action: 'archive-watch', op: 'stop', name: 'someone' },
         ]) {
             expect(await background.send(message, removalsTab(tab))).toEqual({ ok: false, private: true })
         }
         expect(await kept()).toBe(1)
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
     })
 
-    it("tells it in Chrome's incognito copy that private windows keep no copies, and forgets nothing", async () => {
+    it("tells it in Chrome's incognito copy that private windows keep no copies, forgets nothing and watches no one", async () => {
         chrome.extension.inIncognitoContext = true
         expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({
             ok: false,
             private: true,
         })
         expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual(FORBIDDEN)
+        for (const message of [
+            { action: 'archive-watch', op: 'list' },
+            { action: 'archive-watch', op: 'start', name: 'someone' },
+        ]) {
+            expect(await background.send(message, removalsTab())).toEqual(FORBIDDEN)
+        }
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
     })
 
     it('answers it with no tab nothing, as no page of its own', async () => {
@@ -643,7 +662,11 @@ describe('the removals page, and the link that opens it', () => {
         expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, { url: REMOVALS_PAGE })).toEqual(
             FORBIDDEN,
         )
+        expect(
+            await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, { url: REMOVALS_PAGE }),
+        ).toEqual(FORBIDDEN)
         expect(await kept()).toBe(1)
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
     })
 
     it.each([

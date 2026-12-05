@@ -36,7 +36,7 @@ import {
     handleArchiveMessage,
     _resetArchiveBackground,
 } from '../../src/src/archive-background'
-import { keepComments, keepPosts, keptOfIds, dropCopies, closeArchiveStore } from '../../src/src/archive-store'
+import { keepComments, keepPosts, keptOfIds, dropCopies, showCopies, closeArchiveStore } from '../../src/src/archive-store'
 
 const { startArchive, _resetArchivePage } = await import('../../src/src/archive-page')
 
@@ -150,11 +150,11 @@ const load = async (body, { host = 'www.reddit.com', path = COMMENTS_TAB, search
     const url = `https://${host}${path}${search}`
     here = url
     Object.defineProperty(performance, 'timeOrigin', { value: Date.now(), configurable: true })
-    const sender = fromTab(5, url)
     tabListeners = []
+    // From the address the tab shows when it asks
     browserMock.runtime.sendMessage = async message => {
         sent.push(structuredClone(message))
-        return structuredClone(await handleArchiveMessage(structuredClone(message), sender))
+        return structuredClone(await handleArchiveMessage(structuredClone(message), fromTab(5, here)))
     }
     browserMock.runtime.onMessage = { addListener: listener => tabListeners.push(listener) }
     const newReddit = host !== 'old.reddit.com'
@@ -410,7 +410,8 @@ describe('a person’s profile page, kept while the profiles switch is on', () =
         expect(told).toContainEqual({ action: 'archive-changed', on: true, profiles: true })
         let kept = await comments()
         expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
-        expect(kept[idOf(104)].firstSeen).toBe(NOW + MINUTE)
+        // As read when the page came, not as the switch turned on
+        expect(kept[idOf(104)].firstSeen).toBe(NOW)
         // Off again: what it reads after is kept nowhere
         await switchTo({ profiles: false })
         document.querySelector('shreddit-feed').append(...fragment(`<article>${card(102)}</article>`))
@@ -419,6 +420,188 @@ describe('a person’s profile page, kept while the profiles switch is on', () =
         expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
         expect(sentOf('archive-profile-save')).toHaveLength(1)
     })
+})
+
+// A profile page kept from only once a watch of its person starts (Step 4c):
+// what it shows already was read when it came, so a removal found since, in
+// another tab, stays one, and newer words stay
+describe('a profile page shown as a watch of its person starts', () => {
+    beforeEach(() => setUp(settingsOf({ profiles: false })))
+    afterEach(tearDown)
+
+    const removalsPage = 'chrome-extension://fakeid/src/removals.html'
+    const removalsTab = { id: 8, url: removalsPage, incognito: false, cookieStoreId: 'firefox-default' }
+    const watch = async () => {
+        expect(
+            await handleArchiveMessage({ action: 'archive-watch', op: 'start', name: OWNER }, { url: removalsPage, tab: removalsTab }),
+        ).toEqual({ ok: true })
+        await run(SEND_EVERY_MS + 500)
+    }
+    // 104 read on its thread at this time, with newer words, and found removed there
+    const removedSince = async at => {
+        vi.setSystemTime(at)
+        await keepComments([record(104, { seen: at, html: '<p>Newer words</p>' })])
+        await showCopies(POST, [idOf(104)], at, 'thread')
+    }
+    // New reddit's next page within the document: its address, then what its
+    // main holds, as HTML or the nodes Back puts back
+    const moveWithin = async (path, content) => {
+        here = `https://www.reddit.com${path}`
+        Object.assign(window.location, { pathname: path, href: here })
+        const main = document.querySelector('main')
+        main.replaceChildren()
+        if (typeof content === 'string') main.innerHTML = content
+        else main.append(...content)
+        await startArchive(true)
+        await run(SEND_EVERY_MS + 500)
+    }
+
+    it('takes the cards it shows as read when the page came, so a removal found since stays one', async () => {
+        await load(profileFeed([card(104), card(103)]))
+        expect(await comments()).toEqual({})
+        await removedSince(NOW + 30 * MINUTE)
+        vi.setSystemTime(NOW + HOUR)
+        await watch()
+        expect(told).toContainEqual({ action: 'archive-changed', on: true, profiles: true, owner: OWNER })
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
+        expect(kept[idOf(104)]).toMatchObject({
+            removedAt: NOW + 30 * MINUTE,
+            html: '<p>Newer words</p>',
+            firstSeen: NOW,
+            readAt: NOW + 30 * MINUTE,
+            watched: true,
+        })
+        expect(kept[idOf(103)]).toMatchObject({ firstSeen: NOW, readAt: NOW, profileOnly: 'visit', watched: true })
+    })
+
+    it('takes a card of a batch Reddit added as read when the batch came', async () => {
+        await load(profileFeed([card(108), card(107)], { after: idOf(107) }))
+        vi.setSystemTime(NOW + 10 * MINUTE)
+        document
+            .querySelector('faceplate-partial[slot="load-after"]')
+            .replaceWith(...fragment(profileBatch([card(106), card(105)])))
+        await run(SEND_EVERY_MS + 500)
+        expect(await comments()).toEqual({})
+        vi.setSystemTime(NOW + HOUR)
+        await watch()
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual(range(105, 108).map(idOf).sort())
+        expect(kept[idOf(108)].firstSeen).toBe(NOW)
+        expect(kept[idOf(106)].firstSeen).toBeGreaterThanOrEqual(NOW + 10 * MINUTE)
+        expect(kept[idOf(106)].firstSeen).toBeLessThan(NOW + HOUR)
+    })
+
+    it('takes the cards of a later page as read when it came, and a feed drawn afresh after as read then', async () => {
+        await load(profileFeed([card(108), card(107)]))
+        // To a thread, and by a click to their posts tab, drawn 20 minutes in
+        vi.setSystemTime(NOW + 15 * MINUTE)
+        await moveWithin(THREAD, '')
+        vi.setSystemTime(NOW + 20 * MINUTE)
+        await moveWithin(`/user/${OWNER}/submitted/`, profileFeed([postCard(POST_A)]))
+        expect(await posts()).toEqual({})
+        vi.setSystemTime(NOW + HOUR)
+        await watch()
+        expect((await posts())[POST_A]).toMatchObject({ firstSeen: NOW + 20 * MINUTE, readAt: NOW + 20 * MINUTE })
+        // Their comments tab again by a click: a feed Reddit draws anew, never
+        // the cards it showed at the load
+        vi.setSystemTime(NOW + 2 * HOUR)
+        await moveWithin(COMMENTS_TAB, profileFeed([card(108), card(107)]))
+        expect((await comments())[idOf(108)]).toMatchObject({ firstSeen: NOW + 2 * HOUR, readAt: NOW + 2 * HOUR })
+    })
+
+    it('after the archive is turned off and on, takes the cards it shows as read at the turn-on', async () => {
+        await load(profileFeed([card(104), card(103)]))
+        vi.setSystemTime(NOW + 10 * MINUTE)
+        await switchTo({ on: false, resetAt: NOW + 10 * MINUTE })
+        vi.setSystemTime(NOW + 20 * MINUTE)
+        await switchTo({ on: true })
+        await removedSince(NOW + 30 * MINUTE)
+        vi.setSystemTime(NOW + HOUR)
+        await watch()
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
+        expect(kept[idOf(103)]).toMatchObject({ firstSeen: NOW + 20 * MINUTE, readAt: NOW + 20 * MINUTE })
+        expect(kept[idOf(104)]).toMatchObject({ removedAt: NOW + 30 * MINUTE, html: '<p>Newer words</p>' })
+    })
+
+    it('after a clear, takes the cards it shows as read at the clear, and those Reddit adds after as they come', async () => {
+        await load(profileFeed([card(104), card(103)], { after: idOf(103) }))
+        vi.setSystemTime(NOW + 10 * MINUTE)
+        await switchTo({ resetAt: NOW + 10 * MINUTE })
+        vi.setSystemTime(NOW + 15 * MINUTE)
+        document
+            .querySelector('faceplate-partial[slot="load-after"]')
+            .replaceWith(...fragment(profileBatch([card(102)])))
+        await run(SEND_EVERY_MS + 500)
+        await removedSince(NOW + 30 * MINUTE)
+        vi.setSystemTime(NOW + HOUR)
+        await watch()
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(102), idOf(103), idOf(104)])
+        expect(kept[idOf(103)]).toMatchObject({ firstSeen: NOW + 10 * MINUTE, readAt: NOW + 10 * MINUTE })
+        expect(kept[idOf(102)].firstSeen).toBeGreaterThanOrEqual(NOW + 15 * MINUTE)
+        expect(kept[idOf(102)].firstSeen).toBeLessThan(NOW + 30 * MINUTE)
+        expect(kept[idOf(104)]).toMatchObject({ removedAt: NOW + 30 * MINUTE, html: '<p>Newer words</p>' })
+    })
+
+    for (const watchedAt of ['after Back', 'before Back']) {
+        it(`takes the cards Back puts back as read when they first showed, the watch started ${watchedAt}`, async () => {
+            await load(profileFeed([card(104), card(103)]))
+            const left = [...document.querySelector('main').childNodes]
+            vi.setSystemTime(NOW + 5 * MINUTE)
+            await moveWithin(THREAD, '')
+            await removedSince(NOW + 30 * MINUTE)
+            if (watchedAt === 'before Back') {
+                vi.setSystemTime(NOW + 35 * MINUTE)
+                await watch()
+            }
+            // Back: the profile's very nodes, shown before it was kept
+            vi.setSystemTime(NOW + 40 * MINUTE)
+            await moveWithin(COMMENTS_TAB, left)
+            if (watchedAt === 'after Back') {
+                vi.setSystemTime(NOW + HOUR)
+                await watch()
+            }
+            const kept = await comments()
+            expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
+            expect(kept[idOf(104)]).toMatchObject({
+                removedAt: NOW + 30 * MINUTE,
+                html: '<p>Newer words</p>',
+                readAt: NOW + 30 * MINUTE,
+            })
+            expect(kept[idOf(103)]).toMatchObject({ firstSeen: NOW, readAt: NOW })
+        })
+    }
+
+    for (const how of ['cleared', 'turned off and on']) {
+        it(`keeps none of the cards Back puts back that showed before the archive was ${how} on another page, so a removal found since stays one`, async () => {
+            await load(profileFeed([card(104), card(103)]))
+            const left = [...document.querySelector('main').childNodes]
+            vi.setSystemTime(NOW + 5 * MINUTE)
+            await moveWithin(THREAD, '')
+            vi.setSystemTime(NOW + 10 * MINUTE)
+            if (how === 'cleared') await switchTo({ resetAt: NOW + 10 * MINUTE })
+            else {
+                await switchTo({ on: false, resetAt: NOW + 10 * MINUTE })
+                vi.setSystemTime(NOW + 12 * MINUTE)
+                await switchTo({ on: true })
+            }
+            vi.setSystemTime(NOW + 15 * MINUTE)
+            await watch()
+            await removedSince(NOW + 30 * MINUTE)
+            // Back: the profile's very nodes, shown before the archive was reset
+            vi.setSystemTime(NOW + 40 * MINUTE)
+            await moveWithin(COMMENTS_TAB, left)
+            const kept = await comments()
+            expect(Object.keys(kept)).toEqual([idOf(104)])
+            expect(kept[idOf(104)]).toMatchObject({
+                removedAt: NOW + 30 * MINUTE,
+                html: '<p>Newer words</p>',
+                readAt: NOW + 30 * MINUTE,
+            })
+        })
+    }
 })
 
 describe('a copy read only on a profile, on its thread page', () => {

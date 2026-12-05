@@ -1,0 +1,422 @@
+// Watching a person (SUBREDDIT-REMOVALS-PLAN-2026-12.md, Step 4's "Watching"),
+// as the background keeps it: the list in local storage, never sync storage,
+// 10 at most and never the person signed in; the mark every copy of theirs
+// takes, at the watch's start and as it's kept, which stays after the watch
+// stops; nothing of a paused person's kept from any page; their profile pages
+// kept whatever the profiles switch says; a stop that deletes only the copies
+// kept only while watching; and forgetting a person's copies. Who may ask is
+// the identity rule's (rule_archive_identity.test.js), and the page that asks
+// is removals_page.test.js's.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
+import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
+import { loadBackground } from '../mocks/background.js'
+import { POST, THREAD } from '../reddit-markup.js'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies } from '../../src/src/archive-store'
+
+const WWW = 'https://www.reddit.com'
+const NOW = Date.now()
+const HOUR = 60 * 60 * 1000
+const LISTING = '/r/pics/comments/'
+const POSTS_PAGE = '/r/pics/new/'
+const PROFILE = '/user/someone/comments/'
+const FORBIDDEN = { ok: false, error: 'forbidden' }
+
+const comment = (id, changes = {}) => ({
+    id,
+    post: POST,
+    parent: POST,
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - HOUR,
+    html: `<p>Words of ${id}</p>`,
+    seen: NOW - 1000,
+    ...changes,
+})
+const post = (id, changes = {}) => ({
+    id,
+    subreddit: 'pics',
+    author: 'someone',
+    created: NOW - 2 * HOUR,
+    title: 'Why did the Romans build roads?',
+    html: '<p>Text</p>',
+    score: 7,
+    seen: NOW - 1000,
+    ...changes,
+})
+
+// A tab's content script, and the removals page in a tab of its own
+const tabSender = (path, tab = {}) => ({
+    tab: { id: 5, url: WWW + path, incognito: false, cookieStoreId: 'firefox-default', ...tab },
+    frameId: 0,
+    url: WWW + path,
+})
+const REMOVALS_PAGE = 'chrome-extension://fakeid/src/removals.html'
+const removalsTab = (tab = {}) => ({
+    url: REMOVALS_PAGE,
+    tab: { id: 8, url: REMOVALS_PAGE, incognito: false, cookieStoreId: 'firefox-default', ...tab },
+})
+
+let background
+beforeAll(async () => {
+    background = await loadBackground()
+})
+
+// What Reddit tabs were told
+let told
+beforeEach(async () => {
+    __resetStorage(
+        {},
+        {
+            [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: false },
+            last_logged_in_user: 'Me_Myself',
+        },
+    )
+    chrome.extension.inIncognitoContext = false
+    _resetArchiveBackground()
+    told = []
+    vi.spyOn(browserMock.tabs, 'query').mockResolvedValue([{ id: 7, url: WWW + PROFILE }])
+    vi.spyOn(browserMock.tabs, 'sendMessage').mockImplementation(async (id, message) => {
+        told.push(message)
+    })
+    await clearArchive()
+})
+afterEach(() => {
+    vi.restoreAllMocks()
+    closeArchiveStore()
+})
+
+const watch = (op, name) => background.send({ action: 'archive-watch', op, ...(name !== undefined && { name }) }, removalsTab())
+const watchedList = () => __getLocalStorage().archive_watched
+
+// Everything in one of the store's stores, by id
+const stored = async name => {
+    const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open('personal-archive')
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = () => reject(r.error)
+    })
+    try {
+        const all = await new Promise(resolve => {
+            const r = db.transaction(name).objectStore(name).getAll()
+            r.onsuccess = () => resolve(r.result)
+        })
+        return Object.fromEntries(all.map(item => [item.id, item]))
+    } finally {
+        db.close()
+    }
+}
+// A copy kept only while watching its author, which only a background read
+// keeps (a later piece of Step 4): made here from one kept from a page
+const keptOnlyWatching = (name, ids) =>
+    new Promise((resolve, reject) => {
+        const open = indexedDB.open('personal-archive')
+        open.onsuccess = () => {
+            const db = open.result
+            const tx = db.transaction(name, 'readwrite')
+            for (const id of ids) {
+                const get = tx.objectStore(name).get(id)
+                get.onsuccess = () => tx.objectStore(name).put({ ...get.result, profileOnly: 'watch', watched: true })
+            }
+            tx.oncomplete = () => {
+                db.close()
+                resolve()
+            }
+            tx.onerror = () => reject(tx.error)
+        }
+        open.onerror = () => reject(open.error)
+    })
+
+// The pages that keep: a thread, a community's comment page, its new posts and
+// a person's profile page
+const fromThread = comments =>
+    background.send({ action: 'archive-save', comments, post: POST }, tabSender(THREAD))
+const fromListing = comments =>
+    background.send(
+        { action: 'archive-listing-save', community: 'pics', comments: comments.map(c => ({ ...c, parent: '' })) },
+        tabSender(LISTING),
+    )
+const fromNewPosts = posts =>
+    background.send({ action: 'archive-posts-save', community: 'pics', from: 'new', posts }, tabSender(POSTS_PAGE))
+const fromProfile = (comments, posts = []) =>
+    background.send(
+        {
+            action: 'archive-profile-save',
+            owner: 'someone',
+            comments: comments.map(c => ({ ...c, parent: '' })),
+            posts,
+        },
+        tabSender(PROFILE),
+    )
+
+describe('the people watched', () => {
+    it('starts a watch in local storage, never sync storage, and lists it with their removals found and who is signed in', async () => {
+        expect(await watch('start', 'SomeOne')).toEqual({ ok: true })
+        expect(watchedList()).toEqual([{ name: 'SomeOne', since: expect.any(Number) }])
+        expect(__getSyncStorage().archive_watched).toBeUndefined()
+        expect(JSON.stringify(__getSyncStorage())).not.toMatch(/SomeOne/i)
+        // Once, by the name first given, in any case
+        expect(await watch('start', 'someone')).toEqual({ ok: true })
+        expect(watchedList()).toHaveLength(1)
+        await fromThread([comment('t1_a'), comment('t1_o', { author: 'other' })])
+        await showCopies(POST, ['t1_a', 't1_o'], NOW, 'thread')
+        expect(await watch('list')).toEqual({
+            ok: true,
+            people: [{ name: 'SomeOne', since: expect.any(Number), removed: 1 }],
+            me: 'Me_Myself',
+        })
+    })
+
+    it('refuses the person signed in, in any case, and an eleventh person, but starts a paused one again at ten', async () => {
+        expect(await watch('start', 'me_myself')).toEqual({ ok: false, error: 'me' })
+        const ten = Array.from({ length: 10 }, (_, i) => ({ name: `person${i}`, since: NOW - HOUR }))
+        ten[3].paused = NOW - 1000
+        await browserMock.storage.local.set({ archive_watched: ten })
+        expect(await watch('start', 'person10')).toEqual({ ok: false, error: 'full' })
+        expect(await watch('start', 'PERSON3')).toEqual({ ok: true })
+        const again = watchedList()
+        expect(again).toHaveLength(10)
+        expect(again[3]).toEqual({ name: 'person3', since: expect.any(Number) })
+        expect(again[3].since).toBeGreaterThan(NOW - 1000)
+    })
+
+    it.each([
+        ['a name with a space', { op: 'start', name: 'a b' }],
+        ['a name too short', { op: 'start', name: 'ab' }],
+        ['a name too long', { op: 'start', name: 'x'.repeat(21) }],
+        ['a name not a string', { op: 'start', name: 12345 }],
+        ['a start of no one', { op: 'start' }],
+        ['a stop of no one', { op: 'stop' }],
+        ['a list naming someone', { op: 'list', name: 'someone' }],
+        ['an op of its own', { op: 'pause', name: 'someone' }],
+        ['no op', { name: 'someone' }],
+    ])('refuses %s, and watches no one', async (_, request) => {
+        expect(await background.send({ action: 'archive-watch', ...request }, removalsTab())).toEqual(FORBIDDEN)
+        expect(watchedList()).toBeUndefined()
+    })
+
+    it('watches no one while the archive is off, whose copies watching keeps', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: 0, profiles: false } })
+        _resetArchiveBackground()
+        expect(await watch('start', 'someone')).toEqual({ ok: false, error: 'off' })
+        expect(await watch('list')).toEqual({ ok: false, error: 'off' })
+        expect(watchedList()).toBeUndefined()
+    })
+})
+
+describe('the mark on a watched person’s copies', () => {
+    it('goes on every copy of theirs kept already as a watch starts, by the author index in any case, an account deleted since among them, and nobody else’s', async () => {
+        await fromThread([
+            comment('t1_a', { author: 'SomeOne' }),
+            comment('t1_gone'),
+            comment('t1_o', { author: 'other' }),
+        ])
+        // Their account deleted since: a later read names "[deleted]" (held low 178)
+        await keepComments([comment('t1_gone', { author: '[deleted]', seen: NOW - 500 })])
+        await fromNewPosts([post('t3_p'), post('t3_q', { author: 'other' })])
+        const before = await stored('comments')
+        const usage = await archiveUsage()
+        await watch('start', 'someone')
+        const comments = await stored('comments')
+        expect(comments.t1_a.watched).toBe(true)
+        expect(comments.t1_gone.watched).toBe(true)
+        expect(comments.t1_o.watched).toBeUndefined()
+        const posts = await stored('posts')
+        expect(posts.t3_p.watched).toBe(true)
+        expect(posts.t3_q.watched).toBeUndefined()
+        // Each one's size counted again with its mark, and the whole archive's
+        expect(comments.t1_a.bytes).toBeGreaterThan(before.t1_a.bytes)
+        expect(comments.t1_o.bytes).toBe(before.t1_o.bytes)
+        expect((await archiveUsage()).bytes).toBeGreaterThan(usage.bytes)
+    })
+
+    it('goes on what is kept of theirs from any page while they are watched, and stays after the watch stops and a later read', async () => {
+        await watch('start', 'someone')
+        await fromThread([comment('t1_a'), comment('t1_o', { author: 'other' })])
+        await fromListing([comment('t1_l', { post: 't3_l' })])
+        await fromNewPosts([post('t3_p')])
+        // Their profile page, kept while they're watched with the profiles switch off
+        expect(await fromProfile([comment('t1_f', { post: 't3_f' })], [post('t3_f')])).toEqual({ ok: true, kept: 2 })
+        let comments = await stored('comments')
+        expect(Object.values(comments).map(c => [c.id, c.watched])).toEqual(
+            expect.arrayContaining([
+                ['t1_a', true],
+                ['t1_o', undefined],
+                ['t1_l', true],
+                ['t1_f', true],
+            ]),
+        )
+        expect(Object.values(await stored('posts')).map(p => [p.id, p.watched])).toEqual(
+            expect.arrayContaining([
+                ['t3_p', true],
+                ['t3_f', true],
+            ]),
+        )
+        expect((await watch('stop', 'someone')).ok).toBe(true)
+        await fromThread([comment('t1_a', { seen: NOW - 100 }), comment('t1_b', { seen: NOW - 100 })])
+        comments = await stored('comments')
+        expect(comments.t1_a.watched).toBe(true)
+        expect(comments.t1_a.readAt).toBe(NOW - 100)
+        // Kept after the watch stopped: no mark
+        expect(comments.t1_b.watched).toBeUndefined()
+    })
+})
+
+describe('a paused person', () => {
+    beforeEach(() =>
+        browserMock.storage.local.set({ archive_watched: [{ name: 'SomeOne', since: NOW - HOUR, paused: NOW - 1000 }] }),
+    )
+
+    it('has nothing kept from a thread page, a comment page, a page of posts or a profile page, while the rest is kept', async () => {
+        await fromThread([comment('t1_a'), comment('t1_o', { author: 'other' })])
+        await fromListing([comment('t1_l', { post: 't3_l' }), comment('t1_m', { post: 't3_l', author: 'other' })])
+        await fromNewPosts([post('t3_p'), post('t3_q', { author: 'other' })])
+        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_m', 't1_o'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_q'])
+        // Their profile page isn't kept, even with the profiles switch on
+        await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: true } })
+        _resetArchiveBackground()
+        expect(await background.send({ action: 'archive-state', profile: 'someone' }, tabSender(PROFILE))).toEqual({
+            ok: true,
+            on: true,
+            profile: false,
+        })
+        expect(await fromProfile([comment('t1_f', { post: 't3_f' })])).toEqual({ ok: false, error: 'off' })
+        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_m', 't1_o'])
+    })
+
+    it('is kept from again once started again', async () => {
+        expect(await watch('start', 'someone')).toEqual({ ok: true })
+        await fromThread([comment('t1_a')])
+        expect((await stored('comments')).t1_a.watched).toBe(true)
+    })
+})
+
+describe('a watched person’s profile page', () => {
+    const state = () => background.send({ action: 'archive-state', profile: 'someone' }, tabSender(PROFILE))
+
+    it('is kept and its comments tab judged whatever the profiles switch says', async () => {
+        expect(await state()).toEqual({ ok: true, on: true, profile: false })
+        await watch('start', 'someone')
+        expect(await state()).toEqual({ ok: true, on: true, profile: true })
+        expect(await fromProfile([comment('t1_f', { post: 't3_f' })])).toEqual({ ok: true, kept: 1 })
+        expect(
+            await background.send(
+                {
+                    action: 'archive-profile-gaps',
+                    owner: 'someone',
+                    kind: 'comments',
+                    listed: [{ id: 't1_f', created: NOW - HOUR }],
+                    renderedAt: NOW,
+                    first: true,
+                },
+                tabSender(PROFILE),
+            ),
+        ).toMatchObject({ ok: true, gaps: [] })
+        // Someone else's isn't
+        const other = '/user/other/comments/'
+        expect(await background.send({ action: 'archive-state', profile: 'other' }, tabSender(other))).toEqual({
+            ok: true,
+            on: true,
+            profile: false,
+        })
+    })
+
+    it('is never kept with the remote switch off, nor when its person is the one signed in', async () => {
+        await watch('start', 'someone')
+        await browserMock.storage.local.set({ dev_disable_archive_profiles: true })
+        expect(await state()).toEqual({ ok: true, on: true, profile: false })
+        await browserMock.storage.local.set({ dev_disable_archive_profiles: false, last_logged_in_user: 'someone' })
+        expect(await state()).toEqual({ ok: true, on: true, profile: false })
+    })
+
+    it('hears that the watch of its person started or stopped, as of the profiles switch, and no other person’s does', async () => {
+        await watch('start', 'SomeOne')
+        await watch('stop', 'SomeOne')
+        await vi.waitFor(() => expect(told).toHaveLength(2))
+        expect(told).toEqual([
+            { action: 'archive-changed', on: true, profiles: true, owner: 'SomeOne' },
+            { action: 'archive-changed', on: true, profiles: true, owner: 'SomeOne' },
+        ])
+    })
+})
+
+describe('stopping a watch', () => {
+    it('deletes the copies kept only while watching, outright, and keeps the ones read on Reddit with their mark, known removals among them', async () => {
+        await watch('start', 'someone')
+        await fromThread([comment('t1_a'), comment('t1_r'), comment('t1_w'), comment('t1_o', { author: 'other' })])
+        await fromNewPosts([post('t3_w'), post('t3_p')])
+        await showCopies(POST, ['t1_r'], NOW, 'thread')
+        await keptOnlyWatching('comments', ['t1_w'])
+        await keptOnlyWatching('posts', ['t3_w'])
+        told.length = 0
+        expect(await watch('stop', 'someone')).toEqual({ ok: true, forgotten: 2 })
+        expect(watchedList()).toEqual([])
+        const comments = await stored('comments')
+        expect(Object.keys(comments).sort()).toEqual(['t1_a', 't1_o', 't1_r'])
+        expect(comments.t1_r).toMatchObject({ watched: true, removedAt: NOW, how: 'thread' })
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_p'])
+        // As forgetting takes copies down, never as an author's deletion
+        await vi.waitFor(() => expect(told).toHaveLength(2))
+        expect(told[0]).toEqual({ action: 'archive-forgotten', ids: expect.arrayContaining(['t1_w', 't3_w']) })
+        expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
+    })
+
+    it('of someone not watched deletes their copies kept only while watching and nothing else', async () => {
+        await fromThread([comment('t1_a'), comment('t1_w')])
+        await keptOnlyWatching('comments', ['t1_w'])
+        expect(await watch('stop', 'someone')).toEqual({ ok: true, forgotten: 1 })
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
+    })
+})
+
+describe('the removals page’s person', () => {
+    const removals = request => background.send({ action: 'archive-removals', ...request }, removalsTab())
+    const forget = request => background.send({ action: 'archive-forget', ...request }, removalsTab())
+
+    beforeEach(async () => {
+        await fromThread([comment('t1_a'), comment('t1_w'), comment('t1_o', { author: 'other' })])
+        await fromNewPosts([post('t3_p'), post('t3_q', { author: 'other' })])
+        await keptOnlyWatching('comments', ['t1_w'])
+        await showCopies(POST, ['t1_a', 't1_w', 't1_o'], NOW, 'thread')
+    })
+
+    it('lists their removals alone, the copies kept only while watching among them, which no community lists', async () => {
+        const theirs = await removals({ author: 'SomeOne' })
+        expect(theirs.copies.map(copy => copy.id).sort()).toEqual(['t1_a', 't1_w'])
+        expect(theirs.total).toBe(2)
+        const all = await removals({})
+        expect(all.copies.map(copy => copy.id).sort()).toEqual(['t1_a', 't1_o'])
+        expect(all.communities).toEqual([{ name: 'pics', removed: 2, unconfirmed: 0 }])
+        expect((await removals({ community: 'pics' })).total).toBe(2)
+    })
+
+    it('forgets every post and comment of theirs, read or kept only while watching, telling Reddit tabs, and nobody else’s', async () => {
+        const before = await archiveUsage()
+        expect(await forget({ author: 'SOMEONE' })).toEqual({ ok: true, forgotten: 3 })
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_o'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_q'])
+        const after = await archiveUsage()
+        expect([after.comments, after.posts]).toEqual([before.comments - 2, before.posts - 1])
+        await vi.waitFor(() => expect(told).toHaveLength(1))
+        expect(told[0]).toEqual({ action: 'archive-forgotten', ids: expect.arrayContaining(['t1_a', 't1_w', 't3_p']) })
+    })
+
+    it.each([
+        ['a person and a community at once', { action: 'archive-removals', author: 'someone', community: 'pics' }],
+        ['a person named as Reddit names no one', { action: 'archive-removals', author: 'a b' }],
+        ['a forget of a person and ids at once', { action: 'archive-forget', author: 'someone', ids: ['t1_a'] }],
+        ['a forget of a person and a community at once', { action: 'archive-forget', author: 'someone', community: 'pics' }],
+        ['a forget of a person named as Reddit names no one', { action: 'archive-forget', author: '../x' }],
+        ['a forget of no one', { action: 'archive-forget', author: '' }],
+    ])('refuses %s, and forgets nothing', async (_, request) => {
+        expect(await background.send(request, removalsTab())).toEqual(FORBIDDEN)
+        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_a', 't1_o', 't1_w'])
+    })
+})

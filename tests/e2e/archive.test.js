@@ -141,7 +141,12 @@ const onCopy = async (page, part, fn, hostIn) => {
     const { cdp, root } = await pierced(page)
     try {
         const [node] = nodesWhere(hostIn(root), hasClass(part))
-        const { object } = await cdp.send('DOM.resolveNode', { nodeId: node.nodeId })
+        // A copy drawn again since the snapshot, as when a check's answer
+        // changes its label, has no node by that id now: answered undefined,
+        // so a poll asks again (expect.poll doesn't retry a throw)
+        const resolved = await cdp.send('DOM.resolveNode', { nodeId: node.nodeId }).catch(() => undefined)
+        if (!resolved) return undefined
+        const { object } = resolved
         const { result } = await cdp.send('Runtime.callFunctionOn', {
             objectId: object.objectId,
             functionDeclaration: fn.toString(),
@@ -1792,7 +1797,9 @@ test.describe('the removals page', () => {
         await turnOn(worker)
         const started = Date.now()
         const page = await openPage('removals.html')
-        await expect(page.getByRole('button', FORGET)).toHaveCount(50)
+        // Within the bound below: the upgrade takes about 4 seconds alone, and
+        // longer beside the other tests
+        await expect(page.getByRole('button', FORGET)).toHaveCount(50, { timeout: 15000 })
         const took = Date.now() - started
         console.log(`version 1 to 2 with ${COUNT.toLocaleString('en-US')} comments: ${took} ms to the page's first 50`)
         await expect(page.locator('li')).toHaveText([/^r\/pics\s*2,000 removed$/])
@@ -1830,5 +1837,117 @@ test.describe('the removals page', () => {
         })
         expect(after.first).not.toHaveProperty('how')
         expect(took).toBeLessThan(15000)
+    })
+
+    // "Copy a note for u/AUTHOR" (Step 4's "Telling them"): a moderator's
+    // removal, never Reddit's own, in words its author can paste
+    test("copies a note for a moderator's removal to its author, and offers none for Reddit's own", async ({
+        worker,
+        openPage,
+    }) => {
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        const at = Date.now() - DAY
+        await seed(worker, [
+            { ...removal('t1_mod', 't3_one', 'pics', at), authorKey: 'someone' },
+            { ...removal('t1_red', 't3_one', 'pics', at - 1000), author: 'other', authorKey: 'other', byReddit: true },
+        ])
+        const page = await openPage('removals.html')
+        // Chromium grants no clipboard access to extension pages under test
+        await page.evaluate(() => {
+            navigator.clipboard.writeText = async text => {
+                window.__copied = text
+            }
+        })
+        await expect(page.getByRole('button', FORGET)).toHaveCount(2)
+        await expect(page.getByRole('button', { name: /^Copy a note/ })).toHaveCount(1)
+        await page.getByRole('button', { name: 'Copy a note for u/someone' }).click()
+        await expect(page.getByRole('status').filter({ hasText: 'Copied' })).toHaveText(
+            'Copied. Paste it in a message to them.',
+        )
+        expect(await page.evaluate(() => window.__copied)).toMatch(
+            /^Your comment in r\/pics from [A-Z][a-z]+ \d{1,2}(, \d{4})? was removed by moderators\. Reddit may still show it to you, but not to others\. I saw it with Reveddit Real-Time: https:\/\/www\.reveddit\.com\/add-ons\/real-time\/$/,
+        )
+    })
+})
+
+// Watching a person (Step 4's "Watching"): the popup over their profile opens
+// the removals page's confirmation, whose answer lists them. A user link's
+// "reveddit subscribe" opens the same page, which a test can't right-click
+// (context_menu.test.js).
+test.describe('watching a person', () => {
+    const PROFILE_URL = 'https://www.reddit.com/user/SomeOne/'
+    // The popup as it opens over a tab showing an address: its tab query
+    // answers with it, the tabs it'd open are recorded, and it stays open
+    const popupOver = async (context, extensionId, url) => {
+        const page = await context.newPage()
+        await page.addInitScript(url => {
+            const query = chrome.tabs.query.bind(chrome.tabs)
+            chrome.tabs.query = (q, callback) =>
+                q.active ? callback([{ id: 1, url, incognito: false }]) : query(q, callback)
+            window.__opened = []
+            chrome.tabs.create = options => window.__opened.push(options.url)
+            window.close = () => {}
+        }, url)
+        await page.goto(`chrome-extension://${extensionId}/src/popup.html`)
+        return page
+    }
+    const watched = worker =>
+        worker.evaluate(() => chrome.storage.local.get('archive_watched').then(stored => stored.archive_watched))
+
+    test("offers to watch a profile's person from the popup, whose confirmation lists them, and stops", async ({
+        context,
+        worker,
+        extensionId,
+        openPage,
+    }) => {
+        await turnOn(worker)
+        await worker.evaluate(() => chrome.storage.local.set({ last_logged_in_user: 'Me_Myself' }))
+        const removalsAt = `chrome-extension://${extensionId}/src/removals.html`
+        const popup = await popupOver(context, extensionId, PROFILE_URL)
+        await popup.getByRole('button', { name: 'Watch u/SomeOne' }).click()
+        await expect.poll(() => popup.evaluate(() => window.__opened)).toEqual([`${removalsAt}?watch=SomeOne`])
+        await popup.close()
+        const page = await openPage('removals.html?watch=SomeOne')
+        const dialog = page.getByRole('dialog', { name: 'Watch u/SomeOne?' })
+        await expect(dialog).toContainText(
+            "Reveddit Real-Time will read u/SomeOne's newest posts and comments about 4 times a day",
+        )
+        // Asked once: the address no longer names them, so a reload doesn't ask again
+        expect(new URL(page.url()).searchParams.get('watch')).toBeNull()
+        await dialog.getByRole('button', { name: 'watch', exact: true }).click()
+        await expect(page.getByRole('heading', { name: 'u/SomeOne', exact: true })).toBeVisible()
+        await expect(page.getByText('0 removed · not read yet')).toBeVisible()
+        expect(new URL(page.url()).searchParams.get('u')).toBe('SomeOne')
+        expect(await watched(worker)).toEqual([{ name: 'SomeOne', since: expect.any(Number) }])
+        // The popup over their profile says so, and opens their removals
+        const again = await popupOver(context, extensionId, PROFILE_URL)
+        await again.getByRole('button', { name: 'You watch u/SomeOne · see their removals' }).click()
+        await expect.poll(() => again.evaluate(() => window.__opened)).toEqual([`${removalsAt}?u=SomeOne`])
+        await again.close()
+        await page.getByRole('button', { name: 'Stop watching u/SomeOne' }).click()
+        await page
+            .getByRole('dialog', { name: 'Stop watching u/SomeOne?' })
+            .getByRole('button', { name: 'stop watching' })
+            .click()
+        await expect(page.getByText('No one yet.')).toBeVisible()
+        expect(await watched(worker)).toEqual([])
+    })
+
+    test('says the archive must be on first when the address names a person while it’s off', async ({
+        worker,
+        openPage,
+    }) => {
+        const page = await openPage('removals.html?watch=SomeOne')
+        const dialog = page.getByRole('dialog', { name: 'Watch u/SomeOne?' })
+        await expect(dialog).toContainText(
+            'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+        )
+        await expect(dialog.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
+            'href',
+            '/src/options.html#personal-archive',
+        )
+        await expect(dialog.getByRole('button', { name: 'watch', exact: true })).toHaveCount(0)
+        expect(await watched(worker)).toBeUndefined()
     })
 })

@@ -84,6 +84,11 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     // set by a profile page's read, and cleared by its thread's, as
     // listingOnly. Of the two, the latest such read's.
     profileOnly?: ProfileOnly
+    // Kept while its author was watched (Step 4's "The author's deletion
+    // wins"): set when it's kept from any page or read while they're watched,
+    // and on every copy of theirs when a watch starts, and never cleared, so
+    // it stays after the watch stops
+    watched?: true
     firstSeen: number
     // When it was last read live: the date its copy shows
     readAt: number
@@ -143,6 +148,8 @@ export interface KeptPost extends Omit<PagePost, 'seen' | 'html'> {
     // Read only on its author's profile page, never on its thread page or a
     // page of posts, as a comment's
     profileOnly?: ProfileOnly
+    // Kept while its author was watched, as a comment's
+    watched?: true
     // Kept only from a community's hot, top or rising, never its thread page
     // or its new posts: the size pass drops these first
     glimpsed?: true
@@ -172,6 +179,15 @@ interface KeptStretches {
     latest: ListingStretch
     before?: ListingStretch
 }
+
+// Who is watched now, by their names lowercased, and which of them are paused,
+// whose posts and comments are kept from no page or read until they're started
+// again (Step 4's "When Reddit stops showing them")
+export interface WatchMarks {
+    watched: ReadonlySet<string>
+    paused: ReadonlySet<string>
+}
+const NO_MARKS: WatchMarks = { watched: new Set(), paused: new Set() }
 
 const communityOf = (kept: Pick<KeptComment, 'subreddit'> & { community?: string }) =>
     kept.community ?? kept.subreddit.toLowerCase()
@@ -383,12 +399,14 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
 // and a parent once known stays. A read later than a removal, a check's live
 // answer or the copy's showing where the thread no longer showed it clears
 // each, as it does a check's unknown answer. With the titles of the threads
-// the page showed, each kept on its thread's record if it has none. Returns
-// how many it kept.
+// the page showed, each kept on its thread's record if it has none. A watched
+// person's carries the mark (marks), which stays; a paused person's isn't
+// kept. Returns how many it kept.
 export const keepComments = (
     comments: PageComment[],
     titles = new Map<string, string>(),
     from: CommentSource = 'thread',
+    marks: WatchMarks = NO_MARKS,
 ): Promise<number> =>
     inTransaction('readwrite', async (store, threads) => {
         const changes = new Map<string, ThreadChange>()
@@ -408,15 +426,18 @@ export const keepComments = (
             const score = words.score ?? was?.score ?? comment.score
             // Never read on its thread page so far
             const pageOnly = !was || bare || !!was.listingOnly || !!was.profileOnly
+            const authorKey = authorKeyOf(words.author, bare ? undefined : was)
+            if (marks.paused.has(authorKey)) continue
             const record: KeptComment = {
                 id: comment.id,
                 post: comment.post,
                 parent: was?.parent || comment.parent,
                 subreddit: words.subreddit,
                 community: words.subreddit.toLowerCase(),
-                authorKey: authorKeyOf(words.author, bare ? undefined : was),
+                authorKey,
                 ...(from === 'listing' && pageOnly && { listingOnly: true as const }),
                 ...(from === 'profile' && pageOnly && { profileOnly: 'visit' as const }),
+                ...(((!bare && was?.watched) || marks.watched.has(authorKey)) && { watched: true as const }),
                 author: words.author,
                 created: words.created || was?.created || comment.created,
                 ...(score !== undefined && { score }),
@@ -467,9 +488,10 @@ export const keepComments = (
 // a check's answers and the post's going missing found before it, as for
 // comments. A post read on its thread page is no longer one only listed or
 // only on a profile page, by the latest such page, as a comment, nor one read
-// on hot, top or rising (glimpsed) once any other page showed it. Returns how
-// many it kept.
-export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> =>
+// on hot, top or rising (glimpsed) once any other page showed it. A watched
+// person's carries the mark, as a comment's, and a paused person's isn't
+// kept. Returns how many it kept.
+export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks = NO_MARKS): Promise<number> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         let kept = 0
         let count = 0
@@ -489,11 +511,14 @@ export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> 
             const author = fresh ? post.author : was.author
             // Never read on its thread page so far
             const pageOnly = !was || !!was.listingOnly || !!was.profileOnly
+            const authorKey = authorKeyOf(author, was)
+            if (marks.paused.has(authorKey)) continue
             const record: KeptPost = {
                 id: post.id,
                 subreddit,
                 community: subreddit.toLowerCase(),
-                authorKey: authorKeyOf(author, was),
+                authorKey,
+                ...((was?.watched || marks.watched.has(authorKey)) && { watched: true as const }),
                 author,
                 created: was?.created || post.created,
                 title: was?.title || post.title,
@@ -623,6 +648,47 @@ const ofCommunity =
     (community: string) =>
     (kept: KeptPost): boolean =>
         kept.community === community.toLowerCase()
+// Every copy of a person's, comments and posts, by the author index: their
+// name lowercased, as kept from the first read that named them (held low 178)
+const authorRange = (author: string) => {
+    const key = author.toLowerCase()
+    return IDBKeyRange.bound([key, -Infinity], [key, Infinity])
+}
+
+// A watch started (Step 4): every copy of the person's already kept takes the
+// mark, which stays. Returns how many took it.
+export const markWatched = (author: string): Promise<number> =>
+    inTransaction('readwrite', async (comments, threads, _stretches, posts, totals) => {
+        let marked = 0
+        const changes = new Map<string, ThreadChange>()
+        for (const kept of (await request(
+            comments.index(BY_AUTHOR_CREATED).getAll(authorRange(author)),
+        )) as KeptComment[]) {
+            if (kept.watched) continue
+            const was = kept.bytes
+            kept.watched = true
+            kept.bytes = 0
+            kept.bytes = sizeOf(kept)
+            comments.put(kept)
+            addChange(changes, kept.post, { bytes: kept.bytes - was })
+            marked++
+        }
+        let bytes = 0
+        for (const kept of (await request(posts.index(BY_AUTHOR_CREATED).getAll(authorRange(author)))) as KeptPost[]) {
+            if (kept.watched) continue
+            const was = kept.bytes
+            kept.watched = true
+            kept.bytes = 0
+            kept.bytes = sizeOf(kept)
+            posts.put(kept)
+            bytes += kept.bytes - was
+            marked++
+        }
+        await applyChanges(threads, changes)
+        await addToPostTotals(totals, 0, bytes)
+        return marked
+    })
+
 const ofAuthor =
     (author: string) =>
     (kept: { authorKey?: string }): boolean =>
@@ -1141,33 +1207,39 @@ export const seenSince = (since: number): Promise<number> =>
 
 // The removals page's read: each community with a kept comment or post found
 // removed or missing, the newest removal's first, with how many of each; and
-// one community's removals, named in any case, or all of them, newest found
-// first, comments and posts together (Step 3), a page at a time, a comment
-// with its thread's title and a post with its own and its link. A community
-// shows by the name its newest record gives it. A bare record is no removal,
-// and a post under Reddit's banner alone is only counted, as a missing
-// comment is.
+// one community's removals, named in any case, or all of them, or one
+// person's (author, Step 4), newest found first, comments and posts together
+// (Step 3), a page at a time, a comment with its thread's title and a post
+// with its own and its link. A community shows by the name its newest record
+// gives it. A bare record is no removal, and a post under Reddit's banner
+// alone is only counted, as a missing comment is. A copy kept only while
+// watching its author, which the person never read, shows only under that
+// person, never under its community or among all of them (Step 4's "On the
+// removals page").
 export const keptRemovals = (
     community: string,
     offset: number,
     limit: number,
+    author = '',
 ): Promise<{ communities: RemovalsCommunity[]; copies: RemovedCopy[]; total: number }> =>
     inTransaction('readonly', async (store, threads, _stretches, posts) => {
         // Found removed, newest first, and missing but not known why: each
         // index holds only those. Each kind is read newest first, then the two
         // merged, keeping that order where two were found at once.
-        const removals = [
+        const allRemovals = [
             ...((await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[])
                 .filter(kept => !kept.deletedAt)
                 .reverse(),
             ...((await request(posts.index(BY_REMOVED_AT).getAll())) as KeptPost[]).reverse(),
         ].sort((a, b) => b.removedAt! - a.removedAt!)
+        const read = (kept: KeptComment | KeptPost) => kept.profileOnly !== 'watch'
+        const removals = allRemovals.filter(read)
         const missing = [
             ...((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[])
-                .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt)
+                .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt && read(kept))
                 .reverse(),
             ...((await request(posts.index(BY_GONE_AT).getAll())) as KeptPost[])
-                .filter(kept => !kept.removedAt && !kept.liveAt)
+                .filter(kept => !kept.removedAt && !kept.liveAt && read(kept))
                 .reverse(),
         ].sort((a, b) => b.goneAt! - a.goneAt!)
         type Counted = RemovalsCommunity & { newest: number; lastGone: number }
@@ -1192,7 +1264,12 @@ export const keptRemovals = (
             .sort((a, b) => b.newest - a.newest || b.lastGone - a.lastGone || a.name.localeCompare(b.name))
             .map(({ name, removed, unconfirmed }) => ({ name, removed, unconfirmed }))
         const wanted = community.toLowerCase()
-        const matching = wanted ? removals.filter(kept => kept.subreddit.toLowerCase() === wanted) : removals
+        const person = author.toLowerCase()
+        const matching = person
+            ? allRemovals.filter(kept => kept.authorKey === person)
+            : wanted
+              ? removals.filter(kept => kept.subreddit.toLowerCase() === wanted)
+              : removals
         const page = matching.slice(offset, offset + limit)
         const titles = new Map<string, string>()
         for (const kept of page) {
@@ -1224,13 +1301,45 @@ export const keptRemovals = (
         return { communities, copies, total: matching.length }
     })
 
+// How many of each person's posts and comments are known removed, by their
+// names lowercased: what the removals page lists beside each person watched.
+// With no one watched the store isn't opened, as the page's first read may be
+// its upgrade.
+export const removedOf = (authors: string[]): Promise<Map<string, number>> =>
+    !authors.length
+        ? Promise.resolve(new Map())
+        : inTransaction('readonly', async (store, _threads, _stretches, posts) => {
+              const counts = new Map(authors.map(author => [author.toLowerCase(), 0]))
+              const count = (kept: { authorKey?: string }) => {
+                  const was = kept.authorKey === undefined ? undefined : counts.get(kept.authorKey)
+                  if (was !== undefined) counts.set(kept.authorKey!, was + 1)
+              }
+              for (const kept of (await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[]) {
+                  if (!kept.deletedAt) count(kept)
+              }
+              for (const kept of (await request(posts.index(BY_REMOVED_AT).getAll())) as KeptPost[]) count(kept)
+              return counts
+          })
+
 // Forgets copies outright, at their person's ask on the removals page: no bare
 // record stays, unlike an author's deletion (dropCopies), so no page draws a
 // moderator's removal as "Deleted by its author". By id, or every comment kept
 // from a community, named in any case, removed or not: its threads' comments,
-// and any other the removals page lists under that name. Returns the ids
-// forgotten.
-export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: string }): Promise<string[]> =>
+// and any other the removals page lists under that name. Or every post and
+// comment of a person's, by the author index ("Forget their copies", Step 4),
+// or only those kept only while watching them (watchOnly, as a watch stops).
+// Returns the ids forgotten.
+export const forgetCopies = ({
+    ids,
+    community,
+    author,
+    watchOnly = false,
+}: {
+    ids?: string[]
+    community?: string
+    author?: string
+    watchOnly?: boolean
+}): Promise<string[]> =>
     inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         const forgotten = new Set<string>()
         const changes = new Map<string, ThreadChange>()
@@ -1278,6 +1387,19 @@ export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: s
             const range = IDBKeyRange.bound([wanted, -Infinity], [wanted, Infinity])
             for (const post of (await request(posts.index(BY_COMMUNITY_CREATED).getAll(range))) as KeptPost[]) {
                 forgetPost(post)
+            }
+        }
+        if (author) {
+            const theirs = (kept: KeptComment | KeptPost) => !watchOnly || kept.profileOnly === 'watch'
+            for (const kept of (await request(
+                store.index(BY_AUTHOR_CREATED).getAll(authorRange(author)),
+            )) as KeptComment[]) {
+                if (theirs(kept)) forget(kept)
+            }
+            for (const post of (await request(
+                posts.index(BY_AUTHOR_CREATED).getAll(authorRange(author)),
+            )) as KeptPost[]) {
+                if (theirs(post)) forgetPost(post)
             }
         }
         await applyChanges(threads, changes)

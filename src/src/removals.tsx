@@ -9,7 +9,15 @@
 // the background (OPEN_REMOVALS). Everything it shows comes from the
 // background, which answers only a tab of this browser's own identity, and it
 // reads again whenever it's shown again. It logs nothing.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+//
+// Above the communities, the people the person watches (Step 4's "On the
+// removals page"): each with their removals, which only they list of the
+// copies kept only while watching; a watch started here after its
+// confirmation, typed or from the popup and the link menu (watch in the
+// address), and stopped; and their copies forgotten. Every card of a
+// moderator's removal offers a note for its author, which the person sends
+// themselves.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import styled from '@emotion/styled'
 import browser from 'webextension-polyfill'
 import { mountPage } from './ui/global'
@@ -36,15 +44,26 @@ import {
   ARCHIVE_FORGET,
   ARCHIVE_INVITE_TEXT,
   ARCHIVE_REMOVALS,
+  ARCHIVE_WATCH,
+  MAX_WATCHED,
   REDDIT_REMOVAL_WARNING,
   REMOVALS_PAGE_SIZE,
   communityLabel,
   isExternalLink,
+  isRedditName,
+  removalNoteText,
+  watchConfirmText,
+  watchPausedText,
   RemovalsCommunity,
   RemovedCopy,
+  WatchedShown,
 } from './archive-messages'
 
 const SR_PARAM = 'sr'
+// A person watched, chosen; and a person to watch, from the popup or the link
+// menu, whose confirmation shows as the page opens
+const PERSON_PARAM = 'u'
+const WATCH_PARAM = 'watch'
 const REDDIT = 'https://www.reddit.com/'
 // A post's copy (Step 3), which is its own thread
 const POST_ID = /^t3_[a-z0-9]{1,20}$/
@@ -58,6 +77,9 @@ interface Answer {
   communities?: RemovalsCommunity[]
   copies?: RemovedCopy[]
   total?: number
+  // The people watched, and the person signed in (archive-background.ts watchMessage)
+  people?: WatchedShown[]
+  me?: string
 }
 const ask = (request: object): Promise<Answer | undefined> =>
   browser.runtime.sendMessage(request).then(
@@ -218,6 +240,28 @@ const PostTitle = styled.p`
   overflow-wrap: anywhere;
 `
 
+// "Copy a note for u/AUTHOR" (Step 4's "Telling them"): plain text on the
+// clipboard at the person's click, for them to send its author themselves.
+// Never on a removal Reddit made itself, nor one whose author is gone.
+function CopyNote({ copy }: { copy: RemovedCopy }) {
+  const [copied, setCopied] = useState<boolean | undefined>()
+  const copyNote = () => {
+    const written = navigator.clipboard?.writeText(removalNoteText(copy)) ?? Promise.reject(new Error('no clipboard'))
+    written.then(
+      () => setCopied(true),
+      () => setCopied(false),
+    )
+  }
+  return (
+    <>
+      <ForgetButton onClick={copyNote}>Copy a note for u/{copy.author}</ForgetButton>
+      {copied !== undefined && (
+        <Counts role="status">{copied ? 'Copied. Paste it in a message to them.' : "Couldn't copy it."}</Counts>
+      )}
+    </>
+  )
+}
+
 // A removal's card. A post's names its own title, and its link by the link's
 // domain, opened in a new tab with no referrer and only over http or https off
 // Reddit's hosts, as it was kept; its words show when any were kept, which a
@@ -289,6 +333,7 @@ function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: str
           Open on Reddit ↗
         </BlueLink>
         <ForgetButton onClick={() => onForget(copy.id)}>Forget this copy</ForgetButton>
+        {!copy.byReddit && copy.author && copy.author !== DELETED_AUTHOR && <CopyNote copy={copy} />}
       </CardActions>
     </Card>
   )
@@ -299,40 +344,96 @@ type Shown =
   | { state: 'off'; kept: boolean }
   | { state: 'private' }
   | { state: 'failed' }
-  | { state: 'ready'; communities: RemovalsCommunity[]; copies: RemovedCopy[]; total: number }
+  | {
+      state: 'ready'
+      communities: RemovalsCommunity[]
+      copies: RemovedCopy[]
+      total: number
+      people: WatchedShown[]
+      me: string
+    }
 
-const chosenAtStart = () => new URLSearchParams(window.location.search).get(SR_PARAM) || ''
+// What's listed: one community's removals, one person's, or neither for all
+type Chosen = { community: string; person: string }
+const chosenAtStart = (): Chosen => {
+  const params = new URLSearchParams(window.location.search)
+  const person = params.get(PERSON_PARAM) || ''
+  return isRedditName(person) ? { community: '', person } : { community: params.get(SR_PARAM) || '', person: '' }
+}
+const samePerson = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+// A name as typed, with or without u/ before it
+const typedName = (typed: string) => typed.trim().replace(/^\/?u(?:ser)?\//i, '')
+
+const PeopleList = styled(Communities)`
+  margin-bottom: ${tokens.space.sm};
+`
+const WatchForm = styled.form`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: ${tokens.space.sm};
+  margin: ${tokens.space.sm} 0;
+`
+const NameInput = styled.input`
+  font: inherit;
+  padding: 4px 8px;
+  width: 14em;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: ${tokens.radius.sm};
+`
 
 function Removals() {
-  const [community, setCommunity] = useState(chosenAtStart)
+  const [chosen, setChosen] = useState<Chosen>(chosenAtStart)
   const [shown, setShown] = useState<Shown>({ state: 'loading' })
   const [forgetFrom, setForgetFrom] = useState<HTMLElement | null>(null)
   const [forgetFailed, setForgetFailed] = useState(false)
+  // A person to watch named in the address, asked about once the page knows
+  // whether the archive is on and whom it watches
+  const [pending, setPending] = useState(() => new URLSearchParams(window.location.search).get(WATCH_PARAM) || '')
+  // The confirmation of a watch, over what asked for it
+  const [watchAsk, setWatchAsk] = useState<{ name: string; anchor: HTMLElement | null } | null>(null)
+  // What a watch's start or stop answered, where it went wrong
+  const [watchNote, setWatchNote] = useState<ReactNode>(null)
+  const [typed, setTyped] = useState('')
+  const [stopFrom, setStopFrom] = useState<HTMLElement | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   // How many removals are shown, so a read again shows as many
   const wanted = useRef(REMOVALS_PAGE_SIZE)
   // Each read's number: an answer a later read overtook is dropped
   const reads = useRef(0)
 
-  const read = useCallback(async (from: string, count: number) => {
+  const read = useCallback(async ({ community, person }: Chosen, count: number) => {
     const number = ++reads.current
     const copies: RemovedCopy[] = []
+    const watching = ask({ action: ARCHIVE_WATCH, op: 'list' })
     let answer: Answer | undefined
     for (let offset = 0; offset < count; offset += REMOVALS_PAGE_SIZE) {
-      answer = await ask({ action: ARCHIVE_REMOVALS, community: from, offset })
+      answer = await ask({ action: ARCHIVE_REMOVALS, ...(person ? { author: person } : { community }), offset })
       if (number !== reads.current) return
       if (!answer?.ok) break
       copies.push(...(answer.copies || []))
       if (copies.length >= (answer.total || 0)) break
     }
+    const people = await watching
+    if (number !== reads.current) return
     if (!answer?.ok) {
       if (answer?.error === 'off') setShown({ state: 'off', kept: answer.kept === true })
       else setShown({ state: answer?.private ? 'private' : 'failed' })
       return
     }
-    setShown({ state: 'ready', communities: answer.communities || [], copies, total: answer.total || 0 })
+    setShown({
+      state: 'ready',
+      communities: answer.communities || [],
+      copies,
+      total: answer.total || 0,
+      people: (people?.ok && people.people) || [],
+      me: (people?.ok && people.me) || '',
+    })
   }, [])
 
-  const readAgain = useCallback(() => read(community, wanted.current), [read, community])
+  const readAgain = useCallback(() => read(chosen, wanted.current), [read, chosen])
 
   // Read at once, and again whenever the page is shown again or the archive
   // is turned on, off or cleared
@@ -352,32 +453,137 @@ function Removals() {
     }
   }, [readAgain])
 
-  // A community chosen, or all of them: its address says so, for a reload
-  const choose = (name: string) => {
+  // A community chosen, or a person, or all of them: its address says so,
+  // for a reload
+  const chooseIn = (next: Chosen) => {
     wanted.current = REMOVALS_PAGE_SIZE
     const url = new URL(window.location.href)
-    if (name) url.searchParams.set(SR_PARAM, name)
-    else url.searchParams.delete(SR_PARAM)
+    url.searchParams.delete(SR_PARAM)
+    url.searchParams.delete(PERSON_PARAM)
+    if (next.person) url.searchParams.set(PERSON_PARAM, next.person)
+    else if (next.community) url.searchParams.set(SR_PARAM, next.community)
     window.history.replaceState(null, '', url.href)
-    setCommunity(name)
+    setChosen(next)
   }
+  const choose = (name: string) => chooseIn({ community: name, person: '' })
+  const choosePerson = (name: string) => chooseIn({ community: '', person: name })
 
   const showMore = () => {
     wanted.current += REMOVALS_PAGE_SIZE
     readAgain()
   }
 
-  const forget = async (request: { ids: string[] } | { community: string }) => {
+  const forget = async (request: { ids: string[] } | { community: string } | { author: string }) => {
     const answer = await ask({ action: ARCHIVE_FORGET, ...request })
     setForgetFailed(!answer?.ok)
     if (answer?.ok && 'community' in request) choose('')
     else readAgain()
   }
 
+  const itsYou = (
+    <>
+      That&apos;s you. Your own posts and comments are on{' '}
+      <BlueLink href="/src/history.html" target="_blank">
+        History ↗
+      </BlueLink>
+    </>
+  )
+  const tooMany = `You watch ${MAX_WATCHED} people, the most at once. Stop watching someone first.`
+
+  // A name typed, or from the address: its confirmation, or why there's none
+  const askToWatch = (name: string, anchor: HTMLElement | null) => {
+    if (shown.state !== 'ready') return
+    if (!isRedditName(name)) {
+      setWatchNote('Reddit names are 3 to 20 letters, digits, - or _.')
+      return
+    }
+    if (shown.me && samePerson(name, shown.me)) {
+      setWatchNote(itsYou)
+      return
+    }
+    setWatchNote(null)
+    const watched = shown.people.find(person => samePerson(person.name, name))
+    if (watched) {
+      choosePerson(watched.name)
+      return
+    }
+    if (shown.people.length >= MAX_WATCHED) {
+      setWatchNote(tooMany)
+      return
+    }
+    setWatchAsk({ name, anchor })
+  }
+
+  // The address's person, once the page knows enough to ask: while the
+  // archive is off, the confirmation says so; never again on a reload
+  useEffect(() => {
+    if (!pending || (shown.state !== 'ready' && shown.state !== 'off')) return
+    setPending('')
+    const url = new URL(window.location.href)
+    url.searchParams.delete(WATCH_PARAM)
+    window.history.replaceState(null, '', url.href)
+    if (shown.state === 'off') {
+      if (isRedditName(pending)) setWatchAsk({ name: pending, anchor: heading.current })
+      return
+    }
+    // askToWatch reads shown, which this runs on
+    askToWatch(pending, heading.current)
+  }, [shown, pending])
+
+  const startWatching = async (name: string) => {
+    setWatchAsk(null)
+    const answer = await ask({ action: ARCHIVE_WATCH, op: 'start', name })
+    if (answer?.ok) {
+      setWatchNote(null)
+      setTyped('')
+      if (chosen.person && samePerson(chosen.person, name)) readAgain()
+      else choosePerson(name)
+      return
+    }
+    setWatchNote(
+      answer?.error === 'me'
+        ? itsYou
+        : answer?.error === 'full'
+          ? tooMany
+          : answer?.error === 'off'
+            ? 'Turn the archive on in options to watch someone.'
+            : "Watching didn't start. Try again.",
+    )
+    readAgain()
+  }
+
+  const stopWatching = async (name: string) => {
+    setStopFrom(null)
+    const answer = await ask({ action: ARCHIVE_WATCH, op: 'stop', name })
+    setWatchNote(answer?.ok ? null : "Watching didn't stop. Try again.")
+    readAgain()
+  }
+
+  const watchDialog = watchAsk && (
+    <ConfirmDialog
+      anchor={watchAsk.anchor ?? document.body}
+      title={`Watch u/${watchAsk.name}?`}
+      text={watchConfirmText(watchAsk.name)}
+      confirmLabel="watch"
+      {...(shown.state === 'off' && {
+        note: 'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+        action: (
+          <BlueLink href="/src/options.html#personal-archive" target="_blank">
+            Turn it on in options ↗
+          </BlueLink>
+        ),
+      })}
+      onConfirm={() => startWatching(watchAsk.name)}
+      onCancel={() => setWatchAsk(null)}
+    />
+  )
+
   const header = (
     <>
       <TitleBar>
-        <h1 style={{ margin: 0 }}>Removed posts and comments you read</h1>
+        <h1 ref={heading} style={{ margin: 0 }}>
+          Removed posts and comments you read
+        </h1>
       </TitleBar>
       <Lead>
         Other people&apos;s posts and comments that moderators or Reddit removed after you read them. Your copies are
@@ -414,6 +620,7 @@ function Removals() {
             Turn it on in options ↗
           </BlueLink>
         </Lead>
+        {watchDialog}
       </Page>
     )
   }
@@ -426,16 +633,72 @@ function Removals() {
     )
   }
 
-  const { communities, copies, total } = shown
-  const chosen = community && (communities.find(c => sameCommunity(c.name, community))?.name || community)
+  const { communities, copies, total, people } = shown
+  const community =
+    chosen.community && (communities.find(c => sameCommunity(c.name, chosen.community))?.name || chosen.community)
+  const person = chosen.person && (people.find(p => samePerson(p.name, chosen.person))?.name || chosen.person)
+  const watched = !!person && people.some(p => samePerson(p.name, person))
   return (
     <Page>
       {header}
-      {communities.length > 0 && (
+      <SectionHeader>People you watch</SectionHeader>
+      <Lead>Posts and comments of people you watch that moderators or Reddit removed. Kept only in this browser.</Lead>
+      {people.length === 0 ? (
+        <Lead>No one yet.</Lead>
+      ) : (
+        <PeopleList>
+          {people.map(p => (
+            <li key={p.name.toLowerCase()}>
+              <CommunityButton
+                chosen={!!person && samePerson(p.name, person)}
+                aria-pressed={!!person && samePerson(p.name, person)}
+                onClick={() => choosePerson(p.name)}
+              >
+                u/{p.name}
+              </CommunityButton>{' '}
+              <Counts>
+                {p.removed.toLocaleString('en-US')} removed ·{' '}
+                {p.readAt ? <span title={fullTime(p.readAt)}>read {ago(p.readAt)}</span> : 'not read yet'}
+              </Counts>
+              {p.paused && (
+                <CardLine>
+                  {watchPausedText(p.name)}{' '}
+                  <Button variant="secondary" onClick={() => startWatching(p.name)}>
+                    Start again
+                  </Button>
+                </CardLine>
+              )}
+            </li>
+          ))}
+        </PeopleList>
+      )}
+      <WatchForm
+        onSubmit={e => {
+          e.preventDefault()
+          askToWatch(typedName(typed), e.currentTarget)
+        }}
+      >
+        <label>
+          u/{' '}
+          <NameInput
+            type="text"
+            value={typed}
+            onChange={e => setTyped(e.target.value)}
+            aria-label="Name of a person to watch"
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </label>
+        <Button type="submit" variant="secondary">
+          watch
+        </Button>
+      </WatchForm>
+      {watchNote && <Lead role="status">{watchNote}</Lead>}
+      {(communities.length > 0 || community || person) && (
         <>
           <SectionHeader>Communities</SectionHeader>
           <Communities>
-            {chosen && (
+            {(community || person) && (
               <li>
                 <CommunityButton onClick={() => choose('')}>all communities</CommunityButton>
               </li>
@@ -443,8 +706,8 @@ function Removals() {
             {communities.map(c => (
               <li key={c.name.toLowerCase()}>
                 <CommunityButton
-                  chosen={!!chosen && sameCommunity(c.name, chosen)}
-                  aria-pressed={!!chosen && sameCommunity(c.name, chosen)}
+                  chosen={!!community && sameCommunity(c.name, community)}
+                  aria-pressed={!!community && sameCommunity(c.name, community)}
                   onClick={() => choose(c.name)}
                 >
                   {communityLabel(c.name)}
@@ -469,17 +732,29 @@ function Removals() {
           </Communities>
         </>
       )}
-      <SectionHeader>{chosen ? communityLabel(chosen) : 'Newest found first'}</SectionHeader>
-      {chosen && (
+      <SectionHeader>{person ? `u/${person}` : community ? communityLabel(community) : 'Newest found first'}</SectionHeader>
+      {community && (
         <Row>
           <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>
-            Forget all copies from {communityLabel(chosen)}
+            Forget all copies from {communityLabel(community)}
           </ForgetButton>
+        </Row>
+      )}
+      {person && (
+        <Row>
+          {watched && (
+            <ForgetButton onClick={e => setStopFrom(e.currentTarget)}>Stop watching u/{person}</ForgetButton>
+          )}
+          <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>Forget their copies</ForgetButton>
         </Row>
       )}
       {forgetFailed && <Lead>Forgetting didn&apos;t finish. Try again.</Lead>}
       {copies.length === 0 ? (
-        <Lead>None yet. When moderators or Reddit remove a post or comment you read, it shows here.</Lead>
+        <Lead>
+          {person
+            ? 'None yet. When moderators or Reddit remove a post or comment of theirs, it shows here.'
+            : 'None yet. When moderators or Reddit remove a post or comment you read, it shows here.'}
+        </Lead>
       ) : (
         copies.map(copy => <RemovalCard key={copy.id} copy={copy} onForget={id => forget({ ids: [id] })} />)
       )}
@@ -490,22 +765,49 @@ function Removals() {
           </Button>
         </Row>
       )}
-      {chosen && (
+      {community && (
         <ConfirmDialog
           anchor={forgetFrom}
-          title={`Forget all copies from ${communityLabel(chosen)}`}
+          title={`Forget all copies from ${communityLabel(community)}`}
           text={
-            `This deletes every post and comment you read in ${communityLabel(chosen)} that's kept in this browser, ` +
+            `This deletes every post and comment you read in ${communityLabel(community)} that's kept in this browser, ` +
             "not only the removed ones shown here. It can't be undone."
           }
           confirmLabel="forget"
           onConfirm={() => {
             setForgetFrom(null)
-            forget({ community: chosen })
+            forget({ community })
           }}
           onCancel={() => setForgetFrom(null)}
         />
       )}
+      {person && (
+        <ConfirmDialog
+          anchor={forgetFrom}
+          title={`Forget all copies of u/${person}'s posts and comments`}
+          text={
+            `This deletes every post and comment by u/${person} that's kept in this browser, not only the removed ` +
+            "ones shown here. It can't be undone."
+          }
+          confirmLabel="forget"
+          onConfirm={() => {
+            setForgetFrom(null)
+            forget({ author: person })
+          }}
+          onCancel={() => setForgetFrom(null)}
+        />
+      )}
+      {person && watched && (
+        <ConfirmDialog
+          anchor={stopFrom}
+          title={`Stop watching u/${person}?`}
+          text="Their posts and comments kept only while watching are deleted from this browser. Ones you read on Reddit stay."
+          confirmLabel="stop watching"
+          onConfirm={() => stopWatching(person)}
+          onCancel={() => setStopFrom(null)}
+        />
+      )}
+      {watchDialog}
     </Page>
   )
 }

@@ -12,7 +12,7 @@ import 'fake-indexeddb/auto'
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { __resetStorage } from '../mocks/webextension-polyfill.js'
+import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { ARCHIVE_ACTIONS } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
@@ -57,6 +57,7 @@ const ARCHIVE_MESSAGE = {
     'archive-open-removals': { community: 'pics' },
     'archive-removals': { community: 'pics' },
     'archive-forget': { ids: ['t1_a'] },
+    'archive-watch': { op: 'start', name: 'someone' },
     'archive-listing-save': { community: 'pics', comments: [] },
     'archive-listing-gaps': {
         community: 'pics',
@@ -142,10 +143,11 @@ beforeEach(() => {
 })
 
 describe('what reveddit.com can ask the extension', () => {
-    it.each(rows)('%s reads nothing of the archive', async (_, send) => {
+    it.each(rows)('%s reads nothing of the archive, and watches no one', async (_, send) => {
         const answer = await send()
         expect(storeCalls()).toEqual([])
-        expect(JSON.stringify(answer ?? null)).not.toMatch(/t1_a|Words|readAt|copies/)
+        expect(JSON.stringify(answer ?? null)).not.toMatch(/t1_a|Words|readAt|copies|someone/)
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
     })
 
     // So the rows can't pass with a store nobody can reach

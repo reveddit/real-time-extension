@@ -716,6 +716,26 @@ describe('a person’s comments tab on new reddit, read again', () => {
         expect(order()).toEqual([idOf(110), idOf(109), copyAt(idOf(108)), idOf(107), idOf(106)])
     })
 
+    it('judges no feed Back puts back that it showed while the page wasn’t kept, as the feed is as old as then', async () => {
+        await switchTo({ profiles: false })
+        const loadedAt = Date.now()
+        await load(feed(range(100, 110)))
+        const left = [...document.querySelector('main').childNodes]
+        vi.setSystemTime(NOW + 5 * MINUTE)
+        await moveWithin(OTHER_THREAD, '', thread([comment('t1_x', { post: OTHER_POST })], { post: OTHER_POST }))
+        await switchTo({ profiles: true })
+        // A comment of theirs posted after the list was drawn, read on its thread
+        await keepComments([record(610, { parent: POST, seen: NOW + 20 * MINUTE })], new Map(), 'thread')
+        const before = gapsAsked()
+        vi.setSystemTime(NOW + 40 * MINUTE)
+        await moveWithin(COMMENTS_TAB, '', left)
+        expect(gapsAsked()).toBe(before)
+        expect(copies()).toEqual([])
+        // Kept, as read when they showed
+        const kept = await stored('comments')
+        expect(range(100, 110).map(n => kept[idOf(n)]?.firstSeen)).toEqual(range(100, 110).map(() => loadedAt))
+    })
+
     it('judges the tab a click on a name and then its comments tab bring, its cards drawn after the address changed', async () => {
         await load(feed(range(100, 105)))
         vi.setSystemTime(NOW + HOUR)

@@ -75,9 +75,14 @@ export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
 // From the removals page (removals.tsx), in a tab and this browser's own
 // identity: the communities with their counts and a page of removals, of one
-// community or all; and forgetting copies, by id or a community's every one
+// community, one person's or all; and forgetting copies, by id, a community's
+// every one or a person's every one
 export const ARCHIVE_REMOVALS = 'archive-removals'
 export const ARCHIVE_FORGET = 'archive-forget'
+// And the people watched (Step 4's "Watching"): the list (op 'list'), and a
+// watch started, or started again once paused ('start'), or stopped ('stop'),
+// each of a person named as Reddit names one
+export const ARCHIVE_WATCH = 'archive-watch'
 export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
@@ -104,7 +109,14 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_PROFILE_SHOW,
     ARCHIVE_PROFILE_CHECK,
 ]
-export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
+export const ARCHIVE_ACTIONS = [
+    ...ARCHIVE_PAGE_ACTIONS,
+    ARCHIVE_USAGE,
+    ARCHIVE_CLEAR,
+    ARCHIVE_REMOVALS,
+    ARCHIVE_FORGET,
+    ARCHIVE_WATCH,
+]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
 export const ARCHIVE_CHANGED = 'archive-changed'
@@ -400,6 +412,9 @@ export const judgedProfileTab = (path: string, search: string): ProfileKind | un
 // A community as Reddit names it: a profile's (u_name) as u/name
 export const communityLabel = (name: string) => (name.startsWith('u_') ? `u/${name.slice(2)}` : `r/${name}`)
 
+// The sites whose pages the archive reads: www, old and sh reddit
+export const ARCHIVE_HOSTS = ['www.reddit.com', 'old.reddit.com', 'sh.reddit.com']
+
 // What the removals page gets: each community with a kept comment or post
 // found removed, or missing and not known why, as a number; and a page of
 // removals, newest found first: a comment with its thread's title where kept,
@@ -424,4 +439,77 @@ export interface RemovedCopy {
     byReddit?: true
     title?: string
     link?: string
+}
+
+// --- Watching (Step 4's "Watching") ---
+
+// The people watched, in local storage, never sync storage, where every
+// synced browser would read them too: each by the name first given, when the
+// watch started, and when they were last read and paused, where they were
+export const WATCHED_KEY = 'archive_watched'
+export const MAX_WATCHED = 10
+export interface WatchedPerson {
+    name: string
+    since: number
+    readAt?: number
+    paused?: number
+}
+// A name as Reddit gives one at sign-up: 3 to 20 letters, digits, - or _
+export const isRedditName = (name: unknown): name is string =>
+    typeof name === 'string' && /^[A-Za-z0-9_-]{3,20}$/.test(name)
+const isWhen = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+// The list as stored, each person once in any case, the first 10, and nothing
+// that isn't a person's entry
+export const watchedOf = (stored: unknown): WatchedPerson[] => {
+    if (!Array.isArray(stored)) return []
+    const people: WatchedPerson[] = []
+    for (const entry of stored) {
+        if (people.length >= MAX_WATCHED) break
+        const { name, since, readAt, paused } = (entry || {}) as Partial<WatchedPerson>
+        if (!isRedditName(name) || !isWhen(since)) continue
+        if (people.some(person => person.name.toLowerCase() === name.toLowerCase())) continue
+        people.push({ name, since, ...(isWhen(readAt) && { readAt }), ...(isWhen(paused) && { paused }) })
+    }
+    return people
+}
+// As the removals page lists them: with how many of their posts and comments
+// are known removed
+export interface WatchedShown extends WatchedPerson {
+    removed: number
+}
+// What the confirmation says, once per person, before anything is read
+export const watchConfirmText = (name: string) =>
+    `Reveddit Real-Time will read u/${name}'s newest posts and comments about 4 times a day, signed in to Reddit ` +
+    'as your second account if you connected one, otherwise as you, and tell you when moderators or Reddit ' +
+    'remove one. Reddit limits how much an account reads, so these reads stay few: at most 6 pages an hour for ' +
+    'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
+    'browser and shown only once moderators or Reddit remove them. Anything they delete themselves is never ' +
+    `kept. If Reddit stops showing u/${name}'s profile, watching pauses, and everything of theirs kept in this ` +
+    'browser is deleted, with nothing more kept until you start again.'
+// A paused person's state line
+export const watchPausedText = (name: string) =>
+    `Reddit doesn't show u/${name}'s profile now. Everything of theirs kept in this browser was deleted, and ` +
+    'nothing more is kept until you start again.'
+
+// "Copy a note for u/AUTHOR" on a card of a moderator's removal: plain text
+// for the person to send its author themselves. The extension sends nothing.
+export const REAL_TIME_PAGE = 'https://www.reveddit.com/add-ons/real-time/'
+export const removalNoteText = (
+    copy: { id: string; subreddit: string; created?: number; title?: string },
+    now = Date.now(),
+) => {
+    const what = !copy.id.startsWith('t3_') ? 'Your comment' : copy.title ? `Your post "${copy.title}"` : 'Your post'
+    const day = copy.created ? new Date(copy.created) : undefined
+    const when = day
+        ? ` from ${day.toLocaleDateString('en-US', {
+              month: 'long',
+              day: 'numeric',
+              ...(day.getFullYear() !== new Date(now).getFullYear() && { year: 'numeric' }),
+          })}`
+        : ''
+    return (
+        `${what} in ${communityLabel(copy.subreddit)}${when} was removed by moderators. Reddit may still show it ` +
+        `to you, but not to others. I saw it with Reveddit Real-Time: ${REAL_TIME_PAGE}`
+    )
 }

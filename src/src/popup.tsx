@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback, ReactNode } from 'react'
 import styled from '@emotion/styled'
 import { css } from '@emotion/react'
-import { goToOptions, getFullIDsFromURL, createNotification } from './common'
+import { goToOptions, getFullIDsFromURL, createNotification, isOtherIdentity } from './common'
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
-import { MessageBanner, Card } from './ui/components'
+import { MessageBanner, Card, SecondaryActionBtn } from './ui/components'
 import { DiagStatus, formatDiagStatus } from './diag-status'
 import { tokens } from './ui/tokens'
 import {
@@ -31,11 +31,26 @@ import {
 } from './popup-notices'
 import { reportProblem } from './popup-report'
 import { useArchiveOn } from './archive-on'
+import { ARCHIVE_HOSTS, WATCHED_KEY, isRedditName, profilePageOf, watchedOf } from './archive-messages'
 
 declare const __LATEST_RELEASE__: { version: string; description: string } | null
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const runtimeAny = chrome.runtime as any
+
+// The person whose profile page the popup opened over, on www, old or sh
+// reddit, in this browser's own identity: "Watch u/NAME" (Step 4's
+// "Watching"), whose confirmation is the removals page's
+const profileOwnerOf = (tab?: chrome.tabs.Tab) => {
+  if (!tab?.url || chrome.extension?.inIncognitoContext || isOtherIdentity(tab)) return undefined
+  try {
+    const { hostname, pathname } = new URL(tab.url)
+    const owner = ARCHIVE_HOSTS.includes(hostname) ? profilePageOf(pathname)?.owner : undefined
+    return isRedditName(owner) ? owner : undefined
+  } catch {
+    return undefined
+  }
+}
 
 const PopupContainer = styled.div`
   width: 320px;
@@ -206,6 +221,8 @@ function Popup() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [syncStorage, setSyncStorage] = useState<Record<string, any> | null>(null)
   const [activeTab, setActiveTab] = useState<{ url: string; postID?: string; commentID?: string } | null>(null)
+  // The profile's person, and whether they're watched already
+  const [watchRow, setWatchRow] = useState<{ name: string; watched: boolean } | null>(null)
   const [reconnecting, setReconnecting] = useState(false)
   const [reconnectSuccess, setReconnectSuccess] = useState<boolean | null>(null)
   const [connecting, setConnecting] = useState(false)
@@ -243,6 +260,7 @@ function Popup() {
     setCurrentUser(undefined)
     setSyncStorage(null)
     setActiveTab(null)
+    setWatchRow(null)
     setReconnecting(false)
     setReconnectSuccess(null)
     setConnecting(false)
@@ -255,6 +273,13 @@ function Popup() {
       if (url) {
         const [postID, commentID] = getFullIDsFromURL(url)
         setActiveTab({ url, postID, commentID })
+      }
+      const owner = profileOwnerOf(tabs[0])
+      if (owner) {
+        chrome.storage.local.get({ [WATCHED_KEY]: [] }, result => {
+          const watched = watchedOf(result?.[WATCHED_KEY]).some(p => p.name.toLowerCase() === owner.toLowerCase())
+          setWatchRow({ name: owner, watched })
+        })
       }
     })
 
@@ -480,6 +505,15 @@ function Popup() {
 
   const historyUrl = chrome.runtime.getURL('src/history.html')
   const removalsUrl = chrome.runtime.getURL('src/removals.html')
+  // Never the person signed in, whose own are History's
+  const watchable =
+    watchRow && currentUser !== undefined && (!currentUser || currentUser.toLowerCase() !== watchRow.name.toLowerCase())
+      ? watchRow
+      : null
+  const openRemovalsFor = (param: 'watch' | 'u', name: string) => {
+    chrome.tabs.create({ url: `${removalsUrl}?${param}=${encodeURIComponent(name)}` })
+    window.close()
+  }
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
 
   let otherUrl = chrome.runtime.getURL('src/other.html')
@@ -596,6 +630,20 @@ function Popup() {
               onToggle={checked => handleToggle(sw.id, checked, activeTab!.url)}
             />
           ))}
+        </Card>
+      )}
+
+      {watchable && (
+        <Card style={{ padding: `${tokens.space.sm} ${tokens.space.md}`, margin: `${tokens.space.sm} 0` }}>
+          {watchable.watched ? (
+            <SecondaryActionBtn style={{ marginTop: 0 }} onClick={() => openRemovalsFor('u', watchable.name)}>
+              You watch u/{watchable.name} · see their removals
+            </SecondaryActionBtn>
+          ) : (
+            <SecondaryActionBtn style={{ marginTop: 0 }} onClick={() => openRemovalsFor('watch', watchable.name)}>
+              Watch u/{watchable.name}
+            </SecondaryActionBtn>
+          )}
         </Card>
       )}
 

@@ -398,6 +398,75 @@ describe('the header', () => {
     })
 })
 
+// The person whose profile page the popup opened over, watched from the
+// removals page's confirmation, which the popup opens (Step 4's "Watching"):
+// never the person signed in, and never over a private window, a container tab
+// or Chrome's incognito copy, whose pages keep nothing
+describe('watching the person whose profile is open', () => {
+    const PROFILE_URL = 'https://old.reddit.com/user/SomeOne/comments/'
+    const watchButton = document =>
+        Array.from(document.querySelectorAll('button')).find(button => button.textContent.includes('u/SomeOne'))
+    // The row of the person signed in, which shows once the popup knows them
+    const userRow = (document, name) =>
+        Array.from(document.querySelectorAll('a')).some(a => a.firstElementChild?.textContent === name)
+    const removalsWith = query => ({ url: `${chrome.runtime.getURL('src/removals.html')}?${query}` })
+
+    afterEach(() => {
+        delete chrome.extension
+    })
+
+    it.each([PROFILE_URL, 'https://www.reddit.com/user/SomeOne/', 'https://sh.reddit.com/u/SomeOne/submitted/'])(
+        'offers to watch them on %s, which opens the confirmation and closes the popup',
+        async active => {
+            const { document, window } = await openPopup({ active, local: { last_logged_in_user: 'Me_Myself' } })
+            await vi.waitFor(() => expect(watchButton(document)?.textContent).toBe('Watch u/SomeOne'))
+            watchButton(document).click()
+            expect(chrome.tabs.create).toHaveBeenCalledWith(removalsWith('watch=SomeOne'))
+            expect(window.close).toHaveBeenCalledTimes(1)
+        },
+    )
+
+    it('says they’re watched, in any case, and opens their removals', async () => {
+        const { document, window } = await openPopup({
+            active: PROFILE_URL,
+            local: { last_logged_in_user: 'Me_Myself', archive_watched: [{ name: 'someone', since: 1 }] },
+        })
+        await vi.waitFor(() =>
+            expect(watchButton(document)?.textContent).toBe('You watch u/SomeOne · see their removals'),
+        )
+        watchButton(document).click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith(removalsWith('u=SomeOne'))
+        expect(window.close).toHaveBeenCalledTimes(1)
+    })
+
+    // A Firefox build's tab of another identity, or Chrome's incognito copy
+    const overTab = tab => () => {
+        vi.stubGlobal('__BUILT_FOR__', 'firefox')
+        const query = chrome.tabs.query
+        chrome.tabs.query = (q, callback) => (q.active ? callback([{ url: PROFILE_URL, ...tab }]) : query(q, callback))
+    }
+    it.each([
+        ['the person signed in, in any case', { active: PROFILE_URL, local: { last_logged_in_user: 'someone' } }],
+        ['a page that isn’t a profile', { active: POST_URL }],
+        ['a profile on another site', { active: 'https://www.reveddit.com/user/SomeOne/' }],
+        ['the address of one’s own profile', { active: 'https://www.reddit.com/user/me/' }],
+        ['a name Reddit doesn’t give', { active: 'https://www.reddit.com/user/ab/' }],
+        ['a Firefox private window', { fakes: overTab({ incognito: true }) }],
+        ['a Firefox container tab', { fakes: overTab({ incognito: false, cookieStoreId: 'firefox-container-1' }) }],
+        [
+            'Chrome’s incognito copy',
+            { active: PROFILE_URL, fakes: () => (chrome.extension = { inIncognitoContext: true }) },
+        ],
+    ])('offers nothing over %s', async (_, popup) => {
+        const local = { last_logged_in_user: 'Me_Myself', ...popup.local }
+        const { document } = await openPopup({ ...popup, local })
+        await vi.waitFor(() => expect(userRow(document, local.last_logged_in_user)).toBe(true))
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(watchButton(document)).toBeUndefined()
+        expect(document.body.textContent).not.toMatch(/Watch u\/|You watch/)
+    })
+})
+
 // News messages as the popup shows them. The cache is what a fetch stored, a
 // fresh one, so the popup fetches nothing. The feed's side is in
 // news_messages.test.js.

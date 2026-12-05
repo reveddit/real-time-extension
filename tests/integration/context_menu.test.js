@@ -5,7 +5,7 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __resetStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { setupContextualMenu } from '../../src/src/contextMenus'
 import { setCurrentStateForId } from '../../src/src/monitoring'
@@ -20,9 +20,13 @@ describe('the link menu', () => {
         vi.spyOn(chrome.notifications, 'create')
         chrome.contextMenus.removeAll = callback => callback()
         vi.spyOn(chrome.contextMenus.onClicked, 'addListener').mockImplementation(listener => {
-            rightClick = linkUrl => listener({ menuItemId: 'reveddit-subscribe', linkUrl })
+            rightClick = (linkUrl, tab) => listener({ menuItemId: 'reveddit-subscribe', linkUrl }, tab)
         })
+        vi.spyOn(chrome.tabs, 'create')
         setupContextualMenu()
+    })
+    afterEach(() => {
+        delete chrome.windows
     })
 
     it('says so in a notification when the link is no comment, post or user', () => {
@@ -42,5 +46,28 @@ describe('the link menu', () => {
         )
         expect(setCurrentStateForId).toHaveBeenCalledTimes(2)
         expect(chrome.notifications.create).not.toHaveBeenCalled()
+    })
+
+    // A person's link opens the removals page's confirmation to watch them
+    // (Step 4's "Watching"), as monitoring reads only the person's own
+    // account: it follows no one
+    it('opens the confirmation to watch the person a user link names, beside the tab it was clicked in', () => {
+        chrome.windows = {}
+        rightClick('https://old.reddit.com/user/SomeOne/', { id: 5, windowId: 3, index: 4 })
+        expect(chrome.tabs.create).toHaveBeenCalledWith(
+            { url: chrome.runtime.getURL('src/removals.html?watch=SomeOne'), active: true, windowId: 3, index: 5 },
+            expect.any(Function),
+        )
+        expect(__getSyncStorage().user_subscriptions).toBeUndefined()
+        expect(chrome.notifications.create).not.toHaveBeenCalled()
+    })
+
+    it('opens it where the browser has no windows, for a short link, its name kept whole in the address', () => {
+        rightClick('https://www.reddit.com/u/Some-One_2?utm_source=share', { id: 5, index: 0 })
+        expect(chrome.tabs.create).toHaveBeenCalledWith(
+            { url: chrome.runtime.getURL('src/removals.html?watch=Some-One_2'), active: true },
+            expect.any(Function),
+        )
+        expect(__getSyncStorage().user_subscriptions).toBeUndefined()
     })
 })

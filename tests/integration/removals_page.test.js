@@ -21,6 +21,7 @@ import {
     keepPosts,
     showPost,
     recordPostChecks,
+    removedOf,
 } from '../../src/src/archive-store'
 
 const PAGE = 'chrome-extension://fakeid/src/removals.html'
@@ -51,14 +52,20 @@ const post = (id, changes = {}) => ({
 })
 
 // What the background is like: on, off with copies kept or never on, a private
-// window's, or not answering
-let background, asked
+// window's, or not answering; whom it watches, and who's signed in
+let background, asked, copied
 beforeEach(async () => {
-    background = { on: true }
+    background = { on: true, people: [], me: '' }
     asked = []
+    copied = []
     await clearArchive()
 })
-afterEach(() => closeArchiveStore())
+// React runs a page's last effects in a task of its own: let it, before the
+// next test's start takes the page's window away under it
+afterEach(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    closeArchiveStore()
+})
 
 const answer = async message => {
     asked.push(message)
@@ -66,13 +73,62 @@ const answer = async message => {
     if (background.private) return { ok: false, private: true }
     if (!background.on) return { ok: false, error: 'off', ...(background.kept && { kept: true }) }
     if (message.action === 'archive-removals') {
-        return { ok: true, ...(await keptRemovals(message.community ?? '', message.offset ?? 0, 50)) }
+        return {
+            ok: true,
+            ...(await keptRemovals(message.community ?? '', message.offset ?? 0, 50, message.author ?? '')),
+        }
     }
     if (message.action === 'archive-forget') {
-        const forgotten = await forgetCopies(message.ids ? { ids: message.ids } : { community: message.community })
+        const forgotten = await forgetCopies(
+            message.ids ? { ids: message.ids } : message.author ? { author: message.author } : { community: message.community },
+        )
         return { ok: true, forgotten: forgotten.length }
     }
+    // As the background answers, whose own rules are archive_watch.test.js's
+    if (message.action === 'archive-watch') {
+        const same = person => person.name.toLowerCase() === message.name.toLowerCase()
+        if (message.op === 'list') {
+            const removed = await removedOf(background.people.map(person => person.name))
+            return {
+                ok: true,
+                people: background.people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) })),
+                me: background.me,
+            }
+        }
+        if (message.op === 'start') {
+            const was = background.people.find(same)
+            if (was) delete was.paused
+            else background.people.push({ name: message.name, since: NOW })
+            return { ok: true }
+        }
+        if (message.op === 'stop') {
+            background.people = background.people.filter(person => !same(person))
+            const forgotten = await forgetCopies({ author: message.name, watchOnly: true })
+            return { ok: true, forgotten: forgotten.length }
+        }
+    }
 }
+
+// A copy kept only while watching its author (Step 4), which only a
+// background read keeps: made here from one kept from a profile page
+const keptOnlyWatching = (store, ids) =>
+    new Promise((resolve, reject) => {
+        const open = indexedDB.open('personal-archive')
+        open.onsuccess = () => {
+            const db = open.result
+            const tx = db.transaction(store, 'readwrite')
+            for (const id of ids) {
+                const get = tx.objectStore(store).get(id)
+                get.onsuccess = () => tx.objectStore(store).put({ ...get.result, profileOnly: 'watch', watched: true })
+            }
+            tx.oncomplete = () => {
+                db.close()
+                resolve()
+            }
+            tx.onerror = () => reject(tx.error)
+        }
+        open.onerror = () => reject(open.error)
+    })
 
 const openRemovals = async (search = '') => {
     const page = await openPage(async () => {
@@ -83,6 +139,13 @@ const openRemovals = async (search = '') => {
         }
         // The copies' renderer parses with it (dom-helpers.ts setRedditHTML)
         vi.stubGlobal('DOMParser', DOMParser)
+        // What "Copy a note" puts on the clipboard, or a clipboard refused
+        globalThis.navigator.clipboard = {
+            writeText: async text => {
+                if (background.noClipboard) throw new Error('refused')
+                copied.push(text)
+            },
+        }
         // linkedom draws no layout and has no modal dialogs
         Object.assign(globalThis.window.HTMLElement.prototype, {
             getBoundingClientRect: () => ({ top: 0, height: 0 }),
@@ -103,7 +166,23 @@ const openRemovals = async (search = '') => {
     const button = label => buttons(label)[0]
     const cards = () => buttons('Forget this copy').length
     const words = () => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
-    return { ...page, text, button, buttons, cards, words }
+    // The list items' words: the people watched, then the communities
+    const items = () => Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
+    // A name typed and its watch asked for (react tracks the input's value,
+    // so a change goes round it)
+    const typeName = async value => {
+        const input = document.querySelector('input[aria-label="Name of a person to watch"]')
+        Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input, value)
+        input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+        // Typed, then sent, as a person does
+        await vi.waitFor(() => expect(input.value).toBe(value))
+        await new Promise(resolve => setTimeout(resolve, 0))
+        input.closest('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }))
+    }
+    const dialog = () => Array.from(document.querySelectorAll('dialog')).find(d => d.open)
+    // A button of the dialog open
+    const answerDialog = label => Array.from(dialog().querySelectorAll('button')).find(b => b.textContent === label).click()
+    return { ...page, text, button, buttons, cards, words, items, typeName, dialog, answerDialog }
 }
 
 describe('the removals page', () => {
@@ -234,7 +313,11 @@ describe('the removals page', () => {
         await showCopies('t3_ask', ['t1_b'], NOW - 1000, 'thread')
         const { window, words, button, text } = await openRemovals('?sr=askhistorians')
         await vi.waitFor(() => expect(words()).toEqual(['Words of t1_b']))
-        expect(asked[0]).toEqual({ action: 'archive-removals', community: 'askhistorians', offset: 0 })
+        expect(asked.find(m => m.action === 'archive-removals')).toEqual({
+            action: 'archive-removals',
+            community: 'askhistorians',
+            offset: 0,
+        })
         expect(text()).toContain('Forget all copies from r/AskHistorians')
         button('all communities').click()
         await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a', 'Words of t1_b']))
@@ -255,9 +338,10 @@ describe('the removals page', () => {
         expect(button('show more')).toBeUndefined()
         // Shown again: read again, as many as were shown
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
-        const reads = asked.length
+        const removalsAsked = () => asked.filter(m => m.action === 'archive-removals').length
+        const reads = removalsAsked()
         document.dispatchEvent(new globalThis.window.Event('visibilitychange'))
-        await vi.waitFor(() => expect(asked.length).toBe(reads + 2))
+        await vi.waitFor(() => expect(removalsAsked()).toBe(reads + 2))
         expect(cards()).toBe(60)
         // The archive turned off elsewhere
         background.on = false
@@ -407,5 +491,240 @@ describe('the removals page', () => {
         background.silent = true
         const { text } = await openRemovals()
         await vi.waitFor(() => expect(text()).toContain("This page couldn't read the copies just now."))
+    })
+})
+
+// Step 4's watching: the people watched, above the communities
+describe('the people watched', () => {
+    const HOUR = 60 * 60 * 1000
+
+    it('lists each above the communities with their removals found and when last read, and shows one’s removals, the copies kept only while watching among them', async () => {
+        await keepComments([
+            comment('t1_a'),
+            comment('t1_w'),
+            comment('t1_o', { author: 'other' }),
+            comment('t1_q', { author: 'quiet' }),
+        ])
+        await keptOnlyWatching('comments', ['t1_w'])
+        await showCopies('t3_post', ['t1_o'], NOW - 3 * HOUR, 'thread')
+        await showCopies('t3_post', ['t1_w'], NOW - 2 * HOUR, 'check')
+        await showCopies('t3_post', ['t1_a'], NOW - HOUR, 'thread')
+        background.people = [
+            { name: 'SomeOne', since: NOW - DAY, readAt: NOW - 3 * HOUR },
+            { name: 'quiet', since: NOW - HOUR },
+        ]
+        const { items, words, text, button, window } = await openRemovals()
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a', 'Words of t1_o']))
+        // The copy kept only while watching is under its person alone
+        expect(items()).toEqual([
+            'u/SomeOne 2 removed · read 3 hours ago',
+            'u/quiet 0 removed · not read yet',
+            'r/pics 2 removed',
+        ])
+        expect(text()).toContain(
+            'People you watch' +
+                'Posts and comments of people you watch that moderators or Reddit removed. Kept only in this browser.',
+        )
+        button('u/SomeOne').click()
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a', 'Words of t1_w']))
+        expect(window.location.search).toBe('?u=SomeOne')
+        expect(asked.filter(m => m.action === 'archive-removals').at(-1)).toEqual({
+            action: 'archive-removals',
+            author: 'SomeOne',
+            offset: 0,
+        })
+        expect(button('Stop watching u/SomeOne')).toBeDefined()
+        expect(button('Forget their copies')).toBeDefined()
+        button('all communities').click()
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a', 'Words of t1_o']))
+        expect(window.location.search).toBe('')
+        // None of theirs found removed yet
+        button('u/quiet').click()
+        await vi.waitFor(() =>
+            expect(text()).toContain('None yet. When moderators or Reddit remove a post or comment of theirs, it shows here.'),
+        )
+    })
+
+    it('shows the person its address names, in any case, and only a name as Reddit gives one', async () => {
+        await keepComments([comment('t1_a'), comment('t1_o', { author: 'other' })])
+        await showCopies('t3_post', ['t1_a', 't1_o'], NOW, 'thread')
+        background.people = [{ name: 'SomeOne', since: NOW - DAY }]
+        const { words, text } = await openRemovals('?u=someone')
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a']))
+        expect(text()).toContain('Stop watching u/SomeOne')
+        const all = await openRemovals('?u=../options')
+        await vi.waitFor(() => expect(all.words()).toHaveLength(2))
+    })
+
+    it('asks before watching a name typed, in the confirmation’s words, and watches them on its yes', async () => {
+        const { typeName, dialog, answerDialog, text, items, window } = await openRemovals()
+        await vi.waitFor(() => expect(text()).toContain('No one yet.'))
+        await typeName(' u/AskAnswerer ')
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        expect(dialog().textContent).toBe(
+            'Watch u/AskAnswerer?' +
+                "Reveddit Real-Time will read u/AskAnswerer's newest posts and comments about 4 times a day, signed in " +
+                'to Reddit as your second account if you connected one, otherwise as you, and tell you when moderators ' +
+                'or Reddit remove one. Reddit limits how much an account reads, so these reads stay few: at most 6 pages ' +
+                'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
+                'only in this browser and shown only once moderators or Reddit remove them. Anything they delete ' +
+                "themselves is never kept. If Reddit stops showing u/AskAnswerer's profile, watching pauses, and " +
+                'everything of theirs kept in this browser is deleted, with nothing more kept until you start again.' +
+                'cancelwatch',
+        )
+        answerDialog('cancel')
+        await vi.waitFor(() => expect(dialog()).toBeUndefined())
+        expect(asked.filter(m => m.action === 'archive-watch' && m.op !== 'list')).toEqual([])
+        await typeName('AskAnswerer')
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        answerDialog('watch')
+        await vi.waitFor(() => expect(items()).toEqual(['u/AskAnswerer 0 removed · not read yet', 'all communities']))
+        expect(asked.filter(m => m.action === 'archive-watch' && m.op !== 'list')).toEqual([
+            { action: 'archive-watch', op: 'start', name: 'AskAnswerer' },
+        ])
+        expect(window.location.search).toBe('?u=AskAnswerer')
+        // Watched already, in another case: their removals, with no confirmation
+        await typeName('askanswerer')
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(dialog()).toBeUndefined()
+        expect(asked.filter(m => m.op === 'start')).toHaveLength(1)
+    })
+
+    it.each([
+        ['a name Reddit gives no one', 'a b', 'Reddit names are 3 to 20 letters, digits, - or _.'],
+        ['a name too long', 'x'.repeat(21), 'Reddit names are 3 to 20 letters, digits, - or _.'],
+        ['the person’s own, in any case', 'ME_myself', "That's you. Your own posts and comments are on History ↗"],
+    ])('asks nothing for %s, and says why', async (_, typed, why) => {
+        background.me = 'me_Myself'
+        const { typeName, dialog, text } = await openRemovals()
+        await vi.waitFor(() => expect(text()).toContain('No one yet.'))
+        await typeName(typed)
+        await vi.waitFor(() => expect(text()).toContain(why))
+        expect(dialog()).toBeUndefined()
+    })
+
+    it('asks nothing for an eleventh person, and says why', async () => {
+        background.people = Array.from({ length: 10 }, (_, i) => ({ name: `person${i}`, since: NOW }))
+        const { typeName, dialog, text } = await openRemovals()
+        await vi.waitFor(() => expect(text()).toContain('u/person9'))
+        await typeName('person10')
+        await vi.waitFor(() => expect(text()).toContain('You watch 10 people, the most at once. Stop watching someone first.'))
+        expect(dialog()).toBeUndefined()
+    })
+
+    it('asks about the person its address names to watch, from the popup or the link menu, once', async () => {
+        const { dialog, answerDialog, window, items } = await openRemovals('?watch=AskAnswerer')
+        await vi.waitFor(() => expect(dialog()?.textContent).toMatch(/^Watch u\/AskAnswerer\?Reveddit Real-Time will read/))
+        // The address no longer names them, so a reload doesn't ask again
+        expect(window.location.search).toBe('')
+        answerDialog('watch')
+        await vi.waitFor(() => expect(items()).toEqual(['u/AskAnswerer 0 removed · not read yet', 'all communities']))
+    })
+
+    it('says the archive is off in the confirmation, linking to options, and watches no one', async () => {
+        background.on = false
+        const { dialog, answerDialog } = await openRemovals('?watch=AskAnswerer')
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        expect(dialog().textContent).toContain(
+            'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+        )
+        const link = Array.from(dialog().querySelectorAll('a')).find(a => a.textContent === 'Turn it on in options ↗')
+        expect(link.getAttribute('href')).toBe('/src/options.html#personal-archive')
+        expect(Array.from(dialog().querySelectorAll('button')).map(b => b.textContent)).toEqual(['cancel'])
+        answerDialog('cancel')
+        await vi.waitFor(() => expect(dialog()).toBeUndefined())
+        expect(asked.filter(m => m.op === 'start')).toEqual([])
+    })
+
+    it('stops watching after asking, keeping the copies read on Reddit, and forgets their copies after asking', async () => {
+        await keepComments([comment('t1_a'), comment('t1_w'), comment('t1_o', { author: 'other' })])
+        await keptOnlyWatching('comments', ['t1_w'])
+        await showCopies('t3_post', ['t1_a', 't1_w', 't1_o'], NOW, 'thread')
+        background.people = [{ name: 'someone', since: NOW - DAY }]
+        const { words, button, dialog, answerDialog, text, items } = await openRemovals('?u=someone')
+        await vi.waitFor(() => expect(words()).toHaveLength(2))
+        button('Stop watching u/someone').click()
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        expect(dialog().textContent).toBe(
+            'Stop watching u/someone?' +
+                'Their posts and comments kept only while watching are deleted from this browser. Ones you read on Reddit stay.' +
+                'cancelstop watching',
+        )
+        answerDialog('stop watching')
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a']))
+        expect(asked).toContainEqual({ action: 'archive-watch', op: 'stop', name: 'someone' })
+        expect(text()).toContain('No one yet.')
+        expect(button('Stop watching u/someone')).toBeUndefined()
+        expect(items()).toEqual(['all communities', 'r/pics 2 removed'])
+        button('Forget their copies').click()
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        expect(dialog().textContent).toBe(
+            "Forget all copies of u/someone's posts and comments" +
+                "This deletes every post and comment by u/someone that's kept in this browser, not only the removed " +
+                "ones shown here. It can't be undone." +
+                'cancelforget',
+        )
+        answerDialog('forget')
+        await vi.waitFor(() => expect(words()).toEqual([]))
+        expect(asked).toContainEqual({ action: 'archive-forget', author: 'someone' })
+        expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_o'])
+    })
+
+    it('shows a paused person’s state line, and starts them again with no confirmation', async () => {
+        background.people = [{ name: 'someone', since: NOW - DAY, paused: NOW - HOUR }]
+        const { text, button, dialog } = await openRemovals()
+        await vi.waitFor(() =>
+            expect(text()).toContain(
+                "Reddit doesn't show u/someone's profile now. Everything of theirs kept in this browser was deleted, " +
+                    'and nothing more is kept until you start again.',
+            ),
+        )
+        button('Start again').click()
+        await vi.waitFor(() => expect(button('Start again')).toBeUndefined())
+        expect(dialog()).toBeUndefined()
+        expect(asked).toContainEqual({ action: 'archive-watch', op: 'start', name: 'someone' })
+    })
+})
+
+// Step 4's "Telling them": the person's own message, never sent for them
+describe('the note for an author', () => {
+    it('copies, on a moderator’s removal of a comment or a post, the note’s words naming where and when', async () => {
+        const created = new Date(new Date(NOW).getFullYear(), 11, 3, 12).getTime()
+        await keepComments([comment('t1_a', { created, subreddit: 'AskHistorians', post: 't3_ask', parent: 't3_ask' })])
+        await keepPosts([post('t3_p', { created: new Date(2025, 4, 9, 12).getTime(), author: 'op' })], 'thread')
+        await showCopies('t3_ask', ['t1_a'], NOW, 'thread')
+        await showPost('t3_p', true, NOW - 1000)
+        const { button, text } = await openRemovals()
+        await vi.waitFor(() => expect(button('Copy a note for u/someone')).toBeDefined())
+        button('Copy a note for u/someone').click()
+        await vi.waitFor(() => expect(copied).toHaveLength(1))
+        await vi.waitFor(() => expect(text()).toContain('Copied. Paste it in a message to them.'))
+        expect(copied[0]).toBe(
+            'Your comment in r/AskHistorians from December 3 was removed by moderators. Reddit may still show it to ' +
+                'you, but not to others. I saw it with Reveddit Real-Time: https://www.reveddit.com/add-ons/real-time/',
+        )
+        button('Copy a note for u/op').click()
+        await vi.waitFor(() => expect(copied).toHaveLength(2))
+        expect(copied[1]).toBe(
+            'Your post "Why did the Romans build roads?" in r/pics from May 9, 2025 was removed by moderators. ' +
+                'Reddit may still show it to you, but not to others. I saw it with Reveddit Real-Time: ' +
+                'https://www.reveddit.com/add-ons/real-time/',
+        )
+    })
+
+    it('offers none on a removal Reddit made itself, nor one whose author is gone, and says when it can’t copy', async () => {
+        await keepComments([
+            comment('t1_r'),
+            comment('t1_d', { author: '[deleted]' }),
+            comment('t1_m', { author: 'moderated' }),
+        ])
+        await showCopies('t3_post', ['t1_r', 't1_d', 't1_m'], NOW, 'thread', new Map([['t1_r', true]]))
+        background.noClipboard = true
+        const { cards, buttons, button, text } = await openRemovals()
+        await vi.waitFor(() => expect(cards()).toBe(3))
+        expect(buttons('Copy a note for u/someone')).toEqual([])
+        expect(buttons('Copy a note for u/[deleted]')).toEqual([])
+        button('Copy a note for u/moderated').click()
+        await vi.waitFor(() => expect(text()).toContain("Couldn't copy it."))
     })
 })

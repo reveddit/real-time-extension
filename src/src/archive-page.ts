@@ -34,7 +34,7 @@ import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
 import { PostOnPage, PostsPage, showThreadPostCopy, threadPost, threadPostEl } from './archive-posts'
-import { ProfilePage } from './archive-profile'
+import { ProfilePage, ProfileWitness, profileCardsShown } from './archive-profile'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -581,6 +581,15 @@ let starts = 0
 // The document's first page: what's on it was read when it loaded, which for a
 // tab open through an update was before this script came
 let firstArrival = true
+// When each card of a profile page first showed in this document, noted while
+// the page wasn't kept (archive-profile.ts ProfileWitness), so a later start
+// that keeps it takes each as read when it showed. The cards shown as the
+// archive is turned on again or cleared are taken as shown then (shownAfresh).
+// A card of a page left before keeps its time, so one Back puts back after a
+// turn-off or a clear is read before it, and isn't kept (Step 4c's review of
+// its second fix round).
+let shownAt = new WeakMap<Element, number>()
+const shownAfresh = (isNewReddit: boolean) => profileCardsShown(isNewReddit).forEach(card => shownAt.delete(card))
 
 export const stopArchive = (sendFirst = true) => {
     starts++
@@ -592,9 +601,12 @@ export const stopArchive = (sendFirst = true) => {
 let awaitingShow = false
 
 // At each page arrival (content-reddit.ts). The same page keeps its watch.
-// arrived false: a start as the archive or the profiles switch is turned on,
-// with the page shown already, whose profile page judges only what comes
-// after (archive-profile.ts).
+// arrived false: a start as the archive is turned on, as the profiles switch
+// is turned on or off, or as a watch of the person starts or stops, with the
+// page shown already, whose profile page judges only what comes after
+// (archive-profile.ts). Such a start takes what the page shows as read now,
+// but a profile page's cards shown while it wasn't kept as read when they
+// showed (shownAt).
 export async function startArchive(isNewReddit: boolean, arrived = true) {
     listen(isNewReddit)
     if ((document as { prerendering?: boolean }).prerendering) {
@@ -645,9 +657,12 @@ export async function startArchive(isNewReddit: boolean, arrived = true) {
     // On: an offer still asking goes, and one its person answered here stays, saying it's on
     if (!invite?.turnedOnHere) dropInvite()
     const me = String(stored.last_logged_in_user || '')
+    // A profile page not kept is witnessed, never one's own
     if (profile) {
         if (state.profile === true) {
-            current = new ProfilePage(isNewReddit, profile.owner, me, met, presentSeen, arrived)
+            current = new ProfilePage(isNewReddit, profile.owner, me, met, shownAt, presentSeen, arrived)
+        } else if (me.toLowerCase() !== profile.owner.toLowerCase()) {
+            current = new ProfileWitness(isNewReddit, shownAt, met, presentSeen)
         }
         return
     }
@@ -701,10 +716,13 @@ function listen(isNewReddit: boolean) {
             return
         }
         if (request?.action !== ARCHIVE_CHANGED) return
-        // The profiles switch alone: a profile page starts or stops keeping,
-        // what it read unsaved if it stops
+        // The profiles switch alone, or a watch of the person named started or
+        // stopped (owner): a profile page starts or stops keeping, what it
+        // read unsaved if it stops
         if (request.profiles === true) {
-            if (!profilePageOf(window.location.pathname)) return
+            const page = profilePageOf(window.location.pathname)
+            if (!page) return
+            if (request.owner !== undefined && String(request.owner).toLowerCase() !== page.owner.toLowerCase()) return
             stopArchive(false)
             startArchive(isNewReddit, false)
             return
@@ -712,12 +730,23 @@ function listen(isNewReddit: boolean) {
         if (!request.on || request.reset) {
             // Off, or cleared: what this page read goes unsaved, and its copies
             // come off the page and out of what Back puts back. Cleared while
-            // on, saving starts again at the next page. Turned off is an answer
-            // to an offer too.
+            // on, saving starts again at the next page, and a profile page is
+            // witnessed afresh, its cards as shown now. Turned off is an
+            // answer to an offer too.
             stopArchive(false)
             removeKeptCopies()
             dropInvite()
-        } else startArchive(isNewReddit, false)
+            if (request.on) {
+                shownAfresh(isNewReddit)
+                if (profilePageOf(window.location.pathname)) {
+                    current = new ProfileWitness(isNewReddit, shownAt, met, Date.now())
+                }
+            }
+        } else {
+            // On again: what the page shows is read now
+            shownAfresh(isNewReddit)
+            startArchive(isNewReddit, false)
+        }
     })
 }
 
@@ -725,6 +754,7 @@ export const _resetArchivePage = () => {
     stopArchive(false)
     dropInvite()
     firstArrival = true
+    shownAt = new WeakMap()
     listening = false
     awaitingShow = false
     earlierRunsCleared = false

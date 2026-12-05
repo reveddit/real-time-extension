@@ -677,6 +677,23 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         for (const line of lines) expect(line).not.toMatch(NAMED)
     })
 
+    // Step 4's "Watching": a person's name is theirs, kept in local storage only
+    it("a watch's start and stop, and a Forget of a person's copies, are one line each, naming no one", async () => {
+        await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
+        const before = (await savedLines()).length
+        await background.send({ action: 'archive-watch', op: 'start', name: 'someauthor' }, removalsPage)
+        await background.send({ action: 'archive-watch', op: 'list' }, removalsPage)
+        await background.send({ action: 'archive-watch', op: 'stop', name: 'someauthor' }, removalsPage)
+        await background.send({ action: 'archive-forget', author: 'someauthor' }, removalsPage)
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            '[reveddit] personal archive: a watch started from the removals page',
+            '[reveddit] personal archive: a watch stopped from the removals page, 0 kept only while watching forgotten',
+            '[reveddit] personal archive: 2 forgotten from the removals page',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+    })
+
     it('a Clear from the options page is one line, naming nothing', async () => {
         await background.send({ action: 'archive-save', comments: [read(1)] }, tab)
         await background.send({ action: 'archive-clear' }, { url: 'chrome-extension://fakeid/src/options.html' })

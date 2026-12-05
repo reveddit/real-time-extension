@@ -180,7 +180,8 @@ const whenIdle = (task: (deadline: Deadline) => void) => {
 // never by the address alone, and a feed met before, as Back puts one back,
 // is judged only by the batches added to it after; on old reddit the
 // server's list. A start that isn't a page's arrival (judgeNow false: the
-// switch turned on while it shows) judges only what comes after.
+// switch turned on while it shows) judges only what comes after. A card shown
+// while the page wasn't kept is taken as read when it showed (ProfileWitness).
 export class ProfilePage {
     readonly path = window.location.pathname
     stopped = false
@@ -202,6 +203,7 @@ export class ProfilePage {
         private owner: string,
         private me: string,
         private met: WeakSet<Element>,
+        private shownAt: WeakMap<Element, number>,
         presentSeen: number,
         judgeNow = true,
     ) {
@@ -297,7 +299,7 @@ export class ProfilePage {
     private take(el: Element, seen: number) {
         if (this.met.has(el)) return false
         this.met.add(el)
-        this.queue.set(el, seen)
+        this.queue.set(el, this.shownAt.get(el) ?? seen)
         return true
     }
 
@@ -410,5 +412,67 @@ export class ProfilePage {
         this.toSave = []
         this.postsToSave = []
         this.toDrop.clear()
+    }
+}
+
+// The cards a profile page shows now, which a turn-on or a clear takes as
+// shown then (archive-page.ts shownAt)
+export const profileCardsShown = (isNewReddit: boolean): Element[] => {
+    const cards = cardsOf(isNewReddit)
+    return Array.from(document.querySelectorAll(`${cards.comments}, ${cards.posts}`))
+}
+
+// A person's profile page the archive doesn't keep now: the profiles switch
+// off and the person not watched, or cleared while it shows. Nothing on it is
+// read, kept or judged. Only when each card first showed in this document is
+// noted (shownAt), and each feed is noted met. So a later start that keeps
+// the page (the switch turned on, or a watch of the person started) takes each
+// card as read when it showed, never later, which would read a removal found
+// since as live again; so does Back putting these very nodes back once the
+// page is kept, and no feed shown before is judged as a first page then
+// (Step 4c's review of its fix round).
+export class ProfileWitness {
+    readonly path = window.location.pathname
+    stopped = false
+    private watch: MutationObserver
+    private selector: string
+
+    constructor(
+        isNewReddit: boolean,
+        private shownAt: WeakMap<Element, number>,
+        private met: WeakSet<Element>,
+        presentSeen: number,
+    ) {
+        const cards = cardsOf(isNewReddit)
+        this.selector = `${cards.comments}, ${cards.posts}`
+        document.querySelectorAll(this.selector).forEach(card => this.note(card, presentSeen))
+        this.watch = new MutationObserver(records => {
+            if (this.stopped) return
+            const now = Date.now()
+            for (const record of records) {
+                for (const node of Array.from(record.addedNodes)) {
+                    if (node.nodeType !== Node.ELEMENT_NODE) continue
+                    const el = node as Element
+                    if (el.matches(this.selector)) this.note(el, now)
+                    el.querySelectorAll(this.selector).forEach(card => this.note(card, now))
+                }
+            }
+        })
+        this.watch.observe(document, { childList: true, subtree: true })
+    }
+
+    private note(card: Element, at: number) {
+        if (!this.shownAt.has(card)) this.shownAt.set(card, at)
+        const feed = card.closest(FEED)
+        if (feed) this.met.add(feed)
+    }
+
+    recount() {}
+    dropped() {}
+    forgotten() {}
+    stop() {
+        if (this.stopped) return
+        this.stopped = true
+        this.watch.disconnect()
     }
 }
