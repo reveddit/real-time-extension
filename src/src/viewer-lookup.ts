@@ -171,8 +171,9 @@ const VIEWER_BLOCK_REST_MS = 30 * 60 * 1000
 
 // Kept as when the rest began, which must be in the past: a rest begun while
 // the clock ran ahead then doesn't outlast its half hour once the clock is put
-// right
-const viewerRestUntil = async (viewer: ViewerAccount): Promise<number> => {
+// right. The personal archive's checks skip a resting account too
+// (archive-check.ts).
+export const viewerRestUntil = async (viewer: ViewerAccount): Promise<number> => {
     try {
         const stored: any = await readLocal(VIEWER_REST_KEY, null)
         const began = Number(stored?.t)

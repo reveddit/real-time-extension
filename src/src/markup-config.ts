@@ -41,6 +41,25 @@ export interface MarkupConfig {
     // oldRedditMark). An added class marks more comments as Reddit's removal,
     // which the same remote switch stops.
     redditRemovalClasses: string[]
+    // A moderator's view of a thread (K2): what marks a comment Reddit shows
+    // them as removed, read on a thread page (archive-page.ts) and in a check
+    // (parse_html/new.ts readOwnComment). On new reddit an attribute with one
+    // of the values that mean removed, on <shreddit-comment> or its action row,
+    // drawn or still in its template; an entry with no values, which only the
+    // built-in list may hold, matches by presence. On old reddit a class on
+    // its .thing. Such a comment is neither kept nor changed, so a moderator's
+    // read never clears a known removal. An added value or class leaves more
+    // comments as they were.
+    removalMarks: RemovalMark[]
+    removalClasses: string[]
+    // Attributes, read by presence on any element of a page, template markup
+    // included, that mark a moderator's view: a check there reads only a
+    // removal mark, an author's deletion or nothing, never live
+    moderatorViewAttributes: string[]
+}
+export interface RemovalMark {
+    name: string
+    values: string[]
 }
 
 const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
@@ -54,6 +73,13 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     commentPostAttributes: ['postId'],
     commentPermalinkAttributes: ['permalink'],
     redditRemovalClasses: ['admin_takedown'],
+    // The moderator round's saves (12-04): new reddit's verdict on a comment a
+    // moderator removed, on its element and its action row, and old reddit's
+    // class on its .thing; MOD_APPROVED and the empty value never match
+    removalMarks: [{ name: 'moderation-verdict', values: ['MOD_REMOVED'] }],
+    removalClasses: ['spam'],
+    // New reddit's moderator menus, old reddit's things
+    moderatorViewAttributes: ['mod-mode', 'data-can-ban'],
 }
 
 // Each list's name in the feed
@@ -68,21 +94,68 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     commentPostAttributes: 'comment_post_attributes',
     commentPermalinkAttributes: 'comment_permalink_attributes',
     redditRemovalClasses: 'reddit_removal_classes',
+    removalMarks: 'removal_marks',
+    removalClasses: 'removal_classes',
+    moderatorViewAttributes: 'moderator_view_attributes',
 }
-const FIELDS = Object.keys(FEED_NAMES) as (keyof MarkupConfig)[]
+// The lists of names; removalMarks, whose entries carry values, is merged apart
+type NameField = Exclude<keyof MarkupConfig, 'removalMarks'>
+const FIELDS = (Object.keys(FEED_NAMES) as (keyof MarkupConfig)[]).filter(
+    (field): field is NameField => field !== 'removalMarks',
+)
 
 const ATTRIBUTE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
-// A class name: letters, digits, _ and -, up to 40 characters
+// A class name, or a value that marks a removal: letters, digits, _ and -, up
+// to 40 characters
 const CLASS_NAME = /^[A-Za-z0-9_-]{1,40}$/
-const PATTERNS: Partial<Record<keyof MarkupConfig, RegExp>> = { redditRemovalClasses: CLASS_NAME }
+const PATTERNS: Partial<Record<NameField, RegExp>> = { redditRemovalClasses: CLASS_NAME, removalClasses: CLASS_NAME }
+const MAX_NAMES = 8
 
-const withDefaults = (partial: Partial<MarkupConfig>): MarkupConfig =>
-    Object.fromEntries(
+// The built-in marks with the feed's: a feed entry for an attribute already
+// listed adds its values to that entry's and never replaces them, and one for
+// a new attribute comes first, as the other lists' names do
+const withMarks = (fed: RemovalMark[]): RemovalMark[] => {
+    const builtIn = DEFAULT_MARKUP_CONFIG.removalMarks
+    // Only the built-in list matches by presence
+    const extra = fed.filter(entry => entry.values.length)
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+    return [
+        ...extra.filter(entry => !builtIn.some(mark => same(mark.name, entry.name))),
+        ...builtIn.map(mark => {
+            const added = extra.filter(entry => same(entry.name, mark.name)).flatMap(entry => entry.values)
+            return { name: mark.name, values: [...new Set([...mark.values, ...added])] }
+        }),
+    ]
+}
+
+const withDefaults = (partial: Partial<MarkupConfig>): MarkupConfig => ({
+    ...(Object.fromEntries(
         FIELDS.map(field => {
             const extra = partial[field] || []
             return [field, [...extra, ...DEFAULT_MARKUP_CONFIG[field].filter(name => !extra.includes(name))]]
         }),
-    ) as unknown as MarkupConfig
+    ) as Omit<MarkupConfig, 'removalMarks'>),
+    removalMarks: withMarks(partial.removalMarks || []),
+})
+
+// The feed's removal marks: each an attribute name with the values that mean
+// removed, every one matched exactly. A feed adds values only: an entry with
+// no well-formed value is dropped whole, never read as presence, and entries
+// naming one attribute are one entry.
+const sanitizeMarks = (raw: unknown): RemovalMark[] => {
+    if (!Array.isArray(raw)) return []
+    const marks: RemovalMark[] = []
+    for (const entry of raw) {
+        const name = entry?.name
+        if (typeof name !== 'string' || !ATTRIBUTE_NAME.test(name)) continue
+        const values = sanitizeNameList(entry.values, CLASS_NAME, MAX_NAMES)
+        if (!values.length) continue
+        const listed = marks.find(mark => mark.name.toLowerCase() === name.toLowerCase())
+        if (listed) listed.values = [...new Set([...listed.values, ...values])].slice(0, MAX_NAMES)
+        else if (marks.length < MAX_NAMES) marks.push({ name, values })
+    }
+    return marks
+}
 
 let current: MarkupConfig = withDefaults({})
 
@@ -94,9 +167,15 @@ export const sanitizeMarkupConfig = (raw: any): Partial<MarkupConfig> => {
     const out: Partial<MarkupConfig> = {}
     if (raw && typeof raw === 'object') {
         for (const field of FIELDS) {
-            const names = sanitizeNameList(raw[FEED_NAMES[field]] ?? raw[field], PATTERNS[field] || ATTRIBUTE_NAME, 8)
+            const names = sanitizeNameList(
+                raw[FEED_NAMES[field]] ?? raw[field],
+                PATTERNS[field] || ATTRIBUTE_NAME,
+                MAX_NAMES,
+            )
             if (names.length) out[field] = names
         }
+        const marks = sanitizeMarks(raw[FEED_NAMES.removalMarks] ?? raw.removalMarks)
+        if (marks.length) out.removalMarks = marks
     }
     return out
 }

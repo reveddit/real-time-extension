@@ -249,11 +249,12 @@ const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archiv
 
 type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
 
-// The archive's checks read other people's comments the person read: with no
-// cookies at all, not the logged-out jar's, which also reads the person's own
-// profile, and never through a tab, whose page and address are the person's.
-// So no read ties their account to what they read. A login page there is that
-// thread's own gate, not a wall on every page of the kind.
+// The archive's checks read other people's comments the person read, signed
+// in where the browser has a Reddit login (archive-check.ts). With none, they
+// come here: with no cookies at all, not the logged-out jar's, which also reads
+// the person's own profile, and never through a tab, whose page and address
+// are the person's. A login page there is that thread's own gate, not a wall
+// on every page of the kind.
 const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 
 export const wwwPageKind = (url: string): WwwPageKind => {

@@ -110,6 +110,13 @@ const otherOf = (modes: RequestCache[], mode: RequestCache) => (mode === modes[0
 // A resource's own 403 (private subreddit) is JSON; the edge's block page isn't
 export const isBlockPage = (res: Response): boolean =>
     res.status === 403 && !/json/i.test(res.headers.get('content-type') || '')
+// An HTML page's own 403 (a private community the account isn't in) isn't JSON
+// either, so for a page read (archive-check.ts) the edge's block page is told
+// by its words, in English, as these fetches ask for: Reddit's says "blocked by
+// network security". Read from a clone, so the page's own read still has its
+// body. A body that fails to come throws, as the request itself would.
+export const isBlockPageByWords = async (res: Response): Promise<boolean> =>
+    res.status === 403 && /network security/i.test(await res.clone().text())
 
 interface LoggedInFetchOptions {
     signal?: AbortSignal
@@ -121,6 +128,8 @@ interface LoggedInFetchOptions {
     onRetry?: () => void
     // The other mode got past the edge after a block page
     onSwitched?: (blocked: RequestCache, answered: RequestCache, status: number) => void
+    // Whether an answer is the edge's block page, isBlockPage unless given
+    isBlock?: (res: Response) => boolean | Promise<boolean>
 }
 
 const fetchInMode = (url: string, cache: RequestCache, signal?: AbortSignal) =>
@@ -139,7 +148,8 @@ export const fetchLoggedIn = async (
     await loadState()
     const first = firstMode(kind, modes)
     let response = await fetchInMode(url, first, opts.signal)
-    let blockPage = isBlockPage(response)
+    // The page reads' test is awaited; everyone else's runs as before
+    let blockPage = opts.isBlock ? await opts.isBlock(response) : isBlockPage(response)
     let retried = false
     // The resource's own JSON answer, whatever its status, got through. Not a page
     // such as me.json's challenge: its solved request is the same kind, and each
@@ -163,7 +173,7 @@ export const fetchLoggedIn = async (
         opts.onRetry?.()
         retried = true
         response = await fetchInMode(url, other, opts.signal)
-        blockPage = isBlockPage(response)
+        blockPage = opts.isBlock ? await opts.isBlock(response) : isBlockPage(response)
         if (!blockPage) {
             learn(kind, modes, other)
             opts.onSwitched?.(first, other, response.status)

@@ -27,7 +27,7 @@ import {
 import { CHECKS_FAILING, getItemsCheckStatus } from '../../src/src/lookup-status'
 import { computeAbsentVerifyBudget } from '../../src/src/page-verify'
 import { RECENT_RATE_LIMIT_WINDOW_MS } from '../../src/src/request-gates'
-import { checkForChanges } from '../../src/src/monitoring'
+import { checkForChanges, LOGIN_SEEN_KEY } from '../../src/src/monitoring'
 import { getUserInit, getObjectNamesForThing } from '../../src/src/storage'
 import { WWW_FETCH_TIMEOUT_MS, _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { clearDiagLog } from '../../src/src/diaglog'
@@ -373,6 +373,27 @@ describe('a check for a remembered user', () => {
         )
         await check()
         expect(__getLocalStorage().login_detect_consecutive_failures).toBeUndefined()
+    })
+
+    // The personal archive's checks read with the person's login only where the
+    // last definite answer found the browser signed in (archive-check.ts)
+    it('notes what a definite login check found, and nothing from an outage it got through on the remembered name', async () => {
+        const local = __getLocalStorage()
+        fetchMock.mockImplementation(async url => (String(url).includes('/user/me.json') ? LISTING : res(200, USER_JSON)))
+        await check()
+        const seen = local[LOGIN_SEEN_KEY]
+        expect(seen).toEqual({ signedIn: true, t: expect.any(Number) })
+        fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+        await check()
+        expect(local[LOGIN_SEEN_KEY]).toBe(seen)
+        fetchMock.mockReset()
+        fetchMock.mockResolvedValue(res(200, '{}'))
+        await check()
+        expect(local[LOGIN_SEEN_KEY]).toEqual({ signedIn: false, t: expect.any(Number) })
+        local[LOGIN_SEEN_KEY] = seen
+        fill([])
+        await check()
+        expect(local[LOGIN_SEEN_KEY]).toEqual({ signedIn: false, t: expect.any(Number) })
     })
 
     it("doesn't check another account's listing under the remembered name", async () => {

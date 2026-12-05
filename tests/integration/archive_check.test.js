@@ -14,16 +14,37 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { res, blockPage } from '../mocks/responses.js'
-import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment, WORD_FORMS } from '../reddit-markup.js'
+import {
+    POST,
+    OTHER_POST,
+    THREAD,
+    OTHER_THREAD,
+    commentPage,
+    postElement,
+    commentTree,
+    comment,
+    oldComment,
+    oldThread,
+    WORD_FORMS,
+} from '../reddit-markup.js'
+import { cookie, fill } from '../mocks/cookies.js'
 import { ownCommentVerdict, readOwnComment } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { EDITED_UNTIMED, MAX_ASKED, MAX_CHECKED_AT_ONCE, NOT_EDITED } from '../../src/src/archive-messages'
 import { _resetArchiveBackground, ASKED_PER_MINUTE } from '../../src/src/archive-background'
-import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
+import {
+    _resetArchiveCheck,
+    _checkPace,
+    CHECK_GATED_KEY,
+    CHECK_REST_LOGIN_KEY,
+    CHECK_REST_VIEWER_KEY,
+} from '../../src/src/archive-check'
 import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
-import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY, _viewerFetchState } from '../../src/src/viewer'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
+import { LOGIN_SEEN_KEY } from '../../src/src/monitoring'
 
 const ID = 't1_ouz0d47'
 
@@ -136,6 +157,76 @@ describe("a comment's own page", () => {
     it('reads a deletion mark the feed adds', () => {
         setMarkupConfig({ authorDeletedAttributes: ['is-gone'] })
         expect(ownCommentVerdict(commentPage(ID, { kind: 'removed', attributes: 'is-gone' }), ID)).toBe('deleted')
+    })
+
+    // A moderator's view (K2, "Checks signed in"): Reddit shows a removed
+    // comment whole, with its mark, and the page carries the moderators'
+    // menus (mod-mode), drawn or still in template markup, as on the moderator
+    // round's save 10 of 12-04. Only a mark that means removed, or an author's
+    // deletion, says anything there: never live.
+    describe('in a moderator’s view', () => {
+        it.each([
+            ['marked removed on its element and its row', { verdict: 'MOD_REMOVED' }, 'removed'],
+            ['marked removed on its row alone, still in its template', { verdict: 'MOD_REMOVED', verdictOn: 'row', rowIn: 'template' }, 'removed'],
+            ['marked removed on its row alone, drawn', { verdict: 'MOD_REMOVED', verdictOn: 'row' }, 'removed'],
+            ['marked removed on its element alone', { verdict: 'MOD_REMOVED', verdictOn: 'element' }, 'removed'],
+            ['marked removed, its words erased since', { verdict: 'MOD_REMOVED', text: '[deleted]' }, 'removed'],
+            ['approved after a removal', { verdict: 'MOD_APPROVED' }, 'unknown'],
+            ['with an empty verdict', { verdict: '' }, 'unknown'],
+            ['live, with no verdict', {}, 'unknown'],
+            ['deleted by its author', { kind: 'deleted' }, 'deleted'],
+            ['with words its author’s edit erased', { text: '[deleted]' }, 'deleted'],
+            ['in a moderator’s tombstone’s shape', { kind: 'removed' }, 'unknown'],
+            ['in Reddit’s own removal’s shape', { kind: 'reddit' }, 'unknown'],
+        ])('reads a comment %s', (_, options, verdict) => {
+            for (const moderator of ['drawn', 'template']) {
+                expect(ownCommentVerdict(commentPage(ID, { moderator, ...options }), ID), moderator).toBe(verdict)
+            }
+        })
+
+        it('reads a reply’s mark as the reply’s, never its parent’s', () => {
+            const reply = comment('t1_reply', { parent: ID, verdict: 'MOD_REMOVED' })
+            expect(ownCommentVerdict(commentPage(ID, { moderator: 'drawn', replies: reply }), ID)).toBe('unknown')
+            expect(ownCommentVerdict(commentPage(ID, { moderator: 'drawn', replies: reply }), 't1_reply')).toBe('removed')
+        })
+
+        it('reads the view only by an attribute, never by words inside a value or the page’s text', () => {
+            const named = commentPage(ID, { verdict: 'MOD_REMOVED', attributes: 'arialabel="mod-mode data-can-ban"' })
+            expect(ownCommentVerdict(named, ID)).toBe('live')
+            const told = commentPage(ID, { verdict: 'MOD_REMOVED', text: 'mod-mode data-can-ban' })
+            expect(ownCommentVerdict(told, ID)).toBe('live')
+        })
+
+        it('reads a mark the feed adds, and the built-in one still', () => {
+            setMarkupConfig({
+                removalMarks: [
+                    { name: 'moderation-verdict', values: ['MOD_FILTERED'] },
+                    { name: 'removal-state', values: ['GONE'] },
+                ],
+            })
+            const verdictOf = options => ownCommentVerdict(commentPage(ID, { moderator: 'drawn', ...options }), ID)
+            expect(verdictOf({ verdict: 'MOD_FILTERED' })).toBe('removed')
+            expect(verdictOf({ verdict: 'MOD_REMOVED' })).toBe('removed')
+            expect(verdictOf({ attributes: 'removal-state="GONE"' })).toBe('removed')
+            expect(verdictOf({ attributes: 'removal-state="OTHER"' })).toBe('unknown')
+            expect(verdictOf({ attributes: 'removal-state' })).toBe('unknown')
+        })
+
+        it('reads the view by an attribute the feed adds', () => {
+            setMarkupConfig({ moderatorViewAttributes: ['mod-view'] })
+            const page = commentPage(ID, { verdict: 'MOD_REMOVED' }).replace('<shreddit-comment-tree', '<div mod-view></div><shreddit-comment-tree')
+            expect(ownCommentVerdict(page, ID)).toBe('removed')
+        })
+
+        // www serves old reddit's markup to an account set to old reddit
+        it('reads old reddit’s markup by its class, in a moderator’s view alone', () => {
+            expect(ownCommentVerdict(oldThread([oldComment(ID, { spam: true, canBan: true })]), ID)).toBe('removed')
+            expect(ownCommentVerdict(oldThread([oldComment(ID, { canBan: true })]), ID)).toBe('unknown')
+            expect(ownCommentVerdict(oldThread([oldComment(ID, { spam: true })]), ID)).toBe('unknown')
+            setMarkupConfig({ removalClasses: ['filtered'] })
+            const filtered = oldComment(ID, { canBan: true }).replace(' comment "', ' filtered comment "')
+            expect(ownCommentVerdict(oldThread([filtered]), ID)).toBe('removed')
+        })
     })
 })
 
@@ -631,6 +722,299 @@ describe('the background’s check', () => {
         const elsewhere = { ...fromThread, tab: { ...fromThread.tab, url: WWW + OTHER_THREAD }, url: WWW + OTHER_THREAD }
         expect(await check(['t1_a'], elsewhere)).toEqual({ ok: false, error: 'forbidden' })
         expect(requests).toEqual([])
+    })
+
+    // "Checks signed in" (SUBREDDIT-REMOVALS-PLAN-2026-12.md): the second
+    // account when one is connected and working, else the person's login,
+    // else, with no Reddit login in the browser, signed out with no cookies.
+    // Never through a tab, never signed out while the browser has a login.
+    describe('the account it reads as', () => {
+        const TOKEN = 'ab'.repeat(16)
+        const LOGIN_COOKIE = 'reddit_session'
+        const HALF_HOUR = 30 * 60 * 1000
+        const viewerCookie = (expires = Date.now() / 1000 + 86400) => ({
+            name: LOGIN_COOKIE,
+            value: 'second',
+            domain: '.reddit.com',
+            path: '/',
+            secure: true,
+            httpOnly: true,
+            hostOnly: false,
+            expirationDate: expires,
+        })
+        const connect = (changes = {}) =>
+            browserMock.storage.local.set({
+                [VIEWER_KEY]: { name: 'second', token: TOKEN, cookies: [viewerCookie()], connectedAt: 1, ...changes },
+            })
+        const signIn = () => fill([cookie(LOGIN_COOKIE, 'mine')])
+        const as = request =>
+            request.url.includes(`rv_viewer=${TOKEN}`)
+                ? 'viewer'
+                : request.credentials === 'include'
+                  ? 'login'
+                  : request.credentials === 'omit'
+                    ? 'signed out'
+                    : '?'
+        const reads = () => requests.map(r => [as(r), idOf(r.url)])
+        const local = async key => (await browserMock.storage.local.get(key))[key]
+        const asked = ids => background.send({ action: 'archive-check', post: POST, ids, asked: true }, fromThread)
+        // A private community's own page for an account that isn't a member:
+        // a 403 that isn't the edge's block page
+        const privatePage = () => res(403, '<html><body>This community is private</body></html>', 'text/html; charset=utf-8')
+        const answering = byAccount =>
+            (globalThis.fetch = vi.fn(async (url, init) => {
+                const request = { url: String(url), at: Date.now(), credentials: init?.credentials, cache: init?.cache }
+                requests.push(request)
+                const answer = byAccount[as(request)]
+                return answer ? answer(url) : res(200, commentPage(idOf(url), { kind: 'removed' }), 'text/html; charset=utf-8')
+            }))
+
+        beforeEach(() => {
+            fill([])
+            _resetLoggedInFetchState()
+            for (const memory of Object.values(_viewerFetchState)) for (const key of Object.keys(memory)) delete memory[key]
+        })
+        afterEach(() => fill([]))
+
+        it('reads as the second account when one is connected, its marker on the address and none of the browser’s cookies, though the person is signed in', async () => {
+            await keepComments([record('t1_a')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+            await connect()
+            signIn()
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['viewer', 't1_a']])
+            expect(requests[0].credentials).toBe('omit')
+        })
+
+        it('reads with the person’s login with no second account, and signed out with no login in the browser', async () => {
+            await keepComments([record('t1_a'), record('t1_b')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }), t1_b: commentPage('t1_b', { kind: 'removed' }) }
+            signIn()
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            fill([])
+            expect(await check(['t1_b'])).toMatchObject({ ok: true, verdicts: { t1_b: 'removed' } })
+            expect(reads()).toEqual([
+                ['login', 't1_a'],
+                ['signed out', 't1_b'],
+            ])
+            expect(requests.some(r => r.url.includes('rv_'))).toBe(false)
+        })
+
+        it('reads signed out where the login check last found nobody signed in with the browser’s cookie', async () => {
+            await keepComments([record('t1_a')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+            signIn()
+            await browserMock.storage.local.set({ [LOGIN_SEEN_KEY]: { signedIn: false, t: Date.now() } })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['signed out', 't1_a']])
+        })
+
+        it.each([
+            ['its login cookie expired', () => connect({ cookies: [viewerCookie(1)] })],
+            [
+                'Reddit last said it’s signed out',
+                async () => {
+                    await connect()
+                    await browserMock.storage.local.set({ [VIEWER_IDENTITY_KEY]: { token: TOKEN, result: 'signed_out', t: Date.now() } })
+                },
+            ],
+            [
+                'its own lookups rest it',
+                async () => {
+                    await connect()
+                    await browserMock.storage.local.set({ viewer_rest: { token: TOKEN, t: Date.now() } })
+                },
+            ],
+        ])('passes over a second account when %s, to the person’s login', async (_, setUp) => {
+            await keepComments([record('t1_a')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+            await setUp()
+            signIn()
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['login', 't1_a']])
+        })
+
+        it('rests the second account’s checks half an hour after Reddit’s block page in both cache modes, and the person’s login takes over', async () => {
+            await keepComments([record('t1_a'), record('t1_b')])
+            await connect()
+            signIn()
+            answering({ viewer: blockPage })
+            expect(await check(['t1_a', 't1_b'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a', 't1_b'], stopped: 'failed' })
+            expect(requests.map(r => [as(r), r.cache])).toEqual([
+                ['viewer', 'default'],
+                ['viewer', 'no-cache'],
+            ])
+            expect(await local(CHECK_REST_VIEWER_KEY)).toEqual({ token: TOKEN, t: expect.any(Number) })
+            // Its own lookups' rest, and monitoring's, are untouched
+            expect(await local('viewer_rest')).toBeUndefined()
+            requests = []
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['login', 't1_a']])
+            // Half an hour on, the second account reads again
+            const realNow = Date.now
+            try {
+                Date.now = () => realNow() + HALF_HOUR + 1000
+                requests = []
+                answering({})
+                expect(await check(['t1_b'])).toMatchObject({ ok: true, verdicts: { t1_b: 'removed' } })
+                expect(reads()).toEqual([['viewer', 't1_b']])
+            } finally {
+                Date.now = realNow
+            }
+        })
+
+        it('waits, never reading signed out, while every signed-in account rests and the browser has a login', async () => {
+            await keepComments([record('t1_a')])
+            signIn()
+            answering({ login: blockPage })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'], stopped: 'failed' })
+            expect(await local(CHECK_REST_LOGIN_KEY)).toEqual({ t: expect.any(Number) })
+            expect(reads()).toEqual([
+                ['login', 't1_a'],
+                ['login', 't1_a'],
+            ])
+            requests = []
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'], stopped: 'resting' })
+            await connect({ cookies: [viewerCookie(1)] })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, stopped: 'resting' })
+            expect(requests).toEqual([])
+        })
+
+        it('takes a rest dated ahead by a clock since put right for none', async () => {
+            await keepComments([record('t1_a')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+            await connect()
+            await browserMock.storage.local.set({ [CHECK_REST_VIEWER_KEY]: { token: TOKEN, t: Date.now() + HALF_HOUR } })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['viewer', 't1_a']])
+            expect(await local(CHECK_REST_VIEWER_KEY)).toBeUndefined()
+        })
+
+        it('reads a challenge’s solved address as the same account, its marker kept', async () => {
+            await keepComments([record('t1_a')])
+            const challenge =
+                '<html><body><script>const solution = await(async e=>e+e)("ab");</script>' +
+                '<form hidden method="GET"><input type="hidden" name="js_challenge" value="1"/>' +
+                '<input type="hidden" name="jsc_token" value="tok1"/><input type="hidden" name="jsc_orig_r" value=""/></form></body></html>'
+            await connect()
+            signIn()
+            answering({
+                viewer: url =>
+                    String(url).includes('js_challenge=1')
+                        ? res(200, commentPage('t1_a', { kind: 'removed' }), 'text/html; charset=utf-8')
+                        : res(200, challenge, 'text/html; charset=utf-8'),
+            })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([
+                ['viewer', 't1_a'],
+                ['viewer', 't1_a'],
+            ])
+            expect(requests[1].url).toMatch(/solution=abab&js_challenge=1&jsc_token=tok1&jsc_orig_r=&rv_viewer=/)
+        })
+
+        it('reads a private community’s own 403 to the second account as its gate: no retry, no rest, and the person’s login reads it, never more pages than comments', async () => {
+            await keepComments([record('t1_a'), record('t1_b'), record('t1_c')])
+            await connect()
+            signIn()
+            answering({ viewer: privatePage })
+            expect(await check(['t1_a', 't1_b', 't1_c'])).toMatchObject({
+                ok: true,
+                verdicts: { t1_a: 'removed', t1_b: 'removed' },
+                later: ['t1_c'],
+            })
+            // The gated comment again in the last comment's turn, which waits
+            expect(reads()).toEqual([
+                ['viewer', 't1_a'],
+                ['login', 't1_b'],
+                ['login', 't1_a'],
+            ])
+            expect(await local(CHECK_REST_VIEWER_KEY)).toBeUndefined()
+            expect(await local(CHECK_REST_LOGIN_KEY)).toBeUndefined()
+            expect(await local(CHECK_GATED_KEY)).toEqual({ pics: expect.any(Number) })
+            expect((await keptOfPost(POST)).find(ref => ref.id === 't1_c')).toEqual({ id: 't1_c', parent: POST })
+            // The next check there starts with the person's login, for a day
+            requests = []
+            expect(await check(['t1_c'])).toMatchObject({ ok: true, verdicts: { t1_c: 'removed' } })
+            expect(reads()).toEqual([['login', 't1_c']])
+        })
+
+        it('gives a click’s one comment back unread when the second account meets the gate, and the next click reads it with the person’s login', async () => {
+            await keepComments([record('t1_a')])
+            await connect()
+            signIn()
+            answering({ viewer: privatePage })
+            expect(await asked(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, later: ['t1_a'] })
+            expect(await local(CHECK_GATED_KEY)).toEqual({ pics: expect.any(Number) })
+            expect(await keptOfPost(POST)).toEqual([{ id: 't1_a', parent: POST }])
+            expect(await asked(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([
+                ['viewer', 't1_a'],
+                ['login', 't1_a'],
+            ])
+        })
+
+        it('waits in a noted community while the person’s login rests, and reads it as the second account a day after the note', async () => {
+            await keepComments([record('t1_a')])
+            pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+            await connect()
+            signIn()
+            await browserMock.storage.local.set({
+                [CHECK_GATED_KEY]: { pics: Date.now() },
+                [CHECK_REST_LOGIN_KEY]: { t: Date.now() },
+            })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: {}, stopped: 'resting' })
+            expect(requests).toEqual([])
+            await browserMock.storage.local.set({ [CHECK_GATED_KEY]: { pics: Date.now() - DAY - 1000 } })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+            expect(reads()).toEqual([['viewer', 't1_a']])
+        })
+
+        it('ends the check as a gate does when the person’s login meets it, or the second account with no login in the browser, and rests no account', async () => {
+            await keepComments([record('t1_a'), record('t1_b')])
+            signIn()
+            answering({ login: privatePage })
+            expect(await check(['t1_a', 't1_b'])).toMatchObject({
+                ok: true,
+                verdicts: { t1_a: 'unknown', t1_b: 'unknown' },
+                later: [],
+                gated: true,
+            })
+            expect(reads()).toEqual([['login', 't1_a']])
+            await keepComments([record('t1_c'), record('t1_d')])
+            fill([])
+            await connect()
+            requests = []
+            answering({ viewer: privatePage })
+            expect(await check(['t1_c', 't1_d'])).toMatchObject({
+                ok: true,
+                verdicts: { t1_c: 'unknown', t1_d: 'unknown' },
+                gated: true,
+            })
+            expect(reads()).toEqual([['viewer', 't1_c']])
+            for (const key of [CHECK_REST_VIEWER_KEY, CHECK_REST_LOGIN_KEY, CHECK_GATED_KEY]) {
+                expect(await local(key)).toBeUndefined()
+            }
+        })
+
+        it('reads a comment whose page is gone as unknown, signed in too, and goes on', async () => {
+            await keepComments([record('t1_a'), record('t1_b')])
+            signIn()
+            answering({ login: url => (idOf(url) === 't1_a' ? res(404, 'gone', 'text/html') : res(200, commentPage('t1_b'), 'text/html')) })
+            expect(await check(['t1_a', 't1_b'])).toMatchObject({ ok: true, verdicts: { t1_a: 'unknown', t1_b: 'live' }, later: [] })
+        })
+
+        it('reads a signed-in read sent to the login page as the thread’s gate', async () => {
+            await keepComments([record('t1_a')])
+            signIn()
+            const toLogin = () => ({
+                ...res(200, '<html><body>Log in</body></html>', 'text/html'),
+                redirected: true,
+                url: `${WWW}/login/?dest=${encodeURIComponent(WWW + THREAD)}`,
+            })
+            answering({ login: toLogin })
+            expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'unknown' }, gated: true })
+            expect(reads()).toEqual([['login', 't1_a']])
+        })
     })
 
     // Reddit's own removals (SUBREDDIT-REMOVALS-PLAN-2026-12.md): a thread's

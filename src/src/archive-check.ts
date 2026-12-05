@@ -2,26 +2,47 @@
 // finds comments its person read that the thread no longer shows, where
 // nothing on the page could still be hiding them, and asks about a few at a
 // time: on its own as the page settles, or when its person asks. Each is read
-// on its own page, signed out with no cookies at all and never through a tab
+// on its own page and never through a tab, signed in wherever the browser has
+// a Reddit login (SUBREDDIT-REMOVALS-PLAN-2026-12.md, "Checks signed in"; the
+// user, 12-04: Reddit is moving to logged-in reads only). The accounts, in
+// order: the second account when one is connected, signed in and not resting
+// (viewer.ts fetchHtmlAsViewer), so the person's own account is left out of
+// what's read; else the person's own login, when monitoring's login check last
+// found the browser signed in (logged-in-fetch.ts fetchLoggedIn); else, with
+// no Reddit login in the browser, signed out with no cookies at all
 // (www-fetcher.ts UNLINKED_KINDS), under a kind of page of its own, so a route
 // refused to checks never rests monitoring's reads. Only the comment's own
 // element decides (parse_html/new.ts readOwnComment). Never while a second
 // account signs in, monitoring rests or a monitoring cycle runs (as the bridge
 // waits for one), one check at a time, a fixed gap between reads.
+import browser from 'webextension-polyfill'
 import { getWwwHtmlFetcher, refusedOnEveryRoute } from './www-fetcher'
 import {
     buildCommentThreadUrl,
     classifyCommentPage,
     FetchHtml,
+    isCaptchaPage,
+    isSolvedChallengeUrl,
     OwnCommentRead,
     readOwnComment,
     solveChallenge,
 } from './parse_html/new'
-import { isViewerConnecting } from './viewer'
-import { failedStatus, isRateLimitedNow, noteRateLimited } from './request-gates'
-import { workerSession } from './logged-in-fetch'
-import { isCycleInFlight } from './monitoring'
-import { isLoginWallMessage } from './login-wall-config'
+import {
+    fetchHtmlAsViewer,
+    getViewer,
+    hasRedditLoginCookie,
+    isExpired,
+    isViewerConnecting,
+    VIEWER_IDENTITY_KEY,
+    ViewerAccount,
+} from './viewer'
+import { viewerRestUntil } from './viewer-lookup'
+import { failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
+import { fetchLoggedIn, isBlockPageByWords, withDeadline, workerSession, WWW_FETCH_TIMEOUT_MS } from './logged-in-fetch'
+import { isCycleInFlight, LOGIN_SEEN_KEY } from './monitoring'
+import { isLoginWallMessage, isLoginWallPage, loginWallLanding } from './login-wall-config'
+import { getRemoteLoginCookies } from './news'
+import { dlog } from './diaglog'
 import { CheckVerdict } from './archive-messages'
 
 // Between two reads, whichever check asked. Kept in session storage too, as
@@ -34,9 +55,9 @@ let checking = false
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 // One comment's own page, and what its element says. A page served for
-// another comment, or none, moves the fetcher to its next route. The full
-// page, not page-verify's svc partial, which isn't measured to carry the
-// comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
+// another comment, or none, moves the signed-out fetcher to its next route.
+// The full page, not page-verify's svc partial, which isn't measured to carry
+// the comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
 const readOwnPage = async (
     fetchHtml: FetchHtml,
     id: string,
@@ -49,24 +70,185 @@ const readOwnPage = async (
     const html = await fetchHtml(url, servedForComment)
     const read = readOwnComment(html, id)
     if (read.verdict !== 'unknown' || servedForComment(html)) return read
-    // Reddit's challenge, solved once, as page-verify solves it
+    // Reddit's challenge, solved once, as page-verify solves it, and its answer
+    // read with the same account
     const solved = solveChallenge(html, url)
     return solved ? readOwnComment(await fetchHtml(solved, servedForComment), id) : { verdict: 'unknown' }
 }
 
 // What a failed read says of the page itself, which says nothing of the
-// comment: gone (a 404 or 410), or the thread kept from signed-out readers (a
-// 403 on every route, or a login page), as a members-only, quarantined or adult
-// community's is. Anything else, such as a network failure, or one route's 403
-// after another's captcha, says nothing.
+// comment: gone (a 404 or 410), or the thread closed to the reading account
+// (a signed-in read's SignedInRefusal 'gate'; signed out, a 403 on every route,
+// or a login page), as a members-only, quarantined or adult community's is.
+// Anything else, such as a network failure, or one route's 403 after another's
+// captcha, says nothing.
 const pageRefusal = (err: unknown): 'gone' | 'gated' | undefined => {
+    if (err instanceof SignedInRefusal) return err.why === 'gate' ? 'gated' : undefined
     if (isLoginWallMessage((err as Error)?.message)) return 'gated'
     const status = failedStatus(err)
     if (status === 404 || status === 410) return 'gone'
     return refusedOnEveryRoute(err) ? 'gated' : undefined
 }
 
+// A signed-in read that got no page: the edge's block page in both cache
+// modes ('blocked'), or the page's own gate ('gate'): any other 403, or a
+// login page, as for a private community the account isn't in
+class SignedInRefusal extends Error {
+    constructor(readonly why: 'blocked' | 'gate') {
+        super(`www.reddit.com refused the page: ${why}`)
+    }
+}
+const httpFailure = (status: number) => new Error(`www.reddit.com request failed: ${status}`)
+
+// A signed-in read's answer, as the check takes it: the page, or an error
+// the check reads as the signed-out fetcher's. A page that isn't the comment's
+// goes back to readOwnPage, which solves a first challenge and reads anything
+// else as unknown, but a captcha or a challenge met again is no page.
+const pageOf = (
+    url: string,
+    status: number,
+    html: string | undefined,
+    landed: string | undefined,
+    accept?: (html: string) => boolean,
+): string => {
+    if (landed && loginWallLanding(landed)) throw new SignedInRefusal('gate')
+    if (status === 403) throw new SignedInRefusal('gate')
+    if (html === undefined || status < 200 || status >= 300) throw httpFailure(status)
+    if (accept?.(html)) return html
+    if (isLoginWallPage(html)) throw new SignedInRefusal('gate')
+    if (isCaptchaPage(html) || (isSolvedChallengeUrl(url) && solveChallenge(html, url) !== null)) {
+        throw new Error('www.reddit.com request refused: no page for a signed-in read')
+    }
+    return html
+}
+
+// As the second account: its marker on the address, the solved challenge's
+// too, the browser's cookies left off and its own added by its header rule
+const asViewer =
+    (viewer: ViewerAccount): FetchHtml =>
+    async (url, accept) => {
+        const answer = await fetchHtmlAsViewer(url, viewer, isBlockPageByWords)
+        if (answer.blocked) throw new SignedInRefusal('blocked')
+        return pageOf(url, answer.status, answer.html, answer.url, accept)
+    }
+// With the person's own login, from the background, the body read under the
+// same deadline as the request
+const withLogin: FetchHtml = (url, accept) =>
+    withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
+        const { response, blockPage } = await fetchLoggedIn(url, { signal, isBlock: isBlockPageByWords })
+        if (blockPage) throw new SignedInRefusal('blocked')
+        const html = response.ok ? await response.text() : undefined
+        return pageOf(url, response.status, html, response.redirected ? response.url : undefined, accept)
+    })
+
+// Half an hour without checks for a signed-in account after the edge refused
+// its read in both cache modes, so the next in the order takes over; its
+// other reads (monitoring's, restViewer's in viewer-lookup.ts) are untouched.
+// A community whose own gate the second account met is noted for a day, and
+// a check's read there starts with the person's login, since a member may
+// read it. Each kept as when it began, which must be in the past.
+const REST_MS = 30 * 60 * 1000
+const GATE_NOTE_MS = 24 * 60 * 60 * 1000
+const MAX_GATED = 100
+export const CHECK_REST_VIEWER_KEY = 'archive_check_rest_viewer'
+export const CHECK_REST_LOGIN_KEY = 'archive_check_rest_login'
+export const CHECK_GATED_KEY = 'archive_check_gated'
+
+// A rest dated ahead by a clock since put right says nothing, and is removed,
+// so it doesn't begin a rest of its own once real time reaches it
+const readRest = async (key: string): Promise<any> => {
+    const stored: any = await readLocal(key, null)
+    if (Number(stored?.t) > Date.now()) {
+        await browser.storage.local.remove(key).catch(() => {})
+        return null
+    }
+    return stored
+}
+const isResting = (rest: any) => isFresh(Number(rest?.t) || 0, REST_MS, Date.now())
+
+type Account = 'viewer' | 'login' | 'signed_out'
+interface Reader {
+    as: Account
+    fetchHtml: FetchHtml
+    viewer?: ViewerAccount
+}
+const rest = async (reader: Reader) => {
+    if (reader.as === 'signed_out') return
+    const t = Date.now()
+    await browser.storage.local
+        .set(
+            reader.as === 'viewer'
+                ? { [CHECK_REST_VIEWER_KEY]: { token: reader.viewer?.token, t } }
+                : { [CHECK_REST_LOGIN_KEY]: { t } },
+        )
+        .catch(() => {})
+    dlog(
+        'verify',
+        `[reveddit] personal archive: Reddit's block page in both cache modes; ` +
+            `${reader.as === 'viewer' ? "the second account's" : "the login's"} checks rest half an hour`,
+    )
+}
+
+const gatedNotes = async (): Promise<Record<string, number>> => {
+    const now = Date.now()
+    const stored = await readLocal<Record<string, number>>(CHECK_GATED_KEY, {})
+    return Object.fromEntries(
+        Object.entries(stored && typeof stored === 'object' ? stored : {}).filter(([, t]) =>
+            isFresh(Number(t) || 0, GATE_NOTE_MS, now),
+        ),
+    )
+}
+const isGated = async (subreddit: string) => subreddit.toLowerCase() in (await gatedNotes())
+const noteGated = async (subreddit: string) => {
+    const kept = Object.entries(await gatedNotes())
+        .sort(([, a], [, b]) => b - a)
+        .slice(0, MAX_GATED - 1)
+    await browser.storage.local
+        .set({ [CHECK_GATED_KEY]: Object.fromEntries([...kept, [subreddit.toLowerCase(), Date.now()]]) })
+        .catch(() => {})
+}
+
+// The second account, when one is connected and not known signed out (its
+// login cookie expired, or Reddit last said so), nor resting from checks or
+// from its own lookups
+const workingViewer = async (): Promise<ViewerAccount | null> => {
+    const viewer = await getViewer()
+    if (!viewer) return null
+    const loginNames = await getRemoteLoginCookies()
+    if (!viewer.cookies.some(c => loginNames.includes(c.name) && !isExpired(c))) return null
+    const identity: any = await readLocal(VIEWER_IDENTITY_KEY, null)
+    if (identity?.token === viewer.token && identity?.result === 'signed_out') return null
+    const resting = await readRest(CHECK_REST_VIEWER_KEY)
+    if (resting?.token === viewer.token && isResting(resting)) return null
+    return (await viewerRestUntil(viewer)) > Date.now() ? null : viewer
+}
+
+// Whether the browser has a Reddit login: its login cookie, unless
+// monitoring's login check last found nobody signed in with it. A cookie the
+// check hasn't answered for yet counts, so a login check Reddit keeps refusing
+// doesn't hold checks up, and its reads go with the login all the same.
+const hasBrowserLogin = async (): Promise<boolean> => {
+    if (!(await hasRedditLoginCookie())) return false
+    const seen: any = await readLocal(LOGIN_SEEN_KEY, null)
+    return seen?.signedIn !== false
+}
+
 type CheckStop = 'busy' | 'resting' | 'failed' | 'off'
+// Who reads a comment in this community now, or why no one may: with every
+// signed-in account resting while the browser has a login, the check waits
+// ('resting'), never reading signed out
+const readerFor = async (subreddit: string, signedOut: () => Promise<FetchHtml>): Promise<Reader | CheckStop> => {
+    const login = await hasBrowserLogin()
+    if (!(login && (await isGated(subreddit)))) {
+        const viewer = await workingViewer()
+        if (viewer) return { as: 'viewer', fetchHtml: asViewer(viewer), viewer }
+    }
+    if (login) {
+        return isResting(await readRest(CHECK_REST_LOGIN_KEY)) ? 'resting' : { as: 'login', fetchHtml: withLogin }
+    }
+    return { as: 'signed_out', fetchHtml: await signedOut() }
+}
+
 // The verdicts, and for each 'reddit' the edit its page showed, which the
 // background weighs before it answers (archive-background.ts checkThread)
 type OwnPagesRead =
@@ -82,8 +264,11 @@ type OwnPagesRead =
 // Reads each comment's own page in turn. Right before each read, after the gap:
 // a second account's sign-in, a rest or a monitoring cycle stops the check, and
 // so does the archive turned off or cleared (stillWanted); what's left waits for
-// another check, as does all of it while another check runs. A thread kept from
-// signed-out readers ends the check with the rest of it unknown.
+// another check, as does all of it while another check runs. Never more reads
+// than comments: a comment whose community's gate the second account met is
+// read again with the person's login in the last comment's turn, and the last
+// goes back unread. A thread closed to the person's login, or to the only
+// account there is, ends the check with the rest of it unknown.
 export const readOwnPages = async (
     comments: { id: string; post: string; subreddit: string }[],
     stillWanted: () => Promise<boolean>,
@@ -96,9 +281,15 @@ export const readOwnPages = async (
         const session = workerSession()
         const stored: Record<string, any> | undefined = await session?.get(LAST_READ_KEY).catch(() => undefined)
         lastReadAt = Math.max(lastReadAt, Number(stored?.[LAST_READ_KEY]) || 0)
-        let fetchHtml: FetchHtml | undefined
-        for (const [i, { id, post, subreddit }] of comments.entries()) {
-            const left = () => comments.slice(i).map(c => c.id)
+        // Still to read, the next first, and given back unread
+        const queue = comments.slice()
+        const later: string[] = []
+        const left = () => [...queue.map(c => c.id), ...later]
+        let signedOut: FetchHtml | undefined
+        const signedOutFetch = async () => (signedOut ??= (await getWwwHtmlFetcher({ kind: 'archive' })).fetchHtml)
+        while (queue.length) {
+            const comment = queue[0]
+            const { id, post, subreddit } = comment
             // Never longer than the gap, whatever the clock did since
             const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
             if (wait > 0) await sleep(wait)
@@ -107,30 +298,47 @@ export const readOwnPages = async (
                 return { verdicts, edits, later: left(), stopped: 'busy' }
             }
             if (await isRateLimitedNow()) return { verdicts, edits, later: left(), stopped: 'resting' }
-            fetchHtml ??= (await getWwwHtmlFetcher({ kind: 'archive' })).fetchHtml
+            const reader = await readerFor(subreddit, signedOutFetch)
+            if (typeof reader === 'string') return { verdicts, edits, later: left(), stopped: reader }
             lastReadAt = Date.now()
             session?.set({ [LAST_READ_KEY]: lastReadAt }).catch(() => {})
             try {
-                const { verdict, edited } = await readOwnPage(fetchHtml, id, post, subreddit)
+                const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit)
+                queue.shift()
                 verdicts[id] = verdict
                 if (edited !== undefined) edits[id] = edited
             } catch (err) {
                 // A 429 rests monitoring too
                 if (noteRateLimited(err)) return { verdicts, edits, later: left(), stopped: 'resting' }
+                if (err instanceof SignedInRefusal && err.why === 'blocked') {
+                    await rest(reader)
+                    return { verdicts, edits, later: left(), stopped: 'failed' }
+                }
                 const refusal = pageRefusal(err)
                 if (refusal === 'gone') {
+                    queue.shift()
                     verdicts[id] = 'unknown'
                     continue
                 }
                 if (refusal === 'gated') {
-                    comments.slice(i).forEach(c => (verdicts[c.id] = 'unknown'))
+                    if (reader.as === 'viewer' && (await hasBrowserLogin())) {
+                        // A member may read it: the person's login reads it in
+                        // the last comment's turn, and that one waits
+                        await noteGated(subreddit)
+                        queue.shift()
+                        const last = queue.pop()
+                        if (last) queue.push(comment)
+                        later.unshift((last || comment).id)
+                        continue
+                    }
+                    left().forEach(unread => (verdicts[unread] = 'unknown'))
                     return { verdicts, edits, later: [], gated: true }
                 }
                 // No page came back: the rest wait for another check
                 return { verdicts, edits, later: left(), stopped: 'failed' }
             }
         }
-        return { verdicts, edits, later: [] }
+        return { verdicts, edits, later }
     } finally {
         checking = false
     }

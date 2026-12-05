@@ -819,6 +819,78 @@ describe('old reddit', () => {
     })
 })
 
+// A moderator's view of a thread (K2): Reddit shows a moderator a removed
+// comment whole, with its mark (the moderator round's saves 06 to 11b of
+// 12-04). Kept as read live, it would clear its known removal (keepComments),
+// so it's neither kept nor changed, and nothing is sent for it; the thread's
+// other comments are kept as usual, an approved one too, which a moderator's
+// read still clears.
+describe('a moderator’s view of a thread (K2)', () => {
+    it('neither keeps nor changes a comment new reddit marks removed, on its element or its row, the row drawn or in its template', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_both', { verdict: 'MOD_REMOVED' }),
+                comment('t1_row', { verdict: 'MOD_REMOVED', verdictOn: 'row' }),
+                comment('t1_tpl', { verdict: 'MOD_REMOVED', verdictOn: 'row', rowIn: 'template' }),
+                comment('t1_el', { verdict: 'MOD_REMOVED', verdictOn: 'element' }),
+                comment('t1_erased', { verdict: 'MOD_REMOVED', text: '[deleted]' }),
+                comment('t1_parent', { replies: comment('t1_child', { parent: 't1_parent', verdict: 'MOD_REMOVED' }) }),
+                comment('t1_approved', { verdict: 'MOD_APPROVED' }),
+                comment('t1_empty', { verdict: '' }),
+                comment('t1_live'),
+            ]),
+        )
+        expect(savedIds()).toEqual(['t1_parent', 't1_approved', 't1_empty', 't1_live'])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('neither keeps nor changes one old reddit marks spam, a moderator’s removal or a filter’s, and keeps an approved one', async () => {
+        await open(
+            THREAD,
+            oldThread([
+                oldComment('t1_mod', { spam: true, canBan: true, text: 'Shown whole' }),
+                oldComment('t1_filtered', { spam: true, canBan: true, text: '[ removed ]' }),
+                oldComment('t1_erased', { spam: true, canBan: true, text: '[deleted]' }),
+                oldComment('t1_approved', { canBan: true }),
+                oldComment('t1_live', { canBan: true }),
+            ]),
+            { newReddit: false },
+        )
+        expect(savedIds()).toEqual(['t1_approved', 't1_live'])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it('leaves out a comment carrying a mark the feed adds, the built-in one still, and keeps one whose attribute holds another value', async () => {
+        setMarkupConfig({
+            removalMarks: [
+                { name: 'moderation-verdict', values: ['MOD_FILTERED'] },
+                { name: 'removal-state', values: ['GONE'] },
+            ],
+        })
+        await open(
+            THREAD,
+            thread([
+                comment('t1_filtered', { verdict: 'MOD_FILTERED', verdictOn: 'row', rowIn: 'template' }),
+                comment('t1_removed', { verdict: 'MOD_REMOVED' }),
+                comment('t1_gone', { attributes: 'removal-state="GONE"' }),
+                comment('t1_other', { attributes: 'removal-state="OTHER"' }),
+                comment('t1_bare', { attributes: 'removal-state' }),
+            ]),
+        )
+        expect(savedIds()).toEqual(['t1_other', 't1_bare'])
+    })
+
+    it('leaves out an old reddit comment with a class the feed adds', async () => {
+        setMarkupConfig({ removalClasses: ['filtered'] })
+        const filtered = oldComment('t1_filtered', { canBan: true }).replace(' comment "', ' filtered comment "')
+        await open(THREAD, oldThread([filtered, oldComment('t1_spam', { spam: true, canBan: true }), oldComment('t1_live')]), {
+            newReddit: false,
+        })
+        expect(savedIds()).toEqual(['t1_live'])
+    })
+})
+
 describe('the background’s word', () => {
     it('stops at once when the archive is turned off, and on again reads what it hadn’t', async () => {
         await open(THREAD, thread([comment('t1_a')]))

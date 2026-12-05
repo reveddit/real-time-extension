@@ -560,18 +560,39 @@ export const _viewerFetchState = {
     latestMode: {} as Record<string, number>,
     doubleBlockAt: {} as Record<string, number>,
 }
-export const fetchJsonAsViewer = async (url: string, viewer: ViewerAccount): Promise<ViewerJson> => {
-    // The body is read under the same deadline as the request, so an answer
-    // that stalls partway can't hold up the monitoring cycle
-    const once = (cache: RequestCache): Promise<ViewerJson> =>
-        withDeadline(VIEWER_FETCH_TIMEOUT_MS, async signal => {
-            try {
-                const response = await fetch(viewerUrl(url, viewer.token), {
-                    credentials: 'omit',
-                    cache,
-                    headers: { 'Accept-Language': 'en' },
-                    signal,
-                })
+// The second account's request, the browser's cookies left off and its own
+// added by the header rule. The body is read under the same deadline as the
+// request, so an answer that stalls partway can't hold up the monitoring cycle.
+const viewerFetch = <T extends ViewerAnswer>(
+    url: string,
+    viewer: ViewerAccount,
+    cache: RequestCache,
+    read: (response: Response) => Promise<T>,
+): Promise<T | ViewerAnswer> =>
+    withDeadline(VIEWER_FETCH_TIMEOUT_MS, async signal => {
+        try {
+            const response = await fetch(viewerUrl(url, viewer.token), {
+                credentials: 'omit',
+                cache,
+                headers: { 'Accept-Language': 'en' },
+                signal,
+            })
+            return await read(response)
+        } catch {
+            return { ok: false, status: 0, blocked: false }
+        }
+    })
+interface ViewerAnswer {
+    ok: boolean
+    status: number
+    blocked: boolean
+}
+export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount): Promise<ViewerJson> =>
+    inModes(
+        url,
+        viewer,
+        cache =>
+            viewerFetch<ViewerJson>(url, viewer, cache, async response => {
                 const blocked = isBlockPage(response)
                 if (blocked || !response.ok) {
                     return { ok: false, status: response.status, blocked }
@@ -582,18 +603,54 @@ export const fetchJsonAsViewer = async (url: string, viewer: ViewerAccount): Pro
                     // not JSON (a challenge or some other page), or out of time
                     return { ok: false, status: response.status, blocked: false }
                 }
-            } catch {
-                return { ok: false, status: 0, blocked: false }
-            }
-        })
+            }),
+        // A 200 that isn't JSON is a challenge or some other page in its
+        // place, not the edge letting the request through
+        answer => answer.ok || answer.status !== 200,
+    )
+
+// A page as the second account, for a check of an item's own page
+// (archive-check.ts): made as fetchJsonAsViewer is, but an HTML page's own 403
+// isn't JSON either, so isBlock tells the edge's block page
+// (logged-in-fetch.ts isBlockPageByWords). The words come with a 2xx answer,
+// where it landed with any (a login page's address, after a redirect).
+export interface ViewerHtml extends ViewerAnswer {
+    html?: string
+    url?: string
+}
+export const fetchHtmlAsViewer = (
+    url: string,
+    viewer: ViewerAccount,
+    isBlock: (response: Response) => Promise<boolean>,
+): Promise<ViewerHtml> =>
+    inModes(
+        url,
+        viewer,
+        cache =>
+            viewerFetch<ViewerHtml>(url, viewer, cache, async response => {
+                if (await isBlock(response)) return { ok: false, status: response.status, blocked: true }
+                const landed = response.redirected ? { url: response.url } : {}
+                if (!response.ok) return { ok: false, status: response.status, blocked: false, ...landed }
+                return { ok: true, status: response.status, blocked: false, html: await response.text(), ...landed }
+            }),
+        () => true,
+    )
+
+// The cache mode kept per account and kind of request, and the retry in the
+// other mode after the edge's block page. passed: whether an answer that isn't
+// the block page got past the edge.
+const inModes = async <T extends ViewerAnswer>(
+    url: string,
+    viewer: ViewerAccount,
+    once: (cache: RequestCache) => Promise<T | ViewerAnswer>,
+    passed: (answer: T | ViewerAnswer) => boolean,
+): Promise<T | ViewerAnswer> => {
     const kind = `${viewer.token}:${requestKind(url)}`
     // Past the edge, whatever the resource said: keep that mode. No answer at
     // all (status 0) says nothing about it.
     // An answer past the edge also ends any memory of both modes refused.
-    // A 200 that isn't JSON is a challenge or some other page in its place,
-    // not the edge letting the request through.
-    const keep = (answer: ViewerJson, used: number) => {
-        if (!answer.blocked && answer.status && (answer.ok || answer.status !== 200)) {
+    const keep = (answer: T | ViewerAnswer, used: number) => {
+        if (!answer.blocked && answer.status && passed(answer)) {
             _viewerFetchState.preferredCacheMode[kind] = used
             _viewerFetchState.latestMode[viewer.token] = used
             delete _viewerFetchState.doubleBlockAt[kind]

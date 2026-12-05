@@ -151,6 +151,59 @@ describe('the messages and fields it keeps', () => {
         expect(cachedFeed().options.markup).toEqual({ redditRemovalClasses: ['admin_takedown2', '1x'] })
     })
 
+    // K2: a feed adds values that mark a moderator's view of a removed comment;
+    // an entry with no well-formed value is dropped, never read as presence
+    it('keeps the removal marks a feed adds, as attributes and values are named, and nothing else', async () => {
+        const marks = [
+            { name: 'moderation-verdict', values: ['MOD_FILTERED', 'bad value', 5] },
+            { name: '1bad', values: ['X'] },
+            { name: 'removal-state', values: [] },
+            { name: 'removal-state', values: ['bad value'] },
+            { name: 'removal-state' },
+            { name: 'gone-mark', values: ['GONE'] },
+            { name: 'Gone-Mark', values: ['DROPPED', 'GONE'] },
+            { values: ['X'] },
+            'moderation-verdict',
+            null,
+        ]
+        serve({ messages: [], options: { markup: { removal_marks: marks } } })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options.markup).toEqual({
+            removalMarks: [
+                { name: 'moderation-verdict', values: ['MOD_FILTERED'] },
+                { name: 'gone-mark', values: ['GONE', 'DROPPED'] },
+            ],
+        })
+    })
+
+    it.each([
+        [[{ name: 'moderation-verdict', values: [] }]],
+        [[{ name: 'moderation-verdict' }]],
+        [{}],
+        ['MOD_REMOVED'],
+    ])('keeps no removal marks from %j', async marks => {
+        serve({ messages: [], options: { markup: { removal_marks: marks } } })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options).not.toHaveProperty('markup')
+    })
+
+    it('keeps the classes and attributes a moderator’s view is read by, as each is named, and nothing else', async () => {
+        serve({
+            messages: [],
+            options: {
+                markup: {
+                    removal_classes: ['filtered', 'bad class', '.dot'],
+                    moderator_view_attributes: ['data-mod', '1bad', 'mod mode'],
+                },
+            },
+        })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options.markup).toEqual({
+            removalClasses: ['filtered'],
+            moderatorViewAttributes: ['data-mod'],
+        })
+    })
+
     it.each(['old.reddit.com', 'evil.example', 5, null, undefined])('drops a legacy_host of %j', async host => {
         serve({ messages: [], options: { legacy_host: host } })
         await fetchNews({ force: true })
@@ -178,6 +231,36 @@ describe('the configs a fetch applies', () => {
         expect(getChallengeConfig()).toEqual({ ...DEFAULT_CHALLENGE_CONFIG, tokenFields: ['renamed_token'] })
         expect(getMarkupConfig().commentIdAttributes).toEqual(['data-x', 'thingId', 'thing-id'])
         expect(getPublicModlogsFeed()).toBe('b'.repeat(40))
+    })
+
+    it('adds a feed’s removal marks to the built-in one, never taking its value away, and its classes and attributes to the built-in ones', async () => {
+        serve({
+            messages: [],
+            options: {
+                markup: {
+                    removal_marks: [
+                        { name: 'Moderation-Verdict', values: ['MOD_FILTERED', 'MOD_REMOVED'] },
+                        { name: 'removal-state', values: ['GONE'] },
+                    ],
+                    removal_classes: ['filtered', 'spam'],
+                    moderator_view_attributes: ['data-mod'],
+                },
+            },
+        })
+        await fetchNews({ force: true })
+        const config = getMarkupConfig()
+        expect(config.removalMarks).toEqual([
+            { name: 'removal-state', values: ['GONE'] },
+            { name: 'moderation-verdict', values: ['MOD_REMOVED', 'MOD_FILTERED'] },
+        ])
+        expect(config.removalClasses).toEqual(['filtered', 'spam'])
+        expect(config.moderatorViewAttributes).toEqual(['data-mod', 'mod-mode', 'data-can-ban'])
+    })
+
+    it('keeps the built-in removal mark when a feed names its attribute with no value', async () => {
+        serve({ messages: [], options: { markup: { removal_marks: [{ name: 'moderation-verdict', values: [] }] } } })
+        await fetchNews({ force: true })
+        expect(getMarkupConfig().removalMarks).toEqual([{ name: 'moderation-verdict', values: ['MOD_REMOVED'] }])
     })
 
     it('returns each to its default when a later feed leaves it out', async () => {

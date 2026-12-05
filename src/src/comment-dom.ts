@@ -1,4 +1,4 @@
-import { getMarkupConfig } from './markup-config'
+import { getMarkupConfig, RemovalMark } from './markup-config'
 import { DELETED_AUTHOR, getFullIDsFromPath, utcMs } from './common'
 import { EDITED_UNTIMED, NOT_EDITED } from './archive-messages'
 
@@ -182,6 +182,29 @@ export const newRedditScore = (el: Element, id: string) => {
         ? undefined
         : score
 }
+// A moderator's view of a thread (K2): whether a comment's own markup marks it
+// removed (markup-config.ts removalMarks, removalClasses). On new reddit an
+// attribute with a value that means removed, on the comment or on its action
+// row, drawn or still in the template Reddit stamps it from, found by the
+// comment's id as newRedditScore finds it, since the row is drawn only once
+// the comment scrolls into view. On old reddit a class on its .thing.
+const hasRemovalMark = (el: Element | null | undefined, marks: RemovalMark[]) =>
+    !!el &&
+    marks.some(({ name, values }) => {
+        const value = el.getAttribute(name)
+        return value !== null && (!values.length || values.includes(value))
+    })
+export const newRedditMarkedRemoved = (el: Element, id: string): boolean => {
+    const marks = getMarkupConfig().removalMarks
+    if (hasRemovalMark(el, marks)) return true
+    const row = `shreddit-comment-action-row[comment-id="${id}"]`
+    const templates = Array.from(el.querySelectorAll('template'), template => (template as HTMLTemplateElement).content)
+    return [el.querySelector(row), ...templates.map(content => content?.querySelector(row))].some(found =>
+        hasRemovalMark(found, marks),
+    )
+}
+export const oldRedditMarkedRemoved = (el: Element): boolean =>
+    getMarkupConfig().removalClasses.some(name => el.classList.contains(name))
 export const oldRedditScore = (el: Element) => {
     const entry = el.querySelector(':scope > .entry')
     const vote = ['likes', 'dislikes'].find(name => entry?.classList.contains(name)) || 'unvoted'

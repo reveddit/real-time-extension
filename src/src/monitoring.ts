@@ -214,6 +214,14 @@ let cycleEndedAtMs = 0
 let cycleBusySinceMs = 0
 const CYCLE_OVERLAP_WINDOW_MS = 3 * 60 * 1000
 
+// What monitoring's login check last found, from a definite answer only: the
+// browser signed in to Reddit, or not. The personal archive's checks read with
+// the person's own login only when it last found the browser signed in
+// (archive-check.ts). Grace mode's echo of a stored name isn't an answer.
+export const LOGIN_SEEN_KEY = 'reddit_login_seen'
+const noteLoginSeen = (signedIn: boolean) =>
+    browser.storage.local.set({ [LOGIN_SEEN_KEY]: { signedIn, t: Date.now() } }).catch(() => {})
+
 // The bridge (bridge.ts) yields to monitoring: it waits while a cycle's
 // requests are running, using the same staleness window as the overlap guard.
 export const isCycleInFlight = () =>
@@ -375,6 +383,7 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                 } else {
                     dlog('auth', 'No logged-in user found, skipping user monitoring')
                     setWarningBadge('needs_user')
+                    await noteLoginSeen(false)
                 }
                 if (!detect.indeterminate || isLoginRefusal(detect.reason)) {
                     await recordLoginDetectOutcome(detect.indeterminate)
@@ -382,7 +391,10 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                 return
             }
             // A name is a definite answer, so the login check isn't being refused
-            if (!usedGrace) await recordLoginDetectOutcome(false)
+            if (!usedGrace) {
+                await recordLoginDetectOutcome(false)
+                await noteLoginSeen(true)
+            }
             // Remember the last detected logged-in user for popup display without
             // extra network calls. Grace mode skips the write: it only ever
             // echoes the stored value back, and a stale echo must not refresh it.

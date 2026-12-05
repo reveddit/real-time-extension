@@ -24,7 +24,7 @@
 
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
-import { getMarkupConfig } from '../markup-config'
+import { getMarkupConfig, RemovalMark } from '../markup-config'
 import { DELETED_AUTHOR, isErasedText, utcMs, VIEWER_BLOCKED } from '../common'
 import { CheckVerdict, EDITED_UNTIMED, NOT_EDITED } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
@@ -440,6 +440,12 @@ export const classifyCommentPage = (
 //   live comment's words box still carries one, so nothing matches.
 // Anything else is unknown: a page without the comment, a challenge, a gate or
 // a login wall. Never removed from absence, unlike classifyCommentPage.
+// A moderator's view (moderatorViewAttributes anywhere in the page, template
+// markup included), where Reddit shows a removed comment whole, reads a mark
+// that means removed as removed (removalMarks on the comment's element or its
+// action row, old reddit's removalClasses on its .thing), an author's deletion
+// as deleted, and anything else as unknown, never live (K2, "Checks signed
+// in").
 // A bare attribute (is-comment-deleted), or any attribute by its name,
 // outside any quoted value
 const QUOTED_VALUE_REGEX = /"[^"]*"/g
@@ -524,35 +530,101 @@ export interface OwnCommentRead {
     verdict: CheckVerdict
     edited?: number
 }
-export const readOwnComment = (html: string, commentId: string): OwnCommentRead => {
-    const markup = getMarkupConfig()
+// The comment's own tag and its own part: from the tag to its first reply
+interface OwnCommentTag {
+    tagAttrs: string
+    attrs: Record<string, string>
+    own: string
+}
+const ownCommentTag = (html: string, commentId: string): OwnCommentTag | undefined => {
+    const { commentIdAttributes } = getMarkupConfig()
     for (const m of html.matchAll(COMMENT_TAG_REGEX)) {
         const attrs = lowercaseAttrs(m[1])
-        const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
-        if (!markup.commentIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === commentId)) continue
-        const author = ownAttr(attrs, 'author') || ''
+        if (!commentIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === commentId)) continue
         const rest = html.slice((m.index || 0) + m[0].length)
         const end = rest.search(OWN_PART_END_REGEX)
-        const own = end < 0 ? rest : rest.slice(0, end)
-        const markedDeleted = markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))
-        // A tombstone's shape: unmarked, its post and permalink kept
-        const tombstone =
-            !markedDeleted && !!valueOf(markup.commentPostAttributes) && !!valueOf(markup.commentPermalinkAttributes)
-        if (author !== DELETED_AUTHOR) {
-            // No real author: "[unavailable]" across a block, or none
-            if (!author || author.startsWith('[')) return { verdict: 'unknown' }
-            const words = slotWords(own, markup.commentTextSlots)
-            if (words === 'words') return { verdict: 'live' }
-            if (words === 'erased') return { verdict: 'deleted' }
-            return words === 'none' && tombstone && hasNoticeBox(own)
-                ? { verdict: 'reddit', edited: editOf(own) }
-                : { verdict: 'unknown' }
-        }
-        if (markedDeleted) return { verdict: 'deleted' }
-        if (!tombstone) return { verdict: 'unknown' }
-        return { verdict: markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed' }
+        return { tagAttrs: m[1], attrs, own: end < 0 ? rest : rest.slice(0, end) }
     }
-    return { verdict: 'unknown' }
+    return undefined
+}
+const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnCommentRead => {
+    const markup = getMarkupConfig()
+    const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
+    const author = ownAttr(attrs, 'author') || ''
+    const markedDeleted = markup.authorDeletedAttributes.some(name => hasBareAttr(tagAttrs, name))
+    // A tombstone's shape: unmarked, its post and permalink kept
+    const tombstone =
+        !markedDeleted && !!valueOf(markup.commentPostAttributes) && !!valueOf(markup.commentPermalinkAttributes)
+    if (author !== DELETED_AUTHOR) {
+        // No real author: "[unavailable]" across a block, or none
+        if (!author || author.startsWith('[')) return { verdict: 'unknown' }
+        const words = slotWords(own, markup.commentTextSlots)
+        if (words === 'words') return { verdict: 'live' }
+        if (words === 'erased') return { verdict: 'deleted' }
+        return words === 'none' && tombstone && hasNoticeBox(own)
+            ? { verdict: 'reddit', edited: editOf(own) }
+            : { verdict: 'unknown' }
+    }
+    if (markedDeleted) return { verdict: 'deleted' }
+    if (!tombstone) return { verdict: 'unknown' }
+    return { verdict: markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed' }
+}
+
+// A moderator's view: any tag of the page, template markup included, carrying
+// one of moderatorViewAttributes by name, outside any quoted value. Each place
+// a name appears is read in the tag around it, if it sits inside one.
+const OPEN_TAG_REGEX = /^<[a-z][\w-]*(\s[^>]*)$/i
+export const isModeratorView = (html: string): boolean => {
+    const lower = html.toLowerCase()
+    for (const name of getMarkupConfig().moderatorViewAttributes.map(n => n.toLowerCase())) {
+        for (let at = lower.indexOf(name); at >= 0; at = lower.indexOf(name, at + name.length)) {
+            const open = lower.lastIndexOf('<', at)
+            const close = lower.indexOf('>', at)
+            if (open < 0 || close < 0 || lower.lastIndexOf('>', at) > open) continue
+            const tag = OPEN_TAG_REGEX.exec(html.slice(open, close))
+            if (tag && hasBareAttr(tag[1], name)) return true
+        }
+    }
+    return false
+}
+// A mark that means removed on one tag: one of its entry's values exactly, or,
+// for a built-in entry with none, the attribute itself
+const hasRemovalMark = (tagAttrs: string, marks: RemovalMark[]): boolean => {
+    const attrs = lowercaseAttrs(tagAttrs)
+    return marks.some(({ name, values }) => {
+        if (!values.length) return hasBareAttr(tagAttrs, name)
+        const value = ownAttr(attrs, name.toLowerCase())
+        return value !== undefined && values.includes(value)
+    })
+}
+// The comment's action row, drawn or still in its template, in its own part,
+// by the comment's id
+const ACTION_ROW_TAG_REGEX = /<shreddit-comment-action-row(?![\w-])([^>]*)>/gi
+const markedRemoved = ({ tagAttrs, own }: OwnCommentTag, commentId: string): boolean => {
+    const marks = getMarkupConfig().removalMarks
+    if (hasRemovalMark(tagAttrs, marks)) return true
+    return [...own.matchAll(ACTION_ROW_TAG_REGEX)].some(
+        row => ownAttr(lowercaseAttrs(row[1]), 'comment-id') === commentId && hasRemovalMark(row[1], marks),
+    )
+}
+// Old reddit's .thing for the comment, with a class that means removed. Its
+// classes are read as a page reads them, entities decoded ("&#32;spam").
+const OLD_THING_TAG_REGEX = /<div(?![\w-])([^>]*\sdata-fullname="([^"]*)"[^>]*)>/gi
+const oldRedditMarkedRemoved = (html: string, commentId: string): boolean => {
+    const removalClasses = getMarkupConfig().removalClasses
+    for (const m of html.matchAll(OLD_THING_TAG_REGEX)) {
+        if (m[2] !== commentId) continue
+        const classes = decodeEntities(ownAttr(lowercaseAttrs(m[1]), 'class') || '').split(/\s+/)
+        return classes.includes('thing') && removalClasses.some(name => classes.includes(name))
+    }
+    return false
+}
+
+export const readOwnComment = (html: string, commentId: string): OwnCommentRead => {
+    const tag = ownCommentTag(html, commentId)
+    if (!isModeratorView(html)) return tag ? readCommentTag(tag) : { verdict: 'unknown' }
+    if (tag ? markedRemoved(tag, commentId) : oldRedditMarkedRemoved(html, commentId)) return { verdict: 'removed' }
+    return tag && readCommentTag(tag).verdict === 'deleted' ? { verdict: 'deleted' } : { verdict: 'unknown' }
 }
 export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict =>
     readOwnComment(html, commentId).verdict

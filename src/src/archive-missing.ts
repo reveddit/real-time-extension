@@ -373,8 +373,8 @@ export class MissingComments {
     private tombstones = new Map<string, HTMLElement>()
     // What the running check reads
     private inCheck = new Set<string>()
-    // Reddit resting or not answering, or the thread kept from signed-out
-    // readers: nothing more is read on its own this visit
+    // Reddit resting or not answering, or the thread closed to the reading
+    // account: nothing more is read on its own this visit
     private checksDone = false
     // What the note says that no copy does: why the last check stopped, and
     // how many comments this visit's checks found deleted by their authors or
@@ -653,8 +653,8 @@ export class MissingComments {
         if (deleted.length) this.dropped(deleted)
         if (live.length) this.cameLive(live)
         if (answer?.error === 'off') this.checks = false
-        // Reddit resting or not answering, or the thread kept from signed-out
-        // readers: the rest wait for the next visit, or a person's own check
+        // Reddit resting or not answering, or the thread closed to the reading
+        // account: the rest wait for the next visit, or a person's own check
         if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
         this.deletedFound += deleted.length
         this.liveFound += live.length

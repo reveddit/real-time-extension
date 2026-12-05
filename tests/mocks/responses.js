@@ -3,12 +3,14 @@
 
 const contentType = type => ({ get: name => (name.toLowerCase() === 'content-type' ? type : null) })
 
-// A text answer, with its content type if one is given
+// A text answer, with its content type if one is given. clone gives another
+// of the same, as a page read's block-page test reads one (isBlockPageByWords).
 export const res = (status, body, type) => ({
     ok: status >= 200 && status < 300,
     status,
     ...(type && { headers: contentType(type) }),
     text: async () => body,
+    clone: () => res(status, body, type),
 })
 
 // A JSON answer with its content type, readable either way, as a Response is

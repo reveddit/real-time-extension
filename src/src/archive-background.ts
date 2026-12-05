@@ -564,9 +564,10 @@ const checksOff = async () =>
 // on its own until it's read live or a removal shows (markLive, K1); an
 // unknown isn't read again on its own for a day (dueForCheck). The page never
 // hears of an edit. A person's own check reads whatever they asked about. A
-// thread kept from signed-out readers leaves every comment asked about but
-// those read unknown, and the answer says so: its page reads no more of it on
-// its own that visit. A few comments at once; the rest wait. Turned off or
+// thread closed to the reading account (archive-check.ts: the person's login,
+// or the only account there is) leaves every comment asked about but those
+// read unknown, and the answer says so: its page reads no more of it on its
+// own that visit. A few comments at once; the rest wait. Turned off or
 // cleared meanwhile, the check stops and changes nothing. Its one log line
 // holds counts only.
 const checkThread = async (post: string, ids: string[], asked: boolean) => {
@@ -612,7 +613,7 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
         `[reveddit] personal archive: ${asked ? 'an asked' : 'a'} check found ` +
             `${removed.length} removed, ${byReddit.length} removed by Reddit, ${deleted.length} deleted, ` +
             `${live.length} live, ${unknown.length} unknown` +
-            (gated ? ', the thread kept from signed-out readers' : '') +
+            (gated ? ', the thread closed to the reading account' : '') +
             (stopped ? `, stopped (${stopped})` : ''),
     )
     return {

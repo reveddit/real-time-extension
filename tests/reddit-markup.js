@@ -39,7 +39,11 @@ export const postElement = (id, { banner, author = 'someone', title = 'Why was m
 // elsewhere: its words box a div of class md carrying its slot, and start-md
 // and px-md on boxes beside it, as on every live comment of those saves.
 // Without replyList it has no list for replies, as a comment Reddit draws
-// none for.
+// none for. verdict is the moderation-verdict a moderator's view gives it
+// (the moderator round's saves 08 to 11 of 12-04: MOD_REMOVED, MOD_APPROVED),
+// on its element and its action row, or only on the one verdictOn names
+// ('element' or 'row'); the row is drawn, or still in its template where
+// rowIn is 'template', as both sat in those saves.
 export const comment = (
     id,
     {
@@ -59,9 +63,14 @@ export const comment = (
         edited,
         redditClasses = false,
         replyList = true,
+        verdict,
+        verdictOn,
+        rowIn = 'drawn',
     } = {},
 ) => {
     const tombstone = kind === 'removed' || kind === 'deleted'
+    const onElement = verdict !== undefined && verdictOn !== 'row'
+    const onRow = verdict !== undefined && verdictOn !== 'element'
     const notice = { removed: 'Comment removed by moderator', deleted: 'Comment deleted by user', reddit: 'Comment removed by Reddit' }[kind]
     const shown = tombstone ? '[deleted]' : author
     const own =
@@ -71,6 +80,7 @@ export const comment = (
         (kind === 'removed' ? ' is-author-deleted' : '') +
         (tombstone || collapsed ? ' collapsed' : '') +
         (score !== undefined ? ` score="${score}"` : '') +
+        (onElement ? ` moderation-verdict="${verdict}"` : '') +
         (attributes ? ` ${attributes}` : '')
     const words = notice
         ? `<div class="md"><div><p class="text-neutral-content-weak">${notice}</p></div></div>`
@@ -87,7 +97,7 @@ export const comment = (
             ? `<span>•</span><span>Edited</span><faceplate-timeago${edited === true ? '' : ` ts="${edited}"`}><time>1h ago</time></faceplate-timeago>`
             : '') +
         `</div></summary><div class="grid"><div class="col-start-2${redditClasses ? ' px-md' : ''}">${words}</div>` +
-        `<div class="col-start-2">${actionRow(id, score, scoreHidden)}</div>` +
+        `<div class="col-start-2">${actionRow(id, score, scoreHidden, onRow ? verdict : undefined, rowIn)}</div>` +
         (replyList ? `<div id="comment-children">${replies}</div>` : '') +
         `</div></details></shreddit-comment>`
     )
@@ -171,10 +181,16 @@ export const SLOTTED_COMMENT = `<script>(${defineSlottedComment})()</script>`
 // Reddit's script comes after the extension has put its copies in
 export const SLOTTED_COMMENT_ON_CUE = `<script>addEventListener('draw-comments', () => (${defineSlottedComment})())</script>`
 
-const actionRow = (id, score, hidden) => {
-    if (!hidden) return '<div slot="actionRow"></div>'
-    const row = `<shreddit-comment-action-row slot="actionRow" comment-id="${id}" score="${score}" is-score-hidden></shreddit-comment-action-row>`
-    return hidden === 'template' ? `<ac-render-template><template>${row}</template></ac-render-template>` : row
+const actionRow = (id, score, hidden, verdict, rowIn) => {
+    if (!hidden && verdict === undefined) return '<div slot="actionRow"></div>'
+    const row =
+        `<shreddit-comment-action-row slot="actionRow" comment-id="${id}" score="${score}"` +
+        (hidden ? ' is-score-hidden' : '') +
+        (verdict !== undefined ? ` moderation-verdict="${verdict}" mod` : '') +
+        `></shreddit-comment-action-row>`
+    return hidden === 'template' || rowIn === 'template'
+        ? `<ac-render-template><template>${row}</template></ac-render-template>`
+        : row
 }
 
 // A comment tree, naming its post
@@ -189,9 +205,17 @@ export const thread = (comments, { post = POST, sort, title } = {}) =>
     commentTree(comments, { post })
 
 // A comment's own new reddit page, as the personal archive's check reads it:
-// the post, then a tree naming the comment, holding it as the page's focus
-export const commentPage = (id, { post = POST, ...options } = {}) =>
+// the post, then a tree naming the comment, holding it as the page's focus.
+// moderator draws a moderator's view of it, its post's moderator menu with
+// mod-mode drawn, or a comment's menu with it still in a template, as on the
+// moderator round's save 10 of 12-04.
+const MOD_MENU = {
+    drawn: '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>',
+    template: '<template><shreddit-comment-mod-actions-menu mod-mode="true"></shreddit-comment-mod-actions-menu></template>',
+}
+export const commentPage = (id, { post = POST, moderator, ...options } = {}) =>
     postElement(post, { author: 'op' }) +
+    (moderator ? MOD_MENU[moderator] : '') +
     `<shreddit-comment-tree id="comment-tree" thingId="${id}" post-id="${post}" total-comments="25">` +
     comment(id, { post, ...options, attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' ') }) +
     `</shreddit-comment-tree>`
@@ -242,7 +266,9 @@ export const packedThread = (comments, { post = POST } = {}) =>
 // each vote's score is in a title, a point apart. scoreHidden shows "[score
 // hidden]" in their place. created is its time, as its tagline's datetime;
 // edited, when it was last edited, or true, with no time; stickied pins it to
-// the top.
+// the top. A moderator's view (canBan) marks it data-can-ban, and spam is old
+// reddit's class on a comment removed, written as Reddit writes it, with an
+// entity for its space (the moderator round's saves 06 and 09 of 12-04).
 export const oldComment = (
     id,
     {
@@ -257,6 +283,8 @@ export const oldComment = (
         created = '2026-11-27T07:52:53+00:00',
         edited,
         stickied = false,
+        spam = false,
+        canBan = false,
     } = {},
 ) => {
     const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
@@ -264,8 +292,9 @@ export const oldComment = (
     const live = kind === 'live' || takedown
     const words = text ?? (takedown ? '[ Removed by Reddit ]' : 'Words')
     return (
-        `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed` : 'collapsed deleted'} comment "` +
+        `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed${spam ? '&#32;spam' : ''}` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
+        (canBan ? ' data-can-ban="true"' : '') +
         ` data-type="comment" data-subreddit="${SUBREDDIT}" data-permalink="${permalink}">` +
         `<p class="parent"></p><div class="entry ${vote}"><p class="tagline">` +
         `<a href="javascript:void(0)" class="expand">${live ? '[–]' : '[+]'}</a>` +

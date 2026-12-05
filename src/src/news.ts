@@ -68,8 +68,11 @@ interface RemoteOptions {
     // post_banner_slots: string[], comment_button_slots: string[],
     // post_button_slots: string[], comment_text_slots: string[],
     // author_deleted_attributes: string[], comment_post_attributes: string[],
-    // comment_permalink_attributes: string[] }. Added to the built-in names;
-    // stored in camelCase.
+    // comment_permalink_attributes: string[], reddit_removal_classes: string[],
+    // removal_marks: { name: string, values: string[] }[],
+    // removal_classes: string[], moderator_view_attributes: string[] }. Added
+    // to the built-in names, and a removal mark's values to the built-in
+    // values; stored in camelCase.
     markup?: Partial<MarkupConfig>
     // Names of reddit's login cookie, for the bridge's and grace mode's
     // logged-in check (viewer.ts hasRedditLoginCookie), in case reddit

@@ -57,7 +57,8 @@ import {
 } from '../../src/src/storage'
 import { noteCapabilityRefused, noteCapabilityWorked, dropRetiredRests } from '../../src/src/request-gates'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
-import { setCurrentStateForId, _checkForChanges_thing_byId, checkForChanges } from '../../src/src/monitoring'
+import { setCurrentStateForId, _checkForChanges_thing_byId, checkForChanges, LOGIN_SEEN_KEY } from '../../src/src/monitoring'
+import { CHECK_GATED_KEY, CHECK_REST_LOGIN_KEY, CHECK_REST_VIEWER_KEY } from '../../src/src/archive-check'
 import { FOLLOWED_POST_IDS_KEY, _followedTiming } from '../../src/src/followed-lookup'
 import { lookupItemsByID } from '../../src/src/requests'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
@@ -663,8 +664,14 @@ describe('the same two writes one after the other', () => {
 // memory, which a clicked check's fetcher saves too, one save at a time (the
 // row above). The logged-out reads'
 // cookies are the background's alone too: it holds them in memory and saves
-// them, and a page only reads their marker (public-cookies.ts).
+// them, and a page only reads their marker (public-cookies.ts). So are what
+// monitoring's login check last found and the personal archive's check rests
+// and gated communities (archive-check.ts), which one check at a time writes.
 const BACKGROUND_ONLY = [
+    LOGIN_SEEN_KEY,
+    CHECK_REST_VIEWER_KEY,
+    CHECK_REST_LOGIN_KEY,
+    CHECK_GATED_KEY,
     WWW_ROUTE_STATE_KEY,
     PUBLIC_COOKIES_KEY,
     'www_post_page_verdicts',

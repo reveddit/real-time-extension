@@ -14,9 +14,11 @@ import {
     isOldRedditTakedown,
     newRedditCommentEl,
     newRedditMark,
+    newRedditMarkedRemoved,
     newRedditScore,
     newRedditTombstone,
     oldRedditCommentId,
+    oldRedditMarkedRemoved,
     oldRedditScore,
     oldRedditTombstone,
     ownPart,
@@ -330,6 +332,11 @@ class Arrival {
             if (oldRedditTombstone(el) === 'deleted' && post === this.ctx.post) this.toDrop.add(id)
             return
         }
+        // A moderator's view (K2): a comment Reddit marks removed for them,
+        // shown whole, is neither kept nor changed, so their read never clears
+        // its known removal or drops its copy. The rest are kept as usual,
+        // an approved one too.
+        if (this.isNewReddit ? newRedditMarkedRemoved(el, id) : oldRedditMarkedRemoved(el)) return
         const keep = this.kept < MAX_PER_ARRIVAL
         const comment = (this.isNewReddit ? newRedditComment : oldRedditComment)(el, this.ctx, seen, keep)
         // An edit that erased it, under this thread's post: its copy goes
