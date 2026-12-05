@@ -9,8 +9,22 @@
 //   records' JSON in UTF-8: approximate.
 // Version 2 (Step 1 of SUBREDDIT-REMOVALS-PLAN-2026-12.md) finds comments by
 // when they were found removed and when they went missing too, for the
-// removals page (removals.tsx).
-import { KeptRef, PageComment, RemovalHow, RemovalsCommunity, RemovedCopy } from './archive-messages'
+// removals page (removals.tsx), and by community and time, for a community's
+// comment page (Step 2, archive-listing.ts), whose first pages' stretches a
+// third store keeps, for the note's link back.
+import {
+    compareIds,
+    KeptRef,
+    LISTED_AFTER_MS,
+    ListedComment,
+    ListingGap,
+    ListingStretch,
+    MAX_GAPS,
+    PageComment,
+    RemovalHow,
+    RemovalsCommunity,
+    RemovedCopy,
+} from './archive-messages'
 
 const DB_NAME = 'personal-archive'
 const DB_VERSION = 2
@@ -23,9 +37,20 @@ const BY_LAST_VISIT = 'lastVisit'
 // holds only the few it's for
 const BY_REMOVED_AT = 'removedAt'
 const BY_GONE_AT = 'goneAt'
+// The community, lowercased, with when each comment was posted: a listing
+// page's stretch in one range
+const BY_COMMUNITY_CREATED = 'communityCreated'
+// Each community's first-page stretches, by the community lowercased
+const STRETCHES = 'stretches'
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export interface KeptComment extends Omit<PageComment, 'seen'> {
+    // Its subreddit lowercased, for the index by community and time. A record
+    // kept before version 2 gets it in the upgrade.
+    community: string
+    // Read only on a community's comment page, which gives no parent: set by
+    // a listing's read, and cleared by its thread's
+    listingOnly?: true
     firstSeen: number
     // When it was last read live: the date its copy shows
     readAt: number
@@ -69,6 +94,17 @@ interface KeptThread {
 }
 type ThreadChange = Pick<KeptThread, 'subreddit' | 'lastVisit' | 'count' | 'bytes' | 'title'>
 
+// A community's first-page stretches (archive-messages.ts ListingStretch): the
+// latest and the one before it
+interface KeptStretches {
+    community: string
+    latest: ListingStretch
+    before?: ListingStretch
+}
+
+const communityOf = (kept: Pick<KeptComment, 'subreddit'> & { community?: string }) =>
+    kept.community ?? kept.subreddit.toLowerCase()
+
 const request = <T>(r: IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
         r.onsuccess = () => resolve(r.result)
@@ -81,10 +117,10 @@ const open = (): Promise<IDBDatabase> => {
     const opening: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
         const r = indexedDB.open(DB_NAME, DB_VERSION)
         // Each version's changes since the one the database has: all of them
-        // for a new one, and for 0.0.6.0's, version 1, only the indexes
-        // version 2 adds, which IndexedDB builds from the records already
-        // there, leaving them as they are. A build of version 1 can't open it
-        // again (VersionError).
+        // for a new one, and for 0.0.6.0's, version 1, only what version 2
+        // adds: the indexes, which IndexedDB builds from the records already
+        // there, each record's community for the one by community, and the
+        // stretches. A build of version 1 can't open it again (VersionError).
         r.onupgradeneeded = event => {
             const db = r.result
             if (event.oldVersion < 1) {
@@ -97,6 +133,22 @@ const open = (): Promise<IDBDatabase> => {
                 const comments = r.transaction!.objectStore(COMMENTS)
                 comments.createIndex(BY_REMOVED_AT, 'removedAt')
                 comments.createIndex(BY_GONE_AT, 'goneAt')
+                comments.createIndex(BY_COMMUNITY_CREATED, ['community', 'created'])
+                db.createObjectStore(STRETCHES, { keyPath: 'community' })
+                // Records version 1 kept: each its community. Its bytes stay
+                // as counted, as sizes are approximate.
+                if (event.oldVersion >= 1) {
+                    const walking = comments.openCursor()
+                    walking.onsuccess = () => {
+                        const cursor = walking.result
+                        if (!cursor) return
+                        const kept = cursor.value as KeptComment
+                        if (kept.community === undefined) {
+                            cursor.update({ ...kept, community: String(kept.subreddit || '').toLowerCase() })
+                        }
+                        cursor.continue()
+                    }
+                }
             }
         }
         r.onsuccess = () => {
@@ -119,13 +171,14 @@ const open = (): Promise<IDBDatabase> => {
 
 // A connection closing under it before its close event says so: once more,
 // with a new one
+const STORES = [COMMENTS, THREADS, STRETCHES]
 const transaction = async (mode: IDBTransactionMode) => {
     try {
-        return (await open()).transaction([COMMENTS, THREADS], mode)
+        return (await open()).transaction(STORES, mode)
     } catch (e) {
         if ((e as Error)?.name !== 'InvalidStateError') throw e
         closeArchiveStore()
-        return (await open()).transaction([COMMENTS, THREADS], mode)
+        return (await open()).transaction(STORES, mode)
     }
 }
 
@@ -135,11 +188,11 @@ export const closeArchiveStore = () => {
     was?.then(db => db.close()).catch(() => {})
 }
 
-// One transaction over both stores. It ends when run's last request does, so
+// One transaction over every store. It ends when run's last request does, so
 // run awaits only this store's requests.
 const inTransaction = async <T>(
     mode: IDBTransactionMode,
-    run: (comments: IDBObjectStore, threads: IDBObjectStore) => Promise<T>,
+    run: (comments: IDBObjectStore, threads: IDBObjectStore, stretches: IDBObjectStore) => Promise<T>,
 ): Promise<T> => {
     const tx = await transaction(mode)
     const done = new Promise<void>((resolve, reject) => {
@@ -148,7 +201,7 @@ const inTransaction = async <T>(
     })
     let result: T
     try {
-        result = await run(tx.objectStore(COMMENTS), tx.objectStore(THREADS))
+        result = await run(tx.objectStore(COMMENTS), tx.objectStore(THREADS), tx.objectStore(STRETCHES))
     } catch (e) {
         try {
             tx.abort()
@@ -210,14 +263,20 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
     }
 }
 
-// What a thread page showed. A later read overwrites the words and keeps when
-// it was first seen. A record never moves to another post, since a comment's
-// post never changes, and a parent once known stays. A read later than a
-// removal, a check's live answer or the copy's showing where the thread no
-// longer showed it clears each, as it does a check's unknown answer. With
-// the titles of the threads the page showed, each kept on its thread's record
-// if it has none. Returns how many it kept.
-export const keepComments = (comments: PageComment[], titles = new Map<string, string>()): Promise<number> =>
+// What a thread page showed, or a community's comment page listed
+// (fromListing), which gives no parent: its copies stay marked read only
+// there until their thread's page reads them. A later read overwrites the
+// words and keeps when it was first seen. A record never moves to another
+// post, since a comment's post never changes, and a parent once known stays.
+// A read later than a removal, a check's live answer or the copy's showing
+// where the thread no longer showed it clears each, as it does a check's
+// unknown answer. With the titles of the threads the page showed, each kept
+// on its thread's record if it has none. Returns how many it kept.
+export const keepComments = (
+    comments: PageComment[],
+    titles = new Map<string, string>(),
+    fromListing = false,
+): Promise<number> =>
     inTransaction('readwrite', async (store, threads) => {
         const changes = new Map<string, ThreadChange>()
         let kept = 0
@@ -239,6 +298,8 @@ export const keepComments = (comments: PageComment[], titles = new Map<string, s
                 post: comment.post,
                 parent: was?.parent || comment.parent,
                 subreddit: words.subreddit,
+                community: words.subreddit.toLowerCase(),
+                ...(fromListing && (!was || bare || was.listingOnly) && { listingOnly: true as const }),
                 author: words.author,
                 created: words.created || was?.created || comment.created,
                 ...(score !== undefined && { score }),
@@ -296,29 +357,75 @@ export const showCopies = (
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
 ): Promise<KeptComment[]> =>
+    inTransaction('readwrite', (store, threads) =>
+        showWhere(store, threads, kept => kept.post === post, ids, now, how, byReddit),
+    )
+
+// The same for a community's comment page, whose copies are of any of its
+// threads, with the titles kept for them: never a bare record, which it has
+// no tombstone to draw for
+export const showListedCopies = (
+    community: string,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit = new Map<string, boolean>(),
+): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     inTransaction('readwrite', async (store, threads) => {
-        const shown: KeptComment[] = []
-        for (const id of ids) {
-            const kept: KeptComment | undefined = await request(store.get(id))
-            if (kept?.post !== post) continue
-            // Nothing to fill a moderator's tombstone with
-            if (how && kept.deletedAt) continue
-            if (!how && kept.liveAt && !kept.removedAt) continue
-            kept.lastSeen = Math.max(kept.lastSeen, now)
-            if (how) {
-                if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
-                if (byReddit.get(id) === true) kept.byReddit = true
-                else if (byReddit.get(id) === false) delete kept.byReddit
-                delete kept.goneAt
-                delete kept.liveAt
-            } else if (!kept.removedAt && !kept.deletedAt) kept.goneAt ??= now
-            store.put(kept)
-            shown.push(kept)
-        }
-        if (shown.length)
-            await applyChanges(threads, new Map([[post, { subreddit: '', lastVisit: now, count: 0, bytes: 0 }]]))
-        return shown
+        const wanted = community.toLowerCase()
+        const shown = await showWhere(
+            store,
+            threads,
+            kept => communityOf(kept) === wanted && !kept.deletedAt,
+            ids,
+            now,
+            how,
+            byReddit,
+        )
+        return { shown, titles: await titlesOf(threads, shown) }
     })
+
+const titlesOf = async (threads: IDBObjectStore, kept: { post: string }[]) => {
+    const titles = new Map<string, string>()
+    for (const post of new Set(kept.map(k => k.post))) {
+        const thread: KeptThread | undefined = await request(threads.get(post))
+        if (thread?.title) titles.set(post, thread.title)
+    }
+    return titles
+}
+
+const showWhere = async (
+    store: IDBObjectStore,
+    threads: IDBObjectStore,
+    inScope: (kept: KeptComment) => boolean,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit = new Map<string, boolean>(),
+): Promise<KeptComment[]> => {
+    const shown: KeptComment[] = []
+    for (const id of ids) {
+        const kept: KeptComment | undefined = await request(store.get(id))
+        if (!kept || !inScope(kept)) continue
+        // Nothing to fill a moderator's tombstone with
+        if (how && kept.deletedAt) continue
+        if (!how && kept.liveAt && !kept.removedAt) continue
+        kept.lastSeen = Math.max(kept.lastSeen, now)
+        if (how) {
+            if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
+            if (byReddit.get(id) === true) kept.byReddit = true
+            else if (byReddit.get(id) === false) delete kept.byReddit
+            delete kept.goneAt
+            delete kept.liveAt
+        } else if (!kept.removedAt && !kept.deletedAt) kept.goneAt ??= now
+        store.put(kept)
+        shown.push(kept)
+    }
+    const changes = new Map<string, ThreadChange>()
+    for (const kept of shown) addChange(changes, kept.post, { lastVisit: now })
+    await applyChanges(threads, changes)
+    return shown
+}
 
 // Drops the copies kept under this post of the comments asked about, their
 // authors having deleted them. One that a copy kept under the post answers,
@@ -367,6 +474,7 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
                 post,
                 parent: kept.parent,
                 subreddit: kept.subreddit,
+                community: communityOf(kept),
                 author: '',
                 created: kept.created,
                 ...(kept.score !== undefined && { score: kept.score }),
@@ -415,6 +523,80 @@ export const keptUnder = (post: string, ids: string[]): Promise<KeptComment[]> =
             if (kept?.post === post && !kept.deletedAt) found.push(kept)
         }
         return found
+    })
+
+// The records of these comments kept from a community, named in any case, of
+// any of its threads, for a check on its comment page. Never a bare record.
+export const keptInCommunity = (community: string, ids: string[]): Promise<KeptComment[]> =>
+    inTransaction('readonly', async store => {
+        const wanted = community.toLowerCase()
+        const found: KeptComment[] = []
+        for (const id of ids) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept && communityOf(kept) === wanted && !kept.deletedAt) found.push(kept)
+        }
+        return found
+    })
+
+// A community's comment page the judge took (archive-listing.ts): the kept
+// comments of the community it doesn't list that were posted strictly inside
+// its stretch, after its oldest comment's second and before its newest's
+// (one in the same second as either end may sit on the next page), at least
+// LISTED_AFTER_MS before it was rendered, and last read live before then.
+// Never a bare record, nor one a check found live, until it's read live or a
+// removal shows. Newest first, at most MAX_GAPS. A first page also keeps its
+// stretch, in the same transaction, and answers with the stretch before it
+// as that write leaves it, for its note's link back: a page whose stretch
+// reaches down into the latest (its oldest no newer than the latest's
+// newest) widens the latest, and the one before stays; any other makes the
+// latest the one before, and itself the latest. So a page never links to
+// its own stretch. listed: the page's comments, newest first.
+export const listingGaps = (
+    community: string,
+    listed: ListedComment[],
+    renderedAt: number,
+    first: boolean,
+    now: number,
+): Promise<{ gaps: ListingGap[]; link?: ListingStretch }> =>
+    inTransaction(first ? 'readwrite' : 'readonly', async (store, _threads, stretches) => {
+        const wanted = community.toLowerCase()
+        const newest = listed[0]
+        const oldest = listed[listed.length - 1]
+        const after = Math.floor(oldest.created / 1000) * 1000 + 1000
+        const before = Math.floor(newest.created / 1000) * 1000
+        const onPage = new Set(listed.map(c => c.id))
+        const gaps: ListingGap[] = []
+        if (after < before) {
+            const range = IDBKeyRange.bound([wanted, after], [wanted, before], false, true)
+            const found = (await request(store.index(BY_COMMUNITY_CREATED).getAll(range))) as KeptComment[]
+            for (const kept of found.reverse()) {
+                if (gaps.length >= MAX_GAPS) break
+                if (kept.deletedAt || onPage.has(kept.id) || (kept.liveAt && !kept.removedAt)) continue
+                if (kept.created > renderedAt - LISTED_AFTER_MS || kept.readAt >= renderedAt) continue
+                gaps.push({
+                    id: kept.id,
+                    post: kept.post,
+                    created: kept.created,
+                    ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+                    ...(kept.removedAt && { removedAt: kept.removedAt }),
+                    ...(kept.removedAt && kept.byReddit && { byReddit: true as const }),
+                })
+            }
+        }
+        if (!first) return { gaps }
+        const page: ListingStretch = { oldest: oldest.id, newest: newest.id, readAt: now }
+        const was: KeptStretches | undefined = await request(stretches.get(wanted))
+        const widens = !!was && compareIds(page.oldest, was.latest.newest) <= 0
+        const latest = widens
+            ? {
+                  oldest: compareIds(page.oldest, was!.latest.oldest) < 0 ? page.oldest : was!.latest.oldest,
+                  newest: compareIds(page.newest, was!.latest.newest) > 0 ? page.newest : was!.latest.newest,
+                  readAt: now,
+              }
+            : page
+        const link = widens ? was!.before : was?.latest
+        stretches.put({ community: wanted, latest, ...(link && { before: link }) })
+        return { gaps, ...(link && { link }) }
     })
 
 // Checks that came back unknown or found a removal: these comments aren't read
@@ -537,7 +719,7 @@ export const keptRemovals = (
 // and any other the removals page lists under that name. Returns the ids
 // forgotten.
 export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: string }): Promise<string[]> =>
-    inTransaction('readwrite', async (store, threads) => {
+    inTransaction('readwrite', async (store, threads, stretches) => {
         const forgotten = new Set<string>()
         const changes = new Map<string, ThreadChange>()
         const forget = (kept: KeptComment) => {
@@ -566,21 +748,32 @@ export const forgetCopies = ({ ids, community }: { ids?: string[]; community?: s
                     if (kept.subreddit.toLowerCase() === wanted) forget(kept)
                 }
             }
+            // Its comment page's stretches go with its copies
+            stretches.delete(wanted)
         }
         await applyChanges(threads, changes)
         return [...forgotten]
     })
 
 export const clearArchive = (): Promise<void> =>
-    inTransaction('readwrite', async (store, threads) => {
+    inTransaction('readwrite', async (store, threads, stretches) => {
         store.clear()
         threads.clear()
+        stretches.clear()
     })
 
 // Comments not seen for days go, then whole threads, the longest unvisited
-// first, until the rest fit in capBytes
+// first, until the rest fit in capBytes. A community's comment-page stretches
+// read longer ago than the days go too.
 export const pruneArchive = (days: number, capBytes: number, now: number) =>
-    inTransaction('readwrite', async (store, threads) => {
+    inTransaction('readwrite', async (store, threads, stretches) => {
+        const since = now - days * DAY_MS
+        await walk(stretches.openCursor(), cursor => {
+            const kept = cursor.value as KeptStretches
+            if (kept.latest.readAt < since) cursor.delete()
+            else if (kept.before && kept.before.readAt < since)
+                cursor.update({ community: kept.community, latest: kept.latest })
+        })
         const changes = new Map<string, ThreadChange>()
         let byAge = 0
         await walk(store.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(now - days * DAY_MS, true)), cursor => {

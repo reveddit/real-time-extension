@@ -21,6 +21,8 @@ import {
     commentPage,
     oldComment,
     oldThread,
+    listed,
+    oldListing,
     open,
     openNewReddit,
     settle,
@@ -99,7 +101,10 @@ const valueOf = (node, name) => {
 }
 const onPlacedCopy = (page, id, part, fn) =>
     onCopy(page, part, fn, root => {
-        const [placed] = nodesWhere(root, node => hasClass('rev-inserted-comment')(node) && valueOf(node, 'data-rev-id') === id)
+        const [placed] = nodesWhere(
+            root,
+            node => hasClass('rev-inserted-comment')(node) && valueOf(node, 'data-rev-id') === id,
+        )
         // Its own copy comes before the copies placed under it
         return nodesWhere(placed, hasClass(KEPT.slice(1)))[0]
     })
@@ -368,7 +373,11 @@ test.describe('the personal archive', () => {
                 const [entry] = nodesWhere(at, hasClass('entry'))
                 return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
             })
-        expect(await onOldFilled('label', labelOf)).toMatchObject({ tag: 'BUTTON', text: 'Removed by Reddit', title: WARNING })
+        expect(await onOldFilled('label', labelOf)).toMatchObject({
+            tag: 'BUTTON',
+            text: 'Removed by Reddit',
+            title: WARNING,
+        })
         await expect.poll(() => noteText(old), { timeout: 30000 }).toContain('Reddit removed 1 comment itself.')
         // Never kept as its words, nor dropped as its author's erasure
         expect((await kept(worker))[A]).toBe(POST)
@@ -400,7 +409,9 @@ test.describe('the personal archive', () => {
         expect(words - (await page.locator(KEPT).evaluate(leftOf))).toBeCloseTo(8, 0)
         // Who wrote it, in the row Reddit's tombstone said "[deleted]" in,
         // starts where who wrote the comment beside it does in that one's row
-        const theirs = await page.locator(`shreddit-comment[thingid="${B}"] [slot="commentMeta"] > span`).evaluate(inComment)
+        const theirs = await page
+            .locator(`shreddit-comment[thingid="${B}"] [slot="commentMeta"] > span`)
+            .evaluate(inComment)
         // The copy's line, which starts with who wrote it
         const ours = await onByline(page, A, 'head', inComment)
         expect(ours.left).toBeCloseTo(theirs.left, 0)
@@ -415,7 +426,11 @@ test.describe('the personal archive', () => {
         await readFirst(context, worker)
         // Both folded, as Reddit serves a removed comment on r/AskHistorians;
         // only A was read, so only A has a copy
-        const page = await openNewReddit(context, THREAD, SLOTTED_COMMENT + thread([slottedTombstone(A), slottedTombstone(B)]))
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            SLOTTED_COMMENT + thread([slottedTombstone(A), slottedTombstone(B)]),
+        )
         const foldOf = id => () =>
             page.locator(`shreddit-comment[thingid="${id}"]`).evaluate(el => ({
                 open: el.shadowRoot.querySelector('details').open,
@@ -430,7 +445,9 @@ test.describe('the personal archive', () => {
         expect(await onFilledCopy(page, A, 'copy', shown)).toBe(true)
         expect(await onByline(page, A, 'author', shown)).toBe(true)
         // Reddit's own row, beside which the byline takes the same slot
-        await expect(page.locator(`shreddit-comment[thingid="${A}"] > [slot="commentMeta"]:not(.rev-kept-byline)`)).toBeHidden()
+        await expect(
+            page.locator(`shreddit-comment[thingid="${A}"] > [slot="commentMeta"]:not(.rev-kept-byline)`),
+        ).toBeHidden()
         // A person's click on who wrote it folds the comment, as one on Reddit's
         // row does, and still says who wrote it there; another opens it again
         const { x, y, width, height } = await onByline(page, A, 'name', rectOfThis)
@@ -452,7 +469,9 @@ test.describe('the personal archive', () => {
         const page = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
         await expect.poll(() => bylineOf(page, A)).toMatch(/^u\/someone · .+ ago$/)
         const link = 'https://www.reddit.com/r/pics/comments/abc123/comment/aaa/'
-        await context.route(link, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Its page</title>' }))
+        await context.route(link, route =>
+            route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Its page</title>' }),
+        )
         // What a script of Reddit's listening on the row would hear
         await page.evaluate(id => {
             window.rowClicks = 0
@@ -502,7 +521,11 @@ test.describe('the personal archive', () => {
         context,
         worker,
     }) => {
-        const page = await openNewReddit(context, THREAD, thread([comment(A, { text: WORDS }), comment(B, { kind: 'removed' })]))
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { text: WORDS }), comment(B, { kind: 'removed' })]),
+        )
         await expect(page.locator(INVITE)).toBeVisible()
         expect(await inviteText(page)).toContain('Reveddit Real-Time note')
         expect(await inviteText(page)).toContain('Keep a copy of the comments you read?')
@@ -584,11 +607,14 @@ test.describe('the personal archive', () => {
         await readFirst(context, worker)
         const page = await openNewReddit(context, THREAD, thread([comment(B)]))
         await settle(page)
-        await page.evaluate(late => {
-            const box = document.createElement('div')
-            box.innerHTML = late
-            document.querySelector('shreddit-comment-tree').append(...box.childNodes)
-        }, comment(A, { kind: 'removed' }) + comment('t1_ccc'))
+        await page.evaluate(
+            late => {
+                const box = document.createElement('div')
+                box.innerHTML = late
+                document.querySelector('shreddit-comment-tree').append(...box.childNodes)
+            },
+            comment(A, { kind: 'removed' }) + comment('t1_ccc'),
+        )
         await expect(page.locator(KEPT)).toBeVisible()
         await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [B]: POST, t1_ccc: POST })
     })
@@ -600,7 +626,8 @@ test.describe('the personal archive', () => {
     }) => {
         const options = await installed()
         const page = await openPage('options.html')
-        const settings = () => worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive))
+        const settings = () =>
+            worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive))
         // The page's rows don't tie a label to its control, so each is found by its row
         const row = label => page.locator('label', { hasText: label }).locator('..')
         const box = row('Keep a private copy of comments you read').locator('input[type="checkbox"]')
@@ -676,16 +703,23 @@ test.describe('the personal archive', () => {
         // result 1), and each one's own page shows a moderator's removal
         for (const id of [A, REPLY]) {
             await context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${id.slice(3)}/**`, route =>
-                route.fulfill({ contentType: 'text/html', body: commentPage(id, { kind: 'removed', parent: id === REPLY ? A : undefined }) }),
+                route.fulfill({
+                    contentType: 'text/html',
+                    body: commentPage(id, { kind: 'removed', parent: id === REPLY ? A : undefined }),
+                }),
             )
         }
         const page = await openNewReddit(context, THREAD, thread([comment(B)]))
-        await expect.poll(() => noteText(page), { timeout: 15000 }).toContain("2 comments you read here aren't shown on Reddit now")
+        await expect
+            .poll(() => noteText(page), { timeout: 15000 })
+            .toContain("2 comments you read here aren't shown on Reddit now")
         const placedFirst = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
         const placedReply = placedFirst.locator(`.rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`)
         await expect(placedReply).toBeVisible({ timeout: 30000 })
         await expect(placedFirst).toBeVisible()
-        await expect.poll(() => noteText(page), { timeout: 30000 }).toContain("Reddit's pages say moderators removed 2 comments")
+        await expect
+            .poll(() => noteText(page), { timeout: 30000 })
+            .toContain("Reddit's pages say moderators removed 2 comments")
         expect((await keptCopies(page)).map(copy => copy.text)).toEqual([
             expect.stringMatching(new RegExp(`Removed by moderators.*${WORDS}`)),
             expect.stringMatching(/Removed by moderators.*A reply/),
@@ -708,7 +742,14 @@ test.describe('the personal archive', () => {
         const first = await openNewReddit(
             context,
             THREAD,
-            thread([comment(A, { author: 'changed_mind', text: WORDS, replies: comment(REPLY, { parent: A, text: 'A reply' }) }), comment(B)]),
+            thread([
+                comment(A, {
+                    author: 'changed_mind',
+                    text: WORDS,
+                    replies: comment(REPLY, { parent: A, text: 'A reply' }),
+                }),
+                comment(B),
+            ]),
         )
         await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST, [REPLY]: POST, [B]: POST })
         await first.close()
@@ -723,10 +764,16 @@ test.describe('the personal archive', () => {
             )
         }
         const tombstoneShows = async page => {
-            const reply = page.locator(`.rev-inserted-comment[data-rev-id="${A}"] .rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`)
+            const reply = page.locator(
+                `.rev-inserted-comment[data-rev-id="${A}"] .rev-rec-children .rev-inserted-comment[data-rev-id="${REPLY}"]`,
+            )
             await expect(reply).toBeVisible({ timeout: 30000 })
-            await expect.poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 }).toBe('Deleted by its author')
-            await expect.poll(() => onPlacedCopy(page, REPLY, 'label', textOfThis), { timeout: 30000 }).toBe('Removed by moderators')
+            await expect
+                .poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 })
+                .toBe('Deleted by its author')
+            await expect
+                .poll(() => onPlacedCopy(page, REPLY, 'label', textOfThis), { timeout: 30000 })
+                .toBe('Removed by moderators')
             const [tombstone, copy] = (await keptCopies(page)).map(shown => shown.text)
             expect(tombstone).toContain('[deleted]')
             expect(tombstone).toContain('Your copy is gone with it.')
@@ -791,8 +838,16 @@ test.describe('the personal archive', () => {
     }) => {
         test.setTimeout(60000)
         await turnOn(worker)
-        const comments = [comment(STICKY, { stickied: true, score: 1 }), comment(B, { score: 50 }), comment(C, { score: 2 })]
-        const first = await openNewReddit(context, THREAD, thread([...comments.slice(0, 2), comment(A, { text: WORDS, score: 10 }), comments[2]]))
+        const comments = [
+            comment(STICKY, { stickied: true, score: 1 }),
+            comment(B, { score: 50 }),
+            comment(C, { score: 2 }),
+        ]
+        const first = await openNewReddit(
+            context,
+            THREAD,
+            thread([...comments.slice(0, 2), comment(A, { text: WORDS, score: 10 }), comments[2]]),
+        )
         await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST, [C]: POST })
         await first.close()
         await answersCheckOfA(context)
@@ -805,7 +860,10 @@ test.describe('the personal archive', () => {
         const beside = page.locator(`shreddit-comment[thingid="${B}"]`)
         const edge = await beside.evaluate(leftOf)
         expect(await placed.evaluate(leftOf)).toBeCloseTo(edge, 0)
-        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator('[slot="comment"] > div').evaluate(leftOf), 0)
+        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(
+            await beside.locator('[slot="comment"] > div').evaluate(leftOf),
+            0,
+        )
         expect(await onPlacedCopy(page, A, 'fold', middleOf)).toBeCloseTo(edge + 16, 0)
     })
 
@@ -815,13 +873,16 @@ test.describe('the personal archive', () => {
     }) => {
         test.setTimeout(60000)
         await turnOn(worker)
-        const long = 'A comment long enough that its line in the note above the comments wraps onto a second line, then a third'
+        const long =
+            'A comment long enough that its line in the note above the comments wraps onto a second line, then a third'
         const first = await openNewReddit(context, THREAD, thread([comment(A, { text: long }), comment(B)]))
         await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST })
         await first.close()
         await answersCheckOfA(context)
         const page = await openNewReddit(context, THREAD, thread([comment(B)]))
-        await expect.poll(() => noteText(page), { timeout: 30000 }).toContain("Reddit's page says moderators removed 1 comment")
+        await expect
+            .poll(() => noteText(page), { timeout: 30000 })
+            .toContain("Reddit's page says moderators removed 1 comment")
         expect(await noteText(page)).toContain('Your copy is back in its place:')
         // A narrow column, where its line wraps
         await page.addStyleTag({ content: '.rev-archive-note { width: 320px }' })
@@ -847,17 +908,24 @@ test.describe('the personal archive', () => {
                 comment(C, { score: 2, replies: comment(D, { parent: C, text: 'Words of D', score: 1 }) }),
             ]),
         )
-        await expect.poll(() => kept(worker), SAVED).toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
+        await expect
+            .poll(() => kept(worker), SAVED)
+            .toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
         await first.close()
         await answersCheckOf(context, A, B)
         await answersCheckOf(context, D, C)
         const page = await openNewReddit(
             context,
             THREAD,
-            NEW_REDDIT_LAYOUT + thread([comment(B, { score: 50, replies: shownReply }), comment(C, { score: 2, replyList: false })], { sort: 'CONFIDENCE' }),
+            NEW_REDDIT_LAYOUT +
+                thread([comment(B, { score: 50, replies: shownReply }), comment(C, { score: 2, replyList: false })], {
+                    sort: 'CONFIDENCE',
+                }),
         )
         const placedA = page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)
-        const placedD = page.locator(`shreddit-comment[thingid="${C}"] .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`)
+        const placedD = page.locator(
+            `shreddit-comment[thingid="${C}"] .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`,
+        )
         await expect(placedA).toBeVisible({ timeout: 30000 })
         await expect(placedD).toBeVisible({ timeout: 30000 })
         expect(await idsIn(page, `shreddit-comment[thingid="${B}"] #comment-children`)).toEqual([REPLY, A])
@@ -887,11 +955,17 @@ test.describe('the personal archive', () => {
                 context,
                 THREAD,
                 thread([
-                    comment(B, { score: 50, replies: comment(REPLY, { parent: B, score: 5 }) + comment(A, { parent: B, text: WORDS, score: 3 }) }),
+                    comment(B, {
+                        score: 50,
+                        replies:
+                            comment(REPLY, { parent: B, score: 5 }) + comment(A, { parent: B, text: WORDS, score: 3 }),
+                    }),
                     comment(C, { score: 2, replies: comment(D, { parent: C, text: 'Words of D', score: 1 }) }),
                 ]),
             )
-            await expect.poll(() => kept(worker), SAVED).toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
+            await expect
+                .poll(() => kept(worker), SAVED)
+                .toEqual({ [B]: POST, [REPLY]: POST, [A]: POST, [C]: POST, [D]: POST })
             await first.close()
             await answersCheckOf(context, A, B)
             await answersCheckOf(context, D, C)
@@ -903,24 +977,35 @@ test.describe('the personal archive', () => {
                 ' [slot="comment"] > div, .md > div { margin: 0 8px }</style>'
             // B shows one of its replies, after the box Reddit opens a reply in; C shows none
             const shown = slottedComment(REPLY, { parent: B, score: 5, attributes: 'slot="children-t1_bbb-0"' })
-            const comments = [slottedComment(B, { score: 50, replyBox: true, replies: shown }), slottedComment(C, { score: 2 })]
+            const comments = [
+                slottedComment(B, { score: 50, replyBox: true, replies: shown }),
+                slottedComment(C, { score: 2 }),
+            ]
             const page = await openNewReddit(
                 context,
                 THREAD,
                 (onCue ? SLOTTED_COMMENT_ON_CUE : SLOTTED_COMMENT) +
                     styles +
-                    thread(comments, { sort: 'CONFIDENCE' }).replaceAll('<div slot="commentMeta">', '<div slot="commentMeta" class="ml-xs">'),
+                    thread(comments, { sort: 'CONFIDENCE' }).replaceAll(
+                        '<div slot="commentMeta">',
+                        '<div slot="commentMeta" class="ml-xs">',
+                    ),
             )
             const commentOf = id => page.locator(`shreddit-comment[thingid="${id}"]`)
             const listOf = id => page.locator(`shreddit-comment[thingid="${id}"] > .rev-rec-children`)
-            const placedA = page.locator(`shreddit-comment[thingid="${B}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${A}"]`)
-            const placedD = page.locator(`shreddit-comment[thingid="${C}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`)
+            const placedA = page.locator(
+                `shreddit-comment[thingid="${B}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${A}"]`,
+            )
+            const placedD = page.locator(
+                `shreddit-comment[thingid="${C}"] > .rev-rec-children > .rev-inserted-comment[data-rev-id="${D}"]`,
+            )
             await expect(placedA).toBeVisible({ timeout: 30000 })
             await expect(placedD).toBeVisible({ timeout: 30000 })
             if (onCue) {
                 // The comments drawn only now, their copies' lists in them already
                 await page.evaluate(() => dispatchEvent(new Event('draw-comments')))
-                for (const id of [B, C]) await expect.poll(() => listOf(id).evaluate(list => !!list.assignedSlot)).toBe(true)
+                for (const id of [B, C])
+                    await expect.poll(() => listOf(id).evaluate(list => !!list.assignedSlot)).toBe(true)
             }
             // Each list in the slot past its comment's buttons, where Reddit opens
             // the box for a reply, after that box where there is one; never in a
@@ -951,13 +1036,17 @@ test.describe('the personal archive', () => {
             const edge = await reply.evaluate(leftOf)
             expect(edge).toBeCloseTo((await commentOf(B).evaluate(leftOf)) + 32, 0)
             const words = (await reply.locator('[slot="comment"] > div').evaluate(leftOf)) - edge
-            const lineOf = list => list.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').left))
+            const lineOf = list =>
+                list.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').left))
             for (const [id, parent] of [
                 [A, B],
                 [D, C],
             ]) {
                 const start = (await commentOf(parent).evaluate(leftOf)) + 32
-                expect(await page.locator(`.rev-inserted-comment[data-rev-id="${id}"]`).evaluate(leftOf)).toBeCloseTo(start, 0)
+                expect(await page.locator(`.rev-inserted-comment[data-rev-id="${id}"]`).evaluate(leftOf)).toBeCloseTo(
+                    start,
+                    0,
+                )
                 expect(await onPlacedCopy(page, id, 'copy', leftOf)).toBeCloseTo(start + words, 0)
                 expect(await onPlacedCopy(page, id, 'fold', middleOf)).toBeCloseTo(start + 16, 0)
                 expect(await lineOf(listOf(parent))).toBeCloseTo(start - 16, 0)
@@ -972,9 +1061,21 @@ test.describe('the personal archive', () => {
         test.setTimeout(60000)
         await turnOn(worker)
         const openOldReddit = shown =>
-            open(context, `https://old.reddit.com${THREAD}`, `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread(shown, { sort: 'top' })}</body></html>`)
-        const comments = [oldComment(STICKY, { stickied: true, score: 1 }), oldComment(B, { score: 50 }), oldComment(C, { score: 2 })]
-        const first = await openOldReddit([...comments.slice(0, 2), oldComment(A, { text: WORDS, score: 10 }), comments[2]])
+            open(
+                context,
+                `https://old.reddit.com${THREAD}`,
+                `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread(shown, { sort: 'top' })}</body></html>`,
+            )
+        const comments = [
+            oldComment(STICKY, { stickied: true, score: 1 }),
+            oldComment(B, { score: 50 }),
+            oldComment(C, { score: 2 }),
+        ]
+        const first = await openOldReddit([
+            ...comments.slice(0, 2),
+            oldComment(A, { text: WORDS, score: 10 }),
+            comments[2],
+        ])
         await expect.poll(() => kept(worker), SAVED).toMatchObject({ [A]: POST, [B]: POST, [C]: POST })
         await first.close()
         await answersCheckOfA(context)
@@ -984,7 +1085,10 @@ test.describe('the personal archive', () => {
         expect(await idsIn(page, '.commentarea > .sitetable')).toEqual([STICKY, B, A, C])
         const beside = page.locator(`.thing.comment[data-fullname="${B}"]`)
         expect(await placed.evaluate(leftOf)).toBeCloseTo(await beside.evaluate(leftOf), 0)
-        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(await beside.locator(':scope > .entry').evaluate(leftOf), 0)
+        expect(await onPlacedCopy(page, A, 'copy', leftOf)).toBeCloseTo(
+            await beside.locator(':scope > .entry').evaluate(leftOf),
+            0,
+        )
     })
 
     test("draws a removed copy's words as your own removed comment's are, the same line and tint down the same column, unsure ones too", async ({
@@ -1025,16 +1129,24 @@ test.describe('the personal archive', () => {
 
         // New reddit: B filled under its tombstone, A put back, once checked,
         // and C put back, not known removed
-        const yours = comment(OWN, { author: 'you', score: 5 }).replace('slot="comment">', 'slot="comment" class="rev-removed-highlight">')
+        const yours = comment(OWN, { author: 'you', score: 5 }).replace(
+            'slot="comment">',
+            'slot="comment" class="rev-removed-highlight">',
+        )
         const page = await openNewReddit(
             context,
             THREAD,
-            NEW_REDDIT_LAYOUT + thread([yours, comment(B, { kind: 'removed', replies: comment(REPLY, { parent: B }) })]),
+            NEW_REDDIT_LAYOUT +
+                thread([yours, comment(B, { kind: 'removed', replies: comment(REPLY, { parent: B }) })]),
         )
         await expect(page.locator(`shreddit-comment[thingid="${B}"] ${KEPT}`)).toBeVisible({ timeout: 30000 })
         await expect(page.locator(`.rev-inserted-comment[data-rev-id="${A}"]`)).toBeVisible({ timeout: 30000 })
-        await expect.poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 }).toBe('Removed by moderators')
-        await expect.poll(() => onPlacedCopy(page, C, 'label', textOfThis), { timeout: 30000 }).toBe('Removed or deleted')
+        await expect
+            .poll(() => onPlacedCopy(page, A, 'label', textOfThis), { timeout: 30000 })
+            .toBe('Removed by moderators')
+        await expect
+            .poll(() => onPlacedCopy(page, C, 'label', textOfThis), { timeout: 30000 })
+            .toBe('Removed or deleted')
         const own = await page.locator(`shreddit-comment[thingid="${OWN}"] [slot="comment"]`).evaluate(looks)
         sameLook(await onPlacedCopy(page, A, 'body', looks), own)
         sameLook(await onFilledCopy(page, B, 'body', looks), own)
@@ -1046,7 +1158,10 @@ test.describe('the personal archive', () => {
             context,
             `https://old.reddit.com${THREAD}`,
             `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread([
-                oldComment(OWN, { author: 'you', score: 5 }).replace('<div class="entry unvoted">', '<div class="entry unvoted rev-removed-highlight">'),
+                oldComment(OWN, { author: 'you', score: 5 }).replace(
+                    '<div class="entry unvoted">',
+                    '<div class="entry unvoted rev-removed-highlight">',
+                ),
                 oldComment(B, { kind: 'removed' }),
             ])}</body></html>`,
         )
@@ -1060,7 +1175,9 @@ test.describe('the personal archive', () => {
         await expect(tombstone.locator('> .entry > .tagline')).toBeHidden()
         const onOldFilled = (part, fn) =>
             onCopy(old, part, fn, root => {
-                const [at] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
+                const [at] = nodesWhere(root, node =>
+                    (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`),
+                )
                 const [entry] = nodesWhere(at, hasClass('entry'))
                 return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
             })
@@ -1072,7 +1189,9 @@ test.describe('the personal archive', () => {
         sameLook(await onPlacedCopy(old, A, 'body', looks), ownOld)
         sameLook(await onPlacedCopy(old, C, 'body', looks), ownOld)
         const filled = await onCopy(old, 'body', looks, root => {
-            const [tombstone] = nodesWhere(root, node => (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`))
+            const [tombstone] = nodesWhere(root, node =>
+                (valueOf(node, 'data-permalink') || '').includes(`/${B.slice(3)}/`),
+            )
             const [entry] = nodesWhere(tombstone, hasClass('entry'))
             return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
         })
@@ -1084,6 +1203,102 @@ test.describe('the personal archive', () => {
 // The removals page (removals.tsx): what moderators removed after it was read,
 // by community, from the copies kept. Records beyond what a routed thread
 // keeps are written into the extension's own store once it has made it.
+// Step 2: old reddit's comment page of one community, /r/SUB/comments/
+test.describe('a community’s comment page', () => {
+    const LISTING = 'https://old.reddit.com/r/pics/comments/'
+    const MINUTE = 60 * 1000
+    // 100 comments, one a minute, posted hours ago, each id rising with its time
+    const START = Date.now() - 3 * 60 * MINUTE
+    const idOf = i => `t1_n${(1300 + i).toString(36)}`
+    const wordsOf = i => `Listed ${i}: ${WORDS}`
+    const newestFirst = is => [...is].sort((a, b) => b - a)
+    const listingPage = is =>
+        `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}` +
+        oldListing(
+            newestFirst(is).map(i => listed(idOf(i), START + i * MINUTE, { text: wordsOf(i) })),
+            { rendered: Date.now(), after: idOf(Math.min(...is)) },
+        ) +
+        `</body></html>`
+    // What the list shows, in order: each comment by its id, each copy as "copy"
+    const listOrder = page =>
+        page.evaluate(() =>
+            [...document.querySelector('#siteTable').children]
+                .map(c => c.dataset.fullname || (c.classList.contains('rev-inserted-comment') ? 'copy' : ''))
+                .filter(Boolean),
+        )
+    const REMOVED = 60
+    const DELETED = 50
+
+    test('puts back in place what it no longer lists, checks it, and shows a removal on the removals page and a deletion nowhere', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(90000)
+        await turnOn(worker)
+        for (const [i, kind] of [
+            [REMOVED, 'removed'],
+            [DELETED, 'deleted'],
+        ]) {
+            await context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${idOf(i).slice(3)}/**`, route =>
+                route.fulfill({ contentType: 'text/html', body: commentPage(idOf(i), { kind }) }),
+            )
+        }
+        // Long tasks once the page has loaded: the archive's reading would be among them
+        await context.addInitScript(() => {
+            window.__longTasks = []
+            new PerformanceObserver(list => {
+                for (const entry of list.getEntries()) window.__longTasks.push(entry)
+            }).observe({ type: 'longtask', buffered: true })
+        })
+        const all = Array.from({ length: 100 }, (_, i) => i)
+        const first = await open(context, LISTING, listingPage(all))
+        await first.waitForLoadState('load')
+        const loadedAt = await first.evaluate(() => performance.now())
+        await expect.poll(async () => Object.keys(await kept(worker)).length, SAVED).toBe(100)
+        expect(
+            await first.evaluate(after => window.__longTasks.filter(t => t.startTime > after).length, loadedAt + 500),
+        ).toBe(0)
+        await first.close()
+        await context.unroute(LISTING)
+
+        const page = await open(context, LISTING, listingPage(all.filter(i => i !== REMOVED && i !== DELETED)))
+        await expect
+            .poll(() => noteText(page), { timeout: 15000 })
+            .toContain("2 comments you read in this stretch of r/pics aren't listed now")
+        const order = await listOrder(page)
+        expect(order.slice(order.indexOf(idOf(REMOVED + 1)), order.indexOf(idOf(REMOVED - 1)) + 1)).toEqual([
+            idOf(REMOVED + 1),
+            'copy',
+            idOf(REMOVED - 1),
+        ])
+        expect(order.slice(order.indexOf(idOf(DELETED + 1)), order.indexOf(idOf(DELETED - 1)) + 1)).toEqual([
+            idOf(DELETED + 1),
+            'copy',
+            idOf(DELETED - 1),
+        ])
+        // Its own checks read each comment's own page
+        await expect
+            .poll(async () => (await keptCopies(page)).map(copy => copy.text).join(' | '), { timeout: 30000 })
+            .toMatch(/Removed by moderators.*Listed 60/)
+        await expect
+            .poll(async () => (await keptCopies(page)).map(copy => copy.text).join(' | '), { timeout: 30000 })
+            .toContain('Deleted by its author')
+        const texts = (await keptCopies(page)).map(copy => copy.text)
+        expect(texts.join(' | ')).not.toContain(wordsOf(DELETED))
+        await expect
+            .poll(() => noteText(page), { timeout: 15000 })
+            .toContain("Reddit's page says moderators removed 1 comment.")
+        expect(await noteText(page)).toContain('1 comment was deleted by its author, so its copy is gone.')
+        expect(Object.keys(await kept(worker))).not.toContain(idOf(DELETED))
+
+        const removals = await openPage('removals.html')
+        await expect(removals.locator('li').first()).toHaveText(/^r\/pics\s*1 removed$/)
+        await expect(removals.getByText(wordsOf(REMOVED))).toBeVisible()
+        await expect(removals.getByText(wordsOf(DELETED))).toHaveCount(0)
+    })
+})
+
 test.describe('the removals page', () => {
     const DAY = 24 * 60 * 60 * 1000
     const NAME = 'Removed posts and comments you read'
@@ -1127,10 +1342,10 @@ test.describe('the removals page', () => {
     const communitiesKept = worker =>
         worker.evaluate(async () => {
             const db = await new Promise((resolve, reject) => {
-                    const r = indexedDB.open('personal-archive')
-                    r.onsuccess = () => resolve(r.result)
-                    r.onerror = () => reject(r.error)
-                })
+                const r = indexedDB.open('personal-archive')
+                r.onsuccess = () => resolve(r.result)
+                r.onerror = () => reject(r.error)
+            })
             const all = await new Promise(resolve => {
                 const r = db.transaction('comments').objectStore('comments').getAll()
                 r.onsuccess = () => resolve(r.result)
@@ -1141,7 +1356,9 @@ test.describe('the removals page', () => {
     // The extension makes its store at the page's first read
     const madeEmpty = async openPage => {
         const page = await openPage('removals.html')
-        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(
+            page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),
+        ).toBeVisible()
         await page.close()
     }
     const ask = Array.from({ length: 60 }, (_, i) =>
@@ -1160,7 +1377,14 @@ test.describe('the removals page', () => {
         const threadPage = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
         await expect(threadPage.locator(KEPT)).toBeVisible()
         await seed(worker, ask, [
-            { post: 't3_ask', subreddit: 'AskHistorians', lastVisit: Date.now() - DAY, count: 60, bytes: 12000, title: 'Why did the Romans build roads?' },
+            {
+                post: 't3_ask',
+                subreddit: 'AskHistorians',
+                lastVisit: Date.now() - DAY,
+                count: 60,
+                bytes: 12000,
+                title: 'Why did the Romans build roads?',
+            },
         ])
         const page = await openPage('removals.html')
         await expect(page.getByRole('heading', { name: NAME })).toBeVisible()
@@ -1171,11 +1395,18 @@ test.describe('the removals page', () => {
         // A first, newest found: its words as kept, the thread's title, how it was found
         await expect(page.locator('.md-body').first()).toHaveText(WORDS)
         await expect(page.getByText('On: Why was my post removed by moderators?')).toBeVisible()
-        await expect(page.getByText(/Found removed .+ ago, where the thread showed a moderator's removal\./)).toBeVisible()
+        await expect(
+            page.getByText(/Found removed .+ ago, where the thread showed a moderator's removal\./),
+        ).toBeVisible()
         await expect(page.getByText('On: Why did the Romans build roads?').first()).toBeVisible()
         await expect(page.getByText(/Found removed 1 day ago, by its own page on Reddit\./).first()).toBeVisible()
         // Its words in red, as the copies on Reddit's pages are
-        expect(await page.locator('.md-body').first().evaluate(el => getComputedStyle(el).borderLeftColor)).toBe('rgb(255, 88, 91)')
+        expect(
+            await page
+                .locator('.md-body')
+                .first()
+                .evaluate(el => getComputedStyle(el).borderLeftColor),
+        ).toBe('rgb(255, 88, 91)')
         await page.getByRole('button', { name: 'show more' }).click()
         await expect(page.getByRole('button', FORGET)).toHaveCount(61)
         await expect(page.getByRole('button', { name: 'show more' })).toHaveCount(0)
@@ -1201,7 +1432,9 @@ test.describe('the removals page', () => {
         await expect(dialog).toBeVisible()
         await expect(dialog).toContainText("not only the removed ones shown here. It can't be undone.")
         await dialog.getByRole('button', { name: 'forget' }).click()
-        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(
+            page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),
+        ).toBeVisible()
         expect(new URL(page.url()).searchParams.get('sr')).toBeNull()
         expect(Object.values(await communitiesKept(worker))).not.toContain('AskHistorians')
     })
@@ -1220,7 +1453,10 @@ test.describe('the removals page', () => {
         await expect(off.getByRole('button', { name: NAME })).toHaveCount(0)
         await turnOn(worker)
         const popup = await openPage('popup.html')
-        const [fromPopup] = await Promise.all([context.waitForEvent('page'), popup.getByRole('button', { name: NAME }).click()])
+        const [fromPopup] = await Promise.all([
+            context.waitForEvent('page'),
+            popup.getByRole('button', { name: NAME }).click(),
+        ])
         await expect(fromPopup).toHaveURL(at)
         await expect(fromPopup.getByRole('heading', { name: NAME })).toBeVisible()
         const options = await openPage('options.html')
@@ -1232,7 +1468,9 @@ test.describe('the removals page', () => {
         // A thread that no longer shows a comment read on it
         await readFirst(context, worker)
         const threadPage = await openNewReddit(context, THREAD, thread([comment(B)]))
-        await expect.poll(() => noteText(threadPage), { timeout: 15000 }).toContain('See the removed posts and comments you read in r/pics')
+        await expect
+            .poll(() => noteText(threadPage), { timeout: 15000 })
+            .toContain('See the removed posts and comments you read in r/pics')
         const [fromNote] = await Promise.all([
             context.waitForEvent('page'),
             onNote(threadPage, 'more', function () {
@@ -1246,9 +1484,14 @@ test.describe('the removals page', () => {
     test('offers the copies while off, and says none yet once on', async ({ worker, openPage }) => {
         const page = await openPage('removals.html')
         await expect(page.getByText(/^When a moderator removes a comment you read on a Reddit thread/)).toBeVisible()
-        await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute('href', '/src/options.html#personal-archive')
+        await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
+            'href',
+            '/src/options.html#personal-archive',
+        )
         await turnOn(worker)
-        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(
+            page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),
+        ).toBeVisible()
     })
 
     test('opens quickly with 5,000 copies kept', async ({ worker, openPage }) => {
@@ -1256,7 +1499,12 @@ test.describe('the removals page', () => {
         await turnOn(worker)
         await madeEmpty(openPage)
         const many = Array.from({ length: 5000 }, (_, i) =>
-            removal(`t1_n${i.toString(36)}`, `t3_p${(i % 250).toString(36)}`, `sub${i % 25}`, Date.now() - DAY - i * 1000),
+            removal(
+                `t1_n${i.toString(36)}`,
+                `t3_p${(i % 250).toString(36)}`,
+                `sub${i % 25}`,
+                Date.now() - DAY - i * 1000,
+            ),
         )
         await seed(worker, many)
         const started = Date.now()
@@ -1268,7 +1516,10 @@ test.describe('the removals page', () => {
         expect(took).toBeLessThan(3000)
     })
 
-    test('upgrades 0.0.6.0’s store, its records untouched, before it first answers', async ({ worker, openPage }) => {
+    test('upgrades 0.0.6.0’s store before it first answers, its records untouched but for their community', async ({
+        worker,
+        openPage,
+    }) => {
         test.setTimeout(90000)
         const COUNT = 20000
         // Version 1 as 0.0.6.0 made it, before this version opens it
@@ -1317,14 +1568,15 @@ test.describe('the removals page', () => {
         await expect(page.locator('li')).toHaveText([/^r\/pics\s*2,000 removed$/])
         const after = await worker.evaluate(async () => {
             const db = await new Promise((resolve, reject) => {
-                    const r = indexedDB.open('personal-archive')
-                    r.onsuccess = () => resolve(r.result)
-                    r.onerror = () => reject(r.error)
-                })
+                const r = indexedDB.open('personal-archive')
+                r.onsuccess = () => resolve(r.result)
+                r.onerror = () => reject(r.error)
+            })
             const tx = db.transaction(['comments', 'threads'])
             const comments = tx.objectStore('comments')
             const found = {
                 version: db.version,
+                stores: Array.from(db.objectStoreNames).sort(),
                 indexes: Array.from(comments.indexNames).sort(),
                 count: await new Promise(resolve => (comments.count().onsuccess = e => resolve(e.target.result))),
                 first: await new Promise(resolve => (comments.get('t1_v0').onsuccess = e => resolve(e.target.result))),
@@ -1332,8 +1584,19 @@ test.describe('the removals page', () => {
             db.close()
             return found
         })
-        expect(after).toMatchObject({ version: 2, indexes: ['goneAt', 'lastSeen', 'post', 'removedAt'], count: COUNT })
-        expect(after.first).toMatchObject({ id: 't1_v0', removedAt: expect.any(Number), checkedAt: expect.any(Number), bytes: 600 })
+        expect(after).toMatchObject({
+            version: 2,
+            stores: ['comments', 'stretches', 'threads'],
+            indexes: ['communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
+            count: COUNT,
+        })
+        expect(after.first).toMatchObject({
+            id: 't1_v0',
+            community: 'pics',
+            removedAt: expect.any(Number),
+            checkedAt: expect.any(Number),
+            bytes: 600,
+        })
         expect(after.first).not.toHaveProperty('how')
         expect(took).toBeLessThan(15000)
     })

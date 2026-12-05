@@ -204,6 +204,24 @@ describe('the messages and fields it keeps', () => {
         })
     })
 
+    // Step 2: old reddit's list of a community's comments, and the line saying when the server rendered it
+    it('keeps the ids of a community’s comment list and the classes of its render line, as each is named, and nothing else', async () => {
+        serve({
+            messages: [],
+            options: {
+                markup: {
+                    listing_table_ids: ['siteTable2', 'bad id', '#hash'],
+                    render_line_classes: ['debuginfo2', '1x', 'a.b', 'x'.repeat(41)],
+                },
+            },
+        })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options.markup).toEqual({
+            listingTableIds: ['siteTable2'],
+            renderLineClasses: ['debuginfo2', '1x'],
+        })
+    })
+
     it.each(['old.reddit.com', 'evil.example', 5, null, undefined])('drops a legacy_host of %j', async host => {
         serve({ messages: [], options: { legacy_host: host } })
         await fetchNews({ force: true })
@@ -255,6 +273,16 @@ describe('the configs a fetch applies', () => {
         ])
         expect(config.removalClasses).toEqual(['filtered', 'spam'])
         expect(config.moderatorViewAttributes).toEqual(['data-mod', 'mod-mode', 'data-can-ban'])
+    })
+
+    it('reads a community’s comment list and its render line by the feed’s names first, then the built-in ones', async () => {
+        serve({
+            messages: [],
+            options: { markup: { listing_table_ids: ['siteTable2'], render_line_classes: ['debuginfo2'] } },
+        })
+        await fetchNews({ force: true })
+        expect(getMarkupConfig().listingTableIds).toEqual(['siteTable2', 'siteTable'])
+        expect(getMarkupConfig().renderLineClasses).toEqual(['debuginfo2', 'debuginfo'])
     })
 
     it('keeps the built-in removal mark when a feed names its attribute with no value', async () => {

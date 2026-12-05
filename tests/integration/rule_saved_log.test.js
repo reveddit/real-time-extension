@@ -394,6 +394,10 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         html: '<p>Words someone read</p>',
         seen: Date.now(),
     })
+    // A community's comment page, and a comment it lists
+    const LISTING_URL = 'https://old.reddit.com/r/secretsub/comments/'
+    const listingTab = { tab: { id: 6, url: LISTING_URL }, frameId: 0, url: LISTING_URL }
+    const listedRead = i => ({ ...read(i), parent: '' })
     const NAMED = /t1_|t3_|abc123|secretsub|someauthor|comments\//
     const REMOVALS_URL = 'chrome-extension://fakeid/src/removals.html'
     const removalsPage = { url: REMOVALS_URL, tab: { id: 8, url: REMOVALS_URL } }
@@ -412,11 +416,71 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         })
     }
     const rows = [
-        ['a batch of comments every 3 seconds', i => background.send({ action: 'archive-save', comments: [read(i), read(i + 1000)] }, tab)],
-        ['a question about tombstones every 3 seconds', i => background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(i).id] }, tab)],
-        ["a deletion's drop every 3 seconds", i => background.send({ action: 'archive-drop', post: 't3_abc123', ids: [read(i).id] }, tab)],
-        ["the list of what's kept, as each thread page asks, every 3 seconds", () => background.send({ action: 'archive-kept', post: 't3_abc123' }, tab)],
-        ['the removals page read every 3 seconds', i => background.send({ action: 'archive-removals', offset: i % 2 ? 0 : 50 }, removalsPage)],
+        [
+            'a batch of comments every 3 seconds',
+            i => background.send({ action: 'archive-save', comments: [read(i), read(i + 1000)] }, tab),
+        ],
+        [
+            'a question about tombstones every 3 seconds',
+            i => background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(i).id] }, tab),
+        ],
+        [
+            "a deletion's drop every 3 seconds",
+            i => background.send({ action: 'archive-drop', post: 't3_abc123', ids: [read(i).id] }, tab),
+        ],
+        [
+            "the list of what's kept, as each thread page asks, every 3 seconds",
+            () => background.send({ action: 'archive-kept', post: 't3_abc123' }, tab),
+        ],
+        [
+            'the removals page read every 3 seconds',
+            i => background.send({ action: 'archive-removals', offset: i % 2 ? 0 : 50 }, removalsPage),
+        ],
+        [
+            "a community comment page's batch every 3 seconds",
+            i =>
+                background.send(
+                    {
+                        action: 'archive-listing-save',
+                        community: 'secretsub',
+                        comments: [listedRead(i), listedRead(i + 1000)],
+                    },
+                    listingTab,
+                ),
+        ],
+        [
+            'its stretch judged every 3 seconds, a first page every other time',
+            i =>
+                background.send(
+                    {
+                        action: 'archive-listing-gaps',
+                        community: 'secretsub',
+                        listed: [
+                            { id: read(i + 1).id, created: Date.now() - 1000 },
+                            { id: read(i).id, created: Date.now() - 60000 },
+                        ],
+                        renderedAt: Date.now(),
+                        first: i % 2 === 0,
+                    },
+                    listingTab,
+                ),
+        ],
+        [
+            'its copies asked for every 3 seconds',
+            i =>
+                background.send(
+                    { action: 'archive-listing-show', community: 'secretsub', ids: [read(i).id], unsettled: true },
+                    listingTab,
+                ),
+        ],
+        [
+            "its deletions' drops every 3 seconds",
+            i =>
+                background.send(
+                    { action: 'archive-listing-drop', community: 'secretsub', ids: [read(i).id] },
+                    listingTab,
+                ),
+        ],
         [
             'a batch every 3 seconds that a full disk refuses',
             i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
@@ -442,7 +506,10 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         // Not setImmediate, which the fake IndexedDB runs on
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
         vi.setSystemTime(nextStart())
-        vi.stubGlobal('fetch', vi.fn(async () => res(503, '')))
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => res(503, '')),
+        )
         await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
         for (let minute = 0; minute < 24 * 60; minute += 10) {
             alarmRang(ALARM_NAME)
@@ -470,6 +537,34 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         const lines = (await savedLines()).slice(before)
         expect(lines.filter(line => line.includes('personal archive'))).toEqual([
             '[reveddit] personal archive: a check found 1 removed, 0 removed by Reddit, 0 deleted, 1 live, 0 unknown',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        _checkPace.gapMs = 3000
+    })
+
+    it("a community comment page's check is one line of counts, naming nothing", async () => {
+        await background.send(
+            { action: 'archive-listing-save', community: 'secretsub', comments: [listedRead(1), listedRead(2)] },
+            listingTab,
+        )
+        _checkPace.gapMs = 0
+        const removed = read(1).id
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url =>
+                String(url).includes(`/comment/${removed.slice(3)}/`)
+                    ? res(200, commentPage(removed, { kind: 'removed' }), 'text/html')
+                    : res(200, commentPage(read(2).id), 'text/html'),
+            ),
+        )
+        const before = (await savedLines()).length
+        await background.send(
+            { action: 'archive-listing-check', community: 'secretsub', ids: [removed, read(2).id] },
+            listingTab,
+        )
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            "[reveddit] personal archive: a listing page's check found 1 removed, 0 removed by Reddit, 0 deleted, 1 live, 0 unknown",
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000

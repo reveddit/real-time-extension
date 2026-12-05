@@ -250,12 +250,14 @@ const readerFor = async (subreddit: string, signedOut: () => Promise<FetchHtml>)
 }
 
 // The verdicts, and for each 'reddit' the edit its page showed, which the
-// background weighs before it answers (archive-background.ts checkThread)
+// background weighs before it answers (archive-background.ts checkThread),
+// with how many pages it read, which a listing's hourly cap counts
 type OwnPagesRead =
     | {
           verdicts: Record<string, CheckVerdict>
           edits: Record<string, number>
           later: string[]
+          reads: number
           stopped?: CheckStop
           gated?: boolean
       }
@@ -268,7 +270,9 @@ type OwnPagesRead =
 // than comments: a comment whose community's gate the second account met is
 // read again with the person's login in the last comment's turn, and the last
 // goes back unread. A thread closed to the person's login, or to the only
-// account there is, ends the check with the rest of it unknown.
+// account there is, ends the check: its comments left are unknown, and those of
+// any other thread, as a community's comment page asks about many, wait
+// (held low 15), since a gate may be one thread's alone, as an adult post's.
 export const readOwnPages = async (
     comments: { id: string; post: string; subreddit: string }[],
     stillWanted: () => Promise<boolean>,
@@ -277,6 +281,8 @@ export const readOwnPages = async (
     checking = true
     const verdicts: Record<string, CheckVerdict> = {}
     const edits: Record<string, number> = {}
+    const posts = new Map(comments.map(c => [c.id, c.post]))
+    let reads = 0
     try {
         const session = workerSession()
         const stored: Record<string, any> | undefined = await session?.get(LAST_READ_KEY).catch(() => undefined)
@@ -293,14 +299,15 @@ export const readOwnPages = async (
             // Never longer than the gap, whatever the clock did since
             const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
             if (wait > 0) await sleep(wait)
-            if (!(await stillWanted())) return { verdicts, edits, later: left(), stopped: 'off' }
+            if (!(await stillWanted())) return { verdicts, edits, later: left(), reads, stopped: 'off' }
             if (isCycleInFlight() || (await isViewerConnecting())) {
-                return { verdicts, edits, later: left(), stopped: 'busy' }
+                return { verdicts, edits, later: left(), reads, stopped: 'busy' }
             }
-            if (await isRateLimitedNow()) return { verdicts, edits, later: left(), stopped: 'resting' }
+            if (await isRateLimitedNow()) return { verdicts, edits, later: left(), reads, stopped: 'resting' }
             const reader = await readerFor(subreddit, signedOutFetch)
-            if (typeof reader === 'string') return { verdicts, edits, later: left(), stopped: reader }
+            if (typeof reader === 'string') return { verdicts, edits, later: left(), reads, stopped: reader }
             lastReadAt = Date.now()
+            reads++
             session?.set({ [LAST_READ_KEY]: lastReadAt }).catch(() => {})
             try {
                 const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit)
@@ -309,10 +316,10 @@ export const readOwnPages = async (
                 if (edited !== undefined) edits[id] = edited
             } catch (err) {
                 // A 429 rests monitoring too
-                if (noteRateLimited(err)) return { verdicts, edits, later: left(), stopped: 'resting' }
+                if (noteRateLimited(err)) return { verdicts, edits, later: left(), reads, stopped: 'resting' }
                 if (err instanceof SignedInRefusal && err.why === 'blocked') {
                     await rest(reader)
-                    return { verdicts, edits, later: left(), stopped: 'failed' }
+                    return { verdicts, edits, later: left(), reads, stopped: 'failed' }
                 }
                 const refusal = pageRefusal(err)
                 if (refusal === 'gone') {
@@ -331,14 +338,21 @@ export const readOwnPages = async (
                         later.unshift((last || comment).id)
                         continue
                     }
-                    left().forEach(unread => (verdicts[unread] = 'unknown'))
-                    return { verdicts, edits, later: [], gated: true }
+                    const unread = left()
+                    unread.filter(other => posts.get(other) === post).forEach(other => (verdicts[other] = 'unknown'))
+                    return {
+                        verdicts,
+                        edits,
+                        later: unread.filter(other => posts.get(other) !== post),
+                        reads,
+                        gated: true,
+                    }
                 }
                 // No page came back: the rest wait for another check
-                return { verdicts, edits, later: left(), stopped: 'failed' }
+                return { verdicts, edits, later: left(), reads, stopped: 'failed' }
             }
         }
-        return { verdicts, edits, later }
+        return { verdicts, edits, later, reads }
     } finally {
         checking = false
     }

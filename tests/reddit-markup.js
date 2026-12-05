@@ -15,7 +15,10 @@ export const CREATED_MS = Date.UTC(2026, 10, 27, 7, 52, 53, 242)
 const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/comment/${id.slice(3)}/`
 
 // The title is why a post's own words must not count
-export const postElement = (id, { banner, author = 'someone', title = 'Why was my post removed by moderators?' } = {}) =>
+export const postElement = (
+    id,
+    { banner, author = 'someone', title = 'Why was my post removed by moderators?' } = {},
+) =>
     `<shreddit-post id="${id}" author="${author}" permalink="/r/pics/comments/${id.slice(3)}/a_title/" ` +
     `subreddit-prefixed-name="r/${SUBREDDIT}">` +
     `<h1 slot="title">${title}</h1>` +
@@ -71,12 +74,18 @@ export const comment = (
     const tombstone = kind === 'removed' || kind === 'deleted'
     const onElement = verdict !== undefined && verdictOn !== 'row'
     const onRow = verdict !== undefined && verdictOn !== 'element'
-    const notice = { removed: 'Comment removed by moderator', deleted: 'Comment deleted by user', reddit: 'Comment removed by Reddit' }[kind]
+    const notice = {
+        removed: 'Comment removed by moderator',
+        deleted: 'Comment deleted by user',
+        reddit: 'Comment removed by Reddit',
+    }[kind]
     const shown = tombstone ? '[deleted]' : author
     const own =
         `thingid="${id}" author="${shown}" created="${created}" depth="${parent ? 1 : 0}"` +
         (parent ? ` parentid="${parent}"` : '') +
-        (kind === 'deleted' ? ' is-comment-deleted is-author-deleted' : ` postid="${post}" permalink="${permalinkOf(post, id)}"`) +
+        (kind === 'deleted'
+            ? ' is-comment-deleted is-author-deleted'
+            : ` postid="${post}" permalink="${permalinkOf(post, id)}"`) +
         (kind === 'removed' ? ' is-author-deleted' : '') +
         (tombstone || collapsed ? ' collapsed' : '') +
         (score !== undefined ? ` score="${score}"` : '') +
@@ -89,10 +98,14 @@ export const comment = (
     return (
         `<shreddit-comment ${own}>` +
         `<details role="article"${tombstone || collapsed ? '' : ' open'}><summary>` +
-        (redditClasses ? '<div class="relative flex"><div class="summary-hl absolute start-md end-0"></div></div>' : '') +
+        (redditClasses
+            ? '<div class="relative flex"><div class="summary-hl absolute start-md end-0"></div></div>'
+            : '') +
         `<div slot="commentMeta"><span>${shown}</span>` +
         `<faceplate-timeago ts="${created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')}"><time>1h ago</time></faceplate-timeago>` +
-        (stickied ? `<shreddit-comment-badges thing-id="${id}" distinguished-as="MODERATOR" stickied></shreddit-comment-badges>` : '') +
+        (stickied
+            ? `<shreddit-comment-badges thing-id="${id}" distinguished-as="MODERATOR" stickied></shreddit-comment-badges>`
+            : '') +
         (edited
             ? `<span>•</span><span>Edited</span><faceplate-timeago${edited === true ? '' : ` ts="${edited}"`}><time>1h ago</time></faceplate-timeago>`
             : '') +
@@ -211,13 +224,18 @@ export const thread = (comments, { post = POST, sort, title } = {}) =>
 // moderator round's save 10 of 12-04.
 const MOD_MENU = {
     drawn: '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>',
-    template: '<template><shreddit-comment-mod-actions-menu mod-mode="true"></shreddit-comment-mod-actions-menu></template>',
+    template:
+        '<template><shreddit-comment-mod-actions-menu mod-mode="true"></shreddit-comment-mod-actions-menu></template>',
 }
 export const commentPage = (id, { post = POST, moderator, ...options } = {}) =>
     postElement(post, { author: 'op' }) +
     (moderator ? MOD_MENU[moderator] : '') +
     `<shreddit-comment-tree id="comment-tree" thingId="${id}" post-id="${post}" total-comments="25">` +
-    comment(id, { post, ...options, attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' ') }) +
+    comment(id, {
+        post,
+        ...options,
+        attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' '),
+    }) +
     `</shreddit-comment-tree>`
 
 // A live author's comment, its words in each form an author's edit leaves them
@@ -236,7 +254,11 @@ export const WORD_FORMS = [
     ['only spaces written by their numbers', { html: '<p>&#160;&#x2003;</p>' }, 'erased'],
     ['"[deleted]" written with an entity', { html: '<p>&#91;deleted]</p>' }, 'erased'],
     ['Reddit’s stand-in', { text: '[ Removed by Reddit ]' }, 'erased'],
-    ['Reddit’s stand-in with its reason', { text: '[ Removed by Reddit on account of violating the content policy. ]' }, 'erased'],
+    [
+        'Reddit’s stand-in with its reason',
+        { text: '[ Removed by Reddit on account of violating the content policy. ]' },
+        'erased',
+    ],
     [
         'Reddit’s stand-in with its link',
         {
@@ -269,6 +291,9 @@ export const packedThread = (comments, { post = POST } = {}) =>
 // the top. A moderator's view (canBan) marks it data-can-ban, and spam is old
 // reddit's class on a comment removed, written as Reddit writes it, with an
 // entity for its space (the moderator round's saves 06 and 09 of 12-04).
+// subreddit is its community, type the community's data-subreddit-type, and
+// title its thread's title in the line above it, as a community's comment
+// page lists it (oldListing).
 export const oldComment = (
     id,
     {
@@ -285,9 +310,12 @@ export const oldComment = (
         stickied = false,
         spam = false,
         canBan = false,
+        subreddit = SUBREDDIT,
+        type,
+        title,
     } = {},
 ) => {
-    const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
+    const permalink = `/r/${subreddit}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
     const takedown = kind === 'reddit'
     const live = kind === 'live' || takedown
     const words = text ?? (takedown ? '[ Removed by Reddit ]' : 'Words')
@@ -295,11 +323,20 @@ export const oldComment = (
         `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed${spam ? '&#32;spam' : ''}` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
         (canBan ? ' data-can-ban="true"' : '') +
-        ` data-type="comment" data-subreddit="${SUBREDDIT}" data-permalink="${permalink}">` +
-        `<p class="parent"></p><div class="entry ${vote}"><p class="tagline">` +
+        ` data-type="comment" data-subreddit="${subreddit}"` +
+        (type ? ` data-subreddit-type="${type}"` : '') +
+        ` data-permalink="${permalink}">` +
+        `<p class="parent">` +
+        (title === undefined
+            ? ''
+            : `<a name="${id.slice(3)}"></a><a href="/r/${subreddit}/comments/${post.slice(3)}/a_title/" class="title">${title}</a>` +
+              ` by <a href="/user/op" class="author may-blank">op</a> in <a href="/r/${subreddit}/" class="subreddit hover">${subreddit}</a>`) +
+        `</p><div class="entry ${vote}"><p class="tagline">` +
         `<a href="javascript:void(0)" class="expand">${live ? '[–]' : '[+]'}</a>` +
         (live ? `<a href="/user/${author}" class="author">${author}</a>` : '<em>[deleted]</em>') +
-        (scoreHidden ? ' <span class="score-hidden" title="this subreddit hides comment scores for 90 minutes">[score hidden]</span>' : '') +
+        (scoreHidden
+            ? ' <span class="score-hidden" title="this subreddit hides comment scores for 90 minutes">[score hidden]</span>'
+            : '') +
         (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
         ` <time datetime="${created}" class="live-timestamp">1 hour ago</time>` +
         (edited
@@ -316,9 +353,11 @@ export const oldComment = (
 // Old reddit's three score spans, of which the reader's vote picks the one shown
 const oldScores = (score, vote) => {
     const unvoted = score - (vote === 'likes' ? 1 : vote === 'dislikes' ? -1 : 0)
-    return ` <span class="score dislikes" title="${unvoted - 1}">${unvoted - 1} points</span>` +
+    return (
+        ` <span class="score dislikes" title="${unvoted - 1}">${unvoted - 1} points</span>` +
         `<span class="score unvoted" title="${unvoted}">${unvoted} points</span>` +
         `<span class="score likes" title="${unvoted + 1}">${unvoted + 1} points</span>`
+    )
 }
 
 // An old reddit thread, its sort menu showing the sort given (best, top, new,
@@ -343,3 +382,34 @@ export const oldThread = (comments, { post = POST, sort, title } = {}) =>
 export const oldMore = id =>
     `<div class=" thing id-${id} noncollapsed morechildren " data-fullname="${id}" data-type="morechildren">` +
     `<p class="parent"></p><div class="entry unvoted"><span class="morecomments"><a class="button">load more comments</a></span></div></div>`
+
+// Old reddit's comment page of one community, /r/SUB/comments/ (Step 2), as the
+// Phase 0 saves of 12-04 draw it, their structure only: each comment listed
+// with its thread's title above it (listed) and a clearleft after it, the next
+// page's link at the list's end, and the server's render line at the page's
+// foot, saying when it rendered the page (rendered, in ms; none, no line).
+// Ids, names and words are made up. A listed comment's time is to the second,
+// as old reddit's datetime gives it.
+export const isoSecond = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, '+00:00')
+export const listed = (id, created, options = {}) =>
+    oldComment(id, { type: 'public', title: 'A title', created: isoSecond(created), ...options })
+export const renderLine = ms =>
+    `<p class="bottommenu debuginfo"><span class="icon">&pi;</span>&nbsp;<span class="content">` +
+    `Rendered by PID 4242 on reddit-service-r2-listing-0 at ${new Date(ms)
+        .toISOString()
+        .replace('T', ' ')
+        .replace(/\.(\d{3})Z$/, '.$1123+00:00')} ` +
+    `running 1a2b3c4 country code: US.</span></p>`
+export const oldListing = (comments, { rendered, after, subreddit = SUBREDDIT } = {}) =>
+    `<div id="header"></div><div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
+    []
+        .concat(comments)
+        .map(c => `${c}<div class="clearleft"></div>`)
+        .join('') +
+    (after
+        ? `<div class="nav-buttons"><span class="nextprev">view more:&#32;<span class="next-button">` +
+          `<a href="/r/${subreddit}/comments/?limit=100&amp;count=100&amp;after=${after}" rel="nofollow next">next &rsaquo;</a>` +
+          `</span></span></div>`
+        : '') +
+    `</div></div>` +
+    (rendered === undefined ? '' : renderLine(rendered))

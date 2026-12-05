@@ -115,6 +115,12 @@ export const MECHANISM_ARCHIVE_FILL = 'archiveFill'
 // default. Flip to 'off' if reddit refuses or misreads those pages: no note
 // offers a check, and a click on one already up checks nothing.
 export const MECHANISM_ARCHIVE_CHECK = 'archiveCheck'
+// The personal archive on old reddit's comment page of a community
+// (archive-listing.ts): keeping what it lists, finding kept comments it no
+// longer lists, showing their copies and checking them. On by default. Flip
+// to 'off' if reddit changes that page: nothing more is kept or judged there,
+// and its copies, checks and stretches stop. Thread pages go on as before.
+export const MECHANISM_ARCHIVE_LISTING = 'archiveListing'
 
 interface NewsFeed {
     messages: NewsMessage[]

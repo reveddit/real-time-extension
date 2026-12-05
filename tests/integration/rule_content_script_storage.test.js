@@ -18,7 +18,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import { parseHTML, DOMParser } from 'linkedom'
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
-import { THREAD, comment, thread } from '../reddit-markup.js'
+import { THREAD, comment, thread, listed, oldListing } from '../reddit-markup.js'
 
 const SRC = new URL('../../src/src/', import.meta.url)
 const ENTRIES = ['content.ts', 'content-revddit-start.ts']
@@ -85,7 +85,13 @@ describe("the archive's page code", () => {
             `<html device="desktop"><body><main>${thread([comment('t1_a'), comment('t1_r', { kind: 'removed' }), comment('t1_d', { kind: 'deleted' })])}</main></body></html>`,
             { location: { pathname: THREAD } },
         )
-        for (const [name, value] of Object.entries({ window, document, DOMParser, MutationObserver: window.MutationObserver, Node: window.Node })) {
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
             vi.stubGlobal(name, value)
         }
         vi.stubGlobal('indexedDB', { open: vi.fn() })
@@ -113,6 +119,62 @@ describe("the archive's page code", () => {
             'archive-save',
             'archive-drop',
             'archive-show',
+        ])
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
+
+    // Step 2: old reddit's comment page of one community (archive-listing.ts)
+    it("writes nothing itself on a community's comment page either", async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const at = Date.UTC(2026, 11, 5, 12)
+        const { document, window } = parseHTML(
+            `<html><body>${oldListing(
+                [
+                    listed('t1_c', at - 60000),
+                    listed('t1_b', at - 120000, { kind: 'reddit' }),
+                    listed('t1_a', at - 180000, { text: '[deleted]' }),
+                ],
+                { rendered: at },
+            )}</body></html>`,
+            { location: { pathname: '/r/pics/comments/', search: '', origin: 'https://old.reddit.com' } },
+        )
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            if (message.action === 'archive-state') return { ok: true }
+            if (message.action === 'archive-listing-gaps')
+                return { ok: true, gaps: [{ id: 't1_x', post: 't3_abc123', created: at - 100000 }], checks: true }
+            return { ok: true, copies: [], later: [] }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive } = await import('../../src/src/archive-page')
+        await startArchive(false)
+        await vi.advanceTimersByTimeAsync(500)
+        expect(sent).toEqual([
+            'archive-state',
+            'archive-listing-save',
+            'archive-listing-drop',
+            'archive-listing-show',
+            'archive-listing-gaps',
+            'archive-listing-show',
         ])
         for (const write of writes) expect(write).not.toHaveBeenCalled()
         expect(indexedDB.open).not.toHaveBeenCalled()

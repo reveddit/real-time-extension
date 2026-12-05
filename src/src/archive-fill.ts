@@ -14,7 +14,7 @@
 // hidden only where it's found by what a fill reads already, and the copy
 // shows as it did beside them where one isn't.
 import browser from 'webextension-polyfill'
-import { REDDIT_REMOVAL_WARNING, ShownCopy } from './archive-messages'
+import { communityLabel, REDDIT_REMOVAL_WARNING, ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import {
     addUnderComment,
@@ -113,6 +113,9 @@ const STYLES = `
 }
 ${HEAD_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
+.on { margin: 0 0 2px; font-size: 12px; color: var(--color-neutral-content-weak, #787c7e); }
+.on a { color: #0079d3; text-decoration: none; }
+.on a:hover { text-decoration: underline; }
 .copy.unsettled .label { background: #65686b; }
 .author .gone { color: var(--color-neutral-content-weak, #787c7e); }
 .byline { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; }
@@ -171,15 +174,18 @@ ${HEAD_STYLES}
 // How long ago, to two units ("3 days, 4 hours ago"), as the user asked
 // (12-02), the date and time on hover. A time ahead of this browser's clock
 // counts as now.
-const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 1000))
+export const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 1000))
 const fullTime = (ms: number) => new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
-// When the copy was stored, short in its line, and where, when pointed at
+// When the copy was stored, short in its line, and where, when pointed at:
+// on a community's comment page, for one read only there (held low 33)
 export const copyDetail = (readAt: number) => `Your copy, stored ${ago(readAt)}`
-export const copyDetailTitle = (readAt: number) =>
-    `Stored locally in this browser when you read it, ${fullTime(readAt)}`
-const storedLine = (readAt: number) => {
-    const detail = element('span', 'detail', copyDetail(readAt))
-    detail.title = copyDetailTitle(readAt)
+export const copyDetailTitle = (readAt: number, listedIn?: string) =>
+    `Stored locally in this browser when you read it` +
+    (listedIn ? ` on ${communityLabel(listedIn)}'s comment page` : '') +
+    `, ${fullTime(readAt)}`
+const storedLine = (copy: ShownCopy) => {
+    const detail = element('span', 'detail', copyDetail(copy.readAt))
+    detail.title = copyDetailTitle(copy.readAt, copy.listingOnly ? copy.subreddit : undefined)
     return detail
 }
 
@@ -241,13 +247,28 @@ export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? D
 
 // The comment's own page on Reddit, which Reddit's row links a comment's time
 // to: this thread's address with the comment's id after it, so nothing of
-// Reddit's markup is read. None off a thread's address, as on the extension's
-// own pages, where the time is plain.
+// Reddit's markup is read; or, for a copy on a community's comment page, its
+// own thread's, from the post and community kept with it. None off a thread's
+// address otherwise, as on the extension's own pages, where the time is plain.
 const THREAD_PATH = /^\/(?:v|r|user)\/[^/?#]+\/comments\/[^/?#.]+/
-const linkOf = (id: string): string | undefined => {
+const COMMUNITY = /^[\w-]{1,32}$/
+const linkOf = (copy: ShownCopy): string | undefined => {
+    const comment = /^t1_([a-z0-9]+)$/i.exec(copy.id)?.[1]
+    const post = /^t3_([a-z0-9]+)$/i.exec(copy.post || '')?.[1]
+    if (comment && post && COMMUNITY.test(copy.subreddit || '')) {
+        return `/r/${copy.subreddit}/comments/${post}/comment/${comment}/`
+    }
     const thread = (typeof window !== 'undefined' && window.location?.pathname?.match(THREAD_PATH)?.[0]) || ''
-    const comment = /^t1_([a-z0-9]+)$/i.exec(id)?.[1]
     return thread && comment ? `${thread}/comment/${comment}/` : undefined
+}
+// A copy on a community's comment page names its thread, as the page's
+// comments do: "on" its title, or "its thread" where none was kept, linking
+// to the comment there
+const threadLine = (copy: ShownCopy) => {
+    const link = linkOf(copy)
+    const title = element(link ? 'a' : 'span', 'thread', copy.title || 'its thread')
+    if (link) title.setAttribute('href', link)
+    return element('p', 'on', 'on ', title)
 }
 
 // Who wrote it, its score and how long ago, as Reddit shows them, where known.
@@ -263,7 +284,7 @@ const authorLine = (copy: ShownCopy) => {
         )
     }
     if (copy.created) {
-        const link = linkOf(copy.id)
+        const link = linkOf(copy)
         const when = element(link ? 'a' : 'span', 'when', ago(copy.created))
         when.title = fullTime(copy.created)
         if (link) {
@@ -321,10 +342,10 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
         event.preventDefault()
         onCheck?.()
     })
-    const detail = storedLine(copy.readAt)
+    const detail = storedLine(copy)
     const author = authorLine(copy)
     const head = element('p', 'head', author, ' ', label, ' ', check, ' ', aside, ' ', detail)
-    const box = element('div', 'copy', head, warning, body)
+    const box = element('div', 'copy', ...(copy.post ? [threadLine(copy)] : []), head, warning, body)
     const gutter = element('div', 'gutter')
     root.append(style, element('div', 'row', gutter, box))
     parts.set(host, { box, head, label, state, warning, aside, check, checks: !!onCheck, author, gutter, detail })
@@ -365,7 +386,7 @@ export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
     style.textContent = BYLINE_STYLES
     const warning = warningLine()
     const label = labelElement(own?.state ?? 'removed', warning)
-    root.append(style, element('p', 'head', authorLine(copy), ' ', label, ' ', storedLine(copy.readAt)), warning)
+    root.append(style, element('p', 'head', authorLine(copy), ' ', label, ' ', storedLine(copy)), warning)
     return byline
 }
 

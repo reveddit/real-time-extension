@@ -17,7 +17,17 @@ import 'fake-indexeddb/auto'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { parseHTML, DOMParser } from 'linkedom'
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
-import { POST, THREAD, CREATED_MS, comment, thread, oldComment, oldThread } from '../reddit-markup.js'
+import {
+    POST,
+    THREAD,
+    CREATED_MS,
+    comment,
+    thread,
+    oldComment,
+    oldThread,
+    listed,
+    oldListing,
+} from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { ASKED_PER_MINUTE, handleArchiveMessage, _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck } from '../../src/src/archive-check'
@@ -38,6 +48,11 @@ const record = (id, parent = POST) => ({
     seen: CREATED_MS + 1000,
 })
 const missing = n => Array.from({ length: n }, (_, i) => record(`t1_m${i.toString(36)}`))
+// A community's comment page (archive-listing.ts), and a comment read there
+// minutes before CREATED_MS, with no parent, as the listing gives none
+const COMMUNITY_PAGE = '/r/pics/comments/'
+const listedAt = minutes => CREATED_MS - minutes * 60 * 1000
+const listedRecord = (id, minutes) => ({ ...record(id, ''), created: listedAt(minutes) })
 
 let document, checks
 const placed = id => document.querySelector(`.rev-inserted-comment[data-rev-id="${id}"]`)
@@ -98,6 +113,34 @@ const ROWS = [
         within: STABLE_MS + 200,
         shown: () => !!placed('t1_gone'),
     },
+    {
+        way: 'a comment a community’s comment page no longer lists, and its note, at the page’s arrival',
+        old: true,
+        path: COMMUNITY_PAGE,
+        kept: [listedRecord('t1_l1', 3)],
+        page: () => oldListing([listed('t1_l2', listedAt(2)), listed('t1_l0', listedAt(4))], { rendered: Date.now() }),
+        within: 100,
+        shown: () =>
+            !!document.querySelector(`#siteTable > .rev-inserted-comment > .${KEPT_COPY}`) &&
+            !!document.querySelector('.rev-archive-note'),
+    },
+    {
+        way: 'Reddit’s mark on a comment a community’s comment page lists, at the page’s arrival',
+        old: true,
+        path: COMMUNITY_PAGE,
+        kept: [listedRecord('t1_l1', 3)],
+        page: () =>
+            oldListing(
+                [
+                    listed('t1_l2', listedAt(2)),
+                    listed('t1_l1', listedAt(3), { kind: 'reddit' }),
+                    listed('t1_l0', listedAt(4)),
+                ],
+                { rendered: Date.now() },
+            ),
+        within: 100,
+        shown: () => !!document.querySelector(`#thing_t1_l1 > .entry .${KEPT_COPY}`),
+    },
 ]
 
 describe('a kept copy shows at once', () => {
@@ -120,32 +163,35 @@ describe('a kept copy shows at once', () => {
         vi.useRealTimers()
     })
 
-    it.each(ROWS.map(row => [row.way, row]))('%s', async (_, { old, kept, page, before, within, shown }) => {
-        await keepComments(kept)
-        const url = `https://${old ? 'old' : 'www'}.reddit.com${THREAD}`
-        const sender = { tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url }
-        browserMock.runtime.sendMessage = async message => {
-            if (message.action === 'archive-check') checks++
-            return structuredClone(await handleArchiveMessage(structuredClone(message), sender))
-        }
-        browserMock.runtime.onMessage = { addListener: () => {} }
-        const parsed = parseHTML(
-            `<!doctype html><html${old ? '' : ' device="desktop"'}><body><shreddit-app><main>${page()}</main></shreddit-app></body></html>`,
-            { location: { pathname: THREAD } },
-        )
-        document = parsed.document
-        for (const [name, value] of Object.entries({
-            window: parsed.window,
-            document,
-            MutationObserver: parsed.window.MutationObserver,
-            Node: parsed.window.Node,
-            DOMParser,
-        })) {
-            vi.stubGlobal(name, value)
-        }
-        await startArchive(!old)
-        await before?.()
-        await run(within)
-        expect(shown()).toBe(true)
-    })
+    it.each(ROWS.map(row => [row.way, row]))(
+        '%s',
+        async (_, { old, path = THREAD, kept, page, before, within, shown }) => {
+            await keepComments(kept)
+            const url = `https://${old ? 'old' : 'www'}.reddit.com${path}`
+            const sender = { tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url }
+            browserMock.runtime.sendMessage = async message => {
+                if (message.action === 'archive-check') checks++
+                return structuredClone(await handleArchiveMessage(structuredClone(message), sender))
+            }
+            browserMock.runtime.onMessage = { addListener: () => {} }
+            const parsed = parseHTML(
+                `<!doctype html><html${old ? '' : ' device="desktop"'}><body><shreddit-app><main>${page()}</main></shreddit-app></body></html>`,
+                { location: { pathname: path, search: '', origin: url.slice(0, url.indexOf('/', 8)), href: url } },
+            )
+            document = parsed.document
+            for (const [name, value] of Object.entries({
+                window: parsed.window,
+                document,
+                MutationObserver: parsed.window.MutationObserver,
+                Node: parsed.window.Node,
+                DOMParser,
+            })) {
+                vi.stubGlobal(name, value)
+            }
+            await startArchive(!old)
+            await before?.()
+            await run(within)
+            expect(shown()).toBe(true)
+        },
+    )
 })

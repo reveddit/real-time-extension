@@ -56,6 +56,12 @@ export interface MarkupConfig {
     // included, that mark a moderator's view: a check there reads only a
     // removal mark, an author's deletion or nothing, never live
     moderatorViewAttributes: string[]
+    // Old reddit's comment page of a community (archive-listing.ts): the id of
+    // the list the server sent, whose comments are kept and judged, and the
+    // class of the line that says when the server rendered the page. A name
+    // added finds them where Reddit moves them; neither can mark a comment.
+    listingTableIds: string[]
+    renderLineClasses: string[]
 }
 export interface RemovalMark {
     name: string
@@ -80,6 +86,9 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     removalClasses: ['spam'],
     // New reddit's moderator menus, old reddit's things
     moderatorViewAttributes: ['mod-mode', 'data-can-ban'],
+    // #siteTable, and the footer's <p class="bottommenu debuginfo">
+    listingTableIds: ['siteTable'],
+    renderLineClasses: ['debuginfo'],
 }
 
 // Each list's name in the feed
@@ -97,6 +106,8 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     removalMarks: 'removal_marks',
     removalClasses: 'removal_classes',
     moderatorViewAttributes: 'moderator_view_attributes',
+    listingTableIds: 'listing_table_ids',
+    renderLineClasses: 'render_line_classes',
 }
 // The lists of names; removalMarks, whose entries carry values, is merged apart
 type NameField = Exclude<keyof MarkupConfig, 'removalMarks'>
@@ -108,7 +119,12 @@ const ATTRIBUTE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
 // A class name, or a value that marks a removal: letters, digits, _ and -, up
 // to 40 characters
 const CLASS_NAME = /^[A-Za-z0-9_-]{1,40}$/
-const PATTERNS: Partial<Record<NameField, RegExp>> = { redditRemovalClasses: CLASS_NAME, removalClasses: CLASS_NAME }
+const PATTERNS: Partial<Record<NameField, RegExp>> = {
+    redditRemovalClasses: CLASS_NAME,
+    removalClasses: CLASS_NAME,
+    listingTableIds: CLASS_NAME,
+    renderLineClasses: CLASS_NAME,
+}
 const MAX_NAMES = 8
 
 // The built-in marks with the feed's: a feed entry for an attribute already

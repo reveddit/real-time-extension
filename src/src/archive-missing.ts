@@ -53,6 +53,7 @@ import {
     OPEN_REMOVALS,
     MAX_ASKED,
     MAX_CHECKED_AT_ONCE,
+    LISTING_CHECKS_PER_HOUR,
     dueForCheck,
     communityLabel,
     KeptRef,
@@ -81,7 +82,7 @@ const ANY_MORE = `${MORE_REPLIES}, ${TOP_LEVEL_LOADERS}, shreddit-comment > ${DE
 const OLD_ANY_MORE = '.commentarea .morechildren, .commentarea .deepthread'
 export const NOTE = 'rev-archive-note'
 // Over the tab's asks a minute, or another check running: again after this
-const AGAIN_MS = 60 * 1000
+export const AGAIN_MS = 60 * 1000
 // Most comments a page checks on its own in one visit, each its own page read,
 // so a thread that lost many costs a few reads a visit: those no check has
 // read yet first, then the highest on the page. The rest wait for later
@@ -93,7 +94,7 @@ export const message = (request: object): Promise<any> => browser.runtime.sendMe
 
 // A comment known neither removed nor anything else yet: no check has read it,
 // nor has a tombstone said
-const unsettled = (ref?: KeptRef) => !ref?.checkedAt && !ref?.removedAt
+export const unsettled = (ref?: { checkedAt?: number; removedAt?: number }) => !ref?.checkedAt && !ref?.removedAt
 // A comment a check found live, not known removed since: where the page leaves
 // it out, it's neither shown nor counted, and its kept replies go where its
 // copy would have (K1). A removal the page shows is shown whatever this says.
@@ -102,7 +103,10 @@ const liveGap = (ref?: KeptRef) => !!ref?.liveAt && !ref.removedAt && !ref.delet
 // moderators or by Reddit itself; that Reddit's page didn't say, as the last
 // check found, on later visits too (the user, 12-03) until a live read clears
 // it; or that it isn't known yet
-const restingState = (ref?: KeptRef, copy?: ShownCopy): CopyState => {
+export const restingState = (
+    ref?: { checkedAt?: number; removedAt?: number; byReddit?: true },
+    copy?: ShownCopy,
+): CopyState => {
     const removal = ref?.removedAt ? ref : copy?.removedAt ? copy : undefined
     if (removal) return removal.byReddit ? 'reddit' : 'removed'
     return ref?.checkedAt ? 'unknown' : 'unsettled'
@@ -259,7 +263,7 @@ const oldRedditView = (post: string, focus: string): PageView => {
     }
 }
 
-const STYLES = `
+export const NOTE_STYLES = `
 :host { display: block; margin: 8px 0; }
 .note {
     border-left: 3px solid #ff585b;
@@ -293,13 +297,17 @@ ${FROM_STYLES}
 .more a:hover { text-decoration: underline; }
 `
 
-const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
-const WHY_STOPPED: Record<string, string> = {
+export const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
+export const WHY_STOPPED: Record<string, string> = {
     busy: 'Reddit is being read for something else just now, so the rest are checked in a minute.',
     resting: 'Reddit asked the extension to slow down, so the rest wait for your next visit.',
     failed: "Reddit didn't answer, so the rest wait for your next visit.",
+    // Only on communities' comment pages (archive-background.ts checkListing)
+    hourly:
+        `Communities' comment pages get at most ${LISTING_CHECKS_PER_HOUR} checks an hour, ` +
+        'so the rest wait for a later visit.',
 }
-const STATE_WORDS: Record<CopyState, string> = {
+export const STATE_WORDS: Record<CopyState, string> = {
     removed: 'removed by moderators',
     reddit: 'removed by Reddit',
     unsettled: 'removed or deleted',
@@ -312,7 +320,14 @@ const STATE_WORDS: Record<CopyState, string> = {
 // do, on later visits too (the user, 12-03); the deletions and the comments
 // still on Reddit that this visit's checks found, whose copies are gone; and
 // why the checks stopped
-const summaryOf = (removed: number, reddit: number, deleted: number, live: number, unknown: number, why: string) =>
+export const summaryOf = (
+    removed: number,
+    reddit: number,
+    deleted: number,
+    live: number,
+    unknown: number,
+    why: string,
+) =>
     [
         removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${comments(removed)}.`,
         reddit && `Reddit removed ${comments(reddit)} itself.`,
@@ -329,13 +344,25 @@ const summaryOf = (removed: number, reddit: number, deleted: number, live: numbe
         .join(' ')
 
 // A copy's first words, for its line in the note
-const firstWords = (html: string) => {
+export const firstWords = (html: string) => {
     const box = document.createElement('div')
     setRedditHTML(box, html)
     // Hidden, as the copy hides it until clicked
     box.querySelectorAll(`.${SPOILER_CLASS}`).forEach(spoiler => spoiler.replaceWith('[spoiler]'))
     const text = (box.textContent || '').replace(/\s+/g, ' ').trim()
     return text.length > 80 ? `${text.slice(0, 80)}…` : text
+}
+
+// A note's link to the removals page, at a community, opened by the
+// background, as the page isn't web-accessible
+export const removalsLink = (community: string) => {
+    const link = element('a', '', `removed posts and comments you read in ${communityLabel(community)}`)
+    link.setAttribute('href', '#')
+    link.addEventListener('click', event => {
+        event.preventDefault()
+        message({ action: OPEN_REMOVALS, community })
+    })
+    return element('p', 'more', 'See the ', link)
 }
 
 // One copy the note shows: in the thread, or in the note when its place isn't
@@ -733,17 +760,6 @@ export class MissingComments {
         if (!this.stopped) this.render()
     }
 
-    // The note's link to the removals page, opened by the background
-    private removalsLink() {
-        const link = element('a', '', `removed posts and comments you read in ${communityLabel(this.subreddit)}`)
-        link.setAttribute('href', '#')
-        link.addEventListener('click', event => {
-            event.preventDefault()
-            message({ action: OPEN_REMOVALS, community: this.subreddit })
-        })
-        return element('p', 'more', 'See the ', link)
-    }
-
     // A copy's line in the note, which opens it where it was folded and
     // scrolls to it
     private jump({ copy, at, state }: Shown) {
@@ -783,16 +799,18 @@ export class MissingComments {
             at.before(this.host)
         }
         const style = document.createElement('style')
-        style.textContent = STYLES
+        style.textContent = NOTE_STYLES
         const inThread = entries.filter(entry => !entry.inNote)
         const inNote = entries.filter(entry => entry.inNote)
+        // Not "here" when one was read only on a community's comment page
+        const where = entries.some(entry => entry.copy.listingOnly) ? '' : ' here'
         const lines = [
             fromLine(),
             entries.length &&
                 element(
                     'p',
                     'status',
-                    `${comments(entries.length)} you read here ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now`,
+                    `${comments(entries.length)} you read${where} ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now`,
                 ),
             inThread.length &&
                 element(
@@ -811,7 +829,7 @@ export class MissingComments {
                 ),
             ...inNote.map(entry => entry.host),
             said && element('p', 'told', said),
-            this.subreddit && this.removalsLink(),
+            this.subreddit && removalsLink(this.subreddit),
         ].filter(Boolean) as HTMLElement[]
         this.root.replaceChildren(style, element('div', 'note', ...lines))
     }

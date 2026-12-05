@@ -513,7 +513,16 @@ describe("the login recovery, which asks reddit who's logged in on its own", () 
 describe("the personal archive's clicked check, which reads pages on its own", () => {
     const THREAD_PAGE = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
     const fromTab = id => ({ tab: { id, url: THREAD_PAGE }, frameId: 0, url: THREAD_PAGE })
-    const read = id => ({ id, post: 't3_abc123', parent: 't3_abc123', subreddit: 'pics', author: 'someone', created: 1, html: '<p>Words</p>', seen: Date.now() })
+    const read = id => ({
+        id,
+        post: 't3_abc123',
+        parent: 't3_abc123',
+        subreddit: 'pics',
+        author: 'someone',
+        created: 1,
+        html: '<p>Words</p>',
+        seen: Date.now(),
+    })
     const check = (tab, ids) => background.send({ action: 'archive-check', post: 't3_abc123', ids }, fromTab(tab))
     // An answer, with the fake clock moved on meanwhile for the fetcher's deadlines
     const answered = async promise => {
@@ -522,7 +531,12 @@ describe("the personal archive's clicked check, which reads pages on its own", (
         await until('answered', () => answer)
         return answer.value
     }
-    const removedPage = url => res(200, commentPage(`t1_${String(url).match(/\/comment\/([a-z0-9]+)\//)[1]}`, { kind: 'removed' }), 'text/html')
+    const removedPage = url =>
+        res(
+            200,
+            commentPage(`t1_${String(url).match(/\/comment\/([a-z0-9]+)\//)[1]}`, { kind: 'removed' }),
+            'text/html',
+        )
     beforeEach(async () => {
         await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
         _resetArchiveBackground()
@@ -569,6 +583,30 @@ describe("the personal archive's clicked check, which reads pages on its own", (
         expect(pagesAsked).toBe(0)
         await endEveryCheck()
         await expectTheRule()
+    })
+
+    // A community's comment page checks the same pages on its own (archive-listing.ts)
+    it("reads one page at a time when a community comment page's own check and a thread's click come at once", async () => {
+        const LISTING = 'https://old.reddit.com/r/pics/comments/'
+        await keepComments([{ ...read('t1_c'), parent: '' }])
+        const pages = []
+        let mostPages = 0
+        vi.stubGlobal('fetch', async url => {
+            if (!String(url).includes('/comment/')) return res(500, '')
+            return new Promise(resolve => {
+                pages.push(() => resolve(removedPage(url)))
+                mostPages = Math.max(mostPages, pages.length)
+            })
+        })
+        const listing = background.send(
+            { action: 'archive-listing-check', community: 'pics', ids: ['t1_c'] },
+            { tab: { id: 3, url: LISTING }, frameId: 0, url: LISTING },
+        )
+        await until('a page asked for', () => pages.length === 1)
+        expect(await answered(check(2, ['t1_b']))).toEqual({ ok: false, error: 'busy' })
+        pages.splice(0).forEach(answer => answer())
+        expect(await answered(listing)).toMatchObject({ ok: true, verdicts: { t1_c: 'removed' } })
+        expect(mostPages).toBe(1)
     })
 
     it('leaves nothing marked running after a click whose read failed: the next click reads', async () => {

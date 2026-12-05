@@ -26,6 +26,18 @@ export const ARCHIVE_INVITE = 'archive-invite'
 // The note's link to the removals page, for the thread's community: the page
 // isn't web-accessible, so the background opens it
 export const OPEN_REMOVALS = 'archive-open-removals'
+// Step 2 (SUBREDDIT-REMOVALS-PLAN-2026-12.md): old reddit's comment page of one
+// community, /r/SUB/comments/ (archive-listing.ts), each message bound to the
+// community its tab shows. Saving the comments it lists; the kept comments its
+// stretch leaves out (gaps), which a first page answers with the stretch its
+// note links back to; their copies, and those of the comments it lists with
+// Reddit's mark; checks across the community's posts; and drops of copies
+// whose words it lists erased.
+export const ARCHIVE_LISTING_SAVE = 'archive-listing-save'
+export const ARCHIVE_LISTING_GAPS = 'archive-listing-gaps'
+export const ARCHIVE_LISTING_SHOW = 'archive-listing-show'
+export const ARCHIVE_LISTING_CHECK = 'archive-listing-check'
+export const ARCHIVE_LISTING_DROP = 'archive-listing-drop'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -43,6 +55,11 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_CHECK,
     ARCHIVE_INVITE,
     OPEN_REMOVALS,
+    ARCHIVE_LISTING_SAVE,
+    ARCHIVE_LISTING_GAPS,
+    ARCHIVE_LISTING_SHOW,
+    ARCHIVE_LISTING_CHECK,
+    ARCHIVE_LISTING_DROP,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -129,7 +146,8 @@ export interface KeptRef {
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
 export const MAX_KEPT_HTML = 40000
 
-// A comment as a thread page shows it. seen is when it was read there.
+// A comment as a thread page shows it, or a community's comment page lists
+// it, whose parent it doesn't give. seen is when it was read there.
 export interface PageComment {
     id: string
     post: string
@@ -158,6 +176,68 @@ export interface ShownCopy {
     removedAt?: number
     byReddit?: true
     deleted?: true
+    // Read only on a community's comment page, never on its thread's
+    listingOnly?: true
+    // On a community's comment page, where each copy names its thread: its
+    // post, community and title, where kept
+    post?: string
+    subreddit?: string
+    title?: string
+}
+
+// Step 2's judge, on a community's comment page
+// Most comments a listing page lists, at limit=100
+export const MAX_LISTED = 100
+// Most kept comments one stretch's answer names
+export const MAX_GAPS = 200
+// A comment posted less than this before the page was rendered may not be
+// listed yet: a margin, not a measured lag (Phase 0 item 2)
+export const LISTED_AFTER_MS = 5 * 60 * 1000
+// Automatic checks of listings' copies an hour, across every listing page
+// (archive-background.ts); a person's own check isn't counted
+export const LISTING_CHECKS_PER_HOUR = 10
+// Comment ids as Reddit gives them out, in order: by length, then as strings.
+// Never as numbers: 13 base36 characters are past what a JavaScript number
+// holds exactly, and a 7-character id is older than any 13-character one.
+export const compareIds = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)
+// A comment as a listing page lists it, for the background's answer
+export interface ListedComment {
+    id: string
+    created: number
+}
+// Two comments next to each other on a listing page, newest first: times
+// never rising, and ids falling, except within one second, where Reddit's
+// order of ids can swap (held low 10)
+export const inListOrder = (newer: ListedComment, older: ListedComment) =>
+    newer.created >= older.created &&
+    newer.id !== older.id &&
+    (compareIds(newer.id, older.id) > 0 || Math.floor(newer.created / 1000) === Math.floor(older.created / 1000))
+// The community whose comment page a path is, old reddit's /r/SUB/comments/,
+// or none: never r/all, r/popular, r/friends or r/mod, nor communities
+// combined (r/a+b), whose comments come from many (the user, 12-03)
+const LISTING_PATH = /^\/r\/([A-Za-z0-9_]{1,32})\/comments\/?$/
+const NOT_LISTINGS = ['all', 'popular', 'friends', 'mod']
+export const listingCommunity = (path: string): string => {
+    const name = LISTING_PATH.exec(path)?.[1] || ''
+    return name && !NOT_LISTINGS.includes(name.toLowerCase()) ? name : ''
+}
+// A kept comment of the page's community posted inside its stretch that it
+// doesn't list, by the judge's rule (archive-store.ts listingGaps)
+export interface ListingGap {
+    id: string
+    post: string
+    created: number
+    checkedAt?: number
+    removedAt?: number
+    byReddit?: true
+}
+// A first page's stretch: its oldest and newest comments, and when it was
+// read. The store keeps two a community, the latest and the one before it,
+// for the note's link back.
+export interface ListingStretch {
+    oldest: string
+    newest: string
+    readAt: number
 }
 
 // A community as Reddit names it: a profile's (u_name) as u/name

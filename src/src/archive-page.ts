@@ -6,7 +6,7 @@
 // stops, and the background tells it when the archive is turned off or
 // cleared, and when copies are dropped or forgotten.
 import browser from 'webextension-polyfill'
-import { DELETED_AUTHOR, getFullIDsFromPath, isErasedText, isTitleStandIn, VIEWER_BLOCKED } from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath, isTitleStandIn, VIEWER_BLOCKED } from './common'
 import {
     attributeOf,
     commentIdOf,
@@ -27,9 +27,11 @@ import {
     utcMs,
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
-import { keptCommentHTML, keptCommentText, observe } from './dom-helpers'
+import { observe } from './dom-helpers'
+import { wordsOf } from './archive-words'
 import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEPT_COPY } from './archive-fill'
 import { MissingComments, message, NOTE } from './archive-missing'
+import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
 import { orphaned } from './run-token'
 import {
@@ -42,8 +44,8 @@ import {
     ARCHIVE_FORGOTTEN,
     MAX_SAVE_BATCH,
     MAX_ASKED,
-    MAX_KEPT_HTML,
     MAX_TITLE,
+    listingCommunity,
     PageComment,
     ShownCopy,
 } from './archive-messages'
@@ -61,20 +63,6 @@ const OLD_REDDIT_COMMENT = '.thing.comment'
 // A score, where the page shows one (comment-dom.ts newRedditScore, oldRedditScore)
 const withScore = (score: number | undefined) => (score === undefined ? {} : { score })
 
-// What an author's edit erased: words of "[deleted]" or "[removed]", or
-// Reddit's own forms typed as words (isErasedText), or none at all, with
-// nothing but empty wrappers left. Its copy goes, as a deletion's does (the
-// user, 11-30). A picture or anything else unknown left in it isn't nothing.
-// Reddit's own stand-in, which its markup marks as its removal (comment-dom.ts
-// newRedditMark, oldRedditMark), is read before this, never as words.
-const isErased = (words: Element) => {
-    const text = (words.textContent || '').trim()
-    return isErasedText(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
-}
-// A tombstone's notice, should one ever sit where the words of an account
-// deleted since go: Reddit's, not the author's, so the same
-const NOTICE = /^comment (?:removed by (?:moderator|reddit)|deleted by user)$/i
-
 interface PageContext {
     post: string
     subreddit: string
@@ -87,21 +75,8 @@ interface PageContext {
 const isOwn = (author: string, { me }: PageContext) => !!me && author.toLowerCase() === me.toLowerCase()
 // Not the reader's own, which monitoring has, nor one Reddit hides from them
 const isKeepable = (author: string, ctx: PageContext) => !!author && author !== VIEWER_BLOCKED && !isOwn(author, ctx)
-// A comment read for keeping, or found erased. Past the cap only an erasure
-// is looked for, which costs no reduction of the words. Words whose reduced
-// HTML runs too long, such as a big table, are kept as their words alone.
+// A comment read for keeping, or found erased (archive-words.ts wordsOf)
 type Read = PageComment | 'erased' | undefined
-const wordsOf = (words: Element | null | undefined, keep: boolean, author: string): string | 'erased' | undefined => {
-    if (!words) return undefined
-    const shown = (words.textContent || '').trim()
-    if (author === DELETED_AUTHOR && NOTICE.test(shown)) return undefined
-    if (isErased(words)) return 'erased'
-    if (!keep) return undefined
-    const html = keptCommentHTML(words)
-    if (html.length <= MAX_KEPT_HTML) return html
-    const text = keptCommentText(words)
-    return text.length <= MAX_KEPT_HTML ? text : undefined
-}
 
 function newRedditComment(el: Element, ctx: PageContext, seen: number, keep: boolean): Read {
     const markup = getMarkupConfig()
@@ -446,7 +421,17 @@ class Arrival {
     }
 }
 
-let current: Arrival | undefined
+// The watch of the page now: a thread's, or a community's comment page's
+// (archive-listing.ts)
+interface PageWatch {
+    readonly path: string
+    stopped: boolean
+    stop(sendFirst?: boolean): void
+    recount(): void
+    dropped(ids: string[]): void
+    forgotten(ids: string[]): void
+}
+let current: PageWatch | undefined
 // The thread's offer of the archive while it's off (archive-invite.ts), which
 // stays on its thread's page
 let invite: ThreadInvite | undefined
@@ -496,8 +481,10 @@ export async function startArchive(isNewReddit: boolean) {
     firstArrival = false
     const path = window.location.pathname
     const [post, comment, , subreddit] = getFullIDsFromPath(path)
-    // Threads only, not profiles or listings
-    if (!post || !subreddit) return
+    // Threads, and old reddit's comment page of one community (Step 2), not
+    // profiles or other listings. New reddit has no such page.
+    const community = isNewReddit ? '' : listingCommunity(path)
+    if (!community && (!post || !subreddit)) return
     const start = starts
     const [state, stored] = await Promise.all([
         message({ action: ARCHIVE_STATE }),
@@ -506,18 +493,21 @@ export async function startArchive(isNewReddit: boolean) {
     if (start !== starts || window.location.pathname !== path) return
     if (!state?.ok) {
         // Off: a thread showing a moderator's removal offers it, if the background says to
-        if (!state?.invite) dropInvite()
+        if (!state?.invite || !post) dropInvite()
         else if (invite) invite.recount()
         else invite = new ThreadInvite(isNewReddit, post)
         return
     }
     // On: an offer still asking goes, and one its person answered here stays, saying it's on
     if (!invite?.turnedOnHere) dropInvite()
-    current = new Arrival(
-        isNewReddit,
-        { post, subreddit, single: !!comment, focus: comment || '', me: String(stored.last_logged_in_user || '') },
-        presentSeen,
-    )
+    const me = String(stored.last_logged_in_user || '')
+    current = community
+        ? new CommentPage(community, me, presentSeen)
+        : new Arrival(
+              isNewReddit,
+              { post: post!, subreddit: subreddit!, single: !!comment, focus: comment || '', me },
+              presentSeen,
+          )
 }
 
 // What an earlier run of this script left on the page, as when an update

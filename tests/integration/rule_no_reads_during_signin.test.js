@@ -108,7 +108,20 @@ const FROM_REDDIT_TAB = { tab: { id: 7, url: REDDIT_PAGE }, url: REDDIT_PAGE }
 // kept, for its clicked check (archive-check.ts)
 const THREAD_PAGE = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
 const FROM_THREAD_TAB = { tab: { id: 8, url: THREAD_PAGE }, frameId: 0, url: THREAD_PAGE }
-const KEPT = { id: 't1_kept1', post: 't3_abc123', parent: 't3_abc123', subreddit: 'pics', author: 'someone', created: 1, html: '<p>Words</p>', seen: Date.now() }
+const KEPT = {
+    id: 't1_kept1',
+    post: 't3_abc123',
+    parent: 't3_abc123',
+    subreddit: 'pics',
+    author: 'someone',
+    created: 1,
+    html: '<p>Words</p>',
+    seen: Date.now(),
+}
+// A community's comment page (archive-listing.ts), whose own checks read the
+// same pages, capped by the hour
+const LISTING_PAGE = 'https://old.reddit.com/r/pics/comments/'
+const FROM_LISTING_TAB = { tab: { id: 10, url: LISTING_PAGE }, frameId: 0, url: LISTING_PAGE }
 const REVEDDIT_PAGE = 'https://www.reveddit.com/v/spez/'
 const FROM_REVEDDIT_TAB = { tab: { id: 9, url: REVEDDIT_PAGE }, url: REVEDDIT_PAGE }
 // A Firefox private window's and a container tab's own logins, in their stores
@@ -237,6 +250,21 @@ const ROWS = [
         },
         // It says why, and the comment waits for another click
         check: answer => expect(answer).toMatchObject({ ok: true, verdicts: {}, later: [KEPT.id], stopped: 'busy' }),
+    },
+    {
+        name: "a community comment page's own check of comments it no longer lists",
+        drive: async () => {
+            await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+            _resetArchiveBackground()
+            await keepComments([{ ...KEPT, id: 't1_listed1', parent: '', seen: Date.now() }])
+            return background.send(
+                { action: 'archive-listing-check', community: 'pics', ids: ['t1_listed1'] },
+                FROM_LISTING_TAB,
+            )
+        },
+        // The comment waits for a later visit, and the hour keeps its room
+        check: answer =>
+            expect(answer).toMatchObject({ ok: true, verdicts: {}, later: ['t1_listed1'], stopped: 'busy' }),
     },
     {
         name: 'the bridge, relayed from a reveddit.com tab',

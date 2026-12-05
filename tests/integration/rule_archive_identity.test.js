@@ -8,6 +8,9 @@
 // or the one it just left, and never move a kept comment to another post.
 // Where a private window's or container's tab goes isn't noted at all.
 //
+// A community's comment page (archive-listing.ts) has old reddit's markup only on
+// www and old reddit: its messages come from there, bound to that community.
+//
 // Each row is one sender, or one way a batch meets the tab's threads. Add a row
 // for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
 
@@ -46,8 +49,31 @@ const MESSAGES = {
     'archive-check': { action: 'archive-check', post: POST, ids: ['t1_a'] },
     'archive-invite': { action: 'archive-invite', answer: 'no' },
     'archive-open-removals': { action: 'archive-open-removals', community: 'pics' },
+    'archive-listing-save': {
+        action: 'archive-listing-save',
+        community: 'pics',
+        comments: [record('t1_a', POST, { parent: '' })],
+    },
+    'archive-listing-gaps': {
+        action: 'archive-listing-gaps',
+        community: 'pics',
+        listed: [
+            { id: 't1_c', created: NOW - 60000 },
+            { id: 't1_b', created: NOW - 120000 },
+        ],
+        renderedAt: NOW,
+        first: true,
+    },
+    'archive-listing-show': { action: 'archive-listing-show', community: 'pics', ids: ['t1_a'], unsettled: true },
+    'archive-listing-check': { action: 'archive-listing-check', community: 'pics', ids: ['t1_a'] },
+    'archive-listing-drop': { action: 'archive-listing-drop', community: 'pics', ids: ['t1_a'] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
+// A community's comment page, and the address each message comes from
+const LISTING = '/r/pics/comments/'
+const LISTING_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-listing-'))
+const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => !LISTING_ACTIONS.includes(action))
+const addressOf = action => (LISTING_ACTIONS.includes(action) ? LISTING : THREAD)
 
 // A tab's content script, as the browser describes it
 const tabSender = (url, tab = {}, frameId = 0) => ({
@@ -91,16 +117,19 @@ afterEach(() => {
 const kept = async () => (await archiveUsage()).comments
 
 describe('who may reach the personal archive', () => {
+    // Each sender at the address its message comes from
     const refused = [
-        ['a Firefox private window', tabSender(WWW + THREAD, { incognito: true })],
-        ['a Firefox container tab', tabSender(WWW + THREAD, { cookieStoreId: 'firefox-container-1' })],
-        ['a reveddit.com tab', tabSender('https://www.reveddit.com' + THREAD)],
-        ['another Reddit address', tabSender('https://chat.reddit.com' + THREAD)],
-        ['another site', tabSender('https://example.com' + THREAD)],
-        ['a frame inside a Reddit tab', tabSender(WWW + THREAD, {}, 3)],
-        ['a message with no tab or page', {}],
+        ['a Firefox private window', path => tabSender(WWW + path, { incognito: true })],
+        ['a Firefox container tab', path => tabSender(WWW + path, { cookieStoreId: 'firefox-container-1' })],
+        ['a reveddit.com tab', path => tabSender('https://www.reveddit.com' + path)],
+        ['another Reddit address', path => tabSender('https://chat.reddit.com' + path)],
+        ['another site', path => tabSender('https://example.com' + path)],
+        ['a frame inside a Reddit tab', path => tabSender(WWW + path, {}, 3)],
+        ['a message with no tab or page', () => ({})],
     ]
-    const cases = refused.flatMap(([who, sender]) => ARCHIVE_PAGE_ACTIONS.map(action => [action, who, sender]))
+    const cases = refused.flatMap(([who, sender]) =>
+        ARCHIVE_PAGE_ACTIONS.map(action => [action, who, sender(addressOf(action))]),
+    )
 
     it.each(cases)('refuses %s from %s, and keeps nothing', async (action, _, sender) => {
         expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
@@ -108,11 +137,36 @@ describe('who may reach the personal archive', () => {
     })
 
     // sh.reddit.com is new reddit for an account set to old reddit
-    it.each(ARCHIVE_PAGE_ACTIONS)('takes %s from a www, an old reddit and an sh reddit tab', async action => {
+    it.each(THREAD_ACTIONS)('takes %s from a www, an old reddit and an sh reddit tab', async action => {
         for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
             expect(await background.send(MESSAGES[action], tabSender(host + THREAD))).toMatchObject({ ok: true })
         }
     })
+
+    // sh reddit serves new reddit's markup, which lists no community's comments.
+    // Each refused address is a tab of its own, which never showed the page.
+    it.each(LISTING_ACTIONS)(
+        'takes %s from a www and an old reddit comment page, and from no other page',
+        async action => {
+            for (const host of [WWW, 'https://old.reddit.com']) {
+                expect(await background.send(MESSAGES[action], tabSender(host + LISTING))).toMatchObject({ ok: true })
+            }
+            const others = [
+                'https://sh.reddit.com' + LISTING,
+                WWW + THREAD,
+                WWW + '/r/news/comments/',
+                WWW + '/r/all/comments/',
+                WWW + '/r/pics+news/comments/',
+                WWW + '/r/pics/',
+                WWW + '/r/pics/comments/?limit=100',
+            ]
+            for (const [i, address] of others.entries()) {
+                const answer = await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))
+                if (address.endsWith('?limit=100')) expect(answer).toMatchObject({ ok: true })
+                else expect(answer).toEqual(FORBIDDEN)
+            }
+        },
+    )
 
     // Chrome's own frame for a page being left or put in the back/forward
     // cache: another frameId, and a tab that may show the next site already
@@ -124,9 +178,12 @@ describe('who may reach the personal archive', () => {
         url,
     })
 
-    it.each(['pending_deletion', 'cached'])('takes the last batch of a Reddit page left for another site (%s)', async lifecycle => {
-        expect(await background.send(MESSAGES['archive-save'], leaving(lifecycle))).toEqual({ ok: true, kept: 1 })
-    })
+    it.each(['pending_deletion', 'cached'])(
+        'takes the last batch of a Reddit page left for another site (%s)',
+        async lifecycle => {
+            expect(await background.send(MESSAGES['archive-save'], leaving(lifecycle))).toEqual({ ok: true, kept: 1 })
+        },
+    )
 
     it('refuses a page Chrome is prerendering, a frame inside a page, and another site being left', async () => {
         const senders = [
@@ -135,7 +192,8 @@ describe('who may reach the personal archive', () => {
             leaving('pending_deletion', 'https://example.com' + THREAD),
         ]
         for (const sender of senders) {
-            for (const action of ARCHIVE_PAGE_ACTIONS) expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
+            for (const action of ARCHIVE_PAGE_ACTIONS)
+                expect(await background.send(MESSAGES[action], sender)).toEqual(FORBIDDEN)
         }
         expect(await kept()).toBe(0)
     })
@@ -155,7 +213,9 @@ describe('who may reach the personal archive', () => {
         await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
         const set = vi.spyOn(browserMock.storage.local, 'set').mockRejectedValueOnce(new Error('disk'))
         try {
-            expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE })).toMatchObject({ ok: false })
+            expect(await background.send({ action: 'archive-clear' }, { url: OPTIONS_PAGE })).toMatchObject({
+                ok: false,
+            })
         } finally {
             set.mockRestore()
         }
@@ -176,7 +236,7 @@ describe('who may reach the personal archive', () => {
     it("answers nothing in Chrome's incognito copy, and tells its options page where the copies are", async () => {
         chrome.extension.inIncognitoContext = true
         for (const action of ARCHIVE_PAGE_ACTIONS) {
-            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+            expect(await background.send(MESSAGES[action], tabSender(WWW + addressOf(action)))).toEqual(FORBIDDEN)
         }
         expect(await background.send({ action: 'archive-usage' }, { url: OPTIONS_PAGE })).toEqual({
             ok: false,
@@ -196,7 +256,7 @@ describe('who may reach the personal archive', () => {
             'archive-open-removals': { ok: true },
         }
         for (const action of ARCHIVE_PAGE_ACTIONS) {
-            expect(await background.send(MESSAGES[action], tabSender(WWW + THREAD))).toEqual(
+            expect(await background.send(MESSAGES[action], tabSender(WWW + addressOf(action)))).toEqual(
                 offering[action] || { ok: false, error: 'off' },
             )
         }
@@ -217,7 +277,10 @@ describe('the removals page, and the link that opens it', () => {
             communities: [{ name: 'pics', removed: 1, unconfirmed: 0 }],
             total: 1,
         })
-        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({
+            ok: true,
+            forgotten: 1,
+        })
         expect(await kept()).toBe(0)
     })
 
@@ -231,12 +294,24 @@ describe('the removals page, and the link that opens it', () => {
         })
         try {
             await removed()
-            expect(await background.send({ action: 'archive-forget', ids: ['t1_never'] }, removalsTab())).toEqual({ ok: true, forgotten: 0 })
-            expect(await background.send({ action: 'archive-forget', community: 'news' }, removalsTab())).toEqual({ ok: true, forgotten: 0 })
-            expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+            expect(await background.send({ action: 'archive-forget', ids: ['t1_never'] }, removalsTab())).toEqual({
+                ok: true,
+                forgotten: 0,
+            })
+            expect(await background.send({ action: 'archive-forget', community: 'news' }, removalsTab())).toEqual({
+                ok: true,
+                forgotten: 0,
+            })
+            expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({
+                ok: true,
+                forgotten: 1,
+            })
             await vi.waitFor(() => expect(told).toHaveLength(1))
             await removed()
-            expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual({ ok: true, forgotten: 1 })
+            expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual({
+                ok: true,
+                forgotten: 1,
+            })
             await vi.waitFor(() => expect(told).toHaveLength(2))
         } finally {
             query.mockRestore()
@@ -265,14 +340,19 @@ describe('the removals page, and the link that opens it', () => {
 
     it("tells it in Chrome's incognito copy that private windows keep no copies, and forgets nothing", async () => {
         chrome.extension.inIncognitoContext = true
-        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({ ok: false, private: true })
+        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({
+            ok: false,
+            private: true,
+        })
         expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual(FORBIDDEN)
     })
 
     it('answers it with no tab nothing, as no page of its own', async () => {
         await removed()
         expect(await background.send({ action: 'archive-removals' }, { url: REMOVALS_PAGE })).toEqual(FORBIDDEN)
-        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, { url: REMOVALS_PAGE })).toEqual(FORBIDDEN)
+        expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, { url: REMOVALS_PAGE })).toEqual(
+            FORBIDDEN,
+        )
         expect(await kept()).toBe(1)
     })
 
@@ -294,10 +374,17 @@ describe('the removals page, and the link that opens it', () => {
     })
 
     it("opens from a Reddit tab's note for a community named as Reddit names one, and nothing else", async () => {
-        expect(await background.send({ action: 'archive-open-removals', community: 'AskHistorians' }, tabSender(WWW + THREAD))).toEqual({
+        expect(
+            await background.send(
+                { action: 'archive-open-removals', community: 'AskHistorians' },
+                tabSender(WWW + THREAD),
+            ),
+        ).toEqual({
             ok: true,
         })
-        expect(await background.send({ action: 'archive-open-removals', community: 'u_someone' }, tabSender(WWW + THREAD))).toEqual({
+        expect(
+            await background.send({ action: 'archive-open-removals', community: 'u_someone' }, tabSender(WWW + THREAD)),
+        ).toEqual({
             ok: true,
         })
         expect(opened).toEqual([
@@ -305,7 +392,9 @@ describe('the removals page, and the link that opens it', () => {
             { url: 'chrome-extension://fakeidsrc/removals.html?sr=u_someone', active: true },
         ])
         for (const community of ['', 'a b', '../options.html', 'x'.repeat(40), 'pics&sr=news', 42, undefined]) {
-            expect(await background.send({ action: 'archive-open-removals', community }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+            expect(
+                await background.send({ action: 'archive-open-removals', community }, tabSender(WWW + THREAD)),
+            ).toEqual(FORBIDDEN)
         }
         expect(opened).toHaveLength(2)
     })
@@ -336,18 +425,28 @@ describe("a tab's comments go under its own threads", () => {
 
     it("drops a comment naming a post the tab didn't show, and keeps the rest of its batch", async () => {
         expect(await save([record('t1_a'), record('t1_b', OTHER_POST)], WWW + THREAD)).toEqual({ ok: true, kept: 1 })
-        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a', 't1_b'] }, tabSender(WWW + THREAD))).toMatchObject({
+        expect(
+            await background.send(
+                { action: 'archive-show', post: POST, ids: ['t1_a', 't1_b'] },
+                tabSender(WWW + THREAD),
+            ),
+        ).toMatchObject({
             copies: [expect.objectContaining({ id: 't1_a' })],
         })
     })
 
     it('refuses a save that would move a kept comment to another post', async () => {
         await save([record('t1_a')], WWW + THREAD)
-        expect(await save([record('t1_a', OTHER_POST, { html: '<p>Forged</p>', seen: NOW })], WWW + OTHER_THREAD)).toEqual({
+        expect(
+            await save([record('t1_a', OTHER_POST, { html: '<p>Forged</p>', seen: NOW })], WWW + OTHER_THREAD),
+        ).toEqual({
             ok: true,
             kept: 0,
         })
-        const { copies } = await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
+        const { copies } = await background.send(
+            { action: 'archive-show', post: POST, ids: ['t1_a'] },
+            tabSender(WWW + THREAD),
+        )
         expect(copies).toEqual([expect.objectContaining({ html: '<p>Words</p>' })])
     })
 
@@ -365,8 +464,12 @@ describe("a tab's comments go under its own threads", () => {
     it('shows copies only under the thread the page shows', async () => {
         await save([record('t1_a')], WWW + THREAD)
         const fromOther = tabSender(WWW + OTHER_THREAD)
-        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(FORBIDDEN)
-        expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toMatchObject({
+        expect(await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, fromOther)).toEqual(
+            FORBIDDEN,
+        )
+        expect(
+            await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_a'] }, fromOther),
+        ).toMatchObject({
             copies: [],
         })
         expect(await background.send({ action: 'archive-drop', post: OTHER_POST, ids: ['t1_a'] }, fromOther)).toEqual({
@@ -379,9 +482,11 @@ describe("a tab's comments go under its own threads", () => {
     it('answers a page whose own address lags its move within the page, by the tab’s', async () => {
         await save([record('t1_b', OTHER_POST)], WWW + OTHER_THREAD)
         const stale = { ...tabSender(WWW + OTHER_THREAD), url: WWW + THREAD }
-        expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] }, stale)).toMatchObject({
-            copies: [expect.objectContaining({ id: 't1_b' })],
-        })
+        expect(await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] }, stale)).toMatchObject(
+            {
+                copies: [expect.objectContaining({ id: 't1_b' })],
+            },
+        )
     })
 
     it('drops copies under the thread the page shows or its tab just left, and no other', async () => {
@@ -474,9 +579,15 @@ describe("a tab's comments go under its own threads", () => {
             _archiveLimits.capBytes = Math.ceil(bytes * 1.5)
             // A minute on, a second thread's comment takes it over the cap
             Date.now = () => realNow() + 61 * 1000
-            expect(await save([record('t1_b', OTHER_POST, { seen: Date.now() })], WWW + OTHER_THREAD)).toEqual({ ok: true, kept: 1 })
+            expect(await save([record('t1_b', OTHER_POST, { seen: Date.now() })], WWW + OTHER_THREAD)).toEqual({
+                ok: true,
+                kept: 1,
+            })
             expect(await kept()).toBe(1)
-            const { copies } = await background.send({ action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] }, tabSender(WWW + OTHER_THREAD))
+            const { copies } = await background.send(
+                { action: 'archive-show', post: OTHER_POST, ids: ['t1_b'] },
+                tabSender(WWW + OTHER_THREAD),
+            )
             expect(copies).toEqual([expect.objectContaining({ id: 't1_b' })])
         } finally {
             Date.now = realNow
@@ -508,7 +619,10 @@ describe("a tab's comments go under its own threads", () => {
 
     it('keeps the comments of a community Reddit shows by its id, and no other name with a colon', async () => {
         const byId = `/r/a:t5_k1hhx/comments/${POST.slice(3)}/a_title/`
-        const comments = [record('t1_a', POST, { subreddit: 'a:t5_k1hhx' }), record('t1_b', POST, { subreddit: 'a:pics' })]
+        const comments = [
+            record('t1_a', POST, { subreddit: 'a:t5_k1hhx' }),
+            record('t1_b', POST, { subreddit: 'a:pics' }),
+        ]
         expect(await save(comments, WWW + byId)).toEqual({ ok: true, kept: 1 })
     })
 
