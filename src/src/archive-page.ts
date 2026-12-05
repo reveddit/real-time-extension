@@ -33,13 +33,15 @@ import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEP
 import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
-import { PostsPage, threadPost, threadPostEl } from './archive-posts'
+import { PostOnPage, PostsPage, showThreadPostCopy, threadPost, threadPostEl } from './archive-posts'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
     ARCHIVE_SHOW,
     ARCHIVE_DROP,
+    ARCHIVE_POST_SHOW,
+    ARCHIVE_POST_DROP,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
@@ -201,9 +203,26 @@ class Arrival {
     private toSave: PageComment[] = []
     // The thread's title, once the page shows it, sent with its comments
     private title = ''
-    // The post at the top (Step 3): looked at once the page shows it, and
-    // never one Back put back. Read live, it's kept with the comments.
+    // The post at the top (Step 3): found once the page shows it, and never
+    // one Back put back. It's read when found, again as each batch goes, so a
+    // banner Reddit draws just after the post counts, and on new reddit again
+    // when Reddit adds to the post later; a batch that finds it gone from the
+    // page, as when new reddit's next page took its place, goes by its last
+    // read. What it shows is acted on as a batch goes: read live, it's kept
+    // with the comments; shown removed, by the moderators' mark or by a
+    // banner alone, its copy is asked for and drawn under it, an ask the
+    // background puts off counting as not made; deleted by its author, its
+    // copy goes. Only after a live read does a later batch act again: once a
+    // removal, a banner or a deletion is acted on, or a read made nothing of
+    // the post, later reads change nothing. Reddit's own removal of a post
+    // waits for its part of the plan.
     private postLooked = false
+    private postEl?: Element
+    private postSeen = 0
+    private postRead?: PostOnPage
+    private postDue = false
+    private postDone?: 'live' | 'removed' | 'banner' | 'deleted'
+    private postWatch?: MutationObserver
     private postToSave?: PagePost
     // Moderators' tombstones, and comments Reddit's mark is on, by id: to ask
     // about, and asked about
@@ -263,7 +282,8 @@ class Arrival {
         return true
     }
 
-    // The post, once its element is on the page: kept when read live
+    // The post, once its element is on the page, read now and acted on when
+    // the next batch goes
     private lookAtPost(seen: number) {
         if (this.postLooked || this.stopped) return
         const el = threadPostEl(this.isNewReddit, this.ctx.post)
@@ -271,11 +291,83 @@ class Arrival {
         this.postLooked = true
         if (met.has(el)) return
         met.add(el)
-        const shown = threadPost(this.isNewReddit, el, this.ctx, seen)
-        if (shown?.state === 'live') {
-            this.postToSave = shown.post
-            this.sendSoon()
+        this.postEl = el
+        this.postSeen = seen
+        this.readPost()
+        this.postDue = true
+        // Reddit adding to the post, as a banner, on new reddit: read again,
+        // and acted on once it read live
+        if (this.isNewReddit) {
+            this.postWatch = new MutationObserver(() => {
+                if (this.stopped) return
+                this.readPost()
+                if (this.postDone !== 'live') return
+                this.postDue = true
+                this.sendSoon()
+            })
+            this.postWatch.observe(el, { childList: true })
         }
+        this.sendSoon()
+    }
+
+    // The post's read, only while it's on the page
+    private readPost() {
+        const el = this.postEl
+        if (el?.isConnected) this.postRead = threadPost(this.isNewReddit, el, this.ctx, this.postSeen)
+    }
+
+    // What the post shows now, or last showed on the page, done as the note on
+    // its fields says: its live read goes with the next batch, its author's
+    // deletion at once, and its copy is asked for as a tombstone's is, never
+    // as the page is left
+    private postNow(ask: boolean) {
+        if (!this.postDue || !this.postEl) return
+        this.readPost()
+        const shown = this.postRead
+        if (shown?.state === 'live') {
+            this.postDue = false
+            if (!this.postDone) this.postToSave = shown.post
+            this.postDone ??= 'live'
+            return
+        }
+        const state = shown?.state === 'removed' ? (shown.byReddit ? undefined : 'removed') : shown?.state
+        if (!state || state === this.postDone) {
+            this.postDue = false
+            return
+        }
+        if (state === 'deleted') {
+            this.postDue = false
+            this.postDone = state
+            message({ action: ARCHIVE_POST_DROP, post: this.ctx.post })
+            return
+        }
+        if (!ask || Date.now() < this.askAfter) return
+        const before = this.postDone
+        this.postDue = false
+        this.postDone = state
+        message({ action: ARCHIVE_POST_SHOW, post: this.ctx.post, removed: state === 'removed' }).then(answer =>
+            this.postAnswered(answer, before),
+        )
+    }
+
+    // The copy, under the post, if the page still shows it: red for a known
+    // removal, and grey under a banner alone, as no one knows yet whether it
+    // was removed or waits for review. Asked again in a minute when the
+    // background has answered enough of this tab's tombstones.
+    private postAnswered(answer: { copy?: ShownCopy; later?: boolean } | undefined, before: typeof this.postDone) {
+        if (this.stopped) return
+        if (answer?.later) {
+            this.postDone = before
+            this.postDue = true
+            this.askAfter = Date.now() + ASK_AGAIN_MS
+            this.sendSoon()
+            return
+        }
+        const el = this.postEl
+        const copy = answer?.copy
+        if (!copy || copy.id !== this.ctx.post || !el?.isConnected) return
+        const state = copy.removedAt ? (copy.byReddit ? 'reddit' : 'removed') : 'held'
+        showThreadPostCopy(this.isNewReddit, el, copy, state)
     }
 
     private whenHidden = () => {
@@ -354,7 +446,7 @@ class Arrival {
         if (
             this.sendTimer ||
             this.stopped ||
-            !(this.toSave.length || this.toAsk.size || this.toDrop.size || this.postToSave)
+            !(this.toSave.length || this.toAsk.size || this.toDrop.size || this.postToSave || this.postDue)
         ) {
             return
         }
@@ -371,6 +463,7 @@ class Arrival {
             return
         }
         this.lookAtPost(Date.now())
+        this.postNow(ask)
         if (this.toSave.length) this.title ||= threadTitle(this.isNewReddit, this.ctx.post)
         const title = this.title ? { post: this.ctx.post, title: this.title } : {}
         // The post goes with the first batch, or on its own
@@ -457,6 +550,8 @@ class Arrival {
         this.toDrop.clear()
         this.toSave = []
         this.postToSave = undefined
+        this.postWatch?.disconnect()
+        this.postDue = false
     }
 }
 

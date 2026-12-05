@@ -13,6 +13,7 @@ import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
 import {
     POST,
     THREAD,
+    OTHER_THREAD,
     SUBREDDIT,
     CREATED_MS,
     comment,
@@ -29,15 +30,18 @@ import {
     archiveUsage,
     clearArchive,
     closeArchiveStore,
+    dropPost,
     forgetCopies,
     keepComments,
     keepPosts,
     pruneArchive,
+    showPost,
 } from '../../src/src/archive-store'
 
 const { startArchive, _resetArchivePage, stopArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
 const { threadPost, threadPostEl } = await import('../../src/src/archive-posts')
-const { NOT_EDITED, EDITED_UNTIMED, EDIT_UNSHOWN } = await import('../../src/src/archive-messages')
+const { NOT_EDITED, EDITED_UNTIMED, EDIT_UNSHOWN, ARCHIVE_CHANGED, ARCHIVE_DROPPED, ARCHIVE_FORGOTTEN } =
+    await import('../../src/src/archive-messages')
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -262,6 +266,63 @@ describe('the store’s posts', () => {
         expect(await archiveUsage()).toEqual({ comments: 0, posts: 0, bytes: 0 })
     })
 
+    // Step 3c: what its thread page shows of it
+    it('marks a post its thread page shows under the moderators’ mark removed there, over a banner’s, a check’s or Reddit’s mark', async () => {
+        await keepPosts([post('t3_a'), post('t3_b'), post('t3_c')], 'thread')
+        await changePost('t3_a', { goneAt: NOW - 2 * HOUR, liveAt: NOW - 2 * HOUR, checkedAt: NOW - 2 * HOUR })
+        await changePost('t3_b', { removedAt: NOW - 2 * HOUR, how: 'check', byReddit: true, liveAt: NOW - HOUR })
+        const shown = await showPost('t3_a', true, NOW)
+        expect(shown).toMatchObject({ removedAt: NOW, how: 'thread', lastSeen: NOW, checkedAt: NOW - 2 * HOUR })
+        expect(shown).not.toHaveProperty('goneAt')
+        expect(shown).not.toHaveProperty('liveAt')
+        expect((await stored()).t3_a).toEqual(shown)
+        // A removal known already keeps when and how it was found, now the moderators'
+        const known = await showPost('t3_b', true, NOW)
+        expect(known).toMatchObject({ removedAt: NOW - 2 * HOUR, how: 'check' })
+        expect(known).not.toHaveProperty('byReddit')
+        expect(known).not.toHaveProperty('liveAt')
+        const kept = await stored()
+        expect(await archiveUsage()).toEqual({
+            comments: 0,
+            posts: 3,
+            bytes: kept.t3_a.bytes + kept.t3_b.bytes + kept.t3_c.bytes,
+        })
+    })
+
+    it('marks a post under Reddit’s banner alone gone, never removed, first when it went, clearing a check’s live answer', async () => {
+        await keepPosts([post('t3_a'), post('t3_b')], 'thread')
+        await changePost('t3_a', { liveAt: NOW - 2 * HOUR, checkedAt: NOW - 2 * HOUR })
+        await changePost('t3_b', { removedAt: NOW - 2 * HOUR, how: 'thread' })
+        expect(await showPost('t3_a', false, NOW - HOUR)).toMatchObject({ goneAt: NOW - HOUR, lastSeen: NOW - HOUR })
+        const shown = await showPost('t3_a', false, NOW)
+        // how 'thread' says a banner was seen, for the pages of posts' grey label
+        expect(shown).toMatchObject({ goneAt: NOW - HOUR, how: 'thread', lastSeen: NOW, checkedAt: NOW - 2 * HOUR })
+        expect(shown).not.toHaveProperty('removedAt')
+        expect(shown).not.toHaveProperty('liveAt')
+        // A known removal stays one under it
+        const known = await showPost('t3_b', false, NOW)
+        expect(known).toMatchObject({ removedAt: NOW - 2 * HOUR, how: 'thread' })
+        expect(known).not.toHaveProperty('goneAt')
+        // A read from before keeps them; read live after, they clear, as for comments
+        await keepPosts([post('t3_a', { seen: NOW - 2 * HOUR })], 'new')
+        expect((await stored()).t3_a).toMatchObject({ goneAt: NOW - HOUR, how: 'thread' })
+        await keepPosts([post('t3_a', { seen: NOW + HOUR })], 'thread')
+        expect((await stored()).t3_a).not.toHaveProperty('goneAt')
+        expect((await stored()).t3_a).not.toHaveProperty('how')
+    })
+
+    it('drops a post its author deleted outright, uncounted, unless it’s a known removal, and shows or drops none not kept', async () => {
+        await keepPosts([post('t3_a'), post('t3_b'), post('t3_c')], 'thread')
+        await changePost('t3_b', { removedAt: NOW - HOUR, how: 'thread' })
+        expect(await dropPost('t3_a')).toBe(true)
+        expect(await dropPost('t3_b')).toBe(false)
+        expect(await dropPost('t3_none')).toBe(false)
+        expect(await showPost('t3_none', true, NOW)).toBeUndefined()
+        const kept = await stored()
+        expect(Object.keys(kept).sort()).toEqual(['t3_b', 't3_c'])
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_b.bytes + kept.t3_c.bytes })
+    })
+
     it('prunes posts not seen for the days chosen, counted apart', async () => {
         await keepPosts([post('t3_old', { seen: NOW - 31 * DAY }), post('t3_new', { seen: NOW - DAY })], 'thread')
         expect(await pruneArchive(30, Infinity, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 1, postsBySize: 0 })
@@ -309,7 +370,7 @@ let sent, answers
 const sentOf = action => sent.filter(m => m.action === action)
 const postsSent = () => sentOf('archive-save').flatMap(m => m.posts || [])
 let window, document
-const open = async (path, body, { newReddit = true } = {}) => {
+const open = async (path, body, { newReddit = true, firstSave = true } = {}) => {
     ;({ window, document } = parseHTML(
         `<!doctype html><html${newReddit ? ' device="desktop"' : ''}><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`,
         { location: { pathname: path } },
@@ -325,7 +386,15 @@ const open = async (path, body, { newReddit = true } = {}) => {
     }
     await startArchive(newReddit)
     await vi.advanceTimersByTimeAsync(50)
-    await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+    if (firstSave) await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+}
+// New reddit's next page within the document: the address changes, and its
+// main takes the old one's place before the next watch starts
+const nextNewRedditPage = async () => {
+    window.location.pathname = OTHER_THREAD
+    document.querySelector('main').replaceWith(document.createElement('main'))
+    await startArchive(true)
+    await vi.advanceTimersByTimeAsync(50)
 }
 const LOADED = CREATED_MS + HOUR
 const TEXT =
@@ -398,6 +467,19 @@ describe('a thread page’s post', () => {
     it('keeps old reddit’s post from its .thing, its text open in its expando', async () => {
         await open(THREAD, oldThread([oldComment('t1_a')], { postThing: oldPostThing() }), { newReddit: false })
         expect(postsSent()).toEqual([{ ...expected, html: KEPT_TEXT }])
+    })
+
+    it('keeps the post read live when new reddit’s next page takes the page’s place before its first save', async () => {
+        await open(THREAD, newPost() + commentTree([comment('t1_a')]), { firstSave: false })
+        expect(sentOf('archive-save')).toEqual([])
+        await nextNewRedditPage()
+        expect(sentOf('archive-save')).toEqual([
+            expect.objectContaining({
+                comments: [expect.objectContaining({ id: 't1_a' })],
+                post: POST,
+                posts: [expected],
+            }),
+        ])
     })
 
     it('sends the post on its own when no comment is kept, once a page', async () => {
@@ -546,6 +628,278 @@ describe('a thread page’s post', () => {
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
         // Read at the save the late comment started: one wait after the arrival's own
         expect(postsSent()).toEqual([{ ...expected, seen: LOADED + 60 + 2 * SEND_EVERY_MS }])
+    })
+})
+
+// A thread page's post shown removed (Step 3c): its copy asked for and drawn
+// under it, red for the moderators' mark, grey for Reddit's banner alone, in
+// place of the extension's post note (content-reddit.ts), drawn here as it
+// draws it; and the copy of a post its author deleted dropped
+describe('a thread page’s removed post', () => {
+    let roots, realAttach, proto, tabListeners
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: LOADED })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        sent = []
+        answers = { 'archive-state': { ok: true, on: true }, 'archive-post-drop': { ok: true, dropped: 1 } }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(structuredClone(message))
+            const answer = answers[message.action]
+            return typeof answer === 'function' ? answer(message) : answer
+        }
+        tabListeners = []
+        browserMock.runtime.onMessage = { addListener: listener => tabListeners.push(listener) }
+        // The copy sits in a closed shadow root: each root is kept as it's made
+        roots = new Map()
+        proto = parseHTML('<html></html>').window.HTMLElement.prototype
+        realAttach = proto.attachShadow
+        proto.attachShadow = function (init) {
+            const root = realAttach.call(this, init)
+            roots.set(this, root)
+            return root
+        }
+    })
+    afterEach(() => {
+        proto.attachShadow = realAttach
+        _resetArchivePage()
+        setMarkupConfig({})
+        vi.useRealTimers()
+    })
+
+    const BANNER = 'Sorry, this post has been removed by the moderators of r/pics.'
+    const STAND_IN = '[ Removed by moderator ]'
+    const keptCopy = (changes = {}) => ({
+        id: POST,
+        author: 'op',
+        html: KEPT_TEXT,
+        readAt: CREATED_MS,
+        created: Date.UTC(2026, 10, 27, 7, 0, 0, 123),
+        score: 7,
+        title: 'Why did the Romans build roads?',
+        link: 'https://example.com/story',
+        ...changes,
+    })
+    const showing = copy => (answers['archive-post-show'] = { ok: true, copy })
+    // The extension's post note, as content-reddit.ts draws it: under the post
+    // on new reddit, atop the page on old reddit
+    const noteWords = `<div class="rev-from">Reveddit Real-Time note</div><div class="md"><p><a href="https://www.reveddit.com${THREAD}">View the post on Reveddit.com</a></p></div>`
+    const NOTE = `<div class="rev-new-reddit-message-wrap rev-post-note rev-mod-removed" data-post="${POST}">${noteWords}</div>`
+    const oldPage = thing =>
+        oldThread([], { postThing: thing }).replace(
+            '<div class="content" role="main">',
+            `<div class="content" role="main"><div class="reddit-infobar md-container-small rev-post-note rev-mod-removed" data-post="${POST}">${noteWords}</div>`,
+        )
+    const copyHost = () => document.querySelector(`[data-rev-post="${POST}"]`)
+    const part = selector => roots.get(copyHost())?.querySelector(selector)
+    const note = () => document.querySelector('.rev-post-note')
+    const asked = () => sentOf('archive-post-show')
+    const tell = message => tabListeners.forEach(listener => listener(message))
+
+    it('shows the copy of a post under the moderators’ title red under it on new reddit, in its note’s place: its kept title, link and text, and no link to reveddit.com', async () => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, newPost({ postTitle: STAND_IN, text: undefined, banner: BANNER }) + NOTE + commentTree([]))
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true }])
+        expect(postsSent()).toEqual([])
+        expect(document.querySelector('shreddit-post').nextElementSibling).toBe(copyHost())
+        expect(part('.label').textContent).toBe('Removed by moderators')
+        expect(part('.copy').classList.contains('unsettled')).toBe(false)
+        expect(part('.title').textContent).toBe('Why did the Romans build roads?')
+        const link = part('a.link')
+        expect([link.getAttribute('href'), link.textContent, link.target, link.rel]).toEqual([
+            'https://example.com/story',
+            'example.com',
+            '_blank',
+            'noopener noreferrer',
+        ])
+        expect(part('.body').textContent).toBe('Read this source first.[image] and [image]')
+        expect(roots.get(copyHost()).querySelector('a[href*="reveddit"]')).toBeNull()
+        // One extension box for the post
+        expect(note().style.display).toBe('none')
+        expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(1)
+        // Asked once a page
+        await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+        expect(asked()).toHaveLength(1)
+    })
+
+    it('shows a post under Reddit’s banner alone grey, “Removed or held for review”, and red once its removal is known', async () => {
+        showing(keptCopy())
+        await open(THREAD, newPost({ banner: BANNER }) + NOTE + commentTree([]))
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
+        expect(postsSent()).toEqual([])
+        expect(part('.label').textContent).toBe('Removed or held for review')
+        expect(part('.copy').classList.contains('unsettled')).toBe(true)
+        expect(note().style.display).toBe('none')
+        for (const [copy, label] of [
+            [keptCopy({ removedAt: LOADED - DAY }), 'Removed by moderators'],
+            [keptCopy({ removedAt: LOADED - DAY, byReddit: true }), 'Removed by Reddit'],
+        ]) {
+            _resetArchivePage()
+            sent = []
+            showing(copy)
+            await open(THREAD, newPost({ banner: BANNER }) + commentTree([]))
+            expect(part('.label').textContent).toBe(label)
+            expect(part('.copy').classList.contains('unsettled')).toBe(false)
+        }
+    })
+
+    it('shows old reddit’s post holding “[removed]” red after its expando, hiding that and the note atop the page', async () => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, oldPage(oldPostThing({ text: undefined, boxText: '<em>[removed]</em>' })), {
+            newReddit: false,
+        })
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true }])
+        expect(document.querySelector('.thing .expando').nextElementSibling).toBe(copyHost())
+        expect(part('.label').textContent).toBe('Removed by moderators')
+        expect(document.querySelector('.thing .usertext-body').style.display).toBe('none')
+        expect(note().style.display).toBe('none')
+    })
+
+    it('shows the link only where the page no longer shows it, and never one that runs script', async () => {
+        showing(keptCopy({ removedAt: LOADED }))
+        const thing = oldPostThing({ title: STAND_IN, text: undefined, url: 'https://example.com/story' })
+        await open(THREAD, oldPage(thing), { newReddit: false })
+        // A link post's copy goes under its title, as it has no expando
+        expect(document.querySelector('.thing .top-matter').nextElementSibling).toBe(copyHost())
+        expect(part('.title').textContent).toBe('Why did the Romans build roads?')
+        expect(part('a.link')).toBeNull()
+        _resetArchivePage()
+        showing(keptCopy({ removedAt: LOADED, link: 'javascript:alert(1)' }))
+        await open(THREAD, newPost({ postTitle: STAND_IN, text: undefined }) + commentTree([]))
+        expect(part('.title')).not.toBeNull()
+        expect(part('a.link')).toBeNull()
+        expect(roots.get(copyHost()).querySelector('a[href^="javascript"]')).toBeNull()
+    })
+
+    it.each([
+        ['new reddit', true, newPost({ postTitle: STAND_IN, author: '[deleted]', banner: BANNER, text: undefined })],
+        [
+            'old reddit',
+            false,
+            oldPostThing({
+                deleted: true,
+                author: '',
+                title: STAND_IN,
+                text: undefined,
+                boxText: '<em>[removed]</em>',
+            }),
+        ],
+    ])('shows the copy of a post removed and then deleted, a removal, on %s', async (_, newReddit, post) => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, newReddit ? post + commentTree([]) : oldPage(post), { newReddit })
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true }])
+        expect(sentOf('archive-post-drop')).toEqual([])
+        expect(part('.label').textContent).toBe('Removed by moderators')
+    })
+
+    it.each([
+        [
+            'under the banner with its own title, on new reddit',
+            true,
+            newPost({ author: '[deleted]', authorDeleted: true, banner: BANNER }),
+        ],
+        [
+            'its words box saying “[deleted]”, on old reddit',
+            false,
+            oldPostThing({ text: undefined, boxText: '<em>[deleted]</em>' }),
+        ],
+        [
+            'a link post drawn with the class deleted, on old reddit',
+            false,
+            oldPostThing({ deleted: true, author: '', text: undefined, url: 'https://example.com/story' }),
+        ],
+    ])('drops the copy of a post its author deleted, %s, and draws nothing', async (_, newReddit, post) => {
+        showing(keptCopy())
+        await open(THREAD, newReddit ? post + NOTE + commentTree([]) : oldPage(post), { newReddit })
+        expect(sentOf('archive-post-drop')).toEqual([{ action: 'archive-post-drop', post: POST }])
+        expect(asked()).toEqual([])
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+        await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+        expect(sentOf('archive-post-drop')).toHaveLength(1)
+    })
+
+    it.each([
+        [
+            'Reddit removed itself, which waits for its own part',
+            { postTitle: '[ Removed by Reddit ]', banner: BANNER, text: undefined },
+            '',
+        ],
+        ['of the reader’s own', { author: 'Me', banner: BANNER }, ''],
+        [
+            'on a moderator’s view',
+            { postTitle: STAND_IN, text: undefined },
+            '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>',
+        ],
+    ])('asks nothing of a post %s, and leaves its note', async (_, options, more) => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, newPost(options) + NOTE + more + commentTree([comment('t1_a')]))
+        expect(asked()).toEqual([])
+        expect(sentOf('archive-post-drop')).toEqual([])
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+    })
+
+    it('shows a banner Reddit draws after the post read live, which stays kept as read', async () => {
+        showing(keptCopy())
+        await open(THREAD, newPost() + commentTree([]))
+        expect(postsSent()).toEqual([expect.objectContaining({ id: POST })])
+        expect(asked()).toEqual([])
+        const banner = document.createElement('div')
+        banner.setAttribute('slot', 'post-removed-banner')
+        banner.textContent = BANNER
+        document.querySelector('shreddit-post').append(banner)
+        await vi.advanceTimersByTimeAsync(50)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
+        expect(part('.label').textContent).toBe('Removed or held for review')
+        expect(postsSent()).toHaveLength(1)
+    })
+
+    it('goes by the banner Reddit drew on the post before new reddit’s next page took its place: nothing kept, nothing asked as it’s left', async () => {
+        showing(keptCopy())
+        await open(THREAD, newPost() + commentTree([comment('t1_a')]), { firstSave: false })
+        const banner = document.createElement('div')
+        banner.setAttribute('slot', 'post-removed-banner')
+        banner.textContent = BANNER
+        document.querySelector('shreddit-post').append(banner)
+        await vi.advanceTimersByTimeAsync(0)
+        await nextNewRedditPage()
+        expect(sentOf('archive-save')).toEqual([
+            expect.objectContaining({ comments: [expect.objectContaining({ id: 't1_a' })] }),
+        ])
+        expect(postsSent()).toEqual([])
+        expect(asked()).toEqual([])
+    })
+
+    it('asks again in a minute when the background has answered enough of the tab’s asks, and only then', async () => {
+        let first = true
+        answers['archive-post-show'] = () => {
+            if (!first) return { ok: true, copy: keptCopy({ removedAt: LOADED }) }
+            first = false
+            return { ok: true, later: true }
+        }
+        await open(THREAD, newPost({ postTitle: STAND_IN, text: undefined }) + commentTree([]))
+        expect(asked()).toHaveLength(1)
+        expect(copyHost()).toBeNull()
+        await vi.advanceTimersByTimeAsync(55 * 1000)
+        expect(asked()).toHaveLength(1)
+        await vi.advanceTimersByTimeAsync(5 * 1000 + SEND_EVERY_MS + 10)
+        expect(asked()).toHaveLength(2)
+        expect(part('.label').textContent).toBe('Removed by moderators')
+    })
+
+    it.each([
+        ['dropped, as its author deleted it in another tab', { action: ARCHIVE_DROPPED, ids: [POST] }],
+        ['forgotten on the removals page', { action: ARCHIVE_FORGOTTEN, ids: [POST] }],
+        ['all taken down, as the archive is turned off', { action: ARCHIVE_CHANGED, on: false }],
+    ])('gives the note its place back when the copy is %s', async (_, message) => {
+        showing(keptCopy({ removedAt: LOADED }))
+        await open(THREAD, newPost({ postTitle: STAND_IN, text: undefined, banner: BANNER }) + NOTE + commentTree([]))
+        expect(note().style.display).toBe('none')
+        tell(message)
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+        expect(note().hasAttribute('data-rev-hidden')).toBe(false)
     })
 })
 

@@ -16,6 +16,7 @@ import { attributeOf, isModeratorView, isOldRedditTakedown, utcMs } from './comm
 import { getMarkupConfig } from './markup-config'
 import { keptCommentText, keptPostHTML, observe } from './dom-helpers'
 import { message } from './archive-missing'
+import { CopyState, placePostCopy, postNoteOf } from './archive-fill'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_POSTS_SAVE,
@@ -29,6 +30,7 @@ import {
     NOT_EDITED,
     PagePost,
     SEND_EVERY_MS,
+    ShownCopy,
 } from './archive-messages'
 
 const POST = /^t3_[a-z0-9]{1,20}$/
@@ -199,6 +201,25 @@ export const threadPost = (
 ): PostOnPage | undefined => {
     if (isModeratorView()) return undefined
     return (isNewReddit ? newRedditPost : oldRedditPost)(el, post, subreddit, { me }, seen)
+}
+
+// Where a thread page's post's copy goes when the page shows it removed, and
+// what it stands in for. On new reddit, right under the post, where the
+// extension's post note goes (content-reddit.ts), and in its place. On old
+// reddit, in the post's entry after its text's place, with the "[removed]"
+// Reddit left there alone in its words' box (P1, P2: saves 25 and 65) hidden,
+// and the note at the top of the page too. Its link only where the page no
+// longer shows the same one.
+export const showThreadPostCopy = (isNewReddit: boolean, el: Element, copy: ShownCopy, state: CopyState) => {
+    const pageLink = el.getAttribute(isNewReddit ? 'content-href' : 'data-url') || ''
+    const shown = copy.link && pageLink === copy.link ? { ...copy, link: undefined } : copy
+    const note = postNoteOf(copy.id)
+    if (isNewReddit) return placePostCopy(el, shown, state, [note])
+    const entry = el.querySelector(':scope > .entry')
+    const box = entry?.querySelector('.usertext-body')
+    const removedWords = box && !box.querySelector('.md') ? box : undefined
+    const after = entry?.querySelector(':scope > .expando') || entry?.querySelector(':scope > .top-matter')
+    return after ? placePostCopy(after, shown, state, [removedWords, note]) : undefined
 }
 
 // --- A community's pages of posts ---

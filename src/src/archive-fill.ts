@@ -14,7 +14,7 @@
 // hidden only where it's found by what a fill reads already, and the copy
 // shows as it did beside them where one isn't.
 import browser from 'webextension-polyfill'
-import { communityLabel, REDDIT_REMOVAL_WARNING, ShownCopy } from './archive-messages'
+import { communityLabel, isExternalLink, REDDIT_REMOVAL_WARNING, ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import {
     addUnderComment,
@@ -114,6 +114,9 @@ const STYLES = `
 ${HEAD_STYLES}
 .head { margin: 0 0 4px; font-size: 12px; }
 .on { margin: 0 0 2px; font-size: 12px; color: var(--color-neutral-content-weak, #787c7e); }
+/* A post's copy: its title, and its link's domain */
+.title { margin: 0 0 2px; font-size: 16px; font-weight: 600; line-height: 1.3; }
+.on a.link { color: #0079d3; }
 .on a { color: #0079d3; text-decoration: none; }
 .on a:hover { text-decoration: underline; }
 .copy.unsettled .label { background: #65686b; }
@@ -191,17 +194,20 @@ const storedLine = (copy: ShownCopy) => {
 
 // What a copy's label says: a removal known by its tombstone or by a check,
 // the moderators' or Reddit's own; before a check, or when one couldn't tell,
-// that it's gone either way, with what a check did beside it. Pointed at, it
-// names the extension, which the copy's line doesn't in words (the user, 12-03
-// night), and says what gone either way means, or, for Reddit's own removal,
-// warns against reposting (the user, 12-04).
-export type CopyState = 'removed' | 'reddit' | 'unsettled' | 'checking' | 'unknown'
+// that it's gone either way, with what a check did beside it; or, for a post
+// under Reddit's banner alone (held), that it's removed or held for review,
+// as the banner shows for both. Pointed at, it names the extension, which the
+// copy's line doesn't in words (the user, 12-03 night), and says what gone
+// either way means, or, for Reddit's own removal, warns against reposting
+// (the user, 12-04).
+export type CopyState = 'removed' | 'reddit' | 'unsettled' | 'checking' | 'unknown' | 'held'
 const LABEL: Record<CopyState, string> = {
     removed: 'Removed by moderators',
     reddit: 'Removed by Reddit',
     unsettled: 'Removed or deleted',
     checking: 'Removed or deleted',
     unknown: 'Removed or deleted',
+    held: 'Removed or held for review',
 }
 const ASIDE: Partial<Record<CopyState, string>> = {
     checking: 'Checking which…',
@@ -214,7 +220,9 @@ const labelTitle = (state: CopyState) =>
         ? FROM
         : state === 'reddit'
           ? REDDIT_WARNING
-          : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
+          : state === 'held'
+            ? `${FROM}: Reddit shows its notice on this post both when a post is removed and while it waits for review`
+            : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
 // A known removal, red: the moderators' or Reddit's own
 const isRemoval = (state: CopyState) => state === 'removed' || state === 'reddit'
 
@@ -260,6 +268,23 @@ const linkOf = (copy: ShownCopy): string | undefined => {
     }
     const thread = (typeof window !== 'undefined' && window.location?.pathname?.match(THREAD_PATH)?.[0]) || ''
     return thread && comment ? `${thread}/comment/${comment}/` : undefined
+}
+// A post's copy (Step 3) names its title, which Reddit replaces on a post it
+// removes, and its link, by the link's domain, where it has one and the page
+// no longer shows it: opened in a new tab, with no referrer, and only over
+// http or https off Reddit's hosts, as it was kept
+const POST_ID = /^t3_[a-z0-9]{1,20}$/
+const postLines = (copy: ShownCopy) => {
+    const lines = [element('p', 'title', copy.title || '')]
+    if (isExternalLink(copy.link)) {
+        const link = element('a', 'link', new URL(copy.link).hostname.replace(/^www\./, '')) as HTMLAnchorElement
+        link.href = copy.link
+        link.target = '_blank'
+        link.rel = 'noopener noreferrer'
+        link.referrerPolicy = 'no-referrer'
+        lines.push(element('p', 'on', link))
+    }
+    return lines
 }
 // A copy on a community's comment page names its thread, as the page's
 // comments do: "on" its title, or "its thread" where none was kept, linking
@@ -345,7 +370,8 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     const detail = storedLine(copy)
     const author = authorLine(copy)
     const head = element('p', 'head', author, ' ', label, ' ', check, ' ', aside, ' ', detail)
-    const box = element('div', 'copy', ...(copy.post ? [threadLine(copy)] : []), head, warning, body)
+    const lead = POST_ID.test(copy.id) ? postLines(copy) : copy.post ? [threadLine(copy)] : []
+    const box = element('div', 'copy', ...lead, head, warning, body)
     const gutter = element('div', 'gutter')
     root.append(style, element('div', 'row', gutter, box))
     parts.set(host, { box, head, label, state, warning, aside, check, checks: !!onCheck, author, gutter, detail })
@@ -501,6 +527,44 @@ let shown: { id: string; el: WeakRef<HTMLElement> }[] = []
 export const noteShownCopy = (id: string, el: HTMLElement) => {
     shown = shown.filter(entry => entry.el.deref())
     shown.push({ id, el: new WeakRef(el) })
+}
+
+// A thread page's post's copy (archive-posts.ts) and the note it stands in for:
+// the extension's post note (content-reddit.ts), which names its post, and
+// whose place the copy takes while it shows
+export const POST_NOTE = 'rev-post-note'
+const KEPT_POST = 'data-rev-post'
+export const postNoteOf = (post: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>(`.${POST_NOTE}`)).find(note => note.dataset.post === post)
+export const postCopyShown = (post: string) =>
+    Array.from(document.querySelectorAll(`[${KEPT_POST}]`)).some(copy => copy.getAttribute(KEPT_POST) === post)
+// A post note drawn while its post's copy shows, as when Reddit draws its
+// banner after the copy went in: hidden as one drawn before the copy is, to
+// show again when the copy goes
+export const noteGivesWay = (note: HTMLElement, post: string) => {
+    if (postCopyShown(post)) hide(note, post)
+}
+
+// The copy right after the element given, and what of Reddit's and the
+// extension's it stands in for hidden while it shows: one extension box for
+// the post, none of which links to reveddit.com. They show again when it goes
+// (takeDown) while the page shows them; a note Back puts back, if the copy
+// went while its page was away, stays hidden (held low S3c-1). None when one
+// shows already.
+export function placePostCopy(
+    after: Element,
+    copy: ShownCopy,
+    state: CopyState,
+    standsFor: (Element | null | undefined)[],
+): HTMLElement | undefined {
+    if (postCopyShown(copy.id)) return undefined
+    const host = keptCopyHost(copy, state)
+    host.setAttribute(KEPT_POST, copy.id)
+    after.after(host)
+    for (const part of standsFor) if (hideable(part, [host])) hide(part, copy.id)
+    filledIn.set(host, document.documentElement)
+    noteShownCopy(copy.id, host)
+    return host
 }
 
 // How far in from the copy's edge the tombstone's notice starts: Reddit

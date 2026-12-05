@@ -180,6 +180,56 @@ describe("the archive's page code", () => {
         expect(indexedDB.open).not.toHaveBeenCalled()
     })
 
+    // Step 3c: a thread page's post shown removed, its copy drawn under it
+    it('writes nothing itself on a thread whose post shows removed, nor as it draws the post’s copy', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const removedPost = postElement('t3_abc123', { author: 'op', postTitle: '[ Removed by moderator ]' })
+        const { document, window } = parseHTML(
+            `<html device="desktop"><body><main>${removedPost}${thread([comment('t1_a')])}</main></body></html>`,
+            { location: { pathname: THREAD } },
+        )
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        const copy = {
+            id: 't3_abc123',
+            author: 'op',
+            html: '<p>Words</p>',
+            readAt: 1000,
+            removedAt: 2000,
+            title: 'A title',
+        }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            if (message.action === 'archive-state') return { ok: true }
+            if (message.action === 'archive-post-show') return { ok: true, copy }
+            return { ok: true, copies: [], later: [] }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+        await startArchive(true)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
+        expect(sent).toContain('archive-post-show')
+        expect(document.querySelector('[data-rev-post="t3_abc123"]')).not.toBeNull()
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
+
     // Step 3b: a community's page of posts (archive-posts.ts)
     it("writes nothing itself on a community's page of posts either", async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

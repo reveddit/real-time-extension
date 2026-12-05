@@ -47,6 +47,8 @@ import {
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
     ARCHIVE_POSTS_SAVE,
+    ARCHIVE_POST_SHOW,
+    ARCHIVE_POST_DROP,
     ARCHIVE_ACTIONS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
@@ -74,6 +76,8 @@ import {
 import {
     keepComments,
     keepPosts,
+    showPost,
+    dropPost,
     showCopies,
     showListedCopies,
     dropCopies,
@@ -90,6 +94,7 @@ import {
     keptRemovals,
     forgetCopies,
     KeptComment,
+    KeptPost,
 } from './archive-store'
 import { readOwnPages } from './archive-check'
 
@@ -589,6 +594,28 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             later: ids.slice(granted),
         }
     }
+    // A thread page's post its page shows removed, whose copy is asked for as a
+    // tombstone's is, from that thread's page; or its author's deletion,
+    // dropped by the page of its thread or one Reddit moved on from. Both stop
+    // with the remote switch for all a page's tombstones lead to.
+    if (action === ARCHIVE_POST_SHOW || action === ARCHIVE_POST_DROP) {
+        const { post, removed } = request
+        if (!POST.test(post) || (action === ARCHIVE_POST_SHOW && typeof removed !== 'boolean')) return FORBIDDEN
+        const own =
+            action === ARCHIVE_POST_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
+        if (!own) return FORBIDDEN
+        if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
+            return action === ARCHIVE_POST_DROP ? { ok: true, dropped: 0 } : { ok: true }
+        }
+        if (action === ARCHIVE_POST_DROP) {
+            const dropped = await inTurn(() => dropPost(post))
+            if (dropped) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: [post] })
+            return { ok: true, dropped: dropped ? 1 : 0 }
+        }
+        if (!takeAsks(asked.tombstones, tab.id, 1, now)) return { ok: true, later: true }
+        const kept = await inTurn(() => showPost(post, removed, now))
+        return { ok: true, ...(kept && { copy: asShownPost(kept) }) }
+    }
     if (action === ARCHIVE_KEPT || action === ARCHIVE_CHECK) {
         const { post, ids } = request
         // Only for the thread the page shows
@@ -645,6 +672,31 @@ const asShown = ({
     ...(removedAt && byReddit && { byReddit }),
     ...(deletedAt && { deleted: true as const }),
     ...(listingOnly && { listingOnly: true as const, subreddit }),
+})
+// A thread page's post's copy: what was read of it, with its title and link,
+// and when it was found removed, and whether by Reddit
+const asShownPost = ({
+    id,
+    author,
+    html,
+    readAt,
+    created,
+    score,
+    removedAt,
+    byReddit,
+    title,
+    link,
+}: KeptPost): ShownCopy => ({
+    id,
+    author,
+    html,
+    readAt,
+    ...(created && { created }),
+    ...(score !== undefined && { score }),
+    ...(removedAt && { removedAt }),
+    ...(removedAt && byReddit && { byReddit }),
+    title,
+    ...(link && { link }),
 })
 // On a community's comment page, where each copy is of its own thread: with
 // that thread's post, community and title, where kept, for its "on" line

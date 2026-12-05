@@ -26,9 +26,14 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import browserMock, { __resetStorage, __getLocalStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { THREAD, OTHER_THREAD, POST, OTHER_POST } from '../reddit-markup.js'
-import { ARCHIVE_PAGE_ACTIONS, MAX_KEPT_HTML, MAX_KEPT_POST_HTML } from '../../src/src/archive-messages'
+import { ARCHIVE_PAGE_ACTIONS, MAX_ASKED, MAX_KEPT_HTML, MAX_KEPT_POST_HTML } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { _resetArchiveBackground, _archiveLimits, noteTabAddress } from '../../src/src/archive-background'
+import {
+    _resetArchiveBackground,
+    _archiveLimits,
+    noteTabAddress,
+    ASKED_PER_MINUTE,
+} from '../../src/src/archive-background'
 import { archiveUsage, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 
 const WWW = 'https://www.reddit.com'
@@ -85,6 +90,8 @@ const MESSAGES = {
     'archive-listing-check': { action: 'archive-listing-check', community: 'pics', ids: ['t1_a'] },
     'archive-listing-drop': { action: 'archive-listing-drop', community: 'pics', ids: ['t1_a'] },
     'archive-posts-save': { action: 'archive-posts-save', community: 'pics', from: 'new', posts: [postRecord()] },
+    'archive-post-show': { action: 'archive-post-show', post: POST, removed: true },
+    'archive-post-drop': { action: 'archive-post-drop', post: POST },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 // A community's comment page, and the address each message comes from
@@ -614,6 +621,133 @@ describe("a page of posts' saves go under its own community", () => {
         _resetArchiveBackground()
         expect(await save([postRecord({ seen: NOW - 1000 })])).toEqual({ ok: true, kept: 0 })
         expect(await keptPosts()).toBe(0)
+    })
+})
+
+// Step 3c: a thread page's post shown removed, or deleted by its author
+describe("a thread's post's copy comes only to its own thread's page", () => {
+    const keepPost = () => background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+    const show = (message = {}, url = WWW + THREAD, tab = {}) =>
+        background.send({ action: 'archive-post-show', post: POST, removed: true, ...message }, tabSender(url, tab))
+    const drop = (url = WWW + THREAD, message = {}, tab = {}) =>
+        background.send({ action: 'archive-post-drop', post: POST, ...message }, tabSender(url, tab))
+
+    it('shows the copy of the post its tab shows, marked as its page shows it, and of no other', async () => {
+        await keepPost()
+        expect(await show({ removed: false })).toEqual({
+            ok: true,
+            copy: {
+                id: POST,
+                author: 'op',
+                html: '<p>Text</p>',
+                readAt: NOW - 1000,
+                created: NOW - 120000,
+                score: 7,
+                title: 'Why did the Romans build roads?',
+                link: 'https://example.com/story',
+            },
+        })
+        expect(await show()).toEqual({ ok: true, copy: expect.objectContaining({ removedAt: expect.any(Number) }) })
+        expect(await show({}, WWW + OTHER_THREAD, { id: 6 })).toEqual(FORBIDDEN)
+        expect(await show({ post: OTHER_POST })).toEqual(FORBIDDEN)
+        // None kept: nothing to show
+        expect(
+            await background.send(
+                { action: 'archive-post-show', post: OTHER_POST, removed: true },
+                tabSender(WWW + OTHER_THREAD, { id: 8 }),
+            ),
+        ).toEqual({ ok: true })
+    })
+
+    it.each([
+        ['without the mark its page shows', { removed: undefined }],
+        ['with a mark that is not one', { removed: 'yes' }],
+        ['of a comment', { post: 't1_a' }],
+        ['of no post', { post: '' }],
+    ])('refuses a post’s copy asked %s, and marks nothing', async (_, message) => {
+        await keepPost()
+        expect(await show(message)).toEqual(FORBIDDEN)
+        expect(await show({ removed: false })).toEqual({
+            ok: true,
+            copy: expect.not.objectContaining({ removedAt: expect.anything() }),
+        })
+    })
+
+    it('drops a post its author deleted from its thread’s page, and tells Reddit tabs, and from no other page', async () => {
+        const told = []
+        const query = vi.spyOn(browserMock.tabs, 'query').mockResolvedValue([{ id: 7, url: WWW + THREAD }])
+        const send = vi.spyOn(browserMock.tabs, 'sendMessage').mockImplementation(async (id, message) => {
+            told.push([id, message])
+        })
+        try {
+            await keepPost()
+            // Another tab, which never showed the thread
+            expect(await drop(WWW + OTHER_THREAD, {}, { id: 6 })).toEqual(FORBIDDEN)
+            expect(await drop(WWW + THREAD, { post: 't1_a' })).toEqual(FORBIDDEN)
+            expect(await keptPosts()).toBe(1)
+            expect(await drop()).toEqual({ ok: true, dropped: 1 })
+            expect(await keptPosts()).toBe(0)
+            expect(await drop()).toEqual({ ok: true, dropped: 0 })
+            await vi.waitFor(() => expect(told).toHaveLength(1))
+        } finally {
+            query.mockRestore()
+            send.mockRestore()
+        }
+        expect(told).toEqual([[7, { action: 'archive-dropped', ids: [POST] }]])
+    })
+
+    it('drops it from the page its tab just left for another, and none a minute later', async () => {
+        await keepPost()
+        await background.send({ action: 'archive-state' }, tabSender(WWW + THREAD))
+        background.tabMoved(5, WWW + OTHER_THREAD)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        // A copy is asked for only by the page that shows its post
+        expect(await show({}, WWW + OTHER_THREAD)).toEqual(FORBIDDEN)
+        const realNow = Date.now
+        try {
+            Date.now = () => realNow() + 61 * 1000
+            expect(await drop(WWW + OTHER_THREAD)).toEqual(FORBIDDEN)
+            Date.now = realNow
+            expect(await drop(WWW + OTHER_THREAD)).toEqual({ ok: true, dropped: 1 })
+        } finally {
+            Date.now = realNow
+        }
+    })
+
+    it('keeps a known removal its author deleted afterwards', async () => {
+        await keepPost()
+        await show()
+        expect(await drop()).toEqual({ ok: true, dropped: 0 })
+        expect(await keptPosts()).toBe(1)
+    })
+
+    it('neither shows nor drops a copy while the remote switch for copies is off', async () => {
+        await keepPost()
+        await browserMock.storage.local.set({ dev_disable_archive_fill: true })
+        expect(await show()).toEqual({ ok: true })
+        expect(await drop()).toEqual({ ok: true, dropped: 0 })
+        expect(await keptPosts()).toBe(1)
+        await browserMock.storage.local.set({ dev_disable_archive_fill: false })
+        expect(await show({ removed: false })).toEqual({
+            ok: true,
+            copy: expect.not.objectContaining({ removedAt: expect.anything() }),
+        })
+    })
+
+    it('answers later once the tab’s tombstones have had their minute, and marks nothing', async () => {
+        await keepPost()
+        const tombstones = Array.from({ length: ASKED_PER_MINUTE }, (_, i) => `t1_t${i.toString(36)}`)
+        for (let i = 0; i < tombstones.length; i += MAX_ASKED) {
+            await background.send(
+                { action: 'archive-show', post: POST, ids: tombstones.slice(i, i + MAX_ASKED) },
+                tabSender(WWW + THREAD),
+            )
+        }
+        expect(await show()).toEqual({ ok: true, later: true })
+        expect(await show({ removed: false }, WWW + THREAD, { id: 6 })).toEqual({
+            ok: true,
+            copy: expect.not.objectContaining({ removedAt: expect.anything() }),
+        })
     })
 })
 

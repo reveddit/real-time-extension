@@ -457,13 +457,15 @@ export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> 
                 firstSeen: Math.min(was?.firstSeen ?? seen, seen),
                 readAt: takeText || !was ? seen : was.readAt,
                 lastSeen: Math.max(was?.lastSeen ?? 0, seen),
-                // Read live again after its copy showed, so it's back
+                // Read live again after its copy showed, so it's back. What
+                // was found after this read stays: a removal, and a banner
+                // alone (goneAt with how 'thread', showPost)
                 ...(was?.removedAt &&
                     was.removedAt > seen && {
                         removedAt: was.removedAt,
-                        ...(was.how && { how: was.how }),
                         ...(was.byReddit && { byReddit: true as const }),
                     }),
+                ...(was?.how && Math.max(was.removedAt ?? 0, was.goneAt ?? 0) > seen && { how: was.how }),
                 ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
                 ...(was?.liveAt && was.liveAt > seen && { liveAt: was.liveAt }),
                 bytes: 0,
@@ -476,6 +478,46 @@ export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> 
         }
         await addToPostTotals(totals, count, bytes)
         return kept
+    })
+
+// A post its thread page shows removed (Step 3). By the moderators' mark: a
+// removal found there (how 'thread'), which clears Reddit's label, its going
+// missing and a check's live answer. By Reddit's banner alone, which shows
+// alike for a post removed and one held for review: gone (goneAt), never a
+// removal, with how 'thread', which tells a page of posts a banner was seen,
+// and newer than a check's live answer, which it clears (Review 5, finding
+// 40); a known removal stays one under it. Seen now, either way. Returns the
+// record, where one is kept.
+export const showPost = (post: string, removed: boolean, now: number): Promise<KeptPost | undefined> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const kept: KeptPost | undefined = await request(store.get(post))
+        if (!kept) return undefined
+        const was = kept.bytes
+        kept.lastSeen = Math.max(kept.lastSeen, now)
+        if (removed) {
+            if (!kept.removedAt) Object.assign(kept, { removedAt: now, how: 'thread' as const })
+            delete kept.byReddit
+            delete kept.goneAt
+        } else if (!kept.removedAt) Object.assign(kept, { goneAt: kept.goneAt ?? now, how: 'thread' as const })
+        delete kept.liveAt
+        kept.bytes = 0
+        kept.bytes = sizeOf(kept)
+        store.put(kept)
+        await addToPostTotals(totals, 0, kept.bytes - was)
+        return kept
+    })
+
+// A post its author deleted, as its thread page shows: its copy goes, deleted
+// outright, as nothing hangs under a post's record, unless it's a known
+// removal, which stays one (the user, 12-02, as for comments). Returns
+// whether it went.
+export const dropPost = (post: string): Promise<boolean> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const kept: KeptPost | undefined = await request(store.get(post))
+        if (!kept || kept.removedAt) return false
+        store.delete(post)
+        await addToPostTotals(totals, -1, -kept.bytes)
+        return true
     })
 
 // The copies kept under this post of the comments asked about, each now

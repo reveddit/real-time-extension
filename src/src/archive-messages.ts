@@ -43,6 +43,11 @@ export const ARCHIVE_LISTING_DROP = 'archive-listing-drop'
 // Step 3: a community's pages of posts (archive-posts.ts PostsPage), bound to
 // the community its tab shows: saving the posts its cards show
 export const ARCHIVE_POSTS_SAVE = 'archive-posts-save'
+// And a thread page's post: the copy of one its page shows removed, by the
+// moderators' mark (removed: true) or by Reddit's banner alone, drawn under
+// the post; and a drop of the copy of one its author deleted
+export const ARCHIVE_POST_SHOW = 'archive-post-show'
+export const ARCHIVE_POST_DROP = 'archive-post-drop'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -66,6 +71,8 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
     ARCHIVE_POSTS_SAVE,
+    ARCHIVE_POST_SHOW,
+    ARCHIVE_POST_DROP,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -234,10 +241,12 @@ export interface ShownCopy {
     // Read only on a community's comment page, never on its thread's
     listingOnly?: true
     // On a community's comment page, where each copy names its thread: its
-    // post, community and title, where kept
+    // post, community and title, where kept. A post's own copy (Step 3) has
+    // its title here too, and its link where it has one.
     post?: string
     subreddit?: string
     title?: string
+    link?: string
 }
 
 // Step 2's judge, on a community's comment page

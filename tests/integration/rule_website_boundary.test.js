@@ -75,6 +75,8 @@ const ARCHIVE_MESSAGE = {
         from: 'new',
         posts: [{ id: 't3_a', subreddit: 'pics', author: 'a', created: 1000, title: 'A title', score: 1, seen: 2000 }],
     },
+    'archive-post-show': { post: POST, removed: true },
+    'archive-post-drop': { post: POST },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
@@ -133,6 +135,13 @@ describe('what reveddit.com can ask the extension', () => {
             kept: 1,
         })
         expect(storeCalls().sort()).toEqual(['archiveUsage', 'keepPosts'])
+    })
+
+    it('and so does a thread page’s post', async () => {
+        const url = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
+        await background.send(withArchive('archive-post-show'), { tab: { id: 8, url }, frameId: 0, url })
+        await background.send(withArchive('archive-post-drop'), { tab: { id: 8, url }, frameId: 0, url })
+        expect(storeCalls().sort()).toEqual(['dropPost', 'showPost'])
     })
 
     it("lists only www.reveddit.com in the manifest, and the bridge's code never imports the archive", () => {

@@ -15,7 +15,7 @@ import { classifyPostPage } from './parse_html/new'
 import { getMarkupConfig } from './markup-config'
 import { applyRemoteConfig } from './news'
 import { startArchive } from './archive-page'
-import { KEPT_COPY, extensionNameLink } from './archive-fill'
+import { KEPT_COPY, POST_NOTE, extensionNameLink, noteGivesWay } from './archive-fill'
 
 const USER_DELETED = 'rev-user-deleted'
 const MOD_REMOVED = 'rev-mod-removed'
@@ -162,6 +162,12 @@ const showRemovalStatusOnPostPages = () => {
     observe(document, selector, check)
 }
 
+// The post note, under a removed post on new reddit and atop old reddit's
+// page. Where the reader's copy of the post shows (archive-posts.ts), the copy
+// stands in for it, one extension box per post with no reveddit.com link in or
+// beside it: the note this run draws hides while the copy shows, drawn before
+// it or after. One an earlier run drew, as before an update, can still show
+// beside the copy (held low S3c-2).
 const showRemovalStatus = ({
     isNewReddit,
     target,
@@ -197,7 +203,8 @@ const showRemovalStatus = ({
         }
     }
 
-    if (message_1) {
+    // Only a post's page has a note to draw
+    if (message_1 && postID) {
         const place = subreddit ? `r/${subreddit}` : `u/${user}'s profile`
         const message_2 = ` It is not currently visible in ${place} and may not appear in web search results.`
         const link = (href: string, text: string) => {
@@ -215,18 +222,21 @@ const showRemovalStatus = ({
         if (!isNewReddit) {
             const sh = link(`https://sh.reddit.com${post_path}/`, 'on new "sh" reddit')
             const text = element('p', '', message_1, ' View the post ', sh, ' for more details.', message_2)
-            const infobar = element('div', `reddit-infobar md-container-small ${className}`, from)
+            const infobar = element('div', `reddit-infobar md-container-small ${POST_NOTE} ${className}`, from)
             infobar.append(element('div', 'md', text, reveddit_link))
+            infobar.dataset.post = postID
             document.querySelector('div.content[role="main"]')?.prepend(infobar)
+            noteGivesWay(infobar, postID)
         } else {
             const more = ' More details may appear in a message above from reddit.'
             const description = element('div', 'rev-new-reddit-message-content-description', message_1, more, message_2)
-            const wrap = element('div', `${NEW_REDDIT_NOTE} ${className}`, from)
+            const wrap = element('div', `${NEW_REDDIT_NOTE} ${POST_NOTE} ${className}`, from)
             wrap.append(element('div', 'rev-new-reddit-message-content', description, reveddit_link))
             wrap.dataset.post = postID
             // Reddit's back and forward buttons put a page's old elements back
             if (target && !document.querySelector(`.${NEW_REDDIT_NOTE}[data-post="${postID}"]`)) {
                 target.after(wrap)
+                noteGivesWay(wrap, postID)
             }
         }
     }
