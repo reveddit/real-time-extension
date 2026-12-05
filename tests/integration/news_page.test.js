@@ -64,6 +64,15 @@ describe('the news page', () => {
         expect([link.getAttribute('href'), link.getAttribute('target')]).toEqual(['https://twisitter.com', '_blank'])
     })
 
+    it('opens the place a message links to from its title and icon too', async () => {
+        const linked = message('a', { icon: PNG, body_markdown: '[Get it free](https://twisitter.com)' })
+        const { document } = await openNews({ local: newsCache(linked) })
+        await vi.waitFor(() => expect(headings(document)).toEqual(['Title a']))
+        const hrefs = ['.icon', 'h3 a'].map(selector => document.querySelector(selector).getAttribute('href'))
+        expect(hrefs).toEqual(['https://twisitter.com', 'https://twisitter.com'])
+        expect(document.querySelector('h3 a').getAttribute('target')).toBe('_blank')
+    })
+
     it('lists them in the order the popup shows them', async () => {
         const local = newsCache(
             message('newer', { published_utc: 9 }),

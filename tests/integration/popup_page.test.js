@@ -451,7 +451,32 @@ describe('the news message', () => {
         const { document } = await openPopup({ local: newsCache(newsMessage('a', { icon: PNG })) })
         await vi.waitFor(() => expect(card(document)).toBeTruthy())
         expect(card(document).className).toContain('has-icon')
-        expect(card(document).querySelector('img.icon').getAttribute('src')).toBe(PNG)
+        expect(card(document).querySelector('.icon img').getAttribute('src')).toBe(PNG)
+    })
+
+    // People expect a card's title and picture to open it, not only its small link
+    it('opens the place its words link to from the title and icon too', async () => {
+        const url = "https://example.com/?a=1&b=it's"
+        const body = `Words. [Get it free →](${url}), or [here](${url}).`
+        const { document } = await openPopup({ local: newsCache(newsMessage('a', { body_markdown: body, icon: PNG })) })
+        await vi.waitFor(() => expect(card(document)).toBeTruthy())
+        const [icon, title] = ['.icon', 'h4 a'].map(selector => card(document).querySelector(selector))
+        for (const link of [icon, title]) {
+            expect([link.tagName, link.getAttribute('href'), link.getAttribute('target')]).toEqual(['A', url, '_blank'])
+        }
+        expect(title.textContent).toBe('Title a')
+        // One stop for the keyboard and screen readers, the title
+        expect([icon.getAttribute('tabindex'), icon.getAttribute('aria-hidden')]).toEqual(['-1', 'true'])
+        expect(title.getAttribute('tabindex')).toBeNull()
+    })
+
+    it('leaves the title and icon plain when its words link nowhere, or to more than one place', async () => {
+        for (const body of ['Words of a', '[One](https://one.example) and [two](https://two.example)']) {
+            const { document } = await openPopup({ local: newsCache(newsMessage('a', { body_markdown: body, icon: PNG })) })
+            await vi.waitFor(() => expect(title(document)).toBe('Title a'))
+            expect(card(document).querySelector('h4 a, a.icon')).toBeNull()
+            expect(card(document).querySelector('.icon img').getAttribute('src')).toBe(PNG)
+        }
     })
 
     it('shows no picture for a message without an icon', async () => {

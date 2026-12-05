@@ -20,3 +20,16 @@ export const markdownToHTML = (text: string, newTab = false): string => {
     // Rewrite relative links (e.g. /r/...) to absolute reddit.com URLs
     return html.replace(/href="\//g, 'href="https://www.reddit.com/')
 }
+
+// The one place markdownToHTML's html links to, or nothing when it links nowhere
+// or to more than one place. snuownd starts every link <a href=" and writes only
+// & and ' in one as entities.
+export const soleLink = (html: string): string | undefined => {
+    const hrefs = new Set(
+        Array.from(html.matchAll(/<a href="([^"]*)"/g), ([, href]) =>
+            href.replace(/&#x27;/g, "'").replace(/&amp;/g, '&'),
+        ),
+    )
+    const [href] = hrefs
+    return hrefs.size === 1 && /^https?:\/\//.test(href) ? href : undefined
+}

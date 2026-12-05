@@ -3,7 +3,8 @@ import styled from '@emotion/styled'
 import browser from 'webextension-polyfill'
 import { ActionBtn, SecondaryActionBtn, MessageBanner, Card } from './ui/components'
 import { tokens } from './ui/tokens'
-import { markdownToHTML } from './ui/markdown'
+import { markdownToHTML, soleLink } from './ui/markdown'
+import { NewsLink } from './ui/news-link'
 import { LOGIN_WALL_INFO_URL, releaseUrl } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage } from './news'
@@ -34,6 +35,11 @@ const NewsCard = styled(Card)`
   }
   & .icon {
     grid-row: 1 / span 2;
+    /* As tall as the picture, so the strip under it opens nothing */
+    align-self: start;
+  }
+  & .icon img {
+    display: block;
     width: 32px;
     height: 32px;
     border-radius: 6px;
@@ -60,14 +66,22 @@ const NewsCard = styled(Card)`
 `
 
 export function NewsBanner({ message, onDismiss }: { message: NewsMessage; onDismiss: () => void }) {
+  const html = markdownToHTML(message.body_markdown, true)
+  const link = soleLink(html)
   return (
     <NewsCard className={message.icon ? 'has-icon' : undefined}>
       <button className="dismiss" onClick={onDismiss} aria-label="Dismiss">
         ×
       </button>
-      {message.icon && <img className="icon" src={message.icon} alt="" />}
-      <h4>{message.title}</h4>
-      <div className="md-body" dangerouslySetInnerHTML={{ __html: markdownToHTML(message.body_markdown, true) }} />
+      {message.icon && (
+        <NewsLink href={link} icon>
+          <img src={message.icon} alt="" />
+        </NewsLink>
+      )}
+      <h4>
+        <NewsLink href={link}>{message.title}</NewsLink>
+      </h4>
+      <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
     </NewsCard>
   )
 }

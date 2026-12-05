@@ -454,6 +454,8 @@ test.describe('News page', () => {
         await expect(page.getByRole('heading', { name: 'New: Something' })).toBeVisible()
         // The link opens in a new tab, which a plain click on a popup's link doesn't
         await expect(page.getByRole('link', { name: 'link' })).toHaveAttribute('target', '_blank')
+        // The title opens it too
+        await expect(page.getByRole('link', { name: 'New: Something' })).toHaveAttribute('href', 'https://example.com')
 
         await page.getByRole('tab', { name: 'Version history' }).click()
         const { version } = await worker.evaluate(() => chrome.runtime.getManifest())

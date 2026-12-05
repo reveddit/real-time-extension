@@ -7,7 +7,8 @@ import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
 import { Page, Card } from './ui/components'
 import { tokens } from './ui/tokens'
-import { markdownToHTML } from './ui/markdown'
+import { markdownToHTML, soleLink } from './ui/markdown'
+import { NewsLink } from './ui/news-link'
 import { fetchNews, getMessages, NewsMessage } from './news'
 
 // STORE_DESCRIPTION.txt's version history, put in by the build (release-history.js)
@@ -50,11 +51,14 @@ const Entry = styled(Card)`
   display: flex;
   gap: ${tokens.space.lg};
   align-items: flex-start;
-  & > img {
+  & > .icon {
+    flex: none;
+  }
+  & > .icon img {
+    display: block;
     width: 40px;
     height: 40px;
     border-radius: 8px;
-    flex: none;
   }
   & > div {
     min-width: 0;
@@ -85,13 +89,21 @@ const formatDate = (date: Date) =>
 
 function Message({ message }: { message: NewsMessage }) {
   const date = message.published_utc > 0 ? formatDate(new Date(message.published_utc)) : ''
+  const html = markdownToHTML(message.body_markdown, true)
+  const link = soleLink(html)
   return (
     <Entry>
-      {message.icon && <img src={message.icon} alt="" />}
+      {message.icon && (
+        <NewsLink href={link} icon>
+          <img src={message.icon} alt="" />
+        </NewsLink>
+      )}
       <div>
-        <h3>{message.title}</h3>
+        <h3>
+          <NewsLink href={link}>{message.title}</NewsLink>
+        </h3>
         {date && <time>{date}</time>}
-        <div className="md-body" dangerouslySetInnerHTML={{ __html: markdownToHTML(message.body_markdown, true) }} />
+        <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
       </div>
     </Entry>
   )
