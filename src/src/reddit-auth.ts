@@ -81,6 +81,9 @@ export interface LoginDetectResult {
     // "logged out".
     indeterminate: boolean
     reason?: string
+    // True when the browser holds no login cookie, so Reddit wasn't asked:
+    // its "nobody" is the browser's word, not Reddit's
+    unasked?: boolean
 }
 
 // Retry-with-solution when me.json serves the string-doubling challenge, same
@@ -173,7 +176,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
     if (!(await hasRedditLoginCookie())) {
         await rehydrateStoredRedditCookies()
         if (!(await hasRedditLoginCookie())) {
-            return { user: null, indeterminate: false }
+            return { user: null, indeterminate: false, unasked: true }
         }
     }
 

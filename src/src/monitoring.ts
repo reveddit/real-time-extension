@@ -219,8 +219,15 @@ const CYCLE_OVERLAP_WINDOW_MS = 3 * 60 * 1000
 // the person's own login only when it last found the browser signed in
 // (archive-check.ts). Grace mode's echo of a stored name isn't an answer.
 export const LOGIN_SEEN_KEY = 'reddit_login_seen'
-const noteLoginSeen = (signedIn: boolean) =>
-    browser.storage.local.set({ [LOGIN_SEEN_KEY]: { signedIn, t: Date.now() } }).catch(() => {})
+// What Reddit's own login check last said of the browser's login. With no
+// login cookie Reddit isn't asked and nothing it said still holds, so the
+// record goes: a sign-in after it counts as signed in until Reddit answers,
+// even while Reddit refuses the login check (archive-check.ts)
+const noteLoginSeen = (signedIn: boolean | null) =>
+    (signedIn === null
+        ? browser.storage.local.remove(LOGIN_SEEN_KEY)
+        : browser.storage.local.set({ [LOGIN_SEEN_KEY]: { signedIn, t: Date.now() } })
+    ).catch(() => {})
 
 // The bridge (bridge.ts) yields to monitoring: it waits while a cycle's
 // requests are running, using the same staleness window as the overlap guard.
@@ -383,7 +390,7 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                 } else {
                     dlog('auth', 'No logged-in user found, skipping user monitoring')
                     setWarningBadge('needs_user')
-                    await noteLoginSeen(false)
+                    await noteLoginSeen(detect.unasked ? null : false)
                 }
                 if (!detect.indeterminate || isLoginRefusal(detect.reason)) {
                     await recordLoginDetectOutcome(detect.indeterminate)

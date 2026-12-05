@@ -181,7 +181,7 @@ describe('a browser with no Reddit login', () => {
     beforeEach(() => fill([cookie('token_v2', 'T1')]))
 
     it("is signed out without asking reddit, which would only refuse", async () => {
-        expect(await getLoggedinUserDetailed()).toEqual({ user: null, indeterminate: false })
+        expect(await getLoggedinUserDetailed()).toEqual({ user: null, indeterminate: false, unasked: true })
         expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -390,10 +390,20 @@ describe('a check for a remembered user', () => {
         fetchMock.mockResolvedValue(res(200, '{}'))
         await check()
         expect(local[LOGIN_SEEN_KEY]).toEqual({ signedIn: false, t: expect.any(Number) })
+        // With no login cookie Reddit isn't asked, so nothing it said stays,
+        // and a sign-in after it counts as signed in while Reddit refuses the
+        // login check
         local[LOGIN_SEEN_KEY] = seen
         fill([])
+        fetchMock.mockClear()
         await check()
-        expect(local[LOGIN_SEEN_KEY]).toEqual({ signedIn: false, t: expect.any(Number) })
+        expect(local).not.toHaveProperty(LOGIN_SEEN_KEY)
+        expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/me.json'))).toBe(false)
+        fill([cookie('reddit_session', 'S2')])
+        fetchMock.mockReset()
+        fetchMock.mockImplementation(async url => (String(url).includes('/api/me.json') ? res(429, 'slow down') : LISTING))
+        await check()
+        expect(local).not.toHaveProperty(LOGIN_SEEN_KEY)
     })
 
     it("doesn't check another account's listing under the remembered name", async () => {
