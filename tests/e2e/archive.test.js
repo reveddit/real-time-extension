@@ -23,6 +23,11 @@ import {
     oldThread,
     listed,
     oldListing,
+    oldPost,
+    oldProfilePage,
+    profileComment,
+    profileFeed,
+    profilePost,
     open,
     openNewReddit,
     settle,
@@ -57,6 +62,24 @@ const kept = worker =>
         })
         db.close()
         return Object.fromEntries(all.map(c => [c.id, c.post]))
+    })
+// The posts the background kept, by id, read the same way
+const keptPosts = worker =>
+    worker.evaluate(async () => {
+        if (!(await indexedDB.databases()).some(db => db.name === 'personal-archive')) return {}
+        const db = await new Promise((resolve, reject) => {
+            const r = indexedDB.open('personal-archive')
+            r.onsuccess = () => resolve(r.result)
+            r.onerror = () => reject(r.error)
+        })
+        const all = db.objectStoreNames.contains('posts')
+            ? await new Promise(resolve => {
+                  const r = db.transaction('posts').objectStore('posts').getAll()
+                  r.onsuccess = () => resolve(r.result)
+              })
+            : []
+        db.close()
+        return Object.fromEntries(all.map(p => [p.id, p.lastSeen]))
     })
 // Batches go every few seconds
 const SAVED = { timeout: 15000 }
@@ -1302,6 +1325,135 @@ test.describe('a community’s comment page', () => {
         await expect(removals.getByText(wordsOf(REMOVED))).toBeVisible()
         await expect(removals.getByText(wordsOf(DELETED))).toHaveCount(0)
     })
+})
+
+// Step 4: a person's profile page, kept while the profiles switch is on, and
+// read again: its posts tab with no sort is kept from but never judged, as its
+// order isn't by time, and its comments tab with no sort is judged as sorted
+// new (SUBREDDIT-REMOVALS-PLAN-2026-12.md, Step 4's end-to-end tests)
+test.describe('a person’s profile page', () => {
+    const OWNER = 'someone'
+    const MINUTE = 60 * 1000
+    // Their comments and posts, one a minute, posted hours ago, each id rising with its time
+    const START = Date.now() - 3 * 60 * MINUTE
+    const commentIdOf = i => `t1_m${(1300 + i).toString(36)}`
+    const postIdOf = i => `t3_m${(1300 + i).toString(36)}`
+    const timeOf = i => START + i * MINUTE
+    const commentWords = i => `Comment ${i}: ${WORDS}`
+    const newestFirst = is => [...is].sort((a, b) => b - a)
+    const ALL = [1, 2, 3, 4, 5]
+    const MISSING = 3
+    const BUT_ONE = ALL.filter(i => i !== MISSING)
+    // Each tab on each site, as the server sends it
+    const newTab = {
+        comments: is =>
+            profileFeed(
+                newestFirst(is).map(i =>
+                    profileComment(commentIdOf(i), {
+                        author: OWNER,
+                        created: new Date(timeOf(i)).toISOString().replace(/Z$/, '000+0000'),
+                        text: commentWords(i),
+                    }),
+                ),
+            ),
+        posts: is =>
+            profileFeed(
+                newestFirst(is).map(i =>
+                    profilePost(postIdOf(i), {
+                        author: OWNER,
+                        postTitle: `Post ${i}`,
+                        created: new Date(timeOf(i)).toISOString(),
+                        text: `<p>Post ${i}: ${WORDS}</p>`,
+                    }),
+                ),
+            ),
+    }
+    const oldTab = {
+        comments: is =>
+            `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}` +
+            oldProfilePage(
+                newestFirst(is).map(i => listed(commentIdOf(i), timeOf(i), { author: OWNER, text: commentWords(i) })),
+                { rendered: Date.now() },
+            ) +
+            `</body></html>`,
+        posts: is =>
+            `<!doctype html><html><body>` +
+            oldProfilePage(
+                newestFirst(is).map(i => oldPost(postIdOf(i), { author: OWNER, title: `Post ${i}`, created: timeOf(i) })),
+                { rendered: Date.now() },
+            ) +
+            `</body></html>`,
+    }
+    const COMMENTS_TAB = `/user/${OWNER}/comments/`
+    const POSTS_TAB = `/user/${OWNER}/submitted/`
+    // What the list shows, in order: each item by its id, each copy as "copy"
+    const listOrder = page =>
+        page.evaluate(() => {
+            const shown = []
+            const walk = parent => {
+                for (const child of parent.children) {
+                    if (child.localName === 'article') {
+                        const item = child.firstElementChild
+                        shown.push(item.getAttribute('comment-id') || item.id)
+                    } else if (child.classList.contains('thing')) shown.push(child.dataset.fullname)
+                    else if (child.classList.contains('rev-inserted-comment')) shown.push('copy')
+                    else walk(child)
+                }
+            }
+            walk(document.querySelector('shreddit-feed') || document.querySelector('#siteTable'))
+            return shown
+        })
+
+    for (const site of ['www.reddit.com', 'old.reddit.com']) {
+        test(`keeps from the posts tab with no sort and never judges it, and judges the comments tab with no sort, on ${site}`, async ({
+            context,
+            worker,
+        }) => {
+            test.setTimeout(90000)
+            await worker.evaluate(() =>
+                chrome.storage.local.set({
+                    personal_archive: { on: true, days: 30, resetAt: 0, profiles: true },
+                    last_logged_in_user: 'me',
+                }),
+            )
+            // The missing comment's own page, as its check reads it
+            await context.route(
+                `https://www.reddit.com/r/pics/comments/abc123/comment/${commentIdOf(MISSING).slice(3)}/**`,
+                route => route.fulfill({ contentType: 'text/html', body: commentPage(commentIdOf(MISSING), { kind: 'removed' }) }),
+            )
+            const visit = async (path, tab, is) => {
+                const url = `https://${site}${path}`
+                await context.unroute(url)
+                return site === 'old.reddit.com'
+                    ? open(context, url, oldTab[tab](is))
+                    : openNewReddit(context, path, newTab[tab](is))
+            }
+            const first = await visit(POSTS_TAB, 'posts', ALL)
+            await expect.poll(async () => Object.keys(await keptPosts(worker)).length, SAVED).toBe(ALL.length)
+            await first.close()
+            const seenFirst = (await keptPosts(worker))[postIdOf(1)]
+            const posts = await visit(POSTS_TAB, 'posts', BUT_ONE)
+            // Kept from: what it lists is seen again
+            await expect.poll(async () => (await keptPosts(worker))[postIdOf(1)], SAVED).toBeGreaterThan(seenFirst)
+            expect(await listOrder(posts)).toEqual(newestFirst(BUT_ONE).map(postIdOf))
+            expect(await noteText(posts)).toBe('')
+            await posts.close()
+
+            const before = await visit(COMMENTS_TAB, 'comments', ALL)
+            await expect.poll(async () => Object.keys(await kept(worker)).length, SAVED).toBe(ALL.length)
+            await before.close()
+            const comments = await visit(COMMENTS_TAB, 'comments', BUT_ONE)
+            await expect
+                .poll(() => noteText(comments), { timeout: 15000 })
+                .toContain("1 comment you read on u/someone's profile isn't listed now")
+            expect(await listOrder(comments)).toEqual([commentIdOf(5), commentIdOf(4), 'copy', commentIdOf(2), commentIdOf(1)])
+            // Its check reads its own page
+            await expect
+                .poll(async () => (await keptCopies(comments)).map(copy => copy.text).join(' | '), { timeout: 30000 })
+                .toMatch(new RegExp(`Removed by moderators.*${commentWords(MISSING)}`))
+            await comments.close()
+        })
+    }
 })
 
 test.describe('the removals page', () => {

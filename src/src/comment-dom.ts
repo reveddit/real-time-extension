@@ -222,6 +222,9 @@ export const newRedditMarkedRemoved = (el: Element, id: string): boolean => {
 }
 export const oldRedditMarkedRemoved = (el: Element): boolean =>
     getMarkupConfig().removalClasses.some(name => el.classList.contains(name))
+// The same on a post's card in a list of posts, new reddit's <shreddit-post>,
+// whose attributes would carry it (Step 4, held low 172)
+export const newRedditPostMarkedRemoved = (el: Element): boolean => hasRemovalMark(el, getMarkupConfig().removalMarks)
 export const oldRedditScore = (el: Element) => {
     const entry = el.querySelector(':scope > .entry')
     const vote = ['likes', 'dislikes'].find(name => entry?.classList.contains(name)) || 'unvoted'

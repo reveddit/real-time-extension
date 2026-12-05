@@ -592,7 +592,10 @@ export const stopArchive = (sendFirst = true) => {
 let awaitingShow = false
 
 // At each page arrival (content-reddit.ts). The same page keeps its watch.
-export async function startArchive(isNewReddit: boolean) {
+// arrived false: a start as the archive or the profiles switch is turned on,
+// with the page shown already, whose profile page judges only what comes
+// after (archive-profile.ts).
+export async function startArchive(isNewReddit: boolean, arrived = true) {
     listen(isNewReddit)
     if ((document as { prerendering?: boolean }).prerendering) {
         if (awaitingShow) return
@@ -643,7 +646,9 @@ export async function startArchive(isNewReddit: boolean) {
     if (!invite?.turnedOnHere) dropInvite()
     const me = String(stored.last_logged_in_user || '')
     if (profile) {
-        if (state.profile === true) current = new ProfilePage(isNewReddit, profile.owner, me, met, presentSeen)
+        if (state.profile === true) {
+            current = new ProfilePage(isNewReddit, profile.owner, me, met, presentSeen, arrived)
+        }
         return
     }
     current = community
@@ -701,7 +706,7 @@ function listen(isNewReddit: boolean) {
         if (request.profiles === true) {
             if (!profilePageOf(window.location.pathname)) return
             stopArchive(false)
-            startArchive(isNewReddit)
+            startArchive(isNewReddit, false)
             return
         }
         if (!request.on || request.reset) {
@@ -712,7 +717,7 @@ function listen(isNewReddit: boolean) {
             stopArchive(false)
             removeKeptCopies()
             dropInvite()
-        } else startArchive(isNewReddit)
+        } else startArchive(isNewReddit, false)
     })
 }
 

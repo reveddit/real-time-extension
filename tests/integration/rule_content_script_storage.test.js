@@ -288,6 +288,62 @@ describe("the archive's page code", () => {
         expect(indexedDB.open).not.toHaveBeenCalled()
     })
 
+    // And its comments tab, judged as it's read again (archive-profile-judge.ts):
+    // what it no longer lists put back among its cards, and checked
+    it("writes nothing itself as it judges a person's comments tab", async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const { document, window } = parseHTML(
+            `<html device="desktop"><body><main>${profileFeed([
+                profileComment('t1_c', { created: '2026-11-27T07:52:53.242000+0000' }),
+                profileComment('t1_a', { created: '2026-11-27T06:52:53.242000+0000' }),
+            ])}</main></body></html>`,
+            { location: { pathname: '/user/someone/comments/', search: '', origin: 'https://www.reddit.com' } },
+        )
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        const missing = { id: 't1_b', created: Date.UTC(2026, 10, 27, 7, 20) }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            if (message.action === 'archive-state') return { ok: true, on: true, profile: true }
+            if (message.action === 'archive-profile-gaps') return { ok: true, gaps: [missing], checks: true }
+            if (message.action === 'archive-profile-show') {
+                return { ok: true, copies: [{ ...missing, author: 'someone', html: '<p>Words</p>', readAt: 1000 }], later: [] }
+            }
+            if (message.action === 'archive-profile-check') return { ok: true, verdicts: { t1_b: 'removed' } }
+            return { ok: true, kept: 1 }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+        await startArchive(true)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
+        expect(sent).toEqual([
+            'archive-state',
+            'archive-profile-gaps',
+            'archive-profile-show',
+            'archive-profile-check',
+            'archive-profile-save',
+        ])
+        expect(document.querySelector('.rev-inserted-comment')).not.toBeNull()
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
+
     // Step 3b: a community's page of posts (archive-posts.ts)
     it("writes nothing itself on a community's page of posts either", async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

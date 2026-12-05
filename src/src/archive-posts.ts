@@ -12,7 +12,14 @@ import {
     isTitleStandIn,
     VIEWER_BLOCKED,
 } from './common'
-import { attributeOf, isModeratorView, isOldRedditTakedown, utcMs } from './comment-dom'
+import {
+    attributeOf,
+    isModeratorView,
+    isOldRedditTakedown,
+    newRedditPostMarkedRemoved,
+    oldRedditMarkedRemoved,
+    utcMs,
+} from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { keptCommentText, keptPostHTML } from './dom-helpers'
 import { message } from './archive-missing'
@@ -255,7 +262,9 @@ export const cardPost = (
     return post && sameCommunity(post.subreddit, community) ? post : undefined
 }
 // The same of a card of any community, as a person's profile page lists them
-// (Step 4, archive-profile.ts), its community the card's own
+// (Step 4, archive-profile.ts), its community the card's own. Never a card
+// K2's marks show removed, as a moderator's view would draw it, which read
+// live would clear a known removal (held low 172).
 export const listedPost = (
     isNewReddit: boolean,
     el: Element,
@@ -267,6 +276,7 @@ export const listedPost = (
         ? attributeOf(el, getMarkupConfig().postIdAttributes)
         : el.getAttribute('data-fullname') || ''
     if (!POST.test(id) || (!isNewReddit && el.getAttribute('data-promoted') === 'true')) return undefined
+    if (isNewReddit ? newRedditPostMarkedRemoved(el) : oldRedditMarkedRemoved(el)) return undefined
     const shown = (isNewReddit ? newRedditPost : oldRedditPost)(el, id, community, { me }, seen)
     if (shown?.state !== 'live') return undefined
     if (isNewReddit && el.getAttribute('view-type') === WHOLE_TEXT_VIEW && shown.post.html) return shown.post

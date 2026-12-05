@@ -62,6 +62,14 @@ export const ARCHIVE_POST_DROP = 'archive-post-drop'
 // (profile) to learn whether the page is kept.
 export const ARCHIVE_PROFILE_SAVE = 'archive-profile-save'
 export const ARCHIVE_PROFILE_DROP = 'archive-profile-drop'
+// And on its comments tab or posts tab sorted new alone, judged by time as a
+// community's new posts are, each arrival of cards on its own, by the person
+// instead of a community (archive-profile-judge.ts), bound to that tab: the
+// kept items of theirs its stretch leaves out (gaps), their copies, before
+// anything says why they went, and checks of their own pages
+export const ARCHIVE_PROFILE_GAPS = 'archive-profile-gaps'
+export const ARCHIVE_PROFILE_SHOW = 'archive-profile-show'
+export const ARCHIVE_PROFILE_CHECK = 'archive-profile-check'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -92,6 +100,9 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_POST_DROP,
     ARCHIVE_PROFILE_SAVE,
     ARCHIVE_PROFILE_DROP,
+    ARCHIVE_PROFILE_GAPS,
+    ARCHIVE_PROFILE_SHOW,
+    ARCHIVE_PROFILE_CHECK,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -347,6 +358,10 @@ export interface PostsGap {
     byReddit?: true
     held?: true
 }
+// A kept comment or post of a person a profile tab's stretch doesn't list, by
+// the same rule (archive-store.ts profileGaps): a comment's as a comment
+// page's, with its post, and a post's as a new posts page's
+export type ProfileGap = PostsGap & { post?: string }
 // A first page's stretch: its oldest and newest comments, and when it was
 // read. The store keeps two a community, the latest and the one before it,
 // for the note's link back.
@@ -366,6 +381,20 @@ export const profilePageOf = (path: string): { owner: string; tab: ProfileTab } 
     const [, owner, tab] = PROFILE_PATH.exec(path) || []
     if (!owner || owner.toLowerCase() === 'me') return undefined
     return { owner, tab: tab === 'comments' ? 'comments' : tab === 'submitted' ? 'posts' : 'overview' }
+}
+// The kind of a profile tab that is judged: its comments or its posts
+export type ProfileKind = 'comments' | 'posts'
+// The tab of a profile an address shows in order of time, the only one judged:
+// its comments tab sorted new, or not sorted, which both sites sort new by
+// default (W1 and W2, 12-05), and its posts tab sorted new (old reddit sorts
+// it hot by default, save 81, and new reddit's wasn't seen). The overview,
+// other sorts and a posts tab with no sort are kept from, never judged.
+export const judgedProfileTab = (path: string, search: string): ProfileKind | undefined => {
+    const page = profilePageOf(path)
+    if (!page || page.tab === 'overview') return undefined
+    const sort = new URLSearchParams(search).get('sort')?.toLowerCase()
+    if (sort === 'new' || (sort === undefined && page.tab === 'comments')) return page.tab
+    return undefined
 }
 
 // A community as Reddit names it: a profile's (u_name) as u/name

@@ -700,7 +700,7 @@ describe('a community’s new posts on new reddit, read again', () => {
         await load(feed([105, 101, 100]))
         expect(requests.filter(id => id.startsWith('t3_'))).toEqual([idOf(104)])
         expect(noteText()).toContain(
-            "Communities' comment pages and new posts share at most 10 checks an hour, so the rest wait for a later visit.",
+            "Communities' comment pages and new posts, and profile pages, share at most 10 checks an hour, so the rest wait for a later visit.",
         )
     })
 })

@@ -88,7 +88,7 @@ export const serverList = (): Element[] => {
 // What a copy says while no check reads it, as a comment's copy says
 // (archive-missing.ts restingState), but removed or held for review once
 // Reddit's banner was seen on it alone, on its thread page or by a check
-const restingPostState = (gap?: PostsGap, copy?: ShownCopy): CopyState => {
+export const restingPostState = (gap?: PostsGap, copy?: ShownCopy): CopyState => {
     const state = restingState(gap, copy)
     return state !== 'removed' && state !== 'reddit' && gap?.held ? 'held' : state
 }

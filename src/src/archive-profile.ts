@@ -9,7 +9,8 @@
 // observers, or of a batch Reddit's script adds on scrolling (Phase 0 rounds
 // 3 and 4, saves 76, 77, 82 and 83); old reddit lists its .thing.comment and
 // .thing.link in #siteTable (saves 80 and 81). The overview mixes both. Read
-// from the page alone.
+// from the page alone. Its comments tab and its posts tab sorted new are
+// judged too (archive-profile-judge.ts).
 import { getFullIDsFromPath, isTitleStandIn } from './common'
 import {
     attributeOf,
@@ -24,15 +25,19 @@ import { getMarkupConfig } from './markup-config'
 import { message } from './archive-missing'
 import { wordsOf } from './archive-words'
 import { listedPost } from './archive-posts'
+import { pageRenderedAt, RES_PAGE_MARKER } from './archive-listing'
+import { ProfileJudge, profileCommentAuthor } from './archive-profile-judge'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_PROFILE_DROP,
     ARCHIVE_PROFILE_SAVE,
+    judgedProfileTab,
     MAX_ASKED,
     MAX_SAVE_BATCH,
     MAX_TITLE,
     PageComment,
     PagePost,
+    ProfileKind,
     SEND_EVERY_MS,
 } from './archive-messages'
 
@@ -64,9 +69,7 @@ const newRedditComment = (el: Element, owner: string, seen: number): CommentRead
     const id = attributeOf(el, config.profileCommentIdAttributes)
     const [post, comment, , subreddit] = getFullIDsFromPath(el.getAttribute('href') || '')
     if (!ID.test(id) || comment !== id || !POST.test(post || '') || !subreddit) return undefined
-    const named = config.profileAuthorAttributes.map(name => `[${name.toLowerCase()}]`).join(', ')
-    const holder = named ? el.querySelector(named) : null
-    const author = holder ? attributeOf(holder, config.profileAuthorAttributes) : ''
+    const author = profileCommentAuthor(el)
     if (!sameName(author, owner) || newRedditMarkedRemoved(el, id)) return undefined
     const box = el.querySelector(config.profileWordsIds.map(name => `[id="${name}"]`).join(', '))
     const html = wordsOf(box, true, author)
@@ -141,6 +144,22 @@ const cardsOf = (isNewReddit: boolean) => {
     }
 }
 
+// New reddit's lists: a feed, whose own cards are its first page, and each
+// batch Reddit's script adds inside it as the person scrolls, in the place of
+// the feed's load-after placeholder (saves 82 and 83)
+const FEED = 'shreddit-feed'
+const listOf = (card: Element) => card.closest(`faceplate-batch, ${FEED}`)
+// Old reddit's list the server sent: the cards of #siteTable, up to where RES's
+// never-ending pages add one of their own
+const serverCards = (list: Element, selector: string) => {
+    const found: Element[] = []
+    for (const child of Array.from(list.children)) {
+        if (child.classList.contains(RES_PAGE_MARKER)) break
+        if (child.matches(selector)) found.push(child)
+    }
+    return found
+}
+
 // The longest a slice of reading runs, idle or not
 const SLICE_MS = 10
 type Deadline = { timeRemaining: () => number }
@@ -154,7 +173,14 @@ const whenIdle = (task: (deadline: Deadline) => void) => {
 // once when the sort changes within the document, read in idle slices and
 // sent every few seconds, and at once when the tab is hidden or the next
 // arrival starts. A card met before in this document, as Back puts a left
-// page's nodes back, isn't read again.
+// page's nodes back, isn't read again. On its comments tab or posts tab
+// sorted new, each list of cards that came at once is judged too: on new
+// reddit a feed new to the document starts a judge afresh with its first
+// page, whether a page load, a click on a name or a new sort put it there,
+// never by the address alone, and a feed met before, as Back puts one back,
+// is judged only by the batches added to it after; on old reddit the
+// server's list. A start that isn't a page's arrival (judgeNow false: the
+// switch turned on while it shows) judges only what comes after.
 export class ProfilePage {
     readonly path = window.location.pathname
     stopped = false
@@ -167,6 +193,8 @@ export class ProfilePage {
     private sendTimer?: ReturnType<typeof setTimeout>
     private watch?: MutationObserver
     private cards: { comments: string; posts: string }
+    private selector: string
+    private judge?: ProfileJudge
 
     constructor(
         private isNewReddit: boolean,
@@ -175,15 +203,20 @@ export class ProfilePage {
         private me: string,
         private met: WeakSet<Element>,
         presentSeen: number,
+        judgeNow = true,
     ) {
         this.cards = cardsOf(isNewReddit)
+        this.selector = `${this.cards.comments}, ${this.cards.posts}`
         if (isModeratorView() || sameName(me, owner)) {
             this.stopped = true
             return
         }
-        const selector = `${this.cards.comments}, ${this.cards.posts}`
-        document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
-        this.watch = new MutationObserver(records => this.added(records, selector))
+        const fresh = Array.from(document.querySelectorAll(this.selector)).filter(el => this.take(el, presentSeen))
+        if (isNewReddit) {
+            if (judgeNow) this.judgeLists(fresh, presentSeen, window.location.search)
+            else fresh.forEach(card => this.metFeed(card))
+        } else if (judgeNow) this.judgeServerList()
+        this.watch = new MutationObserver(records => this.added(records))
         this.watch.observe(document, { childList: true, subtree: true })
         document.addEventListener('visibilitychange', this.whenHidden)
         window.addEventListener('pagehide', this.whenLeft)
@@ -191,11 +224,75 @@ export class ProfilePage {
     }
 
     // Shown again from the back/forward cache, or a new feed within the
-    // document: its cards are read as they come
+    // document: its cards are read, and judged, as they come
     recount() {}
-    // Its copies come with the judge
-    dropped(_ids: string[]) {}
-    forgotten(_ids: string[]) {}
+    dropped(ids: string[]) {
+        this.judge?.dropped(ids)
+    }
+    forgotten(ids: string[]) {
+        this.judge?.forgotten(ids)
+    }
+
+    // The tab's kind as the address shows it sorted new, or none
+    private judgedKind(): ProfileKind | undefined {
+        return window.location.pathname === this.path ? judgedProfileTab(this.path, window.location.search) : undefined
+    }
+    private kindOf(card: Element): ProfileKind {
+        return card.matches(this.cards.comments) ? 'comments' : 'posts'
+    }
+    // A feed met: never a first page after this
+    private metFeed(card: Element) {
+        const feed = card.closest(FEED)
+        if (feed) this.met.add(feed)
+    }
+
+    // Old reddit's server list, by its render line: a first page with no
+    // after= or before= in the address
+    private judgeServerList() {
+        const kind = this.judgedKind()
+        const list = getMarkupConfig()
+            .listingTableIds.map(id => document.getElementById(id))
+            .find(Boolean)
+        if (!kind || !list) return
+        const cards = serverCards(list, this.selector)
+        if (cards.some(card => this.kindOf(card) !== kind)) return
+        this.judge = new ProfileJudge(false, this.owner, kind, list)
+        this.judge.arrival(cards, pageRenderedAt(), window.location.search, true).catch(() => {})
+    }
+
+    // New reddit's cards that came at once, judged by the list each is in
+    // (listOf): a feed's own, its first page, only when the feed itself is new
+    // to the document, which starts a judge afresh, the last one's copies and
+    // note gone with its feed; or a batch, judged on its own by the judge of
+    // its feed, or, for a feed met before, a judge of its own from then on. A
+    // list holding a card met before, as Back puts a left page's nodes back,
+    // isn't judged, nor are the seams between lists. Judged only while the
+    // address shows this tab sorted new.
+    private judgeLists(fresh: Element[], at: number, search: string) {
+        const came = new Set(fresh)
+        const lists = new Set(fresh.map(listOf).filter(Boolean) as Element[])
+        for (const list of lists) {
+            const feed = list.matches(FEED) ? list : list.closest(FEED)
+            if (!feed) continue
+            const firstPage = list === feed
+            const newFeed = firstPage && !this.met.has(feed)
+            this.met.add(feed)
+            if (newFeed) {
+                this.judge?.stop()
+                this.judge = undefined
+            }
+            if (firstPage && !newFeed) continue
+            const kind = this.judgedKind()
+            const cards = Array.from(list.querySelectorAll(this.selector)).filter(card => listOf(card) === list)
+            if (!kind || !cards.every(card => came.has(card) && this.kindOf(card) === kind)) continue
+            if (!firstPage && (this.judge?.feed !== feed || this.judge.stopped)) {
+                this.judge?.stop()
+                this.judge = undefined
+            }
+            this.judge ??= new ProfileJudge(true, this.owner, kind, feed)
+            this.judge.arrival(cards, at, firstPage ? search : '', firstPage).catch(() => {})
+        }
+    }
 
     private take(el: Element, seen: number) {
         if (this.met.has(el)) return false
@@ -204,23 +301,25 @@ export class ProfilePage {
         return true
     }
 
-    private added(records: MutationRecord[], selector: string) {
+    private added(records: MutationRecord[]) {
         if (this.stopped) return
         const now = Date.now()
-        let fresh = false
+        const fresh: Element[] = []
         for (const record of records) {
             for (const node of Array.from(record.addedNodes)) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue
                 const el = node as Element
                 for (const card of [
-                    ...(el.matches(selector) ? [el] : []),
-                    ...Array.from(el.querySelectorAll(selector)),
+                    ...(el.matches(this.selector) ? [el] : []),
+                    ...Array.from(el.querySelectorAll(this.selector)),
                 ]) {
-                    if (this.take(card, now)) fresh = true
+                    if (this.take(card, now)) fresh.push(card)
                 }
             }
         }
-        if (fresh) this.readSoon()
+        if (!fresh.length) return
+        this.readSoon()
+        if (this.isNewReddit) this.judgeLists(fresh, now, window.location.search)
     }
 
     private whenHidden = () => {
@@ -303,6 +402,7 @@ export class ProfilePage {
         if (sendFirst) this.send()
         this.stopped = true
         this.watch?.disconnect()
+        this.judge?.stop()
         clearTimeout(this.sendTimer)
         document.removeEventListener('visibilitychange', this.whenHidden)
         window.removeEventListener('pagehide', this.whenLeft)

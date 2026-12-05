@@ -104,6 +104,15 @@ const ARCHIVE_MESSAGE = {
         posts: [],
     },
     'archive-profile-drop': { owner: 'someone', ids: ['t1_a'] },
+    'archive-profile-gaps': {
+        owner: 'someone',
+        kind: 'comments',
+        listed: [{ id: 't1_b', created: 2000 }],
+        renderedAt: 3000,
+        first: true,
+    },
+    'archive-profile-show': { owner: 'someone', kind: 'comments', ids: ['t1_a'], unsettled: true },
+    'archive-profile-check': { owner: 'someone', kind: 'comments', ids: ['t1_a'] },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
@@ -177,6 +186,14 @@ describe('what reveddit.com can ask the extension', () => {
         await background.send(withArchive('archive-profile-save'), { tab: { id: 10, url }, frameId: 0, url })
         await background.send(withArchive('archive-profile-drop'), { tab: { id: 10, url }, frameId: 0, url })
         expect(storeCalls()).toEqual(expect.arrayContaining(['keepComments', 'keptOfIds', 'dropCopies']))
+    })
+
+    it('and so does a person’s comments tab, with the profiles switch on', async () => {
+        const url = 'https://www.reddit.com/user/someone/comments/'
+        for (const action of ['archive-profile-gaps', 'archive-profile-show', 'archive-profile-check']) {
+            await background.send(withArchive(action), { tab: { id: 11, url }, frameId: 0, url })
+        }
+        expect(storeCalls().sort()).toEqual(['keptOfAuthor', 'profileGaps', 'showProfileCopies'])
     })
 
     it('and so does a thread page’s post', async () => {

@@ -18,7 +18,11 @@
 // a tab showing that community's new posts, and name only its posts.
 // A person's profile page (archive-profile.ts) is on www, old and sh reddit:
 // its saves and drops are bound to that person, kept only while the profiles
-// switch is on and never from the reader's own, and its state says which.
+// switch is on and never from the reader's own, and its state says which. Its
+// comments tab and posts tab sorted new alone are judged
+// (archive-profile-judge.ts): their gaps, copies and checks come only from a
+// tab showing that tab of that person in order of time, and name only their
+// items of its kind.
 //
 // Each row is one sender, or one way a batch meets the tab's threads. Add a row
 // for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
@@ -116,6 +120,22 @@ const MESSAGES = {
         titles: { [POST]: 'Why did the Romans build roads?' },
     },
     'archive-profile-drop': { action: 'archive-profile-drop', owner: 'someone', ids: ['t1_a'] },
+    'archive-profile-gaps': {
+        action: 'archive-profile-gaps',
+        owner: 'someone',
+        kind: 'comments',
+        listed: [{ id: 't1_c', created: NOW - 60000 }],
+        renderedAt: NOW,
+        first: true,
+    },
+    'archive-profile-show': {
+        action: 'archive-profile-show',
+        owner: 'someone',
+        kind: 'comments',
+        ids: ['t1_a'],
+        unsettled: true,
+    },
+    'archive-profile-check': { action: 'archive-profile-check', owner: 'someone', kind: 'comments', ids: ['t1_a'] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 // A community's comment page, and the address each message comes from
@@ -128,9 +148,12 @@ const POSTS_ACTIONS = ['archive-posts-save']
 const NEW_POSTS_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
     action => action.startsWith('archive-posts-') && !POSTS_ACTIONS.includes(action),
 )
-// And a person's profile page
+// And a person's profile page: saved from any of its tabs, its comments
+// judged on its comments tab, which isn't sorted or is sorted new
 const PROFILE = '/user/someone/comments/'
 const PROFILE_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-profile-'))
+const PROFILE_SAVE_ACTIONS = ['archive-profile-save', 'archive-profile-drop']
+const PROFILE_JUDGE_ACTIONS = PROFILE_ACTIONS.filter(action => !PROFILE_SAVE_ACTIONS.includes(action))
 const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
     action =>
         !LISTING_ACTIONS.includes(action) &&
@@ -308,7 +331,7 @@ describe('who may reach the personal archive', () => {
     )
 
     // Each refused address is a tab of its own, which never showed the page
-    it.each(PROFILE_ACTIONS)(
+    it.each(PROFILE_SAVE_ACTIONS)(
         'takes %s from a www, an old reddit and an sh reddit profile page, and from no other page',
         async action => {
             const pages = [
@@ -337,6 +360,51 @@ describe('who may reach the personal archive', () => {
             for (const [i, address] of others.entries()) {
                 expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
             }
+        },
+    )
+
+    it.each(PROFILE_JUDGE_ACTIONS)(
+        'takes %s from the person’s comments tab in order of time, on www, old and sh reddit, and from no other page',
+        async action => {
+            const pages = [
+                '/user/someone/comments/',
+                '/user/SomeOne/comments',
+                '/user/someone/comments/?sort=new',
+                '/u/someone/comments/?sort=NEW&t=all',
+            ]
+            for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
+                for (const page of pages) {
+                    expect(await background.send(MESSAGES[action], tabSender(host + page))).toMatchObject({ ok: true })
+                }
+            }
+            const others = [
+                WWW + '/user/someone/',
+                WWW + '/user/someone/overview/',
+                WWW + '/user/someone/submitted/?sort=new',
+                WWW + '/user/someone/comments/?sort=top',
+                WWW + '/user/someone/comments/?sort=',
+                WWW + '/user/other/comments/',
+                WWW + THREAD,
+                WWW + LISTING,
+                WWW + POSTS_PAGE,
+                'https://chat.reddit.com/user/someone/comments/',
+            ]
+            for (const [i, address] of others.entries()) {
+                expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
+            }
+            // A posts tab sorted new takes its posts alone
+            const posts = { ...MESSAGES[action], kind: 'posts' }
+            if (posts.listed) posts.listed = [{ id: 't3_c', created: NOW - 60000 }]
+            if (posts.ids) posts.ids = [POST]
+            expect(await background.send(posts, tabSender(WWW + '/user/someone/submitted/?sort=new'))).toMatchObject({
+                ok: true,
+            })
+            expect(await background.send(posts, tabSender(WWW + '/user/someone/submitted/', { id: 31 }))).toEqual(
+                FORBIDDEN,
+            )
+            expect(await background.send(MESSAGES[action], tabSender(WWW + '/user/someone/submitted/?sort=new'))).toEqual(
+                FORBIDDEN,
+            )
         },
     )
 
@@ -595,7 +663,7 @@ describe('the removals page, and the link that opens it', () => {
         expect(await kept()).toBe(1)
     })
 
-    it("opens from a Reddit tab's note for a community named as Reddit names one, and nothing else", async () => {
+    it("opens from a Reddit tab's note for a community named as Reddit names one, or whole, and nothing else", async () => {
         expect(
             await background.send(
                 { action: 'archive-open-removals', community: 'AskHistorians' },
@@ -609,16 +677,21 @@ describe('the removals page, and the link that opens it', () => {
         ).toEqual({
             ok: true,
         })
+        // A profile's note, whose copies are of many communities
+        expect(await background.send({ action: 'archive-open-removals' }, tabSender(WWW + PROFILE))).toEqual({
+            ok: true,
+        })
         expect(opened).toEqual([
             { url: 'chrome-extension://fakeidsrc/removals.html?sr=AskHistorians', active: true },
             { url: 'chrome-extension://fakeidsrc/removals.html?sr=u_someone', active: true },
+            { url: 'chrome-extension://fakeidsrc/removals.html', active: true },
         ])
-        for (const community of ['', 'a b', '../options.html', 'x'.repeat(40), 'pics&sr=news', 42, undefined]) {
+        for (const community of ['', 'a b', '../options.html', 'x'.repeat(40), 'pics&sr=news', 42, null]) {
             expect(
                 await background.send({ action: 'archive-open-removals', community }, tabSender(WWW + THREAD)),
             ).toEqual(FORBIDDEN)
         }
-        expect(opened).toHaveLength(2)
+        expect(opened).toHaveLength(3)
     })
 })
 

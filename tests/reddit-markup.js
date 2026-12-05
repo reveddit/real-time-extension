@@ -608,5 +608,6 @@ export const profileBatch = (cards, { observed = 0, after } = {}) =>
     `<faceplate-batch>${profileArticles(cards, observed)}${loadAfter(after)}</faceplate-batch>`
 // And on old reddit (saves 80 and 81): its things in #siteTable, each with a
 // clearleft after it, comments with their thread's title above them (listed)
-// and posts without their text (oldPost)
-export const oldProfilePage = things => oldPostsPage(things)
+// and posts without their text (oldPost), and the server's render line where
+// rendered is given (in ms)
+export const oldProfilePage = (things, options) => oldPostsPage(things, options)

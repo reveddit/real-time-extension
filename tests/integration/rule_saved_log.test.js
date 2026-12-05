@@ -630,6 +630,39 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         _checkPace.gapMs = 3000
     })
 
+    it("a person's comments tab's check is one line of counts, naming nothing", async () => {
+        await background.send(
+            {
+                action: 'archive-profile-save',
+                owner: 'someauthor',
+                comments: [listedRead(1), listedRead(2)],
+                posts: [],
+            },
+            profileTab,
+        )
+        _checkPace.gapMs = 0
+        const removed = read(1).id
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url =>
+                String(url).includes(`/comment/${removed.slice(3)}/`)
+                    ? res(200, commentPage(removed, { kind: 'removed' }), 'text/html')
+                    : res(200, commentPage(read(2).id), 'text/html'),
+            ),
+        )
+        const before = (await savedLines()).length
+        await background.send(
+            { action: 'archive-profile-check', owner: 'someauthor', kind: 'comments', ids: [removed, read(2).id] },
+            profileTab,
+        )
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            "[reveddit] personal archive: a profile page's check found 1 removed, 0 removed by Reddit, 0 deleted, 1 live, 0 unknown",
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        _checkPace.gapMs = 3000
+    })
+
     it('a Forget from the removals page is one line of counts, naming nothing', async () => {
         await background.send({ action: 'archive-save', comments: [read(1), read(2)] }, tab)
         await background.send({ action: 'archive-show', post: 't3_abc123', ids: [read(1).id] }, tab)

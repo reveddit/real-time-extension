@@ -303,11 +303,12 @@ export const WHY_STOPPED: Record<string, string> = {
     busy: 'Reddit is being read for something else just now, so the rest are checked in a minute.',
     resting: 'Reddit asked the extension to slow down, so the rest wait for your next visit.',
     failed: "Reddit didn't answer, so the rest wait for your next visit.",
-    // Only on communities' comment pages and new posts, whose checks share
-    // the hour (archive-background.ts checkListing, checkPosts)
+    // Only on communities' comment pages and new posts and people's profile
+    // pages, whose checks share the hour (archive-background.ts
+    // checkListedComments, checkListedPosts)
     hourly:
-        `Communities' comment pages and new posts share at most ${LISTING_CHECKS_PER_HOUR} checks an hour, ` +
-        'so the rest wait for a later visit.',
+        `Communities' comment pages and new posts, and profile pages, share at most ${LISTING_CHECKS_PER_HOUR} ` +
+        'checks an hour, so the rest wait for a later visit.',
 }
 export const STATE_WORDS: Record<CopyState, string> = {
     removed: 'removed by moderators',
@@ -358,14 +359,19 @@ export const firstWords = (html: string) => {
     return text.length > 80 ? `${text.slice(0, 80)}…` : text
 }
 
-// A note's link to the removals page, at a community, opened by the
-// background, as the page isn't web-accessible
-export const removalsLink = (community: string) => {
-    const link = element('a', '', `removed posts and comments you read in ${communityLabel(community)}`)
+// A note's link to the removals page, at a community, or whole for a
+// profile's note, whose copies are of many, opened by the background, as the
+// page isn't web-accessible
+export const removalsLink = (community?: string) => {
+    const link = element(
+        'a',
+        '',
+        `removed posts and comments you read${community ? ` in ${communityLabel(community)}` : ''}`,
+    )
     link.setAttribute('href', '#')
     link.addEventListener('click', event => {
         event.preventDefault()
-        message({ action: OPEN_REMOVALS, community })
+        message({ action: OPEN_REMOVALS, ...(community && { community }) })
     })
     return element('p', 'more', 'See the ', link)
 }

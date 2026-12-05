@@ -31,6 +31,8 @@ import {
     PagePost,
     PostSource,
     PostsGap,
+    ProfileGap,
+    ProfileKind,
     ProfileOnly,
     RemovalHow,
     RemovalsCommunity,
@@ -611,13 +613,27 @@ export const postsGaps = (community: string, listed: ListedComment[], renderedAt
 // found live, until it's read live or a removal shows, nor one of another
 // community. Returns the records shown.
 export const showListedPosts = (community: string, ids: string[], now: number): Promise<KeptPost[]> =>
+    showPostsWhere(ofCommunity(community), ids, now)
+// The same for a person's profile tab (Step 4), each of theirs
+export const showProfilePosts = (author: string, ids: string[], now: number): Promise<KeptPost[]> =>
+    showPostsWhere(ofAuthor(author), ids, now)
+// A post of a community, as its pages name one in any case; or a comment or
+// post of a person, as their profile does (authorKey)
+const ofCommunity =
+    (community: string) =>
+    (kept: KeptPost): boolean =>
+        kept.community === community.toLowerCase()
+const ofAuthor =
+    (author: string) =>
+    (kept: { authorKey?: string }): boolean =>
+        kept.authorKey === author.toLowerCase()
+const showPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[], now: number): Promise<KeptPost[]> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
-        const wanted = community.toLowerCase()
         const shown: KeptPost[] = []
         let bytes = 0
         for (const id of new Set(ids)) {
             const kept: KeptPost | undefined = await request(store.get(id))
-            if (!kept || kept.community !== wanted || (kept.liveAt && !kept.removedAt)) continue
+            if (!kept || !inScope(kept) || (kept.liveAt && !kept.removedAt)) continue
             const was = kept.bytes
             kept.lastSeen = Math.max(kept.lastSeen, now)
             if (!kept.removedAt) kept.goneAt ??= now
@@ -634,12 +650,15 @@ export const showListedPosts = (community: string, ids: string[], now: number): 
 // The records of these posts kept from a community, named in any case, for a
 // check on its new posts
 export const keptPostsIn = (community: string, ids: string[]): Promise<KeptPost[]> =>
+    keptPostsWhere(ofCommunity(community), ids)
+// And of a person, for a check on their profile's posts tab (Step 4)
+export const keptPostsOf = (author: string, ids: string[]): Promise<KeptPost[]> => keptPostsWhere(ofAuthor(author), ids)
+const keptPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[]): Promise<KeptPost[]> =>
     inTransaction('readonly', async (_comments, _threads, _stretches, store) => {
-        const wanted = community.toLowerCase()
         const found: KeptPost[] = []
         for (const id of new Set(ids)) {
             const kept: KeptPost | undefined = await request(store.get(id))
-            if (kept?.community === wanted) found.push(kept)
+            if (kept && inScope(kept)) found.push(kept)
         }
         return found
     })
@@ -659,16 +678,26 @@ export const recordPostChecks = (
     community: string,
     verdicts: Record<string, CheckVerdict>,
     now: number,
+): Promise<{ shown: KeptPost[]; dropped: string[] }> => recordPostChecksWhere(ofCommunity(community), verdicts, now)
+// And of a person's posts their profile's posts tab checked (Step 4)
+export const recordProfilePostChecks = (
+    author: string,
+    verdicts: Record<string, CheckVerdict>,
+    now: number,
+): Promise<{ shown: KeptPost[]; dropped: string[] }> => recordPostChecksWhere(ofAuthor(author), verdicts, now)
+const recordPostChecksWhere = (
+    inScope: (kept: KeptPost) => boolean,
+    verdicts: Record<string, CheckVerdict>,
+    now: number,
 ): Promise<{ shown: KeptPost[]; dropped: string[] }> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
-        const wanted = community.toLowerCase()
         const shown: KeptPost[] = []
         const dropped: string[] = []
         let count = 0
         let bytes = 0
         for (const [id, verdict] of Object.entries(verdicts)) {
             const kept: KeptPost | undefined = await request(store.get(id))
-            if (!kept || kept.community !== wanted) continue
+            if (!kept || !inScope(kept)) continue
             const was = kept.bytes
             if (verdict === 'deleted') {
                 if (kept.removedAt) continue
@@ -744,17 +773,25 @@ export const showListedCopies = (
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
+    showOnListing(kept => communityOf(kept) === community.toLowerCase(), ids, now, how, byReddit)
+// And for a person's profile tab (Step 4), each of theirs, of any community
+export const showProfileCopies = (
+    author: string,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit = new Map<string, boolean>(),
+): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
+    showOnListing(ofAuthor(author), ids, now, how, byReddit)
+const showOnListing = (
+    inScope: (kept: KeptComment) => boolean,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit = new Map<string, boolean>(),
+): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     inTransaction('readwrite', async (store, threads) => {
-        const wanted = community.toLowerCase()
-        const shown = await showWhere(
-            store,
-            threads,
-            kept => communityOf(kept) === wanted && !kept.deletedAt,
-            ids,
-            now,
-            how,
-            byReddit,
-        )
+        const shown = await showWhere(store, threads, kept => inScope(kept) && !kept.deletedAt, ids, now, how, byReddit)
         return { shown, titles: await titlesOf(threads, shown) }
     })
 
@@ -911,6 +948,18 @@ export const keptInCommunity = (community: string, ids: string[]): Promise<KeptC
         return found
     })
 
+// And of a person, of any community, for a check on their profile's comments
+// tab (Step 4). Never a bare record.
+export const keptOfAuthor = (author: string, ids: string[]): Promise<KeptComment[]> =>
+    inTransaction('readonly', async store => {
+        const found: KeptComment[] = []
+        for (const id of new Set(ids)) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept && ofAuthor(author)(kept) && !kept.deletedAt) found.push(kept)
+        }
+        return found
+    })
+
 // The records of these comments, of any community, for a person's profile
 // page (Step 4) to weigh by their author. Never a bare record.
 export const keptOfIds = (ids: string[]): Promise<KeptComment[]> =>
@@ -982,6 +1031,59 @@ export const listingGaps = (
         const link = widens ? was!.before : was?.latest
         stretches.put({ community: wanted, latest, ...(link && { before: link }) })
         return { gaps, ...(link && { link }) }
+    })
+
+// A person's profile tab sorted new the judge took (archive-profile-judge.ts,
+// Step 4), one arrival of its cards at a time: their kept comments, or posts,
+// it doesn't list that were posted strictly inside its stretch, at least
+// LISTED_AFTER_MS before it came, and last read before then, as a community's
+// comment page (comments, by readAt) or new posts (posts, by lastSeen) judges
+// them, by the author index. A first page starts from the person's newest, so
+// its stretch runs from its oldest card's second up to when it came, past its
+// newest card (finding 82); any other runs strictly between its oldest and
+// newest cards' seconds. Never a bare record, nor one a check found live,
+// until it's read live or a removal shows. Newest first, at most MAX_GAPS.
+// listed: the arrival's items, newest first.
+export const profileGaps = (
+    author: string,
+    kind: ProfileKind,
+    listed: ListedComment[],
+    renderedAt: number,
+    first: boolean,
+): Promise<ProfileGap[]> =>
+    inTransaction('readonly', async (comments, _threads, _stretches, posts) => {
+        const wanted = author.toLowerCase()
+        const newest = listed[0]
+        const oldest = listed[listed.length - 1]
+        const after = Math.floor(oldest.created / 1000) * 1000 + 1000
+        const latest = renderedAt - LISTED_AFTER_MS
+        const before = first ? latest : Math.floor(newest.created / 1000) * 1000
+        const onPage = new Set(listed.map(item => item.id))
+        const gaps: ProfileGap[] = []
+        if (first ? after > before : after >= before) return gaps
+        const range = IDBKeyRange.bound([wanted, after], [wanted, before], false, !first)
+        const store = kind === 'comments' ? comments : posts
+        const found = (await request(store.index(BY_AUTHOR_CREATED).getAll(range))) as (KeptComment | KeptPost)[]
+        for (const kept of found.reverse()) {
+            if (gaps.length >= MAX_GAPS) break
+            if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt) || kept.created > latest) continue
+            if ('deletedAt' in kept && kept.deletedAt) continue
+            const lastRead = kind === 'comments' ? (kept as KeptComment).readAt : (kept as KeptPost).lastSeen
+            if (lastRead >= renderedAt) continue
+            gaps.push({
+                id: kept.id,
+                created: kept.created,
+                ...(kind === 'comments' && { post: (kept as KeptComment).post }),
+                ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+                ...(kept.removedAt && { removedAt: kept.removedAt }),
+                ...(kept.removedAt && kept.byReddit && { byReddit: true as const }),
+                ...(kind === 'posts' &&
+                    !kept.removedAt &&
+                    (kept as KeptPost).goneAt &&
+                    (kept as KeptPost).how && { held: true as const }),
+            })
+        }
+        return gaps
     })
 
 // Checks that came back unknown or found a removal: these comments aren't read
