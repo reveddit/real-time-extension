@@ -6,7 +6,14 @@
 // stops, and the background tells it when the archive is turned off or
 // cleared, and when copies are dropped or forgotten.
 import browser from 'webextension-polyfill'
-import { DELETED_AUTHOR, getFullIDsFromPath, isPlaceholderText, isTitleStandIn, VIEWER_BLOCKED } from './common'
+import {
+    DELETED_AUTHOR,
+    getFullIDsFromPath,
+    isErasedText,
+    isPlaceholderText,
+    isTitleStandIn,
+    VIEWER_BLOCKED,
+} from './common'
 import {
     attributeOf,
     commentIdOf,
@@ -57,18 +64,17 @@ const OLD_REDDIT_COMMENT = '.thing.comment'
 // A score, where the page shows one (comment-dom.ts newRedditScore, oldRedditScore)
 const withScore = (score: number | undefined) => (score === undefined ? {} : { score })
 
-// What an author's edit erased: words of "[deleted]" or "[removed]", or none at
-// all, with nothing but empty wrappers left. Its copy goes, as a deletion's
-// does (the user, 11-30). A picture or anything else unknown left in it isn't
-// nothing.
-const ERASED = /^\[(deleted|removed)\]$/i
+// What an author's edit erased: words of "[deleted]" or "[removed]"
+// (isErasedText), or none at all, with nothing but empty wrappers left. Its copy
+// goes, as a deletion's does (the user, 11-30). A picture or anything else
+// unknown left in it isn't nothing.
 const isErased = (words: Element) => {
     const text = (words.textContent || '').trim()
-    return ERASED.test(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
+    return isErasedText(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
 }
 // Reddit's own stand-in for words it took away, such as "[ Removed by Reddit ]",
 // which neither replaces a copy nor drops it
-const isRedditStandIn = (text: string) => isPlaceholderText(text) && !ERASED.test(text)
+const isRedditStandIn = (text: string) => isPlaceholderText(text) && !isErasedText(text)
 // A tombstone's notice, should one ever sit where the words of an account
 // deleted since go: Reddit's, not the author's, so the same
 const NOTICE = /^comment (?:removed by (?:moderator|reddit)|deleted by user)$/i

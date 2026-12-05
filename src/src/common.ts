@@ -227,6 +227,10 @@ export const isPlaceholderText = (text = ''): boolean =>
     text === '[removed]' ||
     text === '[deleted]' ||
     /^\[ ?removed by reddit(?:[^[\]]|\[[^[\]]*\]\([^()]*\))*\]$/i.test(text)
+// Words an author's edit erased: "[deleted]" or "[removed]", in any case, as an
+// author may type them. A thread page drops such a copy as a deletion's
+// (archive-page.ts isErased).
+export const isErasedText = (text = ''): boolean => /^\[(?:deleted|removed)\]$/i.test(text)
 // A title Reddit put in place of a post's own: "[ Removed by moderator ]" on a
 // post moderators removed (Arctic Shift's December 2025 records), or another of
 // its bracketed stand-ins for what it took away or hides ("[deleted by user]",
