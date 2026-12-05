@@ -415,7 +415,7 @@ const oldScores = (score, vote) => {
 // stand there with no .md. takedown marks that box admin_takedown, Reddit's
 // own removal (item 7). Without author, an account deleted since; deleted
 // draws a post removed and then deleted: class deleted, and no fullname or
-// author, its id only in its permalink.
+// author, its id only in its permalink. type is its community's type.
 export const oldPost = (
     post,
     {
@@ -431,6 +431,7 @@ export const oldPost = (
         deleted = false,
         promoted = false,
         subreddit = SUBREDDIT,
+        type = 'public',
     } = {},
 ) =>
     `<div class=" thing id-${post} link self${deleted ? ' deleted' : ''}" data-promoted="${promoted}"` +
@@ -440,7 +441,7 @@ export const oldPost = (
     (created ? ` data-timestamp="${created}"` : '') +
     (url ? ` data-url="${url}"` : '') +
     (score !== undefined ? ` data-score="${score}"` : '') +
-    ` data-subreddit="${subreddit}" data-subreddit-type="public" data-nsfw="false">` +
+    ` data-subreddit="${subreddit}" data-subreddit-type="${type}" data-nsfw="false">` +
     `<div class="entry unvoted"><div class="top-matter">` +
     (title !== undefined
         ? `<p class="title"><a class="title may-blank" href="/r/${subreddit}/comments/${post.slice(3)}/a_title/">${title}</a></p>`
@@ -514,12 +515,23 @@ export const oldListing = (comments, { rendered, after, subreddit = SUBREDDIT } 
 // A community's page of posts on new reddit (Phase 0, saves 27 to 31): each
 // card a <shreddit-post> in an <article> in the feed, its text in a link to the
 // thread, and its ads <shreddit-ad-post> among them
-export const postsFeed = (cards, { ads = 0 } = {}) =>
-    `<shreddit-feed>${[]
+const AD = '<shreddit-ad-post id="t3_ad" post-title="An ad"></shreddit-ad-post>'
+const articles = cards =>
+    []
         .concat(cards)
         .map(card => `<article>${card}</article>`)
-        .join('')}${'<shreddit-ad-post id="t3_ad" post-title="An ad"></shreddit-ad-post>'.repeat(ads)}</shreddit-feed>`
-// And on old reddit (saves 05 and 32): its things in #siteTable, no text
-export const oldPostsPage = things =>
+        .join('')
+export const postsFeed = (cards, { ads = 0 } = {}) => `<shreddit-feed>${articles(cards)}${AD.repeat(ads)}</shreddit-feed>`
+// A batch Reddit's script adds to the feed as the person scrolls (save 31):
+// its cards in a faceplate-batch, an ad among them
+export const postsBatch = (cards, { ads = 0 } = {}) => `<faceplate-batch>${articles(cards)}${AD.repeat(ads)}</faceplate-batch>`
+// And on old reddit (saves 05 and 32): its things in #siteTable, no text, each
+// with a clearleft after it, and the server's render line where rendered is
+// given (in ms)
+export const oldPostsPage = (things, { rendered } = {}) =>
     `<div id="header"></div><div class="content" role="main">` +
-    `<div id="siteTable" class="sitetable linklisting">${[].concat(things).join('')}</div></div>`
+    `<div id="siteTable" class="sitetable linklisting">${[]
+        .concat(things)
+        .map(thing => `${thing}<div class="clearleft"></div>`)
+        .join('')}</div></div>` +
+    (rendered === undefined ? '' : renderLine(rendered))

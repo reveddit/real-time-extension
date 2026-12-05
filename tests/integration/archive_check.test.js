@@ -24,11 +24,19 @@ import {
     commentTree,
     comment,
     oldComment,
+    oldPost,
     oldThread,
     WORD_FORMS,
 } from '../reddit-markup.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { ownCommentVerdict, readOwnComment } from '../../src/src/parse_html/new'
+import {
+    buildPostThreadUrl,
+    isModeratorView,
+    ownCommentVerdict,
+    postPageServed,
+    readOwnComment,
+    readOwnPost,
+} from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { EDITED_UNTIMED, MAX_ASKED, MAX_CHECKED_AT_ONCE, NOT_EDITED } from '../../src/src/archive-messages'
@@ -227,6 +235,96 @@ describe("a comment's own page", () => {
             const filtered = oldComment(ID, { canBan: true }).replace(' comment "', ' filtered comment "')
             expect(ownCommentVerdict(oldThread([filtered]), ID)).toBe('removed')
         })
+    })
+})
+
+// A post's own page, as a check of a post a community's new posts no longer
+// list reads it (Step 3d), by the thread page's rule: on new reddit's markup,
+// and on old reddit's, which www serves an account set to old reddit (held low
+// 163)
+describe("a post's own page", () => {
+    const BANNER = 'Sorry, this post has been removed by the moderators of r/pics.'
+    const page = options => postElement(POST, { author: 'op', postTitle: 'Why did the Romans build roads?', ...options })
+    const oldPage = options =>
+        oldThread([], { postThing: oldPost(POST, { title: 'Why did the Romans build roads?', ...options }) })
+
+    it.each([
+        ['live, under its own title', {}, 'live'],
+        ['under the moderators’ title', { postTitle: '[ Removed by moderator ]' }, 'removed'],
+        ['removed and then deleted: the moderators’ title, its author gone, under the banner', { postTitle: '[ Removed by moderator ]', author: '[deleted]', banner: BANNER }, 'removed'],
+        ['under Reddit’s banner alone, its author kept', { banner: BANNER }, 'held'],
+        ['deleted: the banner, its author [deleted], its own title (low 175)', { author: '[deleted]', banner: BANNER }, 'deleted'],
+        ['deleted: the banner, its author marked deleted', { authorDeleted: true, banner: BANNER }, 'deleted'],
+        ['by an account deleted since: [deleted], no banner', { author: '[deleted]', authorDeleted: true }, 'live'],
+        ['under Reddit’s own title, which waits for its part of the plan', { postTitle: '[ Removed by Reddit ]' }, 'unknown'],
+        ['by someone the reading account blocked', { author: '[unavailable]' }, 'unknown'],
+        ['with no title to read', { postTitle: undefined }, 'unknown'],
+    ])('reads new reddit’s post %s', (_, options, verdict) => {
+        expect(readOwnPost(page(options), POST)).toBe(verdict)
+        expect(postPageServed(page(options), POST)).toBe(true)
+    })
+
+    // Signed out, a post's page carries item-state="UNMODERATED", removed or
+    // not (round 2), so it marks neither a removal nor a moderator's view
+    it.each([
+        ['live', {}, 'live'],
+        ['under Reddit’s banner alone', { banner: BANNER }, 'held'],
+        ['under the moderators’ title', { postTitle: '[ Removed by moderator ]' }, 'removed'],
+    ])('reads a post %s as signed out, its item-state="UNMODERATED" marking nothing', (_, options, verdict) => {
+        const html = page({ ...options, attributes: 'item-state="UNMODERATED"' })
+        expect(isModeratorView(html)).toBe(false)
+        expect(readOwnPost(html, POST)).toBe(verdict)
+    })
+
+    it('reads nothing of a page served for another post', () => {
+        expect(readOwnPost(page({ postTitle: '[ Removed by moderator ]' }), OTHER_POST)).toBe('unknown')
+        expect(postPageServed(page(), OTHER_POST)).toBe(false)
+        expect(postPageServed(commentPage('t1_a'), POST)).toBe(true)
+    })
+
+    it('reads the banner only as the post’s own child, never one a comment below it draws', () => {
+        const below = `${page()}<div slot="post-removed-banner"></div>`
+        expect(readOwnPost(below, POST)).toBe('live')
+    })
+
+    it.each([
+        ['live, its text open', { text: '<p>Words</p>' }, 'live'],
+        ['live, a link with no words box', {}, 'live'],
+        ['holding “[removed]”', { boxText: '<em>[removed]</em>' }, 'removed'],
+        ['under the moderators’ title', { title: '[ Removed by moderator ]' }, 'removed'],
+        ['removed and then deleted: class deleted, no fullname, the moderators’ title', { deleted: true, title: '[ Removed by moderator ]', boxText: '<em>[removed]</em>' }, 'removed'],
+        ['holding “[deleted]”', { boxText: '[deleted]', author: '' }, 'deleted'],
+        ['its author’s deletion of a link: class deleted, no words box (Review 40’s note)', { deleted: true }, 'deleted'],
+        ['Reddit’s own, its box marked admin_takedown, its author kept', { boxText: '[removed]', takedown: true }, 'unknown'],
+        ['under Reddit’s own title', { title: '[ Removed by Reddit ]' }, 'unknown'],
+    ])('reads old reddit’s post %s, as www serves it to an account set to old reddit', (_, options, verdict) => {
+        expect(readOwnPost(oldPage(options), POST)).toBe(verdict)
+    })
+
+    it('reads nothing of old reddit’s thing with no fullname and no class deleted, a shape not seen', () => {
+        const shapeless = oldPage().replace(` data-fullname="${POST}"`, '')
+        expect(readOwnPost(shapeless, POST)).toBe('unknown')
+    })
+
+    // A moderator's view: Reddit shows a removed post whole under its own
+    // title (save 15), so only a mark that means removed, or a deletion, says
+    // anything, and nothing reads live (K2)
+    it.each([
+        ['marked removed', { attributes: 'moderation-verdict="MOD_REMOVED"' }, 'removed'],
+        ['under the moderators’ title', { postTitle: '[ Removed by moderator ]' }, 'removed'],
+        ['deleted by its author', { author: '[deleted]', banner: BANNER }, 'deleted'],
+        ['live, with no mark', {}, 'unknown'],
+        ['under the banner alone', { banner: BANNER }, 'unknown'],
+        ['approved after a removal', { attributes: 'moderation-verdict="MOD_APPROVED"' }, 'unknown'],
+    ])('reads a moderator’s view of a post %s', (_, options, verdict) => {
+        const menu = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+        expect(readOwnPost(page(options) + menu, POST)).toBe(verdict)
+    })
+
+    it('reads its own www thread page, the form the site links to, and builds none for a bad name', () => {
+        expect(buildPostThreadUrl('pics', POST)).toBe(`https://www.reddit.com/r/pics/comments/${POST.slice(3)}/`)
+        expect(buildPostThreadUrl('a b', POST)).toBeNull()
+        expect(buildPostThreadUrl('pics', 't1_abc')).toBeNull()
     })
 })
 

@@ -1,8 +1,10 @@
 // The personal archive's check (Phase 2). A thread's page (archive-missing.ts)
 // finds comments its person read that the thread no longer shows, where
 // nothing on the page could still be hiding them, and asks about a few at a
-// time: on its own as the page settles, or when its person asks. Each is read
-// on its own page and never through a tab, signed in wherever the browser has
+// time: on its own as the page settles, or when its person asks; so do a
+// community's comment page (archive-listing.ts) and its new posts
+// (archive-new-posts.ts), the last for posts. Each is read on its own page
+// and never through a tab, signed in wherever the browser has
 // a Reddit login (SUBREDDIT-REMOVALS-PLAN-2026-12.md, "Checks signed in"; the
 // user, 12-04: Reddit is moving to logged-in reads only). The accounts, in
 // order: the second account when one is connected, signed in and not resting
@@ -12,19 +14,23 @@
 // no Reddit login in the browser, signed out with no cookies at all
 // (www-fetcher.ts UNLINKED_KINDS), under a kind of page of its own, so a route
 // refused to checks never rests monitoring's reads. Only the comment's own
-// element decides (parse_html/new.ts readOwnComment). Never while a second
+// element decides (parse_html/new.ts readOwnComment), or the post's
+// (readOwnPost). Never while a second
 // account signs in, monitoring rests or a monitoring cycle runs (as the bridge
 // waits for one), one check at a time, a fixed gap between reads.
 import browser from 'webextension-polyfill'
 import { getWwwHtmlFetcher, refusedOnEveryRoute } from './www-fetcher'
 import {
     buildCommentThreadUrl,
+    buildPostThreadUrl,
     classifyCommentPage,
     FetchHtml,
     isCaptchaPage,
     isSolvedChallengeUrl,
     OwnCommentRead,
+    postPageServed,
     readOwnComment,
+    readOwnPost,
     solveChallenge,
 } from './parse_html/new'
 import {
@@ -54,26 +60,35 @@ let checking = false
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-// One comment's own page, and what its element says. A page served for
-// another comment, or none, moves the signed-out fetcher to its next route.
-// The full page, not page-verify's svc partial, which isn't measured to carry
-// the comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
+// One comment's own page, and what its element says; or a post's (Step 3),
+// named as its own post, its thread page, and what its element says there
+// (parse_html/new.ts readOwnPost). A page served for another comment or
+// post, or none, moves the signed-out fetcher to its next route. The full
+// page, not page-verify's svc partial, which isn't measured to carry the
+// comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
 const readOwnPage = async (
     fetchHtml: FetchHtml,
     id: string,
     post: string,
     subreddit: string,
 ): Promise<OwnCommentRead> => {
-    const url = buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
+    const isPost = id === post
+    const url = isPost
+        ? buildPostThreadUrl(subreddit, post)
+        : buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
     if (!url) return { verdict: 'unknown' }
-    const servedForComment = (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
-    const html = await fetchHtml(url, servedForComment)
-    const read = readOwnComment(html, id)
-    if (read.verdict !== 'unknown' || servedForComment(html)) return read
+    const servedFor = isPost
+        ? (html: string) => postPageServed(html, id)
+        : (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
+    const readPage = (html: string): OwnCommentRead =>
+        isPost ? { verdict: readOwnPost(html, id) } : readOwnComment(html, id)
+    const html = await fetchHtml(url, servedFor)
+    const read = readPage(html)
+    if (read.verdict !== 'unknown' || servedFor(html)) return read
     // Reddit's challenge, solved once, as page-verify solves it, and its answer
     // read with the same account
     const solved = solveChallenge(html, url)
-    return solved ? readOwnComment(await fetchHtml(solved, servedForComment), id) : { verdict: 'unknown' }
+    return solved ? readPage(await fetchHtml(solved, servedFor)) : { verdict: 'unknown' }
 }
 
 // What a failed read says of the page itself, which says nothing of the
@@ -263,7 +278,8 @@ type OwnPagesRead =
       }
     | { error: 'busy' }
 
-// Reads each comment's own page in turn. Right before each read, after the gap:
+// Reads each comment's own page in turn, and each post's, named as its own
+// post. Right before each read, after the gap:
 // a second account's sign-in, a rest or a monitoring cycle stops the check, and
 // so does the archive turned off or cleared (stillWanted); what's left waits for
 // another check, as does all of it while another check runs. Never more reads

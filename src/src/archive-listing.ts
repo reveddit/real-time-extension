@@ -61,6 +61,7 @@ import {
     ARCHIVE_LISTING_DROP,
     MAX_ASKED,
     MAX_CHECKED_AT_ONCE,
+    MAX_LISTED,
     MAX_SAVE_BATCH,
     MAX_TITLE,
     CheckVerdict,
@@ -81,10 +82,10 @@ const POST = /^t3_[a-z0-9]{1,20}$/
 const SLICE_MS = 10
 // RES's never-ending pages mark where each page they add starts: only the
 // list the server sent is read
-const RES_PAGE_MARKER = 'NERPageMarker'
+export const RES_PAGE_MARKER = 'NERPageMarker'
 // Communities whose comments a check may read on its own: never a private one,
 // whose pages the second account, which reads first, can't open
-const CHECKED_TYPES = ['public', 'restricted']
+export const CHECKED_TYPES = ['public', 'restricted']
 
 // The server's line saying when it rendered the page, read after " at ", in
 // either form the saves show: "2026-12-04 20:56:35.586218+00:00" or
@@ -110,22 +111,33 @@ export interface Judged {
     first: boolean
 }
 // Whether the page can be judged, and its stretch if so: every comment read,
-// at least 2, all of the address's community, newest first by time and by id
-// (inListOrder), the render line read, and every comment on the right side of
-// an after= or before= in the address, so a page served from elsewhere is
-// left alone. A page that fails is still kept, never judged.
+// at least 2 and at most MAX_LISTED, all of the address's community, newest
+// first by time and by id (inListOrder), the render line read, and every
+// comment on the right side of an after= or before= in the address, so a page
+// served from elsewhere is left alone. A page that fails is still kept, never
+// judged. judgeStretch is the rule, for any kind of id (pattern), with the
+// time the page was rendered or read: a community's new posts judge each
+// arrival of their cards by it (archive-new-posts.ts).
 export function judgeListing(
     things: (ListedThing | undefined)[],
     community: string,
     search: string,
     renderLine: string | null | undefined,
 ): Judged | undefined {
-    if (things.length < 2 || things.some(thing => !thing)) return undefined
+    return judgeStretch(things, community, search, renderedAtOf(renderLine), ID)
+}
+export function judgeStretch(
+    things: (ListedThing | undefined)[],
+    community: string,
+    search: string,
+    renderedAt: number | undefined,
+    pattern: RegExp,
+): Judged | undefined {
+    if (things.length < 2 || things.length > MAX_LISTED || things.some(thing => !thing)) return undefined
     const listed = things as ListedThing[]
     const wanted = community.toLowerCase()
     if (listed.some(thing => thing.subreddit.toLowerCase() !== wanted)) return undefined
     if (listed.some((thing, i) => i > 0 && !inListOrder(listed[i - 1], thing))) return undefined
-    const renderedAt = renderedAtOf(renderLine)
     if (!renderedAt) return undefined
     const params = new URLSearchParams(search)
     const after = params.get('after')
@@ -135,7 +147,7 @@ export function judgeListing(
         [before, false],
     ] as const) {
         if (bound === null) continue
-        if (!ID.test(bound)) return undefined
+        if (!pattern.test(bound)) return undefined
         if (listed.some(({ id }) => (older ? compareIds(id, bound) >= 0 : compareIds(id, bound) <= 0))) return undefined
     }
     return {
@@ -165,6 +177,8 @@ const renderLine = () =>
     getMarkupConfig()
         .renderLineClasses.map(name => document.getElementsByClassName(name)[0])
         .find(Boolean)?.textContent
+// When old reddit's server rendered this page, by that line
+export const pageRenderedAt = () => renderedAtOf(renderLine())
 // A comment the list shows, with what the judge reads of it
 interface Thing {
     el: HTMLElement

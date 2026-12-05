@@ -25,7 +25,16 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig, RemovalMark } from '../markup-config'
-import { DELETED_AUTHOR, isErasedText, utcMs, VIEWER_BLOCKED } from '../common'
+import {
+    DELETED_AUTHOR,
+    getFullIDsFromPath,
+    isErasedText,
+    isModeratorTitleStandIn,
+    isRedditRemovalText,
+    isTitleStandIn,
+    utcMs,
+    VIEWER_BLOCKED,
+} from '../common'
 import { CheckVerdict, EDITED_UNTIMED, NOT_EDITED } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
@@ -628,6 +637,130 @@ export const readOwnComment = (html: string, commentId: string): OwnCommentRead 
 }
 export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict =>
     readOwnComment(html, commentId).verdict
+
+// A post's own page, for the personal archive's check of a post a community's
+// new posts no longer list (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md), in
+// the form the site links to: on a profile's post, the /user/ form
+const COMMUNITY_NAME_REGEX = /^[\w-]{1,32}$/
+export const buildPostThreadUrl = (subreddit: string, postId: string): string | null =>
+    COMMUNITY_NAME_REGEX.test(subreddit) && POST_FULLNAME_REGEX.test(postId)
+        ? newReddit + sitePermalink(`/r/${subreddit}/comments/${postId.replace(/^t3_/, '')}/`)
+        : null
+
+// What a post's own page says of it, by the thread page's rule
+// (archive-posts.ts threadPost), from the page's HTML, on new reddit's markup
+// or old reddit's, which www serves an account set to old reddit (Review 35's
+// held low 163):
+// - the moderators' title stand-in, whatever its author, which a post removed
+//   and then deleted keeps (P2), or old reddit's "[removed]" in a words box
+//   Reddit didn't mark as its own: removed;
+// - Reddit's banner alone, its author kept: held, as the banner shows alike
+//   for a post removed and one held for review;
+// - the banner with its author gone under its own title (Review 40's held low
+//   175), old reddit's "[deleted]", or old reddit's .thing of the class
+//   deleted, which a link or title-only post its author deleted may carry
+//   with no words to say so (Review 40's note after its held lows): deleted;
+// - none of these, under its own title, by a real author or by [deleted] with
+//   no banner, as a deleted account's post reads (P2, 1xwjayr): live.
+// Reddit's own removal (its title stand-in, or old reddit's admin_takedown
+// box, with the author kept) waits for its part of the plan, and reads
+// unknown, as do any other stand-in, a post Reddit hides from the reading
+// account, and a page without the post. On a moderator's view
+// (isModeratorView), where Reddit shows a removed post whole under its own
+// title (save 15), a mark that means removed decides (removalMarks on the
+// post's element, removalClasses on old reddit's .thing, or the moderators'
+// stand-in), so does a deletion, and anything else is unknown, never live
+// (K2).
+interface OwnPostRead {
+    verdict: CheckVerdict
+    // A moderator's mark that means removed
+    marked: boolean
+}
+const squashText = (markup: string) =>
+    decodeEntities(markup.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim()
+const classesOf = (tagAttrs: string) => decodeEntities(ownAttr(lowercaseAttrs(tagAttrs), 'class') || '').split(/\s+/)
+// The rule on new reddit's markup: its title, its author, whether the author
+// is gone, and whether Reddit's banner is on it
+const newRedditPostVerdict = (title: string, author: string, authorGone: boolean, banner: boolean): CheckVerdict => {
+    if (!title || author === VIEWER_BLOCKED) return 'unknown'
+    if (isRedditRemovalText(title)) return 'unknown'
+    if (isModeratorTitleStandIn(title)) return 'removed'
+    if (isTitleStandIn(title)) return 'unknown'
+    if (banner) return authorGone ? 'deleted' : 'held'
+    return 'live'
+}
+// New reddit's <shreddit-post> of the post, by its id, and its own part, to
+// its end tag, where the banner sits (saves 23, 53 and 63)
+const newRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined => {
+    const { postIdAttributes, postBannerSlots, removalMarks } = getMarkupConfig()
+    for (const m of html.matchAll(POST_TAG_REGEX)) {
+        const attrs = lowercaseAttrs(m[1])
+        if (!postIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === postId)) continue
+        const from = (m.index || 0) + m[0].length
+        const end = html.indexOf('</shreddit-post>', from)
+        const own = html.slice(from, end < 0 ? html.length : end)
+        const title = decodeEntities(ownAttr(attrs, 'post-title') || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+        const author = ownAttr(attrs, 'author') || ''
+        const authorGone = !author || author === DELETED_AUTHOR || hasBareAttr(m[1], 'is-author-deleted')
+        const banner = [...own.matchAll(SLOT_TAG_REGEX)].some(tag => postBannerSlots.includes(tag[2]))
+        return {
+            verdict: newRedditPostVerdict(title, author, authorGone, banner),
+            marked: hasRemovalMark(m[1], removalMarks),
+        }
+    }
+    return undefined
+}
+// Old reddit's .thing.link of the post: by its fullname, or with none, as a
+// post removed and then deleted has (P2, save 65), by the post in its address
+const DIV_OPEN_REGEX = /<div(?![\w-])([^>]*)>/gi
+const A_OPEN_REGEX = /<a(?![\w-])([^>]*)>/gi
+const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined => {
+    const markup = getMarkupConfig()
+    for (const m of html.matchAll(DIV_OPEN_REGEX)) {
+        const classes = classesOf(m[1])
+        if (!classes.includes('thing') || !classes.includes('link')) continue
+        const attrs = lowercaseAttrs(m[1])
+        const fullname = ownAttr(attrs, 'data-fullname') || ''
+        const id = fullname || getFullIDsFromPath(decodeEntities(ownAttr(attrs, 'data-permalink') || ''))[0] || ''
+        if (id !== postId) continue
+        const own = elementInner(html, (m.index || 0) + m[0].length, 'div')
+        const titleTag = [...own.matchAll(A_OPEN_REGEX)].find(a => classesOf(a[1]).includes('title'))
+        const title = titleTag ? squashText(elementInner(own, (titleTag.index || 0) + titleTag[0].length, 'a')) : ''
+        const author = ownAttr(attrs, 'data-author') || ''
+        const authorGone = !author || author === DELETED_AUTHOR
+        const boxTag = [...own.matchAll(DIV_OPEN_REGEX)].find(div => classesOf(div[1]).includes('usertext-body'))
+        const box = boxTag ? elementInner(own, (boxTag.index || 0) + boxTag[0].length, 'div') : undefined
+        const md = !!box && [...box.matchAll(DIV_OPEN_REGEX)].some(div => classesOf(div[1]).includes('md'))
+        const boxWords = box !== undefined && !md ? squashText(box) : ''
+        const takedown = !!boxTag && markup.redditRemovalClasses.some(name => classesOf(boxTag[1]).includes(name))
+        const verdict = ((): CheckVerdict => {
+            if (!title || author === VIEWER_BLOCKED) return 'unknown'
+            // Reddit's own, with the author kept, over the "[removed]" its box holds
+            if (isRedditRemovalText(title) || (!authorGone && takedown)) return 'unknown'
+            if (isModeratorTitleStandIn(title) || (boxWords === '[removed]' && !takedown)) return 'removed'
+            if (boxWords === '[deleted]') return 'deleted'
+            if (isTitleStandIn(title) || takedown || boxWords) return 'unknown'
+            if (classes.includes('deleted')) return 'deleted'
+            return fullname ? 'live' : 'unknown'
+        })()
+        return { verdict, marked: markup.removalClasses.some(name => classes.includes(name)) }
+    }
+    return undefined
+}
+const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
+// Whether a page was served for the post: its own element is on it
+export const postPageServed = (html: string, postId: string): boolean => !!ownPostOf(html, postId)
+export const readOwnPost = (html: string, postId: string): CheckVerdict => {
+    const read = ownPostOf(html, postId)
+    if (!read) return 'unknown'
+    if (!isModeratorView(html)) return read.verdict
+    if (read.marked) return 'removed'
+    return read.verdict === 'removed' || read.verdict === 'deleted' ? read.verdict : 'unknown'
+}
 
 // The challenge is a string-doubling puzzle served instead of the real page:
 // solution string in await(async e=>e+e)("..."), token in a hidden input.

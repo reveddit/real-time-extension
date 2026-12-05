@@ -14,9 +14,11 @@ import {
 } from './common'
 import { attributeOf, isModeratorView, isOldRedditTakedown, utcMs } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
-import { keptCommentText, keptPostHTML, observe } from './dom-helpers'
+import { keptCommentText, keptPostHTML } from './dom-helpers'
 import { message } from './archive-missing'
 import { CopyState, placePostCopy, postNoteOf } from './archive-fill'
+import { pageRenderedAt } from './archive-listing'
+import { NewPosts, serverList } from './archive-new-posts'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_POSTS_SAVE,
@@ -165,8 +167,8 @@ const oldRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
     if (isTitleStandIn(title) || isOldRedditTakedown(el) || (box && !md && boxWords)) return undefined
     // Its author deleted it: old reddit draws it with the class deleted and no
     // fullname (P2, save 65), and a link or title-only post has no words box
-    // to say "[deleted]" (Review 40's held low 178). A thing with no fullname
-    // and no such class is a shape not seen, which says nothing.
+    // to say "[deleted]" (Review 40's note after its held lows). A thing with
+    // no fullname and no such class is a shape not seen, which says nothing.
     if (el.classList.contains('deleted')) return { state: 'deleted' } as const
     if (!el.getAttribute('data-fullname')) return undefined
     const link = el.getAttribute('data-url') || ''
@@ -272,8 +274,10 @@ const whenIdle = (task: (deadline: Deadline) => void) => {
 // top or rising): the cards the server sent and those Reddit's script adds as
 // the person scrolls, read in idle slices and sent every few seconds, and at
 // once when the tab is hidden or the next arrival starts. A card met before in
-// this document, as Back puts a left page's nodes back, isn't read again.
-// Nothing on a moderator's view, whose cards carry the moderators' menus.
+// this document, as Back puts a left page's nodes back, isn't read again. On
+// its new posts, each list of cards that came at once is judged too
+// (archive-new-posts.ts). Nothing on a moderator's view, whose cards carry the
+// moderators' menus.
 export class PostsPage {
     readonly path = window.location.pathname
     stopped = false
@@ -282,6 +286,7 @@ export class PostsPage {
     private toSave: PagePost[] = []
     private sendTimer?: ReturnType<typeof setTimeout>
     private watch?: MutationObserver
+    private judge?: NewPosts
 
     constructor(
         private isNewReddit: boolean,
@@ -297,10 +302,15 @@ export class PostsPage {
             return
         }
         const selector = isNewReddit ? NEW_REDDIT_CARD : OLD_REDDIT_CARD
-        document.querySelectorAll(selector).forEach(el => this.take(el, presentSeen))
-        this.watch = observe(document, selector, el => {
-            if (!this.stopped && this.take(el, Date.now())) this.readSoon()
-        })
+        if (from === 'new') this.judge = new NewPosts(isNewReddit, community)
+        const fresh = Array.from(document.querySelectorAll(selector)).filter(el => this.take(el, presentSeen))
+        // The server's list, judged by its render line on old reddit, and on
+        // new reddit by when it came, as is a fresh list a move within the
+        // document brought
+        if (this.judge && isNewReddit) this.judgeLists(fresh, presentSeen, window.location.search)
+        else this.judge?.arrival(serverList(), pageRenderedAt(), window.location.search).catch(() => {})
+        this.watch = new MutationObserver(records => this.added(records, selector))
+        this.watch.observe(document, { childList: true, subtree: true })
         document.addEventListener('visibilitychange', this.whenHidden)
         window.addEventListener('pagehide', this.whenLeft)
         this.readSoon()
@@ -308,15 +318,54 @@ export class PostsPage {
 
     // Shown again from the back/forward cache: the same cards, read already
     recount() {}
-    // Its cards draw no copies yet
-    dropped() {}
-    forgotten() {}
+    // Only the new posts page draws copies
+    dropped(ids: string[]) {
+        this.judge?.dropped(ids)
+    }
+    forgotten(ids: string[]) {
+        this.judge?.forgotten(ids)
+    }
 
     private take(el: Element, seen: number) {
         if (this.met.has(el)) return false
         this.met.add(el)
         this.queue.set(el, seen)
         return true
+    }
+
+    // The cards one change to the page added, each read once, and on new
+    // reddit's new posts judged by the list they came in
+    private added(records: MutationRecord[], selector: string) {
+        if (this.stopped) return
+        const now = Date.now()
+        const fresh: Element[] = []
+        for (const record of records) {
+            for (const node of Array.from(record.addedNodes)) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue
+                const el = node as Element
+                const cards = [...(el.matches(selector) ? [el] : []), ...Array.from(el.querySelectorAll(selector))]
+                for (const card of cards) if (this.take(card, now)) fresh.push(card)
+            }
+        }
+        if (!fresh.length) return
+        this.readSoon()
+        // Judged only while the address still shows this page
+        if (this.judge && this.isNewReddit && window.location.pathname === this.path) this.judgeLists(fresh, now, '')
+    }
+
+    // New reddit's cards that came at once, judged by the list each is in: the
+    // feed's own, which the server sent or a move within the document brought,
+    // or a batch Reddit's script added as the person scrolled, its address
+    // unchanged (Phase 0, saves 27 and 31). A list holding a card met before,
+    // as Back puts a left page's nodes back, isn't judged, nor are the seams
+    // between lists.
+    private judgeLists(fresh: Element[], at: number, search: string) {
+        const came = new Set(fresh)
+        const lists = new Set(fresh.map(el => el.parentElement?.parentElement).filter(Boolean) as Element[])
+        for (const list of lists) {
+            const cards = Array.from(list.querySelectorAll(`:scope > ${NEW_REDDIT_CARD}`))
+            if (cards.every(el => came.has(el))) this.judge?.arrival(cards, at, search).catch(() => {})
+        }
     }
 
     private whenHidden = () => {
@@ -374,6 +423,7 @@ export class PostsPage {
         if (sendFirst) this.send()
         this.stopped = true
         this.watch?.disconnect()
+        this.judge?.stop()
         clearTimeout(this.sendTimer)
         document.removeEventListener('visibilitychange', this.whenHidden)
         window.removeEventListener('pagehide', this.whenLeft)

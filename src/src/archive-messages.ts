@@ -43,6 +43,13 @@ export const ARCHIVE_LISTING_DROP = 'archive-listing-drop'
 // Step 3: a community's pages of posts (archive-posts.ts PostsPage), bound to
 // the community its tab shows: saving the posts its cards show
 export const ARCHIVE_POSTS_SAVE = 'archive-posts-save'
+// And on its new posts alone, judged by time as a comment page is, each
+// arrival of cards on its own: the kept posts its stretch leaves out (gaps),
+// their copies, before anything says why they went, and checks of their own
+// thread pages
+export const ARCHIVE_POSTS_GAPS = 'archive-posts-gaps'
+export const ARCHIVE_POSTS_SHOW = 'archive-posts-show'
+export const ARCHIVE_POSTS_CHECK = 'archive-posts-check'
 // And a thread page's post: the copy of one its page shows removed, by the
 // moderators' mark (removed: true) or by Reddit's banner alone, drawn under
 // the post; and a drop of the copy of one its author deleted
@@ -71,6 +78,9 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
     ARCHIVE_POSTS_SAVE,
+    ARCHIVE_POSTS_GAPS,
+    ARCHIVE_POSTS_SHOW,
+    ARCHIVE_POSTS_CHECK,
     ARCHIVE_POST_SHOW,
     ARCHIVE_POST_DROP,
 ]
@@ -123,8 +133,10 @@ export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number; liveA
 // What a check finds on a comment's own page: a moderator's removal, or
 // Reddit's own (its mark, "Reddit's own removals" in
 // SUBREDDIT-REMOVALS-PLAN-2026-12.md), its author's deletion or an edit that
-// erased it, live, or none of these
-export type CheckVerdict = 'removed' | 'reddit' | 'deleted' | 'live' | 'unknown'
+// erased it, live, or none of these. On a post's own page (Step 3), also
+// Reddit's banner alone with its author kept (held): removed or held for
+// review, as the banner shows for both.
+export type CheckVerdict = 'removed' | 'reddit' | 'deleted' | 'live' | 'unknown' | 'held'
 // How a removal was found: where the thread showed it (a moderator's
 // tombstone, old reddit's "[removed]", Reddit's mark), or by a check of its
 // own page
@@ -304,6 +316,18 @@ export interface ListingGap {
     checkedAt?: number
     removedAt?: number
     byReddit?: true
+}
+// A kept post of the community a new posts page's stretch doesn't list, by
+// the same rule (archive-store.ts postsGaps): when a check last read it, when
+// it was found removed and whether by Reddit, and, with no removal known,
+// whether Reddit's banner was seen on it alone (held)
+export interface PostsGap {
+    id: string
+    created: number
+    checkedAt?: number
+    removedAt?: number
+    byReddit?: true
+    held?: true
 }
 // A first page's stretch: its oldest and newest comments, and when it was
 // read. The store keeps two a community, the latest and the one before it,

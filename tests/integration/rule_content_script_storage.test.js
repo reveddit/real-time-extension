@@ -270,4 +270,68 @@ describe("the archive's page code", () => {
         for (const write of writes) expect(write).not.toHaveBeenCalled()
         expect(indexedDB.open).not.toHaveBeenCalled()
     })
+
+    // Step 3d: a community's new posts judged, a copy drawn among its cards and checked
+    it("writes nothing itself on a community's new posts, nor as it draws and checks a copy there", async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        __resetStorage({}, { last_logged_in_user: 'me' })
+        const at = Date.now()
+        const card = (id, ago) =>
+            postElement(id, {
+                card: true,
+                postTitle: 'A title',
+                created: new Date(at - ago).toISOString(),
+                text: '<p>Words</p>',
+            })
+        const { document, window } = parseHTML(
+            `<html device="desktop"><body><main>${postsFeed([card('t3_c', 600000), card('t3_a', 1800000)], {
+                ads: 1,
+            })}</main></body></html>`,
+            { location: { pathname: '/r/pics/new/', search: '', origin: 'https://www.reddit.com' } },
+        )
+        for (const [name, value] of Object.entries({
+            window,
+            document,
+            DOMParser,
+            MutationObserver: window.MutationObserver,
+            Node: window.Node,
+        })) {
+            vi.stubGlobal(name, value)
+        }
+        vi.stubGlobal('indexedDB', { open: vi.fn() })
+        const writes = [
+            vi.spyOn(browserMock.storage.local, 'set'),
+            vi.spyOn(browserMock.storage.sync, 'set'),
+            vi.spyOn(chrome.storage.local, 'set'),
+            vi.spyOn(chrome.storage.sync, 'set'),
+        ]
+        const sent = []
+        const copy = { id: 't3_b', author: 'someone', html: '<p>Words</p>', readAt: 1000, created: at - 1200000 }
+        browserMock.runtime.sendMessage = async message => {
+            sent.push(message.action)
+            if (message.action === 'archive-state') return { ok: true }
+            if (message.action === 'archive-posts-gaps') {
+                return { ok: true, gaps: [{ id: 't3_b', created: at - 1200000 }], checks: true }
+            }
+            if (message.action === 'archive-posts-show') return { ok: true, copies: [{ ...copy, title: 'A title' }], later: [] }
+            if (message.action === 'archive-posts-check') {
+                return { ok: true, verdicts: { t3_b: 'removed' }, copies: [], later: [] }
+            }
+            return { ok: true, kept: 2 }
+        }
+        browserMock.runtime.onMessage = { addListener() {} }
+        const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
+        await startArchive(true)
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
+        expect(sent).toEqual([
+            'archive-state',
+            'archive-posts-gaps',
+            'archive-posts-show',
+            'archive-posts-check',
+            'archive-posts-save',
+        ])
+        expect(document.querySelector('shreddit-feed > .rev-inserted-comment')).not.toBeNull()
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect(indexedDB.open).not.toHaveBeenCalled()
+    })
 })

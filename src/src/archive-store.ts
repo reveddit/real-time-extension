@@ -16,6 +16,7 @@
 // mustn't move, with a running count and size in a fifth (totals), so the cap
 // and the usage line read no post records.
 import {
+    CheckVerdict,
     compareIds,
     KeptRef,
     LISTED_AFTER_MS,
@@ -26,6 +27,7 @@ import {
     PageComment,
     PagePost,
     PostSource,
+    PostsGap,
     RemovalHow,
     RemovalsCommunity,
     RemovedCopy,
@@ -518,6 +520,151 @@ export const dropPost = (post: string): Promise<boolean> =>
         store.delete(post)
         await addToPostTotals(totals, -1, -kept.bytes)
         return true
+    })
+
+// A community's new posts the judge took (archive-posts.ts PostsPage), one
+// arrival of its cards at a time: the kept posts of the community it doesn't
+// list that were posted strictly inside its stretch, at least LISTED_AFTER_MS
+// before it was read, and last seen before then, as listingGaps judges
+// comments. lastSeen moves with every read, with its text or without, and
+// with every showing of its copy, so a post seen in any way at or after that
+// read isn't named: of a post's reads, only those of its text move readAt.
+// Never one a check found live, until it's read live or a removal shows.
+// Newest first, at most MAX_GAPS. listed: the arrival's posts, newest first.
+export const postsGaps = (community: string, listed: ListedComment[], renderedAt: number): Promise<PostsGap[]> =>
+    inTransaction('readonly', async (_comments, _threads, _stretches, store) => {
+        const wanted = community.toLowerCase()
+        const newest = listed[0]
+        const oldest = listed[listed.length - 1]
+        const after = Math.floor(oldest.created / 1000) * 1000 + 1000
+        const before = Math.floor(newest.created / 1000) * 1000
+        const onPage = new Set(listed.map(p => p.id))
+        const gaps: PostsGap[] = []
+        if (after >= before) return gaps
+        const range = IDBKeyRange.bound([wanted, after], [wanted, before], false, true)
+        const found = (await request(store.index(BY_COMMUNITY_CREATED).getAll(range))) as KeptPost[]
+        for (const kept of found.reverse()) {
+            if (gaps.length >= MAX_GAPS) break
+            if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt)) continue
+            if (kept.created > renderedAt - LISTED_AFTER_MS || kept.lastSeen >= renderedAt) continue
+            gaps.push({
+                id: kept.id,
+                created: kept.created,
+                ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+                ...(kept.removedAt && { removedAt: kept.removedAt }),
+                ...(kept.removedAt && kept.byReddit && { byReddit: true as const }),
+                ...(!kept.removedAt && kept.goneAt && kept.how && { held: true as const }),
+            })
+        }
+        return gaps
+    })
+
+// The copies of posts a community's new posts no longer list, before a
+// check: each seen now, and gone from now (goneAt) unless known removed or
+// gone already, as showListedCopies does for comments. Never one a check
+// found live, until it's read live or a removal shows, nor one of another
+// community. Returns the records shown.
+export const showListedPosts = (community: string, ids: string[], now: number): Promise<KeptPost[]> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const wanted = community.toLowerCase()
+        const shown: KeptPost[] = []
+        let bytes = 0
+        for (const id of new Set(ids)) {
+            const kept: KeptPost | undefined = await request(store.get(id))
+            if (!kept || kept.community !== wanted || (kept.liveAt && !kept.removedAt)) continue
+            const was = kept.bytes
+            kept.lastSeen = Math.max(kept.lastSeen, now)
+            if (!kept.removedAt) kept.goneAt ??= now
+            kept.bytes = 0
+            kept.bytes = sizeOf(kept)
+            store.put(kept)
+            bytes += kept.bytes - was
+            shown.push(kept)
+        }
+        await addToPostTotals(totals, 0, bytes)
+        return shown
+    })
+
+// The records of these posts kept from a community, named in any case, for a
+// check on its new posts
+export const keptPostsIn = (community: string, ids: string[]): Promise<KeptPost[]> =>
+    inTransaction('readonly', async (_comments, _threads, _stretches, store) => {
+        const wanted = community.toLowerCase()
+        const found: KeptPost[] = []
+        for (const id of new Set(ids)) {
+            const kept: KeptPost | undefined = await request(store.get(id))
+            if (kept?.community === wanted) found.push(kept)
+        }
+        return found
+    })
+
+// What checks of these posts' own pages found (archive-check.ts), each into
+// its record at once, as the comments' are: a removal marked (how 'check',
+// byReddit by its verdict), its going missing and a live answer cleared, and
+// not read again on its own; Reddit's banner alone, with no removal known,
+// marked gone, with how 'check' where nothing said how yet, so its copy stays
+// grey "Removed or held for review" and is read again a day later at the
+// soonest; its author's deletion, the copy deleted outright, unless it's a
+// known removal, as dropPost; live, marked so, and what was found before
+// cleared, a removal too, as markLive; unknown, not read again on its own for
+// a day (dueForCheck). Returns the removals' records, for their copies, and
+// the ids of the copies deleted.
+export const recordPostChecks = (
+    community: string,
+    verdicts: Record<string, CheckVerdict>,
+    now: number,
+): Promise<{ shown: KeptPost[]; dropped: string[] }> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const wanted = community.toLowerCase()
+        const shown: KeptPost[] = []
+        const dropped: string[] = []
+        let count = 0
+        let bytes = 0
+        for (const [id, verdict] of Object.entries(verdicts)) {
+            const kept: KeptPost | undefined = await request(store.get(id))
+            if (!kept || kept.community !== wanted) continue
+            const was = kept.bytes
+            if (verdict === 'deleted') {
+                if (kept.removedAt) continue
+                store.delete(id)
+                count--
+                bytes -= was
+                dropped.push(id)
+                continue
+            }
+            let record = kept
+            if (verdict === 'live') {
+                const {
+                    checkedAt: _checked,
+                    goneAt: _gone,
+                    removedAt: _removed,
+                    how: _how,
+                    byReddit: _byReddit,
+                    ...live
+                } = kept
+                record = { ...live, liveAt: now }
+            } else {
+                record.checkedAt = now
+                if (verdict === 'removed' || verdict === 'reddit') {
+                    if (!record.removedAt) Object.assign(record, { removedAt: now, how: 'check' as const })
+                    if (verdict === 'reddit') record.byReddit = true
+                    else delete record.byReddit
+                    delete record.goneAt
+                    delete record.liveAt
+                    shown.push(record)
+                } else if (verdict === 'held' && !record.removedAt) {
+                    record.goneAt ??= now
+                    record.how ??= 'check'
+                    delete record.liveAt
+                }
+            }
+            record.bytes = 0
+            record.bytes = sizeOf(record)
+            store.put(record)
+            bytes += record.bytes - was
+        }
+        await addToPostTotals(totals, count, bytes)
+        return { shown, dropped }
     })
 
 // The copies kept under this post of the comments asked about, each now

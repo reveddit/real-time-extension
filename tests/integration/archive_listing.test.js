@@ -736,7 +736,7 @@ describe('a community’s comment page, read again', () => {
         expect(requests).toHaveLength(LISTING_CHECKS_PER_HOUR)
         expect(requests.slice(3, 9)).toEqual(range(103, 108).map(idOf))
         expect(noteText()).toContain(
-            "Communities' comment pages get at most 10 checks an hour, so the rest wait for a later visit.",
+            "Communities' comment pages and new posts share at most 10 checks an hour, so the rest wait for a later visit.",
         )
     })
 

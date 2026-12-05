@@ -13,7 +13,9 @@
 // A community's comment page (archive-listing.ts) has old reddit's markup only on
 // www and old reddit: its messages come from there, bound to that community.
 // Its pages of posts (archive-posts.ts) are on www, old and sh reddit, their
-// saves bound to that community the same way.
+// saves bound to that community the same way, and its new posts alone are
+// judged (archive-new-posts.ts): their gaps, copies and checks come only from
+// a tab showing that community's new posts, and name only its posts.
 //
 // Each row is one sender, or one way a batch meets the tab's threads. Add a row
 // for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
@@ -92,19 +94,34 @@ const MESSAGES = {
     'archive-posts-save': { action: 'archive-posts-save', community: 'pics', from: 'new', posts: [postRecord()] },
     'archive-post-show': { action: 'archive-post-show', post: POST, removed: true },
     'archive-post-drop': { action: 'archive-post-drop', post: POST },
+    'archive-posts-gaps': {
+        action: 'archive-posts-gaps',
+        community: 'pics',
+        listed: [
+            { id: 't3_c', created: NOW - 60000 },
+            { id: 't3_b', created: NOW - 120000 },
+        ],
+        renderedAt: NOW,
+    },
+    'archive-posts-show': { action: 'archive-posts-show', community: 'pics', ids: [POST], unsettled: true },
+    'archive-posts-check': { action: 'archive-posts-check', community: 'pics', ids: [POST] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 // A community's comment page, and the address each message comes from
 const LISTING = '/r/pics/comments/'
 const LISTING_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-listing-'))
-// And its page of new posts
+// And its page of new posts: saved from any of its pages of posts, judged on
+// its new posts alone
 const POSTS_PAGE = '/r/pics/new/'
-const POSTS_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-posts-'))
+const POSTS_ACTIONS = ['archive-posts-save']
+const NEW_POSTS_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
+    action => action.startsWith('archive-posts-') && !POSTS_ACTIONS.includes(action),
+)
 const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
-    action => !LISTING_ACTIONS.includes(action) && !POSTS_ACTIONS.includes(action),
+    action => !LISTING_ACTIONS.includes(action) && !action.startsWith('archive-posts-'),
 )
 const addressOf = action =>
-    LISTING_ACTIONS.includes(action) ? LISTING : POSTS_ACTIONS.includes(action) ? POSTS_PAGE : THREAD
+    LISTING_ACTIONS.includes(action) ? LISTING : action.startsWith('archive-posts-') ? POSTS_PAGE : THREAD
 
 // A tab's content script, as the browser describes it
 const tabSender = (url, tab = {}, frameId = 0) => ({
@@ -236,6 +253,34 @@ describe('who may reach the personal archive', () => {
                 expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
             }
             expect(await keptPosts()).toBe(1)
+        },
+    )
+
+    // Only the page of posts ordered by time is judged (Step 3d)
+    it.each(NEW_POSTS_ACTIONS)(
+        'takes %s from a www, an old reddit and an sh reddit new posts page, and from no other page',
+        async action => {
+            for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
+                for (const page of ['/r/pics/new/', '/r/Pics/new', '/r/pics/new/?after=t3_x']) {
+                    expect(await background.send(MESSAGES[action], tabSender(host + page))).toMatchObject({ ok: true })
+                }
+            }
+            const others = [
+                WWW + '/r/pics/',
+                WWW + '/r/pics/hot/',
+                WWW + '/r/pics/top/',
+                WWW + '/r/pics/rising/',
+                WWW + THREAD,
+                WWW + LISTING,
+                WWW + '/r/news/new/',
+                WWW + '/r/all/new/',
+                WWW + '/r/pics+news/new/',
+                WWW + '/user/someone/submitted/',
+                'https://chat.reddit.com/r/pics/new/',
+            ]
+            for (const [i, address] of others.entries()) {
+                expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
+            }
         },
     )
 
@@ -747,6 +792,100 @@ describe("a thread's post's copy comes only to its own thread's page", () => {
         expect(await show({ removed: false }, WWW + THREAD, { id: 6 })).toEqual({
             ok: true,
             copy: expect.not.objectContaining({ removedAt: expect.anything() }),
+        })
+    })
+})
+
+// Step 3d: a community's new posts, each arrival judged by time
+describe("a new posts page's gaps, copies and checks name only its own community's posts", () => {
+    const MINUTE = 60000
+    // Posts of r/pics 10, 20 and 30 minutes old, and one of r/news among them
+    const ofPics = ['t3_c', 't3_b', 't3_a'].map((id, i) => postRecord({ id, created: NOW - (i + 1) * 10 * MINUTE }))
+    const keep = async () => {
+        await background.send(
+            { action: 'archive-posts-save', community: 'pics', from: 'new', posts: ofPics },
+            tabSender(WWW + POSTS_PAGE),
+        )
+        await background.send(
+            {
+                action: 'archive-posts-save',
+                community: 'news',
+                from: 'new',
+                posts: [postRecord({ id: 't3_n', subreddit: 'news', created: NOW - 20 * MINUTE })],
+            },
+            tabSender(WWW + '/r/news/new/', { id: 6 }),
+        )
+    }
+    const send = (action, message = {}, url = WWW + POSTS_PAGE, tab = {}) =>
+        background.send({ ...MESSAGES[action], ...message }, tabSender(url, tab))
+    // A stretch from 3c to 3a, read after each was last seen
+    const stretch = {
+        listed: [
+            { id: 't3_c', created: NOW - 10 * MINUTE },
+            { id: 't3_a', created: NOW - 30 * MINUTE },
+        ],
+        renderedAt: NOW + 1000,
+    }
+
+    it('names a post of its community it no longer lists, never another community’s, and shows only that', async () => {
+        await keep()
+        expect(await send('archive-posts-gaps', stretch)).toEqual({
+            ok: true,
+            gaps: [{ id: 't3_b', created: NOW - 20 * MINUTE }],
+            checks: true,
+        })
+        // Bound to the community the tab shows, named in any case
+        expect(await send('archive-posts-gaps', { ...stretch, community: 'Pics' })).toMatchObject({ ok: true })
+        expect(await send('archive-posts-gaps', { ...stretch, community: 'news' })).toEqual(FORBIDDEN)
+        expect(await send('archive-posts-show', { ids: ['t3_b', 't3_n'] })).toEqual({
+            ok: true,
+            copies: [expect.objectContaining({ id: 't3_b', title: 'Why did the Romans build roads?' })],
+            later: [],
+        })
+    })
+
+    it.each([
+        ['a stretch of comments', { listed: [{ id: 't1_c', created: NOW }, { id: 't1_b', created: NOW - 1 }] }],
+        ['a stretch out of order', { listed: [{ id: 't3_a', created: NOW - 2 }, { id: 't3_c', created: NOW }] }],
+        ['a stretch of one post', { listed: [{ id: 't3_c', created: NOW }] }],
+        ['no time it was read', { renderedAt: undefined }],
+        ['a community that is not a name', { community: 'a b' }],
+    ])('refuses gaps asked with %s', async (_, message) => {
+        expect(await send('archive-posts-gaps', message)).toEqual(FORBIDDEN)
+    })
+
+    it.each([
+        ['a copy asked without saying it isn’t listed', 'archive-posts-show', { unsettled: undefined }],
+        ['a comment’s copy', 'archive-posts-show', { ids: ['t1_a'] }],
+        ['a comment’s check', 'archive-posts-check', { ids: ['t1_a'] }],
+        ['too many at once', 'archive-posts-check', { ids: Array.from({ length: MAX_ASKED + 1 }, (_, i) => `t3_m${i}`) }],
+    ])('refuses %s', async (_, action, message) => {
+        await keep()
+        expect(await send(action, message)).toEqual(FORBIDDEN)
+    })
+
+    it('shows no copy while the remote switch for copies is off, and nothing at all while the listings’ is', async () => {
+        await keep()
+        await browserMock.storage.local.set({ dev_disable_archive_fill: true })
+        expect(await send('archive-posts-show', { ids: ['t3_b'] })).toEqual({ ok: true, copies: [], later: [] })
+        await browserMock.storage.local.set({ dev_disable_archive_listing: true })
+        for (const action of NEW_POSTS_ACTIONS) {
+            expect(await send(action, action === 'archive-posts-gaps' ? stretch : { ids: ['t3_b'] })).toEqual({
+                ok: false,
+                error: 'off',
+            })
+        }
+    })
+
+    it('answers later past the tab’s asks for the minute, as a thread’s tombstones do', async () => {
+        await keep()
+        const asks = Array.from({ length: ASKED_PER_MINUTE }, (_, i) => `t3_q${i.toString(36)}`)
+        for (let i = 0; i < asks.length; i += MAX_ASKED) {
+            await send('archive-posts-show', { ids: asks.slice(i, i + MAX_ASKED) })
+        }
+        expect(await send('archive-posts-show', { ids: ['t3_b'] })).toEqual({ ok: true, copies: [], later: ['t3_b'] })
+        expect(await send('archive-posts-show', { ids: ['t3_b'] }, WWW + POSTS_PAGE, { id: 6 })).toMatchObject({
+            copies: [expect.objectContaining({ id: 't3_b' })],
         })
     })
 })

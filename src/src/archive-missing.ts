@@ -298,13 +298,15 @@ ${FROM_STYLES}
 `
 
 export const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
+export const posts = (n: number) => `${n} ${n === 1 ? 'post' : 'posts'}`
 export const WHY_STOPPED: Record<string, string> = {
     busy: 'Reddit is being read for something else just now, so the rest are checked in a minute.',
     resting: 'Reddit asked the extension to slow down, so the rest wait for your next visit.',
     failed: "Reddit didn't answer, so the rest wait for your next visit.",
-    // Only on communities' comment pages (archive-background.ts checkListing)
+    // Only on communities' comment pages and new posts, whose checks share
+    // the hour (archive-background.ts checkListing, checkPosts)
     hourly:
-        `Communities' comment pages get at most ${LISTING_CHECKS_PER_HOUR} checks an hour, ` +
+        `Communities' comment pages and new posts share at most ${LISTING_CHECKS_PER_HOUR} checks an hour, ` +
         'so the rest wait for a later visit.',
 }
 export const STATE_WORDS: Record<CopyState, string> = {
@@ -321,7 +323,7 @@ export const STATE_WORDS: Record<CopyState, string> = {
 // lists, counted from the states they show, so the note says what the copies
 // do, on later visits too (the user, 12-03); the deletions and the comments
 // still on Reddit that this visit's checks found, whose copies are gone; and
-// why the checks stopped
+// why the checks stopped. Of posts too, named by noun.
 export const summaryOf = (
     removed: number,
     reddit: number,
@@ -329,17 +331,18 @@ export const summaryOf = (
     live: number,
     unknown: number,
     why: string,
+    noun = comments,
 ) =>
     [
-        removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${comments(removed)}.`,
-        reddit && `Reddit removed ${comments(reddit)} itself.`,
+        removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${noun(removed)}.`,
+        reddit && `Reddit removed ${noun(reddit)} itself.`,
         deleted &&
-            `${comments(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
+            `${noun(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
                 `so ${deleted === 1 ? 'its copy is' : 'their copies are'} gone.`,
         live &&
-            `${comments(live)} ${live === 1 ? 'is' : 'are'} still on Reddit, ` +
+            `${noun(live)} ${live === 1 ? 'is' : 'are'} still on Reddit, ` +
                 `so ${live === 1 ? 'its copy is' : 'their copies are'} gone.`,
-        unknown && `For ${comments(unknown)}, Reddit's page didn't say which.`,
+        unknown && `For ${noun(unknown)}, Reddit's page didn't say which.`,
         why,
     ]
         .filter(Boolean)

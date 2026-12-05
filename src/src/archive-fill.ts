@@ -359,6 +359,9 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     style.textContent = STYLES
     const body = element('div', 'body')
     setRedditHTML(body, copy.html)
+    // A post kept with no text (a link or image post, or one only seen listed)
+    // has no words to show, so no empty strip (held low S3c-3)
+    body.hidden = POST_ID.test(copy.id) && !copy.html
     const warning = warningLine()
     const label = labelElement(state, warning)
     const aside = element('span', 'aside')
@@ -421,11 +424,14 @@ export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
 export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
     if (!own || own.buried) return
-    if (state !== own.state) {
-        const label = labelElement(state, own.warning)
+    // A post's copy under Reddit's banner alone keeps saying so while a check
+    // reads it (archive-new-posts.ts)
+    const labelled = state === 'checking' && own.state === 'held' ? 'held' : state
+    if (labelled !== own.state) {
+        const label = labelElement(labelled, own.warning)
         own.label.replaceWith(label)
         own.label = label
-        own.state = state
+        own.state = labelled
     }
     own.aside.textContent = ASIDE[state] || ''
     own.box.classList.toggle('unsettled', !isRemoval(state))
@@ -774,13 +780,17 @@ const takeDown = (copy: HTMLElement, id: string) => {
 
 // Copies dropped as their authors deleted the comments, by a check or a page,
 // in this tab or another: one placed in the thread becomes a tombstone (bury),
-// any other comes down, a filled one leaving Reddit's own tombstone
+// any other comes down, a filled one leaving Reddit's own tombstone. A post's
+// always comes down: no page draws a post its author deleted (Step 3).
 export function dropKeptCopies(ids: string[]) {
     shown = shown.filter(({ id, el }) => {
         const copy = el.deref()
         if (!copy) return false
         if (!ids.includes(id)) return true
-        const host = copy.classList.contains(PLACED) && copy.querySelector<HTMLElement>(`:scope > .${KEPT_COPY}`)
+        const host =
+            !POST_ID.test(id) &&
+            copy.classList.contains(PLACED) &&
+            copy.querySelector<HTMLElement>(`:scope > .${KEPT_COPY}`)
         if (!host) {
             takeDown(copy, id)
             return false

@@ -6,7 +6,9 @@
 // thread no longer shows (archive-check.ts), and open the removals page at its
 // community. Old reddit's comment page of a community does the same, bound to
 // that community (Step 2, archive-listing.ts), its automatic checks capped by
-// the hour across every such page. The extension's own pages read the usage line and clear, and the
+// the hour across every such page, and so does a community's new posts, for
+// its posts (Step 3, archive-posts.ts), under the same hourly cap. The
+// extension's own pages read the usage line and clear, and the
 // removals page, in a tab of this browser's own identity, reads the removals
 // and forgets copies. Nothing from reveddit.com reaches here: it sends only
 // the bridge's messages.
@@ -47,6 +49,9 @@ import {
     ARCHIVE_LISTING_CHECK,
     ARCHIVE_LISTING_DROP,
     ARCHIVE_POSTS_SAVE,
+    ARCHIVE_POSTS_GAPS,
+    ARCHIVE_POSTS_SHOW,
+    ARCHIVE_POSTS_CHECK,
     ARCHIVE_POST_SHOW,
     ARCHIVE_POST_DROP,
     ARCHIVE_ACTIONS,
@@ -89,6 +94,10 @@ import {
     keptUnder,
     keptInCommunity,
     listingGaps,
+    postsGaps,
+    showListedPosts,
+    keptPostsIn,
+    recordPostChecks,
     markChecked,
     markLive,
     keptRemovals,
@@ -239,6 +248,19 @@ const threadsFor = (tab: chrome.tabs.Tab & { id: number }, url: string, now: num
 // The community whose comment page a page shows, as showsPost
 const showsCommunity = (tab: chrome.tabs.Tab, url: string, community: string) =>
     [placeOf(tab.url), placeOf(url)].includes(listingPlace(community))
+// The community whose new posts a page shows, as showsPost: only its new
+// posts, the page ordered by time, are judged (Step 3)
+const newPostsOf = (url: string | undefined) => {
+    try {
+        const { hostname, pathname } = new URL(url || '')
+        const page = ARCHIVE_HOSTS.includes(hostname) ? postsPageOf(pathname) : undefined
+        return page?.from === 'new' ? postsPlace(page.community) : ''
+    } catch {
+        return ''
+    }
+}
+const showsNewPosts = (tab: chrome.tabs.Tab, url: string, community: string) =>
+    [newPostsOf(tab.url), newPostsOf(url)].includes(postsPlace(community))
 
 // --- The switch ---
 
@@ -301,8 +323,8 @@ const isPagePost = (p: any): p is PagePost =>
     isTime(p.seen) &&
     (p.html === undefined || (typeof p.html === 'string' && p.html.length <= MAX_KEPT_POST_HTML)) &&
     (p.link === undefined || isExternalLink(p.link))
-const isIds = (ids: unknown): ids is string[] =>
-    Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
+const isIds = (ids: unknown, pattern = ID): ids is string[] =>
+    Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && pattern.test(id))
 const isCommunity = (name: unknown): name is string => typeof name === 'string' && SUBREDDIT.test(name)
 // The ids a page found Reddit's mark on, each with the edit it shows
 // (archive-messages.ts isEditSeen)
@@ -325,11 +347,13 @@ const isTitle = (title: unknown): title is string =>
 // least 2 of its comments, at most a page's, newest first. The background
 // takes the stretch from these alone, so a page names no wider one than it
 // lists (held low 14).
-const isListed = (listed: unknown): listed is ListedComment[] =>
+const isListed = (listed: unknown, pattern = ID): listed is ListedComment[] =>
     Array.isArray(listed) &&
     listed.length >= 2 &&
     listed.length <= MAX_LISTED &&
-    listed.every(c => !!c && typeof c === 'object' && typeof c.id === 'string' && ID.test(c.id) && isTime(c.created)) &&
+    listed.every(
+        c => !!c && typeof c === 'object' && typeof c.id === 'string' && pattern.test(c.id) && isTime(c.created),
+    ) &&
     listed.every((c, i) => i === 0 || inListOrder(listed[i - 1], c))
 
 // What each tab asked about in the minute so far: tombstones, and apart from
@@ -510,6 +534,7 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     if (action === ARCHIVE_STATE) return { ok: true, on: true }
     if (LISTING_ACTIONS.includes(action)) return listingMessage(request, tab, url, now)
     if (action === ARCHIVE_POSTS_SAVE) return saveListedPosts(request, tab, url, now)
+    if (POSTS_ACTIONS.includes(action)) return newPostsMessage(request, tab, url, now)
     if (action === ARCHIVE_SAVE) {
         const comments = request.comments
         if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
@@ -880,7 +905,7 @@ const recordVerdicts = async (
 
 const logCheck = (
     which: string,
-    counts: { removed: number; byReddit: number; deleted: number; live: number },
+    counts: { removed: number; byReddit: number; deleted: number; live: number; held?: number },
     unknown: number,
     gated: boolean | undefined,
     stopped: string | undefined,
@@ -889,7 +914,9 @@ const logCheck = (
         'verify',
         `[reveddit] personal archive: ${which} found ` +
             `${counts.removed} removed, ${counts.byReddit} removed by Reddit, ${counts.deleted} deleted, ` +
-            `${counts.live} live, ${unknown} unknown` +
+            `${counts.live} live, ` +
+            (counts.held !== undefined ? `${counts.held} under Reddit's banner alone, ` : '') +
+            `${unknown} unknown` +
             (gated ? ', a thread closed to the reading account' : '') +
             (stopped ? `, stopped (${stopped})` : ''),
     )
@@ -1102,6 +1129,99 @@ const checkListing = async (community: string, ids: string[], asked: boolean) =>
         ok: true,
         verdicts,
         copies,
+        later: [...read.later, ...capped, ...ids.slice(MAX_CHECKED_AT_ONCE)],
+        ...(stopped && { stopped }),
+        ...(gated && { gated: true }),
+    }
+}
+
+// --- A community's new posts (Step 3, archive-posts.ts) ---
+
+const POSTS_ACTIONS = [ARCHIVE_POSTS_GAPS, ARCHIVE_POSTS_SHOW, ARCHIVE_POSTS_CHECK]
+
+// Each message is bound to the community whose new posts the tab shows, and
+// every post named must be of that community. They stop with the listings'
+// remote switch, as the pages of posts' saves do; a copy's showing stops with
+// the fills' switch too, and checks with the checks'.
+const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number }, url: string, now: number) => {
+    const { action, community } = request
+    if (!isCommunity(community) || !showsNewPosts(tab, url, community)) return FORBIDDEN
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_LISTING_KEY, MECHANISM_ARCHIVE_LISTING, false)) {
+        return { ok: false, error: 'off' }
+    }
+    if (action === ARCHIVE_POSTS_GAPS) {
+        const { listed, renderedAt } = request
+        if (!isListed(listed, POST) || !isTime(renderedAt)) return FORBIDDEN
+        const stretch = listed.map(({ id, created }) => ({ id, created }))
+        const gaps = await inTurn(() => postsGaps(community, stretch, renderedAt))
+        // Whether checks are on, so no copy offers one that's switched off
+        return { ok: true, gaps, checks: !(await checksOff()) }
+    }
+    const { ids } = request
+    if (!isIds(ids, POST)) return FORBIDDEN
+    if (action === ARCHIVE_POSTS_CHECK) return checkPosts(community, ids, request.asked === true)
+    // Only the copies of posts it no longer lists, before a check: a post's
+    // removal shows on its own thread page
+    if (request.unsettled !== true) return FORBIDDEN
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
+        return { ok: true, copies: [], later: [] }
+    }
+    const granted = takeAsks(asked.missing, tab.id, ids.length, now)
+    const shown = await inTurn(() => showListedPosts(community, ids.slice(0, granted), now))
+    return { ok: true, copies: shown.map(asShownPost), later: ids.slice(granted) }
+}
+
+// A check of the posts a community's new posts no longer list, each read on
+// its own thread page as a comment is (archive-check.ts), under the hour's cap
+// shared with communities' comment pages (checkListing): one its page asks
+// for on its own takes from it, and what the hour has no room for waits
+// ('hourly'); a person's own isn't counted. A known removal stays one under a
+// banner or its author's deletion, as a comment's does (weighVerdicts). Each
+// verdict goes into the store (recordPostChecks), and a deletion tells
+// Reddit's tabs, whose copies come down.
+const checkPosts = async (community: string, ids: string[], asked: boolean) => {
+    if (await checksOff()) return { ok: false, error: 'off' }
+    const stillWanted = wantedSince((await currentSettings()).resetAt)
+    const now = Date.now()
+    const records = (await keptPostsIn(community, ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(
+        kept => asked || dueForCheck(kept, now),
+    )
+    const granted = asked ? records.length : await takeListingChecks(records.length, now)
+    const capped = records.slice(granted).map(kept => kept.id)
+    const reading = records.slice(0, granted)
+    const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
+        ? await readOwnPages(
+              reading.map(kept => ({ id: kept.id, post: kept.id, subreddit: kept.subreddit })),
+              stillWanted,
+          )
+        : { verdicts: {}, edits: {}, later: [], reads: 0 }
+    if (!asked) giveBackListingChecks(granted - ('error' in read ? 0 : read.reads), now)
+    if ('error' in read) return { ok: false, error: read.error }
+    const { verdicts, gated } = read
+    const stopped = read.stopped || (capped.length ? 'hourly' : undefined)
+    if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
+    for (const kept of reading) {
+        const verdict = verdicts[kept.id]
+        if (kept.removedAt && (verdict === 'deleted' || verdict === 'held')) {
+            verdicts[kept.id] = kept.byReddit ? 'reddit' : 'removed'
+        }
+    }
+    const { shown, dropped } = await inTurn(() => recordPostChecks(community, verdicts, Date.now()))
+    if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    const [removed, byReddit, deleted, live, held] = (['removed', 'reddit', 'deleted', 'live', 'held'] as const).map(
+        verdict => idsOf(verdicts, verdict).length,
+    )
+    logCheck(
+        asked ? "an asked new posts page's check" : "a new posts page's check",
+        { removed, byReddit, deleted, live, held },
+        idsOf(verdicts, 'unknown').length,
+        gated,
+        stopped,
+    )
+    return {
+        ok: true,
+        verdicts,
+        copies: shown.map(asShownPost),
         later: [...read.later, ...capped, ...ids.slice(MAX_CHECKED_AT_ONCE)],
         ...(stopped && { stopped }),
         ...(gated && { gated: true }),

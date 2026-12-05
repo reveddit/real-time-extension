@@ -77,6 +77,16 @@ const ARCHIVE_MESSAGE = {
     },
     'archive-post-show': { post: POST, removed: true },
     'archive-post-drop': { post: POST },
+    'archive-posts-gaps': {
+        community: 'pics',
+        listed: [
+            { id: 't3_b', created: 2000 },
+            { id: 't3_a', created: 1000 },
+        ],
+        renderedAt: 3000,
+    },
+    'archive-posts-show': { community: 'pics', ids: ['t3_a'], unsettled: true },
+    'archive-posts-check': { community: 'pics', ids: ['t3_a'] },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
@@ -135,6 +145,14 @@ describe('what reveddit.com can ask the extension', () => {
             kept: 1,
         })
         expect(storeCalls().sort()).toEqual(['archiveUsage', 'keepPosts'])
+    })
+
+    it('and so does a community’s new posts page', async () => {
+        const url = 'https://www.reddit.com/r/pics/new/'
+        for (const action of ['archive-posts-gaps', 'archive-posts-show', 'archive-posts-check']) {
+            await background.send(withArchive(action), { tab: { id: 9, url }, frameId: 0, url })
+        }
+        expect(storeCalls().sort()).toEqual(['keptPostsIn', 'postsGaps', 'recordPostChecks', 'showListedPosts'])
     })
 
     it('and so does a thread page’s post', async () => {
