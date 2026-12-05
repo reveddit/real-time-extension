@@ -9,8 +9,10 @@ import { isFresh } from './logged-in-fetch'
 // From a Reddit tab
 export const ARCHIVE_STATE = 'archive-state'
 export const ARCHIVE_SAVE = 'archive-save'
-// The copies of a thread's moderator tombstones, and, with unsettled: true, of
-// the comments it no longer shows, which aren't marked removed until a check
+// The copies of a thread's moderator tombstones and of the comments it shows
+// Reddit's mark on (reddit: each one's id with the edit the page shows), and,
+// with unsettled: true, of the comments it no longer shows, which aren't
+// marked removed until a check
 export const ARCHIVE_SHOW = 'archive-show'
 export const ARCHIVE_DROP = 'archive-drop'
 // Phase 2: which comments are kept for the thread, and a check of the ones it
@@ -55,6 +57,11 @@ export const ARCHIVE_FORGOTTEN = 'archive-forgotten'
 export const ARCHIVE_INVITE_TEXT =
     'When a moderator removes a comment you read on a Reddit thread, your copy can show in its place, marked ' +
     'as yours. Copies are kept only in this browser, and you can clear them in options.'
+// What a copy of a comment Reddit removed itself says when its label is
+// pointed at or pressed, on Reddit's pages (archive-fill.ts) and the removals
+// page (the user's warning, 12-04)
+export const REDDIT_REMOVAL_WARNING =
+    'Reddit removed this itself. Your copy stays in this browser. Reposting it could put your account at risk.'
 // Set when a person closes a thread's invite by its ×: no thread offers it again
 export const THREAD_INVITE_CLOSED = 'archive_thread_invite_closed'
 
@@ -80,11 +87,27 @@ export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
 // come, as after the clock went back, counts as long ago, as isFresh reads it.
 export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number; liveAt?: number }, now: number) =>
     !ref.removedAt && !ref.liveAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
-// What a check finds on a comment's own page
-export type CheckVerdict = 'removed' | 'deleted' | 'live' | 'unknown'
+// What a check finds on a comment's own page: a moderator's removal, or
+// Reddit's own (its mark, "Reddit's own removals" in
+// SUBREDDIT-REMOVALS-PLAN-2026-12.md), its author's deletion or an edit that
+// erased it, live, or none of these
+export type CheckVerdict = 'removed' | 'reddit' | 'deleted' | 'live' | 'unknown'
 // How a removal was found: where the thread showed it (a moderator's
-// tombstone, old reddit's "[removed]"), or by a check of its own page
+// tombstone, old reddit's "[removed]", Reddit's mark), or by a check of its
+// own page
 export type RemovalHow = 'thread' | 'check'
+// The edit a page shows on a comment that bears Reddit's mark: none, when it
+// was (UTC ms), or edited at a time the page doesn't give
+export const NOT_EDITED = 0
+export const EDITED_UNTIMED = -1
+// The edit rule: an author can type Reddit's stand-in too, which erases their
+// words. Reddit's replacement isn't an edit, so its mark counts only on a
+// comment not edited since its copy's words were last read live (readAt). One
+// edited later, or at a time the page doesn't give, reads as an erasure.
+export const pastEditRule = (edited: number, readAt: number) =>
+    edited !== NOT_EDITED && (edited === EDITED_UNTIMED || edited > readAt)
+export const isEditSeen = (edited: unknown): edited is number =>
+    typeof edited === 'number' && Number.isSafeInteger(edited) && edited >= EDITED_UNTIMED
 // A comment kept for a thread, as its page compares them with what it shows
 export interface KeptRef {
     id: string
@@ -93,6 +116,8 @@ export interface KeptRef {
     checkedAt?: number
     // When it was found removed: by its tombstone, or by a check
     removedAt?: number
+    // That removal was Reddit's own, by the latest removal seen
+    byReddit?: true
     // When a check found it live: its absence isn't shown, counted or read
     // again on its own until it's read live or a removal shows (K1)
     liveAt?: number
@@ -121,8 +146,8 @@ export interface PageComment {
 
 // What a tab gets back for a copy it shows: the words, who wrote them and
 // when, its score as last read, when the copy was last read live, and when it
-// was found removed, if it was. A bare record's has no author or words, and
-// is drawn as a tombstone.
+// was found removed, if it was, and whether by Reddit itself. A bare record's
+// has no author or words, and is drawn as a tombstone.
 export interface ShownCopy {
     id: string
     author: string
@@ -131,6 +156,7 @@ export interface ShownCopy {
     created?: number
     score?: number
     removedAt?: number
+    byReddit?: true
     deleted?: true
 }
 
@@ -156,5 +182,6 @@ export interface RemovedCopy {
     readAt: number
     removedAt: number
     how?: RemovalHow
+    byReddit?: true
     title?: string
 }

@@ -1,12 +1,15 @@
-// Phase 2 of the personal archive on a thread's page (PERSONAL-ARCHIVE-PLAN-2026-11.md
-// §4): comments its person read that the thread no longer shows, where nothing
-// on the page can still be hiding them. Their copies show at once, each in its
-// place (recovered-inserter.ts), ancestors first, or in the note at the top of
-// the thread when its place isn't on the page. Old reddit's "[removed]" gets
-// its copy too, labeled removed at once: it is a moderator's removal, whether
-// or not its author deleted it afterwards (the user, 12-02), so no check reads
-// it. Any other copy is labeled removed or deleted until a check of the
-// comment's own page (archive-check.ts) says which, on its own as the page
+// Phase 2 of the personal archive on a thread's page
+// (PERSONAL-ARCHIVE-PLAN-2026-11.md §4): comments its person read that the
+// thread no longer shows, where nothing on the page can still be hiding them.
+// Their copies show at once, each in its place (recovered-inserter.ts),
+// ancestors first, or in the note at the top of the thread when its place isn't
+// on the page. Old reddit's "[removed]" gets its copy too, labeled removed at
+// once: it is a moderator's removal, whether or not its author deleted it
+// afterwards (the user, 12-02), so no check reads it. So does Reddit's own mark
+// on a comment there (comment-dom.ts oldRedditMark), labeled removed by Reddit,
+// once the background has weighed the edit it shows (archive-messages.ts
+// pastEditRule). Any other copy is labeled removed or deleted until a check of
+// the comment's own page (archive-check.ts) says which, on its own as the page
 // settles, a few a visit, or when its person asks: a moderator's removal is
 // marked so, and an author's deletion leaves a tombstone, its author and words
 // gone, its replies still under it, drawn again on later visits while copies
@@ -23,6 +26,7 @@ import {
     isOldRedditRemoval,
     newRedditCommentEl,
     oldRedditCommentId,
+    oldRedditMark,
     ownPart,
 } from './comment-dom'
 import { getFullIDsFromPath } from './common'
@@ -94,11 +98,15 @@ const unsettled = (ref?: KeptRef) => !ref?.checkedAt && !ref?.removedAt
 // it out, it's neither shown nor counted, and its kept replies go where its
 // copy would have (K1). A removal the page shows is shown whatever this says.
 const liveGap = (ref?: KeptRef) => !!ref?.liveAt && !ref.removedAt && !ref.deleted
-// What a copy says while no check reads it: removed, once found so; that
-// Reddit's page didn't say, as the last check found, on later visits too (the
-// user, 12-03) until a live read clears it; or that it isn't known yet
-const restingState = (ref?: KeptRef, copy?: ShownCopy): CopyState =>
-    ref?.removedAt || copy?.removedAt ? 'removed' : ref?.checkedAt ? 'unknown' : 'unsettled'
+// What a copy says while no check reads it: removed, once found so, by the
+// moderators or by Reddit itself; that Reddit's page didn't say, as the last
+// check found, on later visits too (the user, 12-03) until a live read clears
+// it; or that it isn't known yet
+const restingState = (ref?: KeptRef, copy?: ShownCopy): CopyState => {
+    const removal = ref?.removedAt ? ref : copy?.removedAt ? copy : undefined
+    if (removal) return removal.byReddit ? 'reddit' : 'removed'
+    return ref?.checkedAt ? 'unknown' : 'unsettled'
+}
 
 // What the page shows, as the count of what it leaves out reads it
 interface PageView {
@@ -112,8 +120,11 @@ interface PageView {
     single: boolean
     // There, whether a comment, or a copy placed, is the focused one or inside it
     underFocus: (id: string) => boolean
-    // On the page, but shown anyway: old reddit's "[removed]", a removal
+    // On the page, but shown anyway: old reddit's "[removed]" and Reddit's own
+    // mark, removals
     removals: string[]
+    // Of those, the ones Reddit's mark is on, each with the edit it shows
+    marks: Record<string, number>
     // Whether nothing anywhere in the thread is still to load
     wholeThread: boolean
 }
@@ -207,7 +218,10 @@ const newRedditView = (post: string, focus: string): PageView => {
         topLevelLoaded: tree && !document.querySelector(TOP_LEVEL_LOADERS),
         single: !!focus,
         underFocus: id => within(newRedditCommentEl(focus), newRedditCommentEl(id) || placedCopy(id)),
+        // A moderator's tombstone and Reddit's mark are filled where the page
+        // reads them (archive-page.ts)
         removals: [],
+        marks: {},
         wholeThread: tree && !focus && !document.querySelector(ANY_MORE),
     }
 }
@@ -215,6 +229,7 @@ const newRedditView = (post: string, focus: string): PageView => {
 const oldRedditView = (post: string, focus: string): PageView => {
     const ids = new Set<string>(placedIds())
     const removals: string[] = []
+    const marks: Record<string, number> = {}
     document.querySelectorAll('.thing.comment').forEach(el => {
         const id = oldRedditCommentId(el)
         if (!id) return
@@ -222,7 +237,11 @@ const oldRedditView = (post: string, focus: string): PageView => {
         const [ofPost] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
         // A "[removed]" filled in already shows the copy
         const filled = el.querySelector(`:scope > .entry .${KEPT_COPY}`)
-        if (isOldRedditRemoval(el) && ofPost === post && !filled) removals.push(id)
+        const mark = oldRedditMark(el)
+        if ((isOldRedditRemoval(el) || mark !== undefined) && ofPost === post && !filled) {
+            removals.push(id)
+            if (mark !== undefined) marks[id] = mark
+        }
     })
     return {
         has: id => ids.has(id),
@@ -235,6 +254,7 @@ const oldRedditView = (post: string, focus: string): PageView => {
         single: !!focus,
         underFocus: id => within(findOldRedditCommentEl(focus), findOldRedditCommentEl(id) || placedCopy(id)),
         removals,
+        marks,
         wholeThread: !focus && !!document.querySelector('.commentarea') && !document.querySelector(OLD_ANY_MORE),
     }
 }
@@ -281,6 +301,7 @@ const WHY_STOPPED: Record<string, string> = {
 }
 const STATE_WORDS: Record<CopyState, string> = {
     removed: 'removed by moderators',
+    reddit: 'removed by Reddit',
     unsettled: 'removed or deleted',
     unknown: 'removed or deleted',
     checking: 'checking…',
@@ -291,9 +312,10 @@ const STATE_WORDS: Record<CopyState, string> = {
 // do, on later visits too (the user, 12-03); the deletions and the comments
 // still on Reddit that this visit's checks found, whose copies are gone; and
 // why the checks stopped
-const summaryOf = (removed: number, deleted: number, live: number, unknown: number, why: string) =>
+const summaryOf = (removed: number, reddit: number, deleted: number, live: number, unknown: number, why: string) =>
     [
         removed && `Reddit's ${removed === 1 ? 'page says' : 'pages say'} moderators removed ${comments(removed)}.`,
+        reddit && `Reddit removed ${comments(reddit)} itself.`,
         deleted &&
             `${comments(deleted)} ${deleted === 1 ? 'was' : 'were'} deleted by ${deleted === 1 ? 'its author' : 'their authors'}, ` +
                 `so ${deleted === 1 ? 'its copy is' : 'their copies are'} gone.`,
@@ -406,7 +428,7 @@ export class MissingComments {
             const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
             const { inPlace, orphans, parents } = missingCandidates(this.kept, page)
             this.parents = parents
-            await this.show(inPlace, orphans, page.removals)
+            await this.show(inPlace, orphans, page.removals, page.marks)
             if (this.stopped) return
             this.render()
             this.checkNext()
@@ -427,7 +449,7 @@ export class MissingComments {
     // the note when its place isn't on the page. One Reddit took with a tree it
     // drew anew, as when the sort changes, is shown again; one whose comment
     // Reddit drew after all comes down.
-    private async show(inPlace: string[], orphans: string[], removals: string[]) {
+    private async show(inPlace: string[], orphans: string[], removals: string[], marks: Record<string, number>) {
         // A tombstone left for an author's deletion goes once Reddit draws the
         // comment after all, with its own; one Reddit took with a tree it drew
         // anew is drawn again while copies under it need it
@@ -449,15 +471,22 @@ export class MissingComments {
         }
         const need = [...inPlace, ...orphans].filter(id => !this.shown.has(id) && !this.tombstones.has(id))
         const copies = new Map<string, ShownCopy>()
-        // Old reddit's "[removed]" asked for as the removal it is, as a
-        // moderator's tombstone is; the rest shown, not taken for removals
-        const asks: [string[], { unsettled?: true }][] = [
-            [need.filter(id => removals.includes(id)), {}],
-            [need.filter(id => !removals.includes(id)), { unsettled: true }],
+        // Old reddit's "[removed]" and Reddit's mark asked for as the removals
+        // they are, as a moderator's tombstone is, Reddit's with the edit each
+        // shows; the rest shown, not taken for removals
+        const asks: [string[], boolean][] = [
+            [need.filter(id => removals.includes(id)), false],
+            [need.filter(id => !removals.includes(id)), true],
         ]
-        for (const [asked, how] of asks) {
+        for (const [asked, unsettled] of asks) {
             for (let i = 0; i < asked.length; i += MAX_ASKED) {
                 const ids = asked.slice(i, i + MAX_ASKED)
+                const marked = ids.filter(id => id in marks)
+                const how = unsettled
+                    ? { unsettled: true }
+                    : marked.length
+                      ? { reddit: Object.fromEntries(marked.map(id => [id, marks[id]])) }
+                      : {}
                 const answer = await message({ action: ARCHIVE_SHOW, post: this.post, ids, ...how })
                 if (this.stopped) return
                 for (const copy of answer?.copies || []) copies.set(copy.id, copy)
@@ -480,8 +509,13 @@ export class MissingComments {
                 continue
             }
             // Known removed now, as by its tombstone just now: no check of
-            // this visit reads it (dueForCheck)
-            if (copy.removedAt) ref.removedAt ??= copy.removedAt
+            // this visit reads it (dueForCheck). By Reddit itself, or not, as
+            // the latest removal seen says.
+            if (copy.removedAt) {
+                ref.removedAt ??= copy.removedAt
+                if (copy.byReddit) ref.byReddit = true
+                else delete ref.byReddit
+            }
             const state: CopyState = this.pending(id) ? 'checking' : restingState(ref)
             const host = keptCopyHost(copy, state, this.checks ? () => this.ask(id) : undefined)
             const inNote = orphans.includes(id)
@@ -497,12 +531,14 @@ export class MissingComments {
         return this.parents.get(ref.id) ?? (ref.parent || '')
     }
 
-    // Old reddit's "[removed]" is filled in place; a comment the page leaves
-    // out goes under its parent. What its line in the note scrolls to.
+    // Old reddit's "[removed]" and Reddit's mark are filled in place; a
+    // comment the page leaves out goes under its parent. What its line in the
+    // note scrolls to.
     private place(copy: ShownCopy, parent: string, host: HTMLElement): HTMLElement | undefined {
         const tombstone = !this.isNewReddit ? findOldRedditCommentEl(copy.id) : null
         if (tombstone) {
-            return isOldRedditRemoval(tombstone) && fillOldRedditTombstone(tombstone, copy, host) ? host : undefined
+            const removal = isOldRedditRemoval(tombstone) || oldRedditMark(tombstone) !== undefined
+            return removal && fillOldRedditTombstone(tombstone, copy, host) ? host : undefined
         }
         return this.inserter.add({ ...copy, post: this.post, parent }, host) ? placedCopy(copy.id) : undefined
     }
@@ -592,7 +628,15 @@ export class MissingComments {
                 }
                 live.push(id)
             } else if (verdict) {
-                if (ref) Object.assign(ref, { checkedAt: now, ...(verdict === 'removed' && { removedAt: now }) })
+                if (ref) {
+                    ref.checkedAt = now
+                    // Found removed now, by the moderators or by Reddit itself
+                    if (verdict === 'removed' || verdict === 'reddit') {
+                        ref.removedAt = now
+                        if (verdict === 'reddit') ref.byReddit = true
+                        else delete ref.byReddit
+                    }
+                }
                 this.setState(id, verdict)
             } else if (busy && asked) {
                 // Another check running: what a person asked about is read in
@@ -717,7 +761,14 @@ export class MissingComments {
         document.querySelectorAll(`.${NOTE}`).forEach(el => el !== this.host && el.remove())
         const entries = [...this.shown.values()]
         const count = (state: CopyState) => entries.filter(entry => entry.state === state).length
-        const said = summaryOf(count('removed'), this.deletedFound, this.liveFound, count('unknown'), this.told)
+        const said = summaryOf(
+            count('removed'),
+            count('reddit'),
+            this.deletedFound,
+            this.liveFound,
+            count('unknown'),
+            this.told,
+        )
         if (!entries.length && !said) {
             this.host?.remove()
             return

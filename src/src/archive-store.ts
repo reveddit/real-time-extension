@@ -36,6 +36,10 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     removedAt?: number
     // How, set with removedAt. A removal found before version 2 has none.
     how?: RemovalHow
+    // That the latest removal seen was Reddit's own, by its mark on a page or
+    // a check's 'reddit': set with removedAt, cleared when a moderator's
+    // removal shows, and with removedAt when it's seen live again
+    byReddit?: true
     // When a clicked check of its own page last came back unknown: not asked
     // again for a day. A later live read drops it.
     checkedAt?: number
@@ -244,7 +248,11 @@ export const keepComments = (comments: PageComment[], titles = new Map<string, s
                 lastSeen: Math.max(was?.lastSeen ?? 0, seen),
                 // Read live again after its copy showed, so it's back
                 ...(was?.removedAt &&
-                    was.removedAt > seen && { removedAt: was.removedAt, ...(was.how && { how: was.how }) }),
+                    was.removedAt > seen && {
+                        removedAt: was.removedAt,
+                        ...(was.how && { how: was.how }),
+                        ...(was.byReddit && { byReddit: true as const }),
+                    }),
                 ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
                 ...(was?.liveAt && was.liveAt > seen && { liveAt: was.liveAt }),
                 bytes: 0,
@@ -272,13 +280,22 @@ export const keepComments = (comments: PageComment[], titles = new Map<string, s
     })
 
 // The copies kept under this post of the comments asked about, each now
-// shown: a removal found (how), in place of a moderator's tombstone or old
-// reddit's "[removed]", or once a check found it removed; or, with no how,
-// where a thread no longer shows it, before anything says why, a bare record
-// there as its tombstone. A removal found clears what a check found live and
-// its going missing; one shown missing is counted so until then, unless a
-// check found it live, whose absence isn't shown.
-export const showCopies = (post: string, ids: string[], now: number, how?: RemovalHow): Promise<KeptComment[]> =>
+// shown: a removal found (how), in place of a moderator's tombstone, old
+// reddit's "[removed]" or Reddit's mark, or once a check found it removed; or,
+// with no how, where a thread no longer shows it, before anything says why, a
+// bare record there as its tombstone. A removal found clears what a check
+// found live and its going missing; one shown missing is counted so until
+// then, unless a check found it live, whose absence isn't shown. byReddit
+// follows the removal each id's read showed: true sets it, as Reddit's mark
+// does, and false clears it, as a moderator's does; an id it doesn't name
+// keeps what it had.
+export const showCopies = (
+    post: string,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit = new Map<string, boolean>(),
+): Promise<KeptComment[]> =>
     inTransaction('readwrite', async (store, threads) => {
         const shown: KeptComment[] = []
         for (const id of ids) {
@@ -290,6 +307,8 @@ export const showCopies = (post: string, ids: string[], now: number, how?: Remov
             kept.lastSeen = Math.max(kept.lastSeen, now)
             if (how) {
                 if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
+                if (byReddit.get(id) === true) kept.byReddit = true
+                else if (byReddit.get(id) === false) delete kept.byReddit
                 delete kept.goneAt
                 delete kept.liveAt
             } else if (!kept.removedAt && !kept.deletedAt) kept.goneAt ??= now
@@ -374,11 +393,12 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
 export const keptOfPost = (post: string): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
         ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
-            ({ id, parent, checkedAt, removedAt, liveAt, deletedAt }) => ({
+            ({ id, parent, checkedAt, removedAt, byReddit, liveAt, deletedAt }) => ({
                 id,
                 parent,
                 ...(checkedAt && { checkedAt }),
                 ...(removedAt && { removedAt }),
+                ...(removedAt && byReddit && { byReddit }),
                 ...(liveAt && { liveAt }),
                 ...(deletedAt && { deleted: true as const }),
             }),
@@ -417,7 +437,14 @@ export const markLive = (post: string, ids: string[], now: number): Promise<void
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept?.post !== post || kept.deletedAt) continue
-            const { checkedAt: _checked, goneAt: _gone, removedAt: _removed, how: _how, ...live } = kept
+            const {
+                checkedAt: _checked,
+                goneAt: _gone,
+                removedAt: _removed,
+                how: _how,
+                byReddit: _byReddit,
+                ...live
+            } = kept
             store.put({ ...live, liveAt: now })
         }
     })
@@ -484,19 +511,22 @@ export const keptRemovals = (
             const thread: KeptThread | undefined = await request(threads.get(post))
             if (thread?.title) titles.set(post, thread.title)
         }
-        const copies = page.map(({ id, post, subreddit, author, created, score, html, readAt, removedAt, how }) => ({
-            id,
-            post,
-            subreddit,
-            author,
-            ...(created && { created }),
-            ...(score !== undefined && { score }),
-            html,
-            readAt,
-            removedAt: removedAt!,
-            ...(how && { how }),
-            ...(titles.has(post) && { title: titles.get(post) }),
-        }))
+        const copies = page.map(
+            ({ id, post, subreddit, author, created, score, html, readAt, removedAt, how, byReddit }) => ({
+                id,
+                post,
+                subreddit,
+                author,
+                ...(created && { created }),
+                ...(score !== undefined && { score }),
+                html,
+                readAt,
+                removedAt: removedAt!,
+                ...(how && { how }),
+                ...(byReddit && { byReddit }),
+                ...(titles.has(post) && { title: titles.get(post) }),
+            }),
+        )
         return { communities, copies, total: matching.length }
     })
 

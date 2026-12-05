@@ -25,8 +25,8 @@
 import { newReddit, isRateLimitError } from './common'
 import { getChallengeConfig } from '../challenge-config'
 import { getMarkupConfig } from '../markup-config'
-import { DELETED_AUTHOR, isErasedText, isPlaceholderText, VIEWER_BLOCKED } from '../common'
-import { CheckVerdict } from '../archive-messages'
+import { DELETED_AUTHOR, isErasedText, utcMs, VIEWER_BLOCKED } from '../common'
+import { CheckVerdict, EDITED_UNTIMED, NOT_EDITED } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
 interface PublicItem {
@@ -422,30 +422,47 @@ export const classifyCommentPage = (
     return servedForComment ? scaffoldAbsence : 'unknown'
 }
 
-// What a comment's own page says of it, for the personal archive's clicked
-// check (archive-check.ts). The same reading as a tombstone on the page
-// (comment-dom.ts newRedditTombstone), from the page's HTML, since Chrome's
-// worker has no DOM: author [deleted] and marked as its author's deletion is a
-// deletion; author [deleted], unmarked, with no words of its own before its
-// first reply, and still carrying its post and permalink, is a moderator's
-// removal. A real author with words of its own is live (K1): never a name in
-// brackets, as "[unavailable]" is across a block, nor Reddit's stand-in for
-// words it took away. Anything else is unknown: a page without the comment, a
-// challenge, a gate or a login wall. Never removed from absence, unlike
-// classifyCommentPage.
-// A bare attribute (is-comment-deleted), outside any quoted value
+// What a comment's own page says of it, for the personal archive's check
+// (archive-check.ts). The same reading as a thread page's (archive-page.ts,
+// comment-dom.ts), from the page's HTML, since Chrome's worker has no DOM:
+// - author [deleted] and marked as its author's deletion: deleted;
+// - author [deleted], unmarked, with no words of its own before its first
+//   reply, and still carrying its post and permalink: a moderator's removal;
+// - a real author, never a name in brackets as "[unavailable]" is across a
+//   block, with words of its own in its words slot, a picture alone too: live
+//   (K1); with words an author's edit erased there ("[deleted]", "[removed]"
+//   or Reddit's forms typed as words, or nothing but empty wrappers): deleted,
+//   as a thread page drops such a copy;
+// - a real author with no words slot at all, unmarked, its post and permalink
+//   kept, and the box a tombstone's notice sits in: Reddit's own removal
+//   ('reddit'), with the edit its row shows, for the edit rule
+//   (archive-background.ts checkThread). Should Reddit rename the slot, a
+//   live comment's words box still carries one, so nothing matches.
+// Anything else is unknown: a page without the comment, a challenge, a gate or
+// a login wall. Never removed from absence, unlike classifyCommentPage.
+// A bare attribute (is-comment-deleted), or any attribute by its name,
+// outside any quoted value
 const QUOTED_VALUE_REGEX = /"[^"]*"/g
 const hasBareAttr = (tagAttrs: string, name: string): boolean =>
     new RegExp(`(?:^|\\s)${name.replace(/[^\w-]/g, '')}(?=[\\s=/]|$)`, 'i').test(
         tagAttrs.replace(QUOTED_VALUE_REGEX, '""'),
     )
+// HTML's attribute names have no case: thingId, postId
+const lowercaseAttrs = (tagAttrs: string): Record<string, string> => {
+    const attrs: Record<string, string> = {}
+    for (const [name, value] of Object.entries(parseAttrs(tagAttrs))) attrs[name.toLowerCase()] = value
+    return attrs
+}
 // Where a comment's own part ends: its first reply, or its end
 const OWN_PART_END_REGEX = /<shreddit-comment(?![\w-])|<\/shreddit-comment>/
-// Words of a comment's own, in its own part, as a thread page takes them
-// (archive-page.ts): something in its text slot, a picture alone too, but never
-// only Reddit's stand-in ("[ Removed by Reddit ]") nor what an author's edit
-// erased: "[deleted]" or "[removed]" in any case (isErasedText), or nothing but
-// empty wrappers and spaces, "&nbsp;" too
+// What a comment's words slot holds, in its own part, as a thread page takes
+// it (archive-page.ts): the first element of the first slot name the markup
+// config lists that the part has, as a page's lookup finds it. Words of its
+// own, a picture alone too; or what an author's edit erased, "[deleted]" or
+// "[removed]" in any case or Reddit's forms typed as words (isErasedText), or
+// nothing but empty wrappers and spaces, "&nbsp;" too; or "[unavailable]",
+// across a block; or no slot at all.
+type SlotWords = 'words' | 'erased' | 'blocked' | 'none'
 const MEDIA_TAG_REGEX = /<(?!(?:div|span|p|br)\b)[a-z]/i
 // Characters written as entities, read as a page's text reads them
 const NAMED_ENTITIES: Record<string, string> = {
@@ -465,41 +482,80 @@ const decodeEntities = (text: string) =>
         const code = hex ? parseInt(hex, 16) : parseInt(decimal, 10)
         return code <= 0x10ffff ? String.fromCodePoint(code) : entity
     })
-const hasOwnWords = (own: string, slots: string[]): boolean => {
-    for (const m of own.matchAll(SLOT_TAG_REGEX)) {
-        if (!slots.includes(m[2])) continue
+const slotWords = (own: string, slots: string[]): SlotWords => {
+    for (const slot of slots) {
+        const m = [...own.matchAll(SLOT_TAG_REGEX)].find(tag => tag[2] === slot)
+        if (!m) continue
         const inner = elementInner(own, (m.index || 0) + m[0].length, m[1]).replace(/<!--[\s\S]*?-->/g, '')
         const text = decodeEntities(inner.replace(/<[^>]*>/g, ' '))
             .replace(/\s+/g, ' ')
             .trim()
-        const words = !isPlaceholderText(text) && !isErasedText(text) && text !== VIEWER_BLOCKED
-        if (text ? words : MEDIA_TAG_REGEX.test(inner)) return true
+        if (text === VIEWER_BLOCKED) return 'blocked'
+        return (text ? isErasedText(text) : !MEDIA_TAG_REGEX.test(inner)) ? 'erased' : 'words'
     }
-    return false
+    return 'none'
 }
-export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict => {
+// The box a tombstone's notice sits in, in a comment's own part: a div whose
+// class holds the token md itself, read whole as a page's classList reads it
+// (start-md and px-md, on other boxes of every live comment, are other
+// classes), with no slot on that same element. A live comment's words box is
+// a div.md too, carrying its slot (saves 50 and 51 of 12-04).
+const DIV_TAG_REGEX = /<div(?![\w-])([^>]*)>/gi
+const hasNoticeBox = (own: string): boolean =>
+    [...own.matchAll(DIV_TAG_REGEX)].some(
+        m => !hasBareAttr(m[1], 'slot') && (ownAttr(lowercaseAttrs(m[1]), 'class') || '').split(/\s+/).includes('md'),
+    )
+// The edit a comment's row shows: Reddit's row (commentMeta) gives the time it
+// was written, and after "Edited", in the page's language, a second time, when
+// it was edited (19ruj4tanq31h, saves 50 and 51). A second time the page
+// doesn't give is an edit at a time it doesn't say.
+const TIMEAGO_TAG_REGEX = /<faceplate-timeago(?![\w-])([^>]*)>/gi
+const editOf = (own: string): number => {
+    const meta = [...own.matchAll(SLOT_TAG_REGEX)].find(tag => tag[2] === 'commentMeta')
+    if (!meta) return NOT_EDITED
+    const row = elementInner(own, (meta.index || 0) + meta[0].length, meta[1])
+    const edit = [...row.matchAll(TIMEAGO_TAG_REGEX)][1]
+    if (!edit) return NOT_EDITED
+    return utcMs(ownAttr(lowercaseAttrs(edit[1]), 'ts')) || EDITED_UNTIMED
+}
+// The verdict, and with 'reddit' the edit the comment's row shows (NOT_EDITED,
+// its time, or EDITED_UNTIMED)
+export interface OwnCommentRead {
+    verdict: CheckVerdict
+    edited?: number
+}
+export const readOwnComment = (html: string, commentId: string): OwnCommentRead => {
     const markup = getMarkupConfig()
     for (const m of html.matchAll(COMMENT_TAG_REGEX)) {
-        // HTML's attribute names have no case: thingId, postId
-        const attrs: Record<string, string> = {}
-        for (const [name, value] of Object.entries(parseAttrs(m[1]))) attrs[name.toLowerCase()] = value
+        const attrs = lowercaseAttrs(m[1])
         const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
         if (!markup.commentIdAttributes.some(name => ownAttr(attrs, name.toLowerCase()) === commentId)) continue
         const author = ownAttr(attrs, 'author') || ''
         const rest = html.slice((m.index || 0) + m[0].length)
         const end = rest.search(OWN_PART_END_REGEX)
         const own = end < 0 ? rest : rest.slice(0, end)
-        // A real author with Reddit's stand-in or erased words reads unknown,
-        // never live
+        const markedDeleted = markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))
+        // A tombstone's shape: unmarked, its post and permalink kept
+        const tombstone =
+            !markedDeleted && !!valueOf(markup.commentPostAttributes) && !!valueOf(markup.commentPermalinkAttributes)
         if (author !== DELETED_AUTHOR) {
-            return author && !author.startsWith('[') && hasOwnWords(own, markup.commentTextSlots) ? 'live' : 'unknown'
+            // No real author: "[unavailable]" across a block, or none
+            if (!author || author.startsWith('[')) return { verdict: 'unknown' }
+            const words = slotWords(own, markup.commentTextSlots)
+            if (words === 'words') return { verdict: 'live' }
+            if (words === 'erased') return { verdict: 'deleted' }
+            return words === 'none' && tombstone && hasNoticeBox(own)
+                ? { verdict: 'reddit', edited: editOf(own) }
+                : { verdict: 'unknown' }
         }
-        if (markup.authorDeletedAttributes.some(name => hasBareAttr(m[1], name))) return 'deleted'
-        if (!valueOf(markup.commentPostAttributes) || !valueOf(markup.commentPermalinkAttributes)) return 'unknown'
-        return markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed'
+        if (markedDeleted) return { verdict: 'deleted' }
+        if (!tombstone) return { verdict: 'unknown' }
+        return { verdict: markup.commentTextSlots.some(slot => own.includes(`slot="${slot}"`)) ? 'unknown' : 'removed' }
     }
-    return 'unknown'
+    return { verdict: 'unknown' }
 }
+export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict =>
+    readOwnComment(html, commentId).verdict
 
 // The challenge is a string-doubling puzzle served instead of the real page:
 // solution string in await(async e=>e+e)("..."), token in a hidden input.

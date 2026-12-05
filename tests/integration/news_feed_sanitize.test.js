@@ -144,6 +144,13 @@ describe('the messages and fields it keeps', () => {
         expect(options.publicmodlogs_feed).toBe('a'.repeat(40))
     })
 
+    it('keeps the classes Reddit marks its own removals by, as classes are named, and nothing else', async () => {
+        const names = ['admin_takedown2', '1x', 'bad class', '.dot', 'x'.repeat(41)]
+        serve({ messages: [], options: { markup: { reddit_removal_classes: names } } })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options.markup).toEqual({ redditRemovalClasses: ['admin_takedown2', '1x'] })
+    })
+
     it.each(['old.reddit.com', 'evil.example', 5, null, undefined])('drops a legacy_host of %j', async host => {
         serve({ messages: [], options: { legacy_host: host } })
         await fetchNews({ force: true })

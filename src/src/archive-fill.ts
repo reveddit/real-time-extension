@@ -1,18 +1,20 @@
 // A kept copy shown in place of a moderator's tombstone, new reddit's
-// (archive-page.ts) or old reddit's "[removed]", or where a thread no longer
-// shows the comment (archive-missing.ts). It renders inside a closed shadow
-// root on an element of its own, so Reddit's scripts can't read it through
-// the page, and the root carries its own styles. One line heads it: who wrote
-// it, its score and how long ago, then its label, which names the extension
-// when pointed at, and when it was stored, which says where when pointed at
-// (the user, 12-03 night). Nothing in it links to reveddit.com: the copy is
-// the reader's, not the site's. A filled copy takes the tombstone's place
-// (the user, 12-03): that line where the tombstone says "[deleted]", its words
-// where Reddit's notice was. Each of Reddit's parts is hidden only where it's
-// found by what a fill reads already, and the copy shows as it did beside
-// them where one isn't.
+// (archive-page.ts) or old reddit's "[removed]", or of Reddit's mark on a
+// comment it removed itself, or where a thread no longer shows the comment
+// (archive-missing.ts). It renders inside a closed shadow root on an element
+// of its own, so Reddit's scripts can't read it through the page, and the
+// root carries its own styles. One line heads it: who wrote it, its score and
+// how long ago, then its label, which names the extension when pointed at, and
+// when it was stored, which says where when pointed at (the user, 12-03
+// night). Reddit's own removal's label warns against reposting, when pointed
+// at and, as a button, on a click, a tap or Enter. Nothing in it links to
+// reveddit.com: the copy is the reader's, not the site's. A filled copy takes
+// the tombstone's place (the user, 12-03): that line where the tombstone says
+// "[deleted]", its words where Reddit's notice was. Each of Reddit's parts is
+// hidden only where it's found by what a fill reads already, and the copy
+// shows as it did beside them where one isn't.
 import browser from 'webextension-polyfill'
-import { ShownCopy } from './archive-messages'
+import { REDDIT_REMOVAL_WARNING, ShownCopy } from './archive-messages'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import {
     addUnderComment,
@@ -72,6 +74,9 @@ a.when:hover { text-decoration: underline; }
     background: #c8322d;
 }
 .label[title], .detail[title] { cursor: help; }
+/* Reddit's own removal's label, a button that shows its warning */
+button.label, button.label[title] { border: 0; font-family: inherit; cursor: pointer; }
+.warning { margin: 2px 0 4px; font-size: 12px; color: var(--color-neutral-content-weak, #787c7e); }
 /* Where the line can't be one, it breaks between its parts, not inside one */
 .points, .when { white-space: nowrap; }
 .detail, .aside { display: inline-block; }
@@ -170,21 +175,24 @@ const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 
 const fullTime = (ms: number) => new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
 // When the copy was stored, short in its line, and where, when pointed at
 export const copyDetail = (readAt: number) => `Your copy, stored ${ago(readAt)}`
-export const copyDetailTitle = (readAt: number) => `Stored locally in this browser when you read it, ${fullTime(readAt)}`
+export const copyDetailTitle = (readAt: number) =>
+    `Stored locally in this browser when you read it, ${fullTime(readAt)}`
 const storedLine = (readAt: number) => {
     const detail = element('span', 'detail', copyDetail(readAt))
     detail.title = copyDetailTitle(readAt)
     return detail
 }
 
-// What a copy's label says: a removal known by its tombstone or by a check;
-// before a check, or when one couldn't tell, that it's gone either way, with
-// what a check did beside it. Pointed at, it names the extension, which the
-// copy's line doesn't in words (the user, 12-03 night), and says what gone
-// either way means.
-export type CopyState = 'removed' | 'unsettled' | 'checking' | 'unknown'
+// What a copy's label says: a removal known by its tombstone or by a check,
+// the moderators' or Reddit's own; before a check, or when one couldn't tell,
+// that it's gone either way, with what a check did beside it. Pointed at, it
+// names the extension, which the copy's line doesn't in words (the user, 12-03
+// night), and says what gone either way means, or, for Reddit's own removal,
+// warns against reposting (the user, 12-04).
+export type CopyState = 'removed' | 'reddit' | 'unsettled' | 'checking' | 'unknown'
 const LABEL: Record<CopyState, string> = {
     removed: 'Removed by moderators',
+    reddit: 'Removed by Reddit',
     unsettled: 'Removed or deleted',
     checking: 'Removed or deleted',
     unknown: 'Removed or deleted',
@@ -194,8 +202,39 @@ const ASIDE: Partial<Record<CopyState, string>> = {
     unknown: "Reddit's page didn't say which.",
 }
 const FROM = 'Reveddit Real-Time note'
+export const REDDIT_WARNING = `${FROM}: ${REDDIT_REMOVAL_WARNING}`
 const labelTitle = (state: CopyState) =>
-    state === 'removed' ? FROM : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
+    state === 'removed'
+        ? FROM
+        : state === 'reddit'
+          ? REDDIT_WARNING
+          : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
+// A known removal, red: the moderators' or Reddit's own
+const isRemoval = (state: CopyState) => state === 'removed' || state === 'reddit'
+
+// Reddit's own removal's label is a button, since a touch screen has no
+// hover: a click, a tap or Enter shows its warning on a line of its own under
+// the copy's line, which stays one line, and another hides it. Never the click
+// that folds the comment, where the line sits in Reddit's row of a comment.
+// Each new label starts with that line hidden, and holding words only for
+// Reddit's own removal.
+const labelElement = (state: CopyState, warning: HTMLElement) => {
+    const label = element(state === 'reddit' ? 'button' : 'span', 'label', LABEL[state])
+    label.title = labelTitle(state)
+    warning.hidden = true
+    warning.textContent = state === 'reddit' ? REDDIT_WARNING : ''
+    if (state !== 'reddit') return label
+    label.setAttribute('type', 'button')
+    label.setAttribute('aria-expanded', 'false')
+    label.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        warning.hidden = !warning.hidden
+        label.setAttribute('aria-expanded', String(!warning.hidden))
+    })
+    return label
+}
+const warningLine = () => element('p', 'warning')
 
 // As Reddit names an account deleted since: no u/
 export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? DELETED_AUTHOR : `u/${copy.author}`)
@@ -243,6 +282,9 @@ interface Parts {
     box: HTMLElement
     head: HTMLElement
     label: HTMLElement
+    // Its state, and the line its label's warning shows on (labelElement)
+    state: CopyState
+    warning: HTMLElement
     aside: HTMLElement
     check: HTMLElement
     checks: boolean
@@ -271,7 +313,8 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     style.textContent = STYLES
     const body = element('div', 'body')
     setRedditHTML(body, copy.html)
-    const label = element('span', 'label')
+    const warning = warningLine()
+    const label = labelElement(state, warning)
     const aside = element('span', 'aside')
     const check = element('button', 'check')
     check.addEventListener('click', event => {
@@ -281,10 +324,10 @@ export function keptCopyHost(copy: ShownCopy, state: CopyState = 'removed', onCh
     const detail = storedLine(copy.readAt)
     const author = authorLine(copy)
     const head = element('p', 'head', author, ' ', label, ' ', check, ' ', aside, ' ', detail)
-    const box = element('div', 'copy', head, body)
+    const box = element('div', 'copy', head, warning, body)
     const gutter = element('div', 'gutter')
     root.append(style, element('div', 'row', gutter, box))
-    parts.set(host, { box, head, label, aside, check, checks: !!onCheck, author, gutter, detail })
+    parts.set(host, { box, head, label, state, warning, aside, check, checks: !!onCheck, author, gutter, detail })
     setCopyState(host, state)
     // A spoiler shows its words when clicked, as on Reddit
     root.addEventListener('click', event => {
@@ -302,6 +345,7 @@ const BYLINE_STYLES = `
 :host { display: block; min-width: 0; }
 .head { margin: 0; font-size: 12px; line-height: 16px; }
 ${HEAD_STYLES}
+.warning { margin: 2px 0 0; }
 `
 // The copy whose line it is, and whose place a part of Reddit's is hidden for
 const COPY_ID = 'data-rev-copy'
@@ -309,7 +353,8 @@ const COPY_ID = 'data-rev-copy'
 // Takes a copy's line out of it, to an element of its own: for the row of
 // Reddit's tombstone it fills on new reddit (inRedditRow), and for the
 // what's-new page's picture of a filled copy (whatsnew.tsx). Its label says
-// what the copy's says, a filled copy's being known removed.
+// what the copy's says, a filled copy's being known removed, and Reddit's own
+// removal's shows its warning under that line.
 export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
     const own = parts.get(host)
     if (own) own.head.hidden = true
@@ -318,22 +363,27 @@ export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
     const root = byline.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
     style.textContent = BYLINE_STYLES
-    const label = element('span', 'label', own?.label.textContent || LABEL.removed)
-    label.title = own?.label.title || labelTitle('removed')
-    root.append(style, element('p', 'head', authorLine(copy), ' ', label, ' ', storedLine(copy.readAt)))
+    const warning = warningLine()
+    const label = labelElement(own?.state ?? 'removed', warning)
+    root.append(style, element('p', 'head', authorLine(copy), ' ', label, ' ', storedLine(copy.readAt)), warning)
     return byline
 }
 
-// A copy's label, and its check button where a person can ask
+// A copy's label, and its check button where a person can ask. Reddit's own
+// removal's label is a button for its warning, and none other's is.
 export function setCopyState(host: HTMLElement, state: CopyState) {
     const own = parts.get(host)
     if (!own || own.buried) return
-    own.label.textContent = LABEL[state]
-    own.label.title = labelTitle(state)
+    if (state !== own.state) {
+        const label = labelElement(state, own.warning)
+        own.label.replaceWith(label)
+        own.label = label
+        own.state = state
+    }
     own.aside.textContent = ASIDE[state] || ''
-    own.box.classList.toggle('unsettled', state !== 'removed')
+    own.box.classList.toggle('unsettled', !isRemoval(state))
     own.check.textContent = state === 'unknown' ? 'check again' : 'check which'
-    own.check.hidden = !own.checks || state === 'removed' || state === 'checking'
+    own.check.hidden = !own.checks || isRemoval(state) || state === 'checking'
 }
 
 // A copy's fold button, as Reddit's comments have: "[–]" on old reddit, a round
@@ -547,7 +597,7 @@ function inRedditRow(
 // place for it.
 export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean {
     if (ownPart(tombstone, `.${KEPT_COPY}`)) return false
-    const host = keptCopyHost(copy)
+    const host = keptCopyHost(copy, copy.byReddit ? 'reddit' : 'removed')
     if (!addUnderComment(tombstone, host)) return false
     // Read while the notice shows
     const indent = `${indentOf(tombstone, host)}px`
@@ -578,7 +628,11 @@ export function fillTombstone(tombstone: HTMLElement, copy: ShownCopy): boolean 
 // (foldsWithOldComment). The tombstone is opened so the copy shows at once, as
 // a filled tombstone is on new reddit. False when it's there already, or
 // there's no place for it.
-export function fillOldRedditTombstone(tombstone: HTMLElement, copy: ShownCopy, host = keptCopyHost(copy)): boolean {
+export function fillOldRedditTombstone(
+    tombstone: HTMLElement,
+    copy: ShownCopy,
+    host = keptCopyHost(copy, copy.byReddit ? 'reddit' : 'removed'),
+): boolean {
     const entry = tombstone.querySelector(':scope > .entry')
     if (!entry || entry.querySelector(`.${KEPT_COPY}`)) return false
     const box = entry.querySelector(':scope > .usertext')
@@ -604,8 +658,12 @@ function bury(host: HTMLElement) {
     own.buried = true
     own.checks = false
     own.check.hidden = true
-    own.label.textContent = 'Deleted by its author'
-    own.label.title = FROM
+    own.warning.hidden = true
+    own.warning.textContent = ''
+    const label = element('span', 'label', 'Deleted by its author')
+    label.title = FROM
+    own.label.replaceWith(label)
+    own.label = label
     own.aside.textContent = ''
     own.box.classList.add('unsettled')
     own.detail.textContent = 'Your copy is gone with it.'

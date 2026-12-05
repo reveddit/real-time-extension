@@ -1,6 +1,6 @@
 // "Removed posts and comments you read" (SUBREDDIT-REMOVALS-PLAN-2026-12.md,
-// Step 1): other people's comments that moderators removed after the person
-// read them, by community, from the copies the personal archive keeps. Built
+// Step 1): other people's comments that moderators or Reddit removed after the
+// person read them, by community, from the copies the personal archive keeps. Built
 // only from what the archive found on thread pages: it reads nothing of
 // Reddit's. It looks like History, which is the person's own posts and
 // comments, but stays apart from it, and its words avoid "monitor", "track",
@@ -35,6 +35,7 @@ import {
   ARCHIVE_FORGET,
   ARCHIVE_INVITE_TEXT,
   ARCHIVE_REMOVALS,
+  REDDIT_REMOVAL_WARNING,
   REMOVALS_PAGE_SIZE,
   communityLabel,
   RemovalsCommunity,
@@ -69,10 +70,12 @@ const sameCommunity = (a: string, b: string) => a.toLowerCase() === b.toLowerCas
 
 // Where and how the copy was kept, and how its removal was found. A removal
 // found before the archive noted how says only when.
-const keptLine = ({ readAt, removedAt, how }: RemovedCopy) =>
+const keptLine = ({ readAt, removedAt, how, byReddit }: RemovedCopy) =>
   `Your copy, kept in this browser when you read it ${ago(readAt)}. Found removed ${ago(removedAt)}` +
   (how === 'thread'
-    ? ", where the thread showed a moderator's removal."
+    ? byReddit
+      ? ", where Reddit's page showed its own removal."
+      : ", where the thread showed a moderator's removal."
     : how === 'check'
       ? ', by its own page on Reddit.'
       : '.')
@@ -189,6 +192,13 @@ const ForgetButton = styled.button`
     text-decoration: underline;
   }
 `
+// Reddit's own removal's pill, a button, since a touch screen has no hover: a
+// click, a tap or Enter shows its warning on a line of its own, as the copies
+// on Reddit's pages do (archive-fill.ts)
+const BadgeButton = styled(Badge.withComponent('button'))`
+  font-family: inherit;
+  cursor: pointer;
+`
 const Row = styled.div`
   display: flex;
   flex-wrap: wrap;
@@ -199,17 +209,31 @@ const Row = styled.div`
 
 function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: string) => void }) {
   const link = redditItemUrl(copy.id, copy.post)
+  const [warned, setWarned] = useState(false)
   return (
     <Card>
       <CardHeader>
-        <Badge variant="removed" title="Removed by the community's moderators or by Reddit">
-          Removed by moderators
-        </Badge>
+        {copy.byReddit ? (
+          <BadgeButton
+            type="button"
+            variant="removed"
+            title={REDDIT_REMOVAL_WARNING}
+            aria-expanded={warned}
+            onClick={() => setWarned(!warned)}
+          >
+            Removed by Reddit
+          </BadgeButton>
+        ) : (
+          <Badge variant="removed" title="Removed by the community's moderators">
+            Removed by moderators
+          </Badge>
+        )}
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
           comment by <Author>{authorName(copy.author)}</Author> in{' '}
           <Subreddit>{communityLabel(copy.subreddit)}</Subreddit>
         </span>
       </CardHeader>
+      {copy.byReddit && warned && <CardLine>{REDDIT_REMOVAL_WARNING}</CardLine>}
       <CardMeta>
         {copy.created ? <span title={fullTime(copy.created)}>written {ago(copy.created)}</span> : null}
         {copy.score !== undefined && (
@@ -324,8 +348,8 @@ function Removals() {
         <h1 style={{ margin: 0 }}>Removed posts and comments you read</h1>
       </TitleBar>
       <Lead>
-        Other people&apos;s posts and comments that moderators removed after you read them. Your copies are kept only in
-        this browser.
+        Other people&apos;s posts and comments that moderators or Reddit removed after you read them. Your copies are
+        kept only in this browser.
       </Lead>
       <Lead>
         Your own posts and comments are on{' '}
@@ -399,7 +423,7 @@ function Removals() {
                     <span
                       title={
                         "Comments you read there that Reddit's threads no longer show, " +
-                        'removed by moderators or deleted by their authors, not yet known which'
+                        'removed by moderators or by Reddit, or deleted by their authors, not yet known which'
                       }
                     >
                       {' '}
@@ -422,7 +446,7 @@ function Removals() {
       )}
       {forgetFailed && <Lead>Forgetting didn&apos;t finish. Try again.</Lead>}
       {copies.length === 0 ? (
-        <Lead>None yet. When moderators remove a post or comment you read, it shows here.</Lead>
+        <Lead>None yet. When moderators or Reddit remove a post or comment you read, it shows here.</Lead>
       ) : (
         copies.map(copy => <RemovalCard key={copy.id} copy={copy} onForget={id => forget({ ids: [id] })} />)
       )}

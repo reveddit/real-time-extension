@@ -220,17 +220,33 @@ export const isViewerBlockedItem = (item: any): boolean =>
 // The author Reddit shows on a comment deleted or removed, and on every
 // comment of an account deleted since
 export const DELETED_AUTHOR = '[deleted]'
+// Reddit's times: created="2026-04-01T07:52:53.242000+0000" and
+// ts="2026-04-01T08:19:32.758Z" on new reddit, datetime="2021-01-28T22:46:58+00:00"
+// on old. Read by a pattern, not Date.parse, whose reading of six fraction
+// digits and of +0000 is each engine's own. UTC milliseconds, or 0.
+const TIME = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:?00)$/
+export const utcMs = (text: string | null | undefined): number => {
+    const m = TIME.exec(text || '')
+    if (!m) return 0
+    const [, year, month, day, hour, minute, second, fraction = ''] = m
+    return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second, +`${fraction}000`.slice(0, 3))
+}
 // The text reddit shows in place of an item's own: [removed], [deleted], or its
 // own "[ Removed by Reddit ]", which may give a reason and a link. Text that goes
 // on past its closing bracket is a person's own.
 export const isPlaceholderText = (text = ''): boolean =>
-    text === '[removed]' ||
-    text === '[deleted]' ||
+    text === '[removed]' || text === '[deleted]' || isRedditRemovalText(text)
+// Reddit's own forms alone: "[ Removed by Reddit ]", or a longer one giving a
+// reason and a link
+export const isRedditRemovalText = (text = ''): boolean =>
     /^\[ ?removed by reddit(?:[^[\]]|\[[^[\]]*\]\([^()]*\))*\]$/i.test(text)
 // Words an author's edit erased: "[deleted]" or "[removed]", in any case, as an
-// author may type them. A thread page drops such a copy as a deletion's
-// (archive-page.ts isErased).
-export const isErasedText = (text = ''): boolean => /^\[(?:deleted|removed)\]$/i.test(text)
+// author may type them, or Reddit's own forms typed as words. On a page, a
+// thread page drops such a copy as a deletion's (archive-page.ts isErased),
+// and a check reads it as deleted, unless Reddit's own markup marks the
+// stand-in as its removal (SUBREDDIT-REMOVALS-PLAN-2026-12.md, "Reddit's own
+// removals").
+export const isErasedText = (text = ''): boolean => /^\[(?:deleted|removed)\]$/i.test(text) || isRedditRemovalText(text)
 // A title Reddit put in place of a post's own: "[ Removed by moderator ]" on a
 // post moderators removed (Arctic Shift's December 2025 records), or another of
 // its bracketed stand-ins for what it took away or hides ("[deleted by user]",

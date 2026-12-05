@@ -47,6 +47,8 @@ import {
     MAX_CHECKED_AT_ONCE,
     REMOVALS_PAGE_SIZE,
     dueForCheck,
+    isEditSeen,
+    pastEditRule,
     CheckVerdict,
     PageComment,
     RemovalHow,
@@ -66,6 +68,7 @@ import {
     markLive,
     keptRemovals,
     forgetCopies,
+    KeptComment,
 } from './archive-store'
 import { readOwnPages } from './archive-check'
 
@@ -233,6 +236,14 @@ const isPageComment = (c: any): c is PageComment =>
 const isIds = (ids: unknown): ids is string[] =>
     Array.isArray(ids) && ids.length <= MAX_ASKED && ids.every(id => typeof id === 'string' && ID.test(id))
 const isCommunity = (name: unknown): name is string => typeof name === 'string' && SUBREDDIT.test(name)
+// The ids a page found Reddit's mark on, each with the edit it shows
+// (archive-messages.ts isEditSeen)
+const isRedditMarks = (marks: unknown): marks is Record<string, number> =>
+    !!marks &&
+    typeof marks === 'object' &&
+    !Array.isArray(marks) &&
+    Object.entries(marks).length <= MAX_ASKED &&
+    Object.entries(marks).every(([id, edited]) => ID.test(id) && isEditSeen(edited))
 // A thread's title as its page showed it: never one of Reddit's stand-ins for
 // a removed post's, nor anything else a title can't be
 const isTitle = (title: unknown): title is string =>
@@ -419,6 +430,18 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     if (action === ARCHIVE_SHOW || action === ARCHIVE_DROP) {
         const { post, ids } = request
         if (!POST.test(post) || !isIds(ids)) return FORBIDDEN
+        // The ids a page found Reddit's mark on, each with the edit it shows:
+        // only in a removal's ask, and only ids it asks about
+        const marks = request.reddit
+        if (
+            marks !== undefined &&
+            (action !== ARCHIVE_SHOW ||
+                request.unsettled === true ||
+                !isRedditMarks(marks) ||
+                Object.keys(marks).some(id => !ids.includes(id)))
+        ) {
+            return FORBIDDEN
+        }
         // A tombstone is asked about by its own thread's page. Copies are
         // dropped by the page of their thread, or one Reddit moved on from.
         const own =
@@ -434,9 +457,10 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         // shown, not taken for removals
         const removal = request.unsettled !== true
         const granted = takeAsks(removal ? asked.tombstones : asked.missing, tab.id, ids.length, now)
+        const shown = ids.slice(0, granted)
         return {
             ok: true,
-            copies: await shownCopies(post, ids.slice(0, granted), now, removal ? 'thread' : undefined),
+            copies: removal ? await removalsShown(post, shown, marks || {}, now) : await shownCopies(post, shown, now),
             later: ids.slice(granted),
         }
     }
@@ -454,20 +478,66 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
 }
 
 // What a page gets of the copies it shows, filled or placed: removals found
-// (how), or copies of comments the thread no longer shows
-const shownCopies = async (post: string, ids: string[], now: number, how?: RemovalHow): Promise<ShownCopy[]> =>
-    (await inTurn(() => showCopies(post, ids, now, how))).map(
-        ({ id, author, html, readAt, created, score, removedAt, deletedAt }) => ({
-            id,
-            author,
-            html,
-            readAt,
-            ...(created && { created }),
-            ...(score !== undefined && { score }),
-            ...(removedAt && { removedAt }),
-            ...(deletedAt && { deleted: true as const }),
-        }),
-    )
+// (how), each one's byReddit set or cleared as showCopies takes it, or copies
+// of comments the thread no longer shows
+const asShown = ({
+    id,
+    author,
+    html,
+    readAt,
+    created,
+    score,
+    removedAt,
+    byReddit,
+    deletedAt,
+}: KeptComment): ShownCopy => ({
+    id,
+    author,
+    html,
+    readAt,
+    ...(created && { created }),
+    ...(score !== undefined && { score }),
+    ...(removedAt && { removedAt }),
+    ...(removedAt && byReddit && { byReddit }),
+    ...(deletedAt && { deleted: true as const }),
+})
+const shownCopies = async (
+    post: string,
+    ids: string[],
+    now: number,
+    how?: RemovalHow,
+    byReddit?: Map<string, boolean>,
+): Promise<ShownCopy[]> => (await inTurn(() => showCopies(post, ids, now, how, byReddit))).map(asShown)
+
+// A page's removal ask: the moderators' tombstones and old reddit's
+// "[removed]" it found, and the comments it found Reddit's mark on (marks),
+// each with the edit it shows. The edit rule comes first, before anything is
+// marked, in the same turn: a copy past it is its author's erasure, dropped
+// as a deletion's is (dropCopies, and tabs hear ARCHIVE_DROPPED), unless it's
+// a known removal already, which stays as it was. The rest of Reddit's set
+// byReddit, and the moderators' clear it.
+const removalsShown = async (post: string, ids: string[], marks: Record<string, number>, now: number) => {
+    const { dropped, shown } = await inTurn(async () => {
+        const named = ids.filter(id => id in marks)
+        const records = named.length ? await keptUnder(post, named) : []
+        const erased = records.filter(kept => !kept.removedAt && pastEditRule(marks[kept.id], kept.readAt))
+        const stays = new Set(
+            records.filter(kept => kept.removedAt && pastEditRule(marks[kept.id], kept.readAt)).map(kept => kept.id),
+        )
+        const dropped = erased.length
+            ? await dropCopies(
+                  post,
+                  erased.map(kept => kept.id),
+                  now,
+              )
+            : []
+        const byReddit = new Map(ids.filter(id => !stays.has(id)).map(id => [id, id in marks]))
+        const rest = ids.filter(id => !erased.some(kept => kept.id === id))
+        return { dropped, shown: await showCopies(post, rest, now, 'thread', byReddit) }
+    })
+    if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    return shown.map(asShown)
+}
 
 // Drops the copies, and a page showing one of them, in any tab, leaves a
 // tombstone in its place or takes it down (archive-fill.ts dropKeptCopies).
@@ -487,11 +557,13 @@ const checksOff = async () =>
 
 // A check (archive-check.ts), on its own as a thread settles or one its person
 // asked for, and what each verdict does: a moderator's removal is marked, and
-// never read again on its own; its author's deletion drops the copy, a bare
-// record left while copies under it hold it up (dropCopies); a comment found
-// live isn't shown or read again on its own until it's read live or a removal
-// shows (markLive, K1); an unknown isn't read again on its own for a day
-// (dueForCheck). A person's own check reads whatever they asked about. A
+// never read again on its own, and so is Reddit's own, with byReddit, under
+// the edit rule: past it, Reddit's mark is its author's erasure, a deletion;
+// its author's deletion drops the copy, a bare record left while copies under
+// it hold it up (dropCopies); a comment found live isn't shown or read again
+// on its own until it's read live or a removal shows (markLive, K1); an
+// unknown isn't read again on its own for a day (dueForCheck). The page never
+// hears of an edit. A person's own check reads whatever they asked about. A
 // thread kept from signed-out readers leaves every comment asked about but
 // those read unknown, and the answer says so: its page reads no more of it on
 // its own that visit. A few comments at once; the rest wait. Turned off or
@@ -510,24 +582,36 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
     )
     const read = await readOwnPages(records, stillWanted)
     if ('error' in read) return { ok: false, error: read.error }
-    const { verdicts, stopped, gated } = read
+    const { verdicts, edits, stopped, gated } = read
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
-    // Only a person's own check reads a comment known removed. Its author
-    // deleting it afterwards leaves a moderator's removal (dropCopies), which
-    // new reddit's page draws as its author's deletion.
-    for (const kept of records) if (kept.removedAt && verdicts[kept.id] === 'deleted') verdicts[kept.id] = 'removed'
+    for (const kept of records) {
+        // Reddit's mark on a comment edited since its copy's words were last
+        // read live is its author's erasure
+        if (verdicts[kept.id] === 'reddit' && pastEditRule(edits[kept.id] ?? 0, kept.readAt)) {
+            verdicts[kept.id] = 'deleted'
+        }
+        // Only a person's own check reads a comment known removed. Its author
+        // deleting it afterwards leaves the removal as it was (dropCopies),
+        // which new reddit's page draws as its author's deletion: the
+        // moderators', or Reddit's own.
+        if (kept.removedAt && verdicts[kept.id] === 'deleted') verdicts[kept.id] = kept.byReddit ? 'reddit' : 'removed'
+    }
     const of = (verdict: CheckVerdict) => Object.keys(verdicts).filter(id => verdicts[id] === verdict)
-    const [removed, deleted, live] = [of('removed'), of('deleted'), of('live')]
-    const answered = new Set([...removed, ...deleted, ...live])
+    const [removed, byReddit, deleted, live] = [of('removed'), of('reddit'), of('deleted'), of('live')]
+    const answered = new Set([...removed, ...byReddit, ...deleted, ...live])
     const unknown = gated ? ids.filter(id => !answered.has(id)) : of('unknown')
-    const copies = removed.length ? await shownCopies(post, removed, Date.now(), 'check') : []
+    const found = [...removed, ...byReddit]
+    const copies = found.length
+        ? await shownCopies(post, found, Date.now(), 'check', new Map(found.map(id => [id, verdicts[id] === 'reddit'])))
+        : []
     if (deleted.length) await dropAndTell(post, deleted)
     if (live.length) await inTurn(() => markLive(post, live, Date.now()))
-    if (removed.length || unknown.length) await inTurn(() => markChecked(post, [...removed, ...unknown], Date.now()))
+    if (found.length || unknown.length) await inTurn(() => markChecked(post, [...found, ...unknown], Date.now()))
     dlog(
         'verify',
         `[reveddit] personal archive: ${asked ? 'an asked' : 'a'} check found ` +
-            `${removed.length} removed, ${deleted.length} deleted, ${live.length} live, ${unknown.length} unknown` +
+            `${removed.length} removed, ${byReddit.length} removed by Reddit, ${deleted.length} deleted, ` +
+            `${live.length} live, ${unknown.length} unknown` +
             (gated ? ', the thread kept from signed-out readers' : '') +
             (stopped ? `, stopped (${stopped})` : ''),
     )

@@ -90,7 +90,7 @@ export function PersonalArchive() {
               <Field>
                 <label>removed after you read them</label>
                 <BlueLink target="_blank" href="/src/removals.html">
-                  see the ones moderators removed ↗
+                  see the ones moderators or Reddit removed ↗
                 </BlueLink>
               </Field>
             )}

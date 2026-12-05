@@ -33,6 +33,8 @@ import {
     ARCHIVE_FORGOTTEN,
     MAX_KEPT_HTML,
     MAX_CHECKED_AT_ONCE,
+    NOT_EDITED,
+    EDITED_UNTIMED,
     dueForCheck,
 } from '../../src/src/archive-messages'
 
@@ -148,7 +150,9 @@ describe('saving what a new reddit thread shows', () => {
         expect(saved().find(c => c.id === 't1_d')).not.toHaveProperty('score')
     })
 
-    it('leaves out the reader’s own comments, tombstones, and Reddit’s stand-ins, which drop nothing either', async () => {
+    // Reddit's stand-in typed as words is its author's erasure: only Reddit's
+    // markup marks its own removal ("Reddit's own removals")
+    it('leaves out the reader’s own comments and tombstones, dropping nothing for them, and drops a copy whose author typed Reddit’s stand-in', async () => {
         await open(
             THREAD,
             thread([
@@ -161,7 +165,7 @@ describe('saving what a new reddit thread shows', () => {
             ]),
         )
         expect(savedIds()).toEqual(['t1_kept'])
-        expect(sentOf('archive-drop')).toEqual([])
+        expect(sentOf('archive-drop')).toEqual([{ action: 'archive-drop', post: POST, ids: ['t1_standin', 't1_standin2'] }])
     })
 
     it('keeps a comment whose account was deleted since, by "[deleted]", but never a tombstone’s notice as words', async () => {
@@ -229,7 +233,7 @@ describe('saving what a new reddit thread shows', () => {
     })
 
     // The same forms a check of a comment's own page reads (archive_check.test.js)
-    it('takes each form of a comment’s words as a check reads it: erased, Reddit’s stand-in, or kept', async () => {
+    it('takes each form of a comment’s words as a check reads it: erased or kept', async () => {
         const forms = WORD_FORMS.map(([, options, page], i) => ({ id: `t1_form${i}`, options, page }))
         await open(THREAD, thread(forms.map(({ id, options }) => comment(id, options))))
         const ids = page => forms.filter(form => form.page === page).map(form => form.id)
@@ -439,6 +443,47 @@ describe('tombstones on new reddit', () => {
         // Closed: the page's scripts get no root through it
         expect(host.shadowRoot).toBeNull()
         expect(tombstone('t1_removed').querySelector('details').hasAttribute('open')).toBe(true)
+    })
+
+    // Reddit's own removal ("Reddit's own removals" in
+    // SUBREDDIT-REMOVALS-PLAN-2026-12.md): asked about as a removal is, naming
+    // the edit each one's row shows, for the background's edit rule
+    it('asks about the comments Reddit removed itself, with the edit each one’s row shows, and keeps nothing of them as words', async () => {
+        await open(
+            THREAD,
+            thread([
+                comment('t1_red', { kind: 'reddit', replies: comment('t1_reply', { parent: 't1_red' }) }),
+                comment('t1_edited', { kind: 'reddit', edited: '2026-11-27T08:01:02.345Z' }),
+                comment('t1_untimed', { kind: 'reddit', edited: true }),
+                comment('t1_removed', { kind: 'removed' }),
+            ]),
+        )
+        expect(sentOf('archive-show')).toEqual([
+            {
+                action: 'archive-show',
+                post: POST,
+                ids: ['t1_red', 't1_edited', 't1_untimed', 't1_removed'],
+                reddit: { t1_red: NOT_EDITED, t1_edited: Date.UTC(2026, 10, 27, 8, 1, 2, 345), t1_untimed: EDITED_UNTIMED },
+            },
+        ])
+        expect(savedIds()).toEqual(['t1_reply'])
+        expect(sentOf('archive-drop')).toEqual([])
+    })
+
+    it.each([
+        ['on the reader’s own comment', { kind: 'reddit', author: 'Me' }],
+        ['with "[unavailable]" for its author', { kind: 'reddit', author: '[unavailable]' }],
+        ['with a slot on its notice’s box', { kind: 'reddit' }, c => c.replace('<div class="md">', '<div class="md" slot="notice">')],
+        ['with only start-md and px-md for classes', { kind: 'reddit' }, c => c.replace('<div class="md">', '<div class="start-md px-md">')],
+        ['without its post', { kind: 'reddit' }, c => c.replace(/ postid="[^"]*"/, '')],
+        // Its words box still carries a slot, so nothing matches (Review 34, finding 141)
+        ['on a live comment whose words slot Reddit renamed', { redditClasses: true }, c => c.replace('slot="comment"', 'slot="comment-text"')],
+    ])('reads no mark of Reddit’s %s: nothing asked, kept or dropped', async (_, options, change = c => c) => {
+        answers['archive-show'] = () => {
+            throw new Error('asked')
+        }
+        await open(THREAD, thread([change(comment('t1_x', options))]))
+        expect(sent.filter(m => !['archive-state', 'archive-kept'].includes(m.action))).toEqual([])
     })
 
     it('fills in nothing for an author’s deletion, and drops its copy', async () => {
@@ -729,11 +774,32 @@ describe('old reddit', () => {
     it('drops the copy of a comment its page shows deleted, or its author erased by an edit', async () => {
         await open(
             THREAD,
-            oldThread([oldComment('t1_deleted', { kind: 'deleted' }), oldComment('t1_erased', { text: '[removed]' })]),
+            oldThread([
+                oldComment('t1_deleted', { kind: 'deleted' }),
+                oldComment('t1_erased', { text: '[removed]' }),
+                // Reddit's stand-in outside Reddit's box: typed by its author
+                oldComment('t1_typed', { text: '[ Removed by Reddit ]' }),
+            ]),
             { newReddit: false },
         )
-        expect(sentOf('archive-drop')).toEqual([{ action: 'archive-drop', post: POST, ids: ['t1_deleted', 't1_erased'] }])
+        expect(sentOf('archive-drop')).toEqual([{ action: 'archive-drop', post: POST, ids: ['t1_deleted', 't1_erased', 't1_typed'] }])
         expect(savedIds()).toEqual([])
+    })
+
+    // Reddit's box (admin_takedown) is tested before an erasure: Reddit's
+    // stand-in in it is never words, nor its author's edit
+    it('never keeps or drops a comment in Reddit’s own box, with its author or without', async () => {
+        await open(
+            THREAD,
+            oldThread([
+                oldComment('t1_red', { kind: 'reddit' }),
+                oldComment('t1_anon', { kind: 'reddit' }).replace(/ data-author="[^"]*"/, ''),
+                oldComment('t1_text', { kind: 'reddit', text: '[removed]' }),
+            ]),
+            { newReddit: false },
+        )
+        expect(savedIds()).toEqual([])
+        expect(sentOf('archive-drop')).toEqual([])
     })
 
     it('saves no parent for the top comment of a single comment’s thread', async () => {
@@ -1787,10 +1853,15 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
     })
 
     // The background marks a removal as it shows its copy
+    // As the background answers: a removal ask's copies marked removed, and
+    // by Reddit where the page named Reddit's mark
     const showsRemovals = () =>
-        (answers['archive-show'] = ({ ids, unsettled }) => ({
+        (answers['archive-show'] = ({ ids, unsettled, reddit = {} }) => ({
             ok: true,
-            copies: ids.map(id => ({ ...copyOf(id), ...(!unsettled && { removedAt: Date.now() }) })),
+            copies: ids.map(id => ({
+                ...copyOf(id),
+                ...(!unsettled && { removedAt: Date.now(), ...(id in reddit && { byReddit: true }) }),
+            })),
             later: [],
         }))
 
@@ -1825,6 +1896,126 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(entry.querySelector('.tagline').style.display).not.toBe('none')
         expect([...entry.querySelectorAll('[data-rev-hidden]')]).toEqual([])
         expect(note()).toBeUndefined()
+    })
+
+    // Reddit's own removal ("Reddit's own removals"): filled at once in red,
+    // its label a button that shows its warning against reposting
+    const WARNING =
+        'Reveddit Real-Time note: Reddit removed this itself. Your copy stays in this browser. ' +
+        'Reposting it could put your account at risk.'
+    // A press on a label, as a click, a tap or Enter gives one. linkedom takes
+    // no event out of a shadow root, so what the label did with it is read
+    // from the event (the end-to-end tests press it in Chromium).
+    const press = label => {
+        const event = new window.Event('click', { bubbles: true, cancelable: true })
+        label.dispatchEvent(event)
+        return event
+    }
+
+    it('fills Reddit’s mark on new reddit at once, red "Removed by Reddit" in the row that showed who wrote it, its warning on hover and on a press, never checked or counted', async () => {
+        keptHere({ id: 't1_red', parent: POST })
+        showsRemovals()
+        await open(THREAD, thread([comment('t1_red', { kind: 'reddit' })]))
+        await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_red'], reddit: { t1_red: NOT_EDITED } }])
+        const host = keptCopyOf('t1_red')
+        expect(roots.get(host).querySelector('.body').textContent).toBe('Words of t1_red')
+        // Reddit's notice out of sight, as a moderator's tombstone's is
+        expect(tombstone('t1_red').querySelector('.md').style.display).toBe('none')
+        const root = roots.get(bylineIn(tombstone('t1_red')))
+        const label = root.querySelector('.label')
+        const warning = root.querySelector('.warning')
+        expect([label.tagName, label.textContent, label.title, label.getAttribute('type')]).toEqual([
+            'BUTTON',
+            'Removed by Reddit',
+            WARNING,
+            'button',
+        ])
+        expect([warning.textContent, warning.hidden, label.getAttribute('aria-expanded')]).toEqual([WARNING, true, 'false'])
+        // A press shows it under the line, and is never the press that folds the comment
+        const event = press(label)
+        expect([event.defaultPrevented, event.cancelBubble]).toEqual([true, true])
+        expect([warning.hidden, label.getAttribute('aria-expanded')]).toEqual([false, 'true'])
+        press(label)
+        expect([warning.hidden, label.getAttribute('aria-expanded')]).toEqual([true, 'false'])
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toEqual([])
+        expect(note()).toBeUndefined()
+    })
+
+    it('fills Reddit’s box on old reddit at once, red "Removed by Reddit", counted in the note as Reddit’s, never checked', async () => {
+        keptHere({ id: 't1_red', parent: POST })
+        showsRemovals()
+        await open(THREAD, oldThread([oldComment('t1_red', { kind: 'reddit', edited: '2026-11-27T08:01:02+00:00' }), oldComment('t1_a')]), {
+            newReddit: false,
+        })
+        await settled()
+        expect(sentOf('archive-show')).toEqual([
+            { action: 'archive-show', post: POST, ids: ['t1_red'], reddit: { t1_red: Date.UTC(2026, 10, 27, 8, 1, 2) } },
+        ])
+        const host = document.querySelector('.thing.comment[data-fullname="t1_red"] > .entry .rev-kept-copy')
+        expect(saidOf(host)).toBe('Removed by Reddit')
+        expect(buttonOf(host).hidden).toBe(true)
+        const label = roots.get(host).querySelector('.label')
+        const warning = roots.get(host).querySelector('.copy > .warning')
+        expect([label.tagName, label.title, warning.hidden]).toEqual(['BUTTON', WARNING, true])
+        press(label)
+        expect([warning.hidden, label.getAttribute('aria-expanded')]).toEqual([false, 'true'])
+        // In the tombstone's place: the tagline and Reddit's box out of sight
+        expect(host.previousElementSibling.className).toBe('tagline')
+        expect(host.previousElementSibling.style.display).toBe('none')
+        expect(host.nextElementSibling.querySelector('.admin_takedown')).toBeTruthy()
+        expect(host.nextElementSibling.style.display).toBe('none')
+        expect(note().querySelector('.told').textContent).toBe('Reddit removed 1 comment itself.')
+        expect(noteText()).toContain('u/someone, removed by Reddit: “Words of t1_red”')
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toEqual([])
+    })
+
+    it('leaves old reddit’s box of Reddit’s with no author as before: nothing asked or filled', async () => {
+        keptHere({ id: 't1_anon', parent: POST })
+        showsRemovals()
+        await open(THREAD, oldThread([oldComment('t1_anon', { kind: 'reddit' }).replace(/ data-author="[^"]*"/, '')]), { newReddit: false })
+        await settled()
+        expect(sentOf('archive-show')).toEqual([])
+        expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(0)
+    })
+
+    it('draws a copy known removed by Reddit red "Removed by Reddit" on a later visit, from its record, and counts it as Reddit’s', async () => {
+        const now = Date.now()
+        keptHere({ id: 't1_red', parent: POST, removedAt: now - 1000, checkedAt: now - 1000, byReddit: true })
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...copyOf(id), removedAt: now - 1000, byReddit: true })),
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toEqual([])
+        expect(saidOf(hostOf('t1_red'))).toBe('Removed by Reddit')
+        expect(buttonOf(hostOf('t1_red')).hidden).toBe(true)
+        expect(note().querySelector('.told').textContent).toBe('Reddit removed 1 comment itself.')
+        expect(noteText()).toContain('u/someone, removed by Reddit: “Words of t1_red”')
+    })
+
+    it('turns a copy red "Removed by Reddit" when its check reads Reddit’s removal, and counts each removal as whose it was', async () => {
+        keptHere({ id: 't1_mod', parent: 't1_a' }, { id: 't1_red', parent: 't1_a' }, { id: 't1_a', parent: POST })
+        answers['archive-check'] = () => ({ ok: true, verdicts: { t1_mod: 'removed', t1_red: 'reddit' }, copies: [], later: [] })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(saidOf(hostOf('t1_red'))).toBe('Removed by Reddit')
+        expect(roots.get(hostOf('t1_red')).querySelector('.label').tagName).toBe('BUTTON')
+        expect(buttonOf(hostOf('t1_red')).hidden).toBe(true)
+        expect(saidOf(hostOf('t1_mod'))).toBe('Removed by moderators')
+        expect(roots.get(hostOf('t1_mod')).querySelector('.label').tagName).toBe('SPAN')
+        // Only Reddit's own removal holds its warning, hidden until a press
+        const warningOf = id => roots.get(hostOf(id)).querySelector('.warning')
+        expect([warningOf('t1_red').textContent, warningOf('t1_red').hidden]).toEqual([WARNING, true])
+        expect(warningOf('t1_mod').textContent).toBe('')
+        expect(roots.get(hostOf('t1_mod')).querySelector('.copy').textContent).not.toContain('Reddit removed this itself')
+        expect(note().querySelector('.told').textContent).toBe(
+            "Reddit's page says moderators removed 1 comment. Reddit removed 1 comment itself.",
+        )
     })
 
     // A copy placed in the thread folds by a button before who wrote it

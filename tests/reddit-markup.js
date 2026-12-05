@@ -27,11 +27,19 @@ export const postElement = (id, { banner, author = 'someone', title = 'Why was m
 // #comment-children. kind 'removed' is a moderator's tombstone, kept for its
 // replies: author [deleted], no words of its own, its post and permalink
 // kept. kind 'deleted' is its author's deletion: marked is-comment-deleted,
-// without its post or permalink. Both start collapsed. score is the comment's
-// own; scoreHidden marks its action row is-score-hidden, as a community that
-// hides scores does, the row 'drawn' or still in its 'template'. stickied
-// gives it the badge of a comment its moderators pinned to the top. Without
-// replyList it has no list for replies, as a comment Reddit draws none for.
+// without its post or permalink. Both start collapsed. kind 'reddit' is
+// Reddit's own removal, as item 7's saves 50 and 51 of 12-04 show it: the
+// moderators' tombstone's shape with its author kept, its notice in a div of
+// class md with no slot. score is the comment's own; scoreHidden marks its
+// action row is-score-hidden, as a community that hides scores does, the row
+// 'drawn' or still in its 'template'. stickied gives it the badge of a
+// comment its moderators pinned to the top. edited shows "Edited" in its row
+// with a second time, when it was edited, or true, with none. redditClasses
+// draws it with Reddit's own classes, which the stand-in leaves out
+// elsewhere: its words box a div of class md carrying its slot, and start-md
+// and px-md on boxes beside it, as on every live comment of those saves.
+// Without replyList it has no list for replies, as a comment Reddit draws
+// none for.
 export const comment = (
     id,
     {
@@ -48,10 +56,13 @@ export const comment = (
         score,
         scoreHidden,
         stickied = false,
+        edited,
+        redditClasses = false,
         replyList = true,
     } = {},
 ) => {
-    const tombstone = kind !== 'live'
+    const tombstone = kind === 'removed' || kind === 'deleted'
+    const notice = { removed: 'Comment removed by moderator', deleted: 'Comment deleted by user', reddit: 'Comment removed by Reddit' }[kind]
     const shown = tombstone ? '[deleted]' : author
     const own =
         `thingid="${id}" author="${shown}" created="${created}" depth="${parent ? 1 : 0}"` +
@@ -61,20 +72,21 @@ export const comment = (
         (tombstone || collapsed ? ' collapsed' : '') +
         (score !== undefined ? ` score="${score}"` : '') +
         (attributes ? ` ${attributes}` : '')
-    const words = tombstone
-        ? `<div class="md"><div><p class="text-neutral-content-weak">Comment ${
-              kind === 'removed' ? 'removed by moderator' : 'deleted by user'
-          }</p></div></div>`
-        : `<div id="${id}-comment-rtjson-content" slot="comment"><div id="${id}-post-rtjson-content">${
-              html ?? `<p>${text}</p>`
-          }</div></div>`
+    const words = notice
+        ? `<div class="md"><div><p class="text-neutral-content-weak">${notice}</p></div></div>`
+        : `<div id="${id}-comment-rtjson-content" slot="comment"${redditClasses ? ' class="md text-14"' : ''}>` +
+          `<div id="${id}-post-rtjson-content">${html ?? `<p>${text}</p>`}</div></div>`
     return (
         `<shreddit-comment ${own}>` +
         `<details role="article"${tombstone || collapsed ? '' : ' open'}><summary>` +
+        (redditClasses ? '<div class="relative flex"><div class="summary-hl absolute start-md end-0"></div></div>' : '') +
         `<div slot="commentMeta"><span>${shown}</span>` +
         `<faceplate-timeago ts="${created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')}"><time>1h ago</time></faceplate-timeago>` +
         (stickied ? `<shreddit-comment-badges thing-id="${id}" distinguished-as="MODERATOR" stickied></shreddit-comment-badges>` : '') +
-        `</div></summary><div class="grid"><div class="col-start-2">${words}</div>` +
+        (edited
+            ? `<span>•</span><span>Edited</span><faceplate-timeago${edited === true ? '' : ` ts="${edited}"`}><time>1h ago</time></faceplate-timeago>`
+            : '') +
+        `</div></summary><div class="grid"><div class="col-start-2${redditClasses ? ' px-md' : ''}">${words}</div>` +
         `<div class="col-start-2">${actionRow(id, score, scoreHidden)}</div>` +
         (replyList ? `<div id="comment-children">${replies}</div>` : '') +
         `</div></details></shreddit-comment>`
@@ -184,11 +196,12 @@ export const commentPage = (id, { post = POST, ...options } = {}) =>
     comment(id, { post, ...options, attributes: ['is-current-permalink', options.attributes].filter(Boolean).join(' ') }) +
     `</shreddit-comment-tree>`
 
-// A live author's comment, its words in each form an author's edit or Reddit
-// leaves them (comment's options), with how a thread page takes it
-// (archive-page.ts): erased, so its copy goes as a deletion's does; Reddit's
-// stand-in, neither kept nor dropped; or kept, as words of its own. A check of
-// its own page reads 'live' only what a thread page keeps (K1).
+// A live author's comment, its words in each form an author's edit leaves them
+// (comment's options), with how a thread page takes it (archive-page.ts):
+// erased, so its copy goes as a deletion's does, or kept, as words of its own.
+// Reddit's stand-in typed as words is an erasure too, as only Reddit's markup
+// marks its own removal (comment's kind 'reddit'). A check of its own page
+// reads 'live' what a thread page keeps, and 'deleted' what it drops (K1).
 export const WORD_FORMS = [
     ['"[deleted]"', { text: '[deleted]' }, 'erased'],
     ['"[removed]"', { text: '[removed]' }, 'erased'],
@@ -198,14 +211,14 @@ export const WORD_FORMS = [
     ['only a space written as "&nbsp;"', { html: '<p>&nbsp;</p>' }, 'erased'],
     ['only spaces written by their numbers', { html: '<p>&#160;&#x2003;</p>' }, 'erased'],
     ['"[deleted]" written with an entity', { html: '<p>&#91;deleted]</p>' }, 'erased'],
-    ['Reddit’s stand-in', { text: '[ Removed by Reddit ]' }, 'stand-in'],
-    ['Reddit’s stand-in with its reason', { text: '[ Removed by Reddit on account of violating the content policy. ]' }, 'stand-in'],
+    ['Reddit’s stand-in', { text: '[ Removed by Reddit ]' }, 'erased'],
+    ['Reddit’s stand-in with its reason', { text: '[ Removed by Reddit on account of violating the content policy. ]' }, 'erased'],
     [
         'Reddit’s stand-in with its link',
         {
             html: '<p>[ Removed by Reddit on account of violating the <a href="https://www.redditinc.com/policies/content-policy">content policy</a>. ]</p>',
         },
-        'stand-in',
+        'erased',
     ],
     ['a picture alone', { html: '<p><img src="https://i.redd.it/x.gif"></p>' }, 'kept'],
     ['words around "[deleted]"', { text: 'it said [deleted] before' }, 'kept'],
@@ -222,15 +235,19 @@ export const packedThread = (comments, { post = POST } = {}) =>
 
 // An old reddit comment, as old reddit marks it up. Its tombstone has no
 // author or fullname, takes its id from data-permalink, and shows "[removed]"
-// for a moderator's removal and "[deleted]" for its author's deletion. Its
-// score shows as the reader voted (vote): each vote's score is in a title, a
-// point apart. scoreHidden shows "[score hidden]" in their place. created is
-// its time, as its tagline's datetime; stickied pins it to the top.
+// for a moderator's removal and "[deleted]" for its author's deletion. kind
+// 'reddit' is Reddit's own removal, as item 7's save 52 shows it: its author
+// and fullname kept, and its words' box marked admin_takedown around Reddit's
+// stand-in, or the text given. Its score shows as the reader voted (vote):
+// each vote's score is in a title, a point apart. scoreHidden shows "[score
+// hidden]" in their place. created is its time, as its tagline's datetime;
+// edited, when it was last edited, or true, with no time; stickied pins it to
+// the top.
 export const oldComment = (
     id,
     {
         author = 'someone',
-        text = 'Words',
+        text,
         replies = '',
         post = POST,
         kind = 'live',
@@ -238,11 +255,14 @@ export const oldComment = (
         vote = 'unvoted',
         scoreHidden = false,
         created = '2026-11-27T07:52:53+00:00',
+        edited,
         stickied = false,
     } = {},
 ) => {
     const permalink = `/r/${SUBREDDIT}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
-    const live = kind === 'live'
+    const takedown = kind === 'reddit'
+    const live = kind === 'live' || takedown
+    const words = text ?? (takedown ? '[ Removed by Reddit ]' : 'Words')
     return (
         `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
@@ -252,9 +272,13 @@ export const oldComment = (
         (live ? `<a href="/user/${author}" class="author">${author}</a>` : '<em>[deleted]</em>') +
         (scoreHidden ? ' <span class="score-hidden" title="this subreddit hides comment scores for 90 minutes">[score hidden]</span>' : '') +
         (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
-        ` <time datetime="${created}" class="live-timestamp">1 hour ago</time></p>` +
-        `<form class="usertext"><div class="usertext-body may-blank-within md-container "><div class="md">` +
-        `<p>${live ? text : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
+        ` <time datetime="${created}" class="live-timestamp">1 hour ago</time>` +
+        (edited
+            ? `<time class="edited-timestamp" title="last edited 1 hour ago"${edited === true ? '' : ` datetime="${edited}"`}>*</time>`
+            : '') +
+        `</p>` +
+        `<form class="usertext"><div class="usertext-body may-blank-within md-container${takedown ? ' admin_takedown' : ''} ">` +
+        `<div class="md"><p>${live ? words : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
         `<ul class="flat-list buttons"></ul></div>` +
         `<div class="child">${replies ? `<div class="sitetable listing">${replies}</div>` : ''}</div></div>`
     )

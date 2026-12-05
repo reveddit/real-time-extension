@@ -1,9 +1,10 @@
 // The personal archive's clicked check (Phase 2): what a comment's own page
 // says of it, and what the background does with that. Only the comment's own
 // element decides, by the same positive evidence as a fill on the page: a
-// moderator's removal, its author's deletion, or unknown. Never removed from
-// absence, never while a second account signs in or monitoring rests, a few
-// comments a click, a fixed gap apart, signed out.
+// moderator's removal, Reddit's own (its mark, under the edit rule), its
+// author's deletion or an edit that erased it, live, or unknown. Never removed
+// from absence, never while a second account signs in or monitoring rests, a
+// few comments a click, a fixed gap apart, signed out.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -14,10 +15,10 @@ import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextens
 import { loadBackground } from '../mocks/background.js'
 import { res, blockPage } from '../mocks/responses.js'
 import { POST, OTHER_POST, THREAD, OTHER_THREAD, commentPage, postElement, commentTree, comment, WORD_FORMS } from '../reddit-markup.js'
-import { ownCommentVerdict } from '../../src/src/parse_html/new'
+import { ownCommentVerdict, readOwnComment } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { MAX_ASKED, MAX_CHECKED_AT_ONCE } from '../../src/src/archive-messages'
+import { EDITED_UNTIMED, MAX_ASKED, MAX_CHECKED_AT_ONCE, NOT_EDITED } from '../../src/src/archive-messages'
 import { _resetArchiveBackground, ASKED_PER_MINUTE } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
@@ -37,10 +38,12 @@ describe("a comment's own page", () => {
         // A block between the reader and its author: no real author (VIEWER_BLOCKED)
         ['"[unavailable]" for its author', commentPage(ID, { author: '[unavailable]' }), 'unknown'],
         ['no author named', commentPage(ID, { author: '' }), 'unknown'],
-        ['Reddit’s own stand-in for its words', commentPage(ID, { text: '[ Removed by Reddit ]' }), 'unknown'],
+        // Typed as words by its author: an erasure, as a thread page takes it
+        ['Reddit’s own stand-in for its words', commentPage(ID, { text: '[ Removed by Reddit ]' }), 'deleted'],
         ['"[unavailable]" for its words', commentPage(ID, { text: '[unavailable]' }), 'unknown'],
-        ['no words of its own', commentPage(ID, { html: '' }), 'unknown'],
-        ['no words of its own, only its reply’s', commentPage(ID, { html: '', replies: comment('t1_reply', { parent: ID }) }), 'unknown'],
+        ['no words of its own', commentPage(ID, { html: '' }), 'deleted'],
+        ['no words of its own, only its reply’s', commentPage(ID, { html: '', replies: comment('t1_reply', { parent: ID }) }), 'deleted'],
+        ['Reddit’s own removal', commentPage(ID, { kind: 'reddit' }), 'reddit'],
         // The tree names the comment, and the comment isn't there: never removed from absence
         ['its thread without it', postElement(POST) + commentTree([]).replace('post-id', `thingId="${ID}" post-id`), 'unknown'],
         ['another page', '<html><body><shreddit-feed></shreddit-feed></body></html>', 'unknown'],
@@ -49,10 +52,61 @@ describe("a comment's own page", () => {
         expect(ownCommentVerdict(html, ID)).toBe(verdict)
     })
 
-    // Never Reddit's stand-in or what an author's edit erased, which a thread
-    // page doesn't keep as words: those read unknown, never live
+    // Never live for what an author's edit erased, Reddit's stand-in typed as
+    // words among them, which a thread page drops as a deletion's
     it.each(WORD_FORMS)('reads %s with a live author as a thread page takes it', (_, options, page) => {
-        expect(ownCommentVerdict(commentPage(ID, options), ID)).toBe(page === 'kept' ? 'live' : 'unknown')
+        expect(ownCommentVerdict(commentPage(ID, options), ID)).toBe(page === 'kept' ? 'live' : 'deleted')
+    })
+
+    // Reddit's mark (SUBREDDIT-REMOVALS-PLAN-2026-12.md, "Reddit's own
+    // removals"): a real author, unmarked, no words slot, its post and
+    // permalink kept, and the notice's box, a div of class md with no slot,
+    // with the edit its row shows for the background's rule
+    it.each([
+        ['not edited', {}, NOT_EDITED],
+        ['edited at a time its row gives', { edited: '2026-11-27T08:01:02.345Z' }, Date.UTC(2026, 10, 27, 8, 1, 2, 345)],
+        ['edited at a time its row doesn’t give', { edited: true }, EDITED_UNTIMED],
+        ['edited at a time its row gives unreadably', { edited: 'yesterday' }, EDITED_UNTIMED],
+    ])('reads Reddit’s own removal %s, with that edit', (_, options, edited) => {
+        expect(readOwnComment(commentPage(ID, { kind: 'reddit', ...options }), ID)).toEqual({ verdict: 'reddit', edited })
+    })
+
+    it('reads the edit from the comment’s own row, never a reply’s', () => {
+        const reply = comment('t1_reply', { parent: ID, kind: 'reddit', edited: '2026-11-27T08:01:02.345Z' })
+        expect(readOwnComment(commentPage(ID, { kind: 'reddit', replies: reply }), ID)).toEqual({ verdict: 'reddit', edited: NOT_EDITED })
+    })
+
+    it.each([
+        ['"[unavailable]" for its author', commentPage(ID, { kind: 'reddit', author: '[unavailable]' })],
+        ['no author named', commentPage(ID, { kind: 'reddit', author: '' })],
+        ['marked as its author’s deletion', commentPage(ID, { kind: 'reddit', attributes: 'is-comment-deleted' })],
+        ['without its post', commentPage(ID, { kind: 'reddit' }).replace(/ postid="[^"]*"/, '')],
+        ['without its permalink', commentPage(ID, { kind: 'reddit' }).replace(/ permalink="[^"]*\/comment\/[^"]*"/, '')],
+        ['its notice’s box carrying a slot', commentPage(ID, { kind: 'reddit' }).replace('<div class="md">', '<div class="md" slot="notice">')],
+        // Class tokens are read whole: these are other classes
+        ['only start-md and px-md for classes', commentPage(ID, { kind: 'reddit' }).replace('<div class="md">', '<div class="start-md px-md">')],
+        // A live comment drawn with Reddit's classes, its slot renamed: its
+        // words box still carries a slot, so nothing matches (Review 34,
+        // finding 141)
+        ['a live comment whose words slot Reddit renamed', commentPage(ID, { redditClasses: true }).replace('slot="comment"', 'slot="comment-text"')],
+        [
+            'a live comment whose slot Reddit renamed, over a reply’s tombstone',
+            commentPage(ID, { redditClasses: true, replies: comment('t1_reply', { parent: ID, kind: 'removed' }) }).replace(
+                'slot="comment"',
+                'slot="comment-text"',
+            ),
+        ],
+    ])('reads Reddit’s mark with %s as unknown', (_, html) => {
+        expect(ownCommentVerdict(html, ID)).toBe('unknown')
+    })
+
+    it('reads a live comment drawn with Reddit’s classes as live', () => {
+        expect(ownCommentVerdict(commentPage(ID, { redditClasses: true }), ID)).toBe('live')
+    })
+
+    it('reads Reddit’s mark with the attributes in any case, as Reddit serves them', () => {
+        const served = commentPage(ID, { kind: 'reddit' }).replace('thingid=', 'thingId=').replace('postid=', 'postId=')
+        expect(ownCommentVerdict(served, ID)).toBe('reddit')
     })
 
     it('reads the attributes in any case, as Reddit serves them (thingId, postId)', () => {
@@ -577,5 +631,204 @@ describe('the background’s check', () => {
         const elsewhere = { ...fromThread, tab: { ...fromThread.tab, url: WWW + OTHER_THREAD }, url: WWW + OTHER_THREAD }
         expect(await check(['t1_a'], elsewhere)).toEqual({ ok: false, error: 'forbidden' })
         expect(requests).toEqual([])
+    })
+
+    // Reddit's own removals (SUBREDDIT-REMOVALS-PLAN-2026-12.md): a thread's
+    // page names the comments it shows Reddit's mark on, each with the edit it
+    // shows, and a check reads the mark on a comment's own page. The background
+    // weighs that edit against when the copy's words were last read live
+    // before it marks anything: Reddit's replacement isn't an edit, an
+    // author's is.
+    describe('Reddit’s own removals', () => {
+        const HOUR = 60 * 60 * 1000
+        const show = (ids, extra = {}) => background.send({ action: 'archive-show', post: POST, ids, ...extra }, fromThread)
+        const asked = ids => background.send({ action: 'archive-check', post: POST, ids, asked: true }, fromThread)
+        const byId = copies => Object.fromEntries(copies.map(copy => [copy.id, copy]))
+        // What Reddit tabs are told while it runs
+        const toldTabs = async run => {
+            const told = []
+            const [query, sendMessage] = [browserMock.tabs.query, browserMock.tabs.sendMessage]
+            browserMock.tabs.query = async () => [{ id: 7, url: WWW + THREAD }]
+            browserMock.tabs.sendMessage = async (...args) => told.push(args)
+            try {
+                await run()
+            } finally {
+                Object.assign(browserMock.tabs, { query, sendMessage })
+            }
+            return told
+        }
+
+        it('marks a copy removed by Reddit where its thread shows Reddit’s mark, unedited since the copy was read, and a tombstone’s as before', async () => {
+            await keepComments([record('t1_red'), record('t1_early', { seen: Date.now() - HOUR }), record('t1_tomb')])
+            const answer = await show(['t1_red', 't1_early', 't1_tomb'], {
+                reddit: { t1_red: NOT_EDITED, t1_early: Date.now() - 2 * HOUR },
+            })
+            const copies = byId(answer.copies)
+            expect(copies.t1_red).toMatchObject({ html: '<p>Words</p>', removedAt: expect.any(Number), byReddit: true })
+            expect(copies.t1_early).toMatchObject({ removedAt: expect.any(Number), byReddit: true })
+            expect(copies.t1_tomb).toMatchObject({ removedAt: expect.any(Number) })
+            expect(copies.t1_tomb.byReddit).toBeUndefined()
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_early', parent: POST, removedAt: expect.any(Number), byReddit: true },
+                { id: 't1_red', parent: POST, removedAt: expect.any(Number), byReddit: true },
+                { id: 't1_tomb', parent: POST, removedAt: expect.any(Number) },
+            ])
+            expect(requests).toEqual([])
+        })
+
+        it('drops the copy of a comment bearing Reddit’s mark that was edited after it was read, or at a time its page doesn’t give, as its author’s erasure, before marking anything', async () => {
+            await keepComments([
+                record('t1_late', { seen: Date.now() - HOUR }),
+                record('t1_untimed'),
+                record('t1_reply', { parent: 't1_late' }),
+            ])
+            let answer
+            const told = await toldTabs(async () => {
+                answer = await show(['t1_late', 't1_untimed'], {
+                    reddit: { t1_late: Date.now() - HOUR / 2, t1_untimed: EDITED_UNTIMED },
+                })
+            })
+            expect(answer).toEqual({ ok: true, copies: [], later: [] })
+            expect(told).toEqual([[7, { action: 'archive-dropped', ids: ['t1_late', 't1_untimed'] }]])
+            // A bare record holds up the reply's copy under it, as for a deletion
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_late', parent: POST, deleted: true },
+                { id: 't1_reply', parent: 't1_late' },
+            ])
+        })
+
+        it('keeps a known removal as it was where Reddit’s mark shows past the edit rule, and its byReddit with it', async () => {
+            await keepComments([record('t1_mod'), record('t1_red')])
+            await show(['t1_mod'])
+            await show(['t1_red'], { reddit: { t1_red: NOT_EDITED } })
+            let answer
+            const told = await toldTabs(async () => {
+                answer = await show(['t1_mod', 't1_red'], { reddit: { t1_mod: EDITED_UNTIMED, t1_red: EDITED_UNTIMED } })
+            })
+            const copies = byId(answer.copies)
+            expect(copies.t1_mod.byReddit).toBeUndefined()
+            expect(copies.t1_red.byReddit).toBe(true)
+            expect(told).toEqual([])
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_mod', parent: POST, removedAt: expect.any(Number) },
+                { id: 't1_red', parent: POST, removedAt: expect.any(Number), byReddit: true },
+            ])
+        })
+
+        it('follows the latest removal seen: a moderator’s tombstone clears byReddit, and Reddit’s mark sets it again', async () => {
+            await keepComments([record('t1_a')])
+            await show(['t1_a'], { reddit: { t1_a: NOT_EDITED } })
+            expect((await show(['t1_a'])).copies[0].byReddit).toBeUndefined()
+            expect(await keptOfPost(POST)).toEqual([{ id: 't1_a', parent: POST, removedAt: expect.any(Number) }])
+            expect((await show(['t1_a'], { reddit: { t1_a: NOT_EDITED } })).copies[0].byReddit).toBe(true)
+        })
+
+        it('marks a copy shown before it was known removed, and a comment a check found live, at once (K1)', async () => {
+            await keepComments([record('t1_gone'), record('t1_live')])
+            await show(['t1_gone'], { unsettled: true })
+            pages = { t1_live: commentPage('t1_live') }
+            await check(['t1_live'])
+            await show(['t1_gone', 't1_live'], { reddit: { t1_gone: NOT_EDITED, t1_live: NOT_EDITED } })
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_gone', parent: POST, removedAt: expect.any(Number), byReddit: true },
+                { id: 't1_live', parent: POST, removedAt: expect.any(Number), byReddit: true },
+            ])
+        })
+
+        it.each([
+            ['in a copy’s ask before a check', { unsettled: true, reddit: { t1_a: NOT_EDITED } }],
+            ['for an id it doesn’t ask about', { reddit: { t1_b: NOT_EDITED } }],
+            ['as a list', { reddit: ['t1_a'] }],
+            ['as words', { reddit: 't1_a' }],
+            ['with an edit as words', { reddit: { t1_a: '0' } }],
+            ['with an edit before any time', { reddit: { t1_a: -2 } }],
+            ['with an edit not a whole number', { reddit: { t1_a: 1.5 } }],
+            ['with an edit of no number', { reddit: { t1_a: null } }],
+            ['for an id of no comment', { reddit: { t3_a: NOT_EDITED } }],
+        ])('refuses a show naming Reddit’s mark %s, and changes nothing', async (_, extra) => {
+            await keepComments([record('t1_a')])
+            expect(await show(['t1_a'], extra)).toEqual({ ok: false, error: 'forbidden' })
+            expect(await keptOfPost(POST)).toEqual([{ id: 't1_a', parent: POST }])
+        })
+
+        it('refuses a drop naming Reddit’s mark', async () => {
+            await keepComments([record('t1_a')])
+            const drop = { action: 'archive-drop', post: POST, ids: ['t1_a'], reddit: { t1_a: NOT_EDITED } }
+            expect(await background.send(drop, fromThread)).toEqual({ ok: false, error: 'forbidden' })
+            expect(await keptOfPost(POST)).toEqual([{ id: 't1_a', parent: POST }])
+        })
+
+        it('refuses more of Reddit’s marks than a show may ask about', async () => {
+            await keepComments([record('t1_a')])
+            const reddit = Object.fromEntries(Array.from({ length: MAX_ASKED + 1 }, (_, i) => [`t1_m${i}`, NOT_EDITED]))
+            const ids = Object.keys(reddit).slice(0, MAX_ASKED)
+            expect(await show(ids, { reddit })).toEqual({ ok: false, error: 'forbidden' })
+        })
+
+        it('reads Reddit’s mark on a comment’s own page as Reddit’s removal, under the edit rule', async () => {
+            await keepComments([
+                record('t1_red'),
+                record('t1_early', { seen: Date.now() - HOUR }),
+                record('t1_late', { seen: Date.now() - HOUR }),
+                record('t1_untimed'),
+            ])
+            pages = {
+                t1_red: commentPage('t1_red', { kind: 'reddit' }),
+                t1_early: commentPage('t1_early', { kind: 'reddit', edited: new Date(Date.now() - 2 * HOUR).toISOString() }),
+                t1_late: commentPage('t1_late', { kind: 'reddit', edited: new Date(Date.now() - HOUR / 2).toISOString() }),
+                t1_untimed: commentPage('t1_untimed', { kind: 'reddit', edited: true }),
+            }
+            let answer
+            const told = await toldTabs(async () => {
+                answer = await check(['t1_red', 't1_early', 't1_late', 't1_untimed'])
+            })
+            expect(answer).toMatchObject({
+                ok: true,
+                verdicts: { t1_red: 'reddit', t1_early: 'reddit', t1_late: 'deleted', t1_untimed: 'deleted' },
+                later: [],
+            })
+            const copies = byId(answer.copies)
+            expect(Object.keys(copies).sort()).toEqual(['t1_early', 't1_red'])
+            expect(copies.t1_red).toMatchObject({ removedAt: expect.any(Number), byReddit: true })
+            expect(told).toEqual([[7, { action: 'archive-dropped', ids: ['t1_late', 't1_untimed'] }]])
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_early', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number), byReddit: true },
+                { id: 't1_red', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number), byReddit: true },
+            ])
+        })
+
+        it('keeps a known removal whose own page shows Reddit’s mark past the edit rule, or its author’s deletion, as the removal it was', async () => {
+            await keepComments([record('t1_mod'), record('t1_red')])
+            await show(['t1_mod'])
+            await show(['t1_red'], { reddit: { t1_red: NOT_EDITED } })
+            pages = {
+                t1_mod: commentPage('t1_mod', { kind: 'reddit', edited: true }),
+                t1_red: commentPage('t1_red', { kind: 'deleted' }),
+            }
+            expect(await asked(['t1_mod', 't1_red'])).toMatchObject({
+                ok: true,
+                verdicts: { t1_mod: 'removed', t1_red: 'reddit' },
+            })
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_mod', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
+                { id: 't1_red', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number), byReddit: true },
+            ])
+        })
+
+        it('clears byReddit when a check reads a moderator’s removal, and with the removal when it reads the comment live', async () => {
+            await keepComments([record('t1_mod'), record('t1_live')])
+            await show(['t1_mod', 't1_live'], { reddit: { t1_mod: NOT_EDITED, t1_live: NOT_EDITED } })
+            pages = { t1_mod: commentPage('t1_mod', { kind: 'removed' }), t1_live: commentPage('t1_live') }
+            const answer = await asked(['t1_mod', 't1_live'])
+            expect(answer).toMatchObject({ ok: true, verdicts: { t1_mod: 'removed', t1_live: 'live' } })
+            expect(answer.copies.map(copy => [copy.id, copy.byReddit])).toEqual([['t1_mod', undefined]])
+            expect(await keptOfPost(POST)).toEqual([
+                { id: 't1_live', parent: POST, liveAt: expect.any(Number) },
+                { id: 't1_mod', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
+            ])
+            // Found removed again by its tombstone: no byReddit left over
+            await show(['t1_live'])
+            expect(await keptOfPost(POST)).toContainEqual({ id: 't1_live', parent: POST, removedAt: expect.any(Number) })
+        })
     })
 })

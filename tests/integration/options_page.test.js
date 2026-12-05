@@ -94,7 +94,7 @@ describe("the personal archive's section", () => {
 
     it('links to the removals page while it’s on, and not while it’s off', async () => {
         const { document, storageChanged } = await openArchive({ personal_archive: { on: true } })
-        const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'see the ones moderators removed ↗')
+        const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'see the ones moderators or Reddit removed ↗')
         await vi.waitFor(() => expect(link()).toBeTruthy())
         expect(link().getAttribute('href')).toBe('/src/removals.html')
         expect(link().getAttribute('target')).toBe('_blank')

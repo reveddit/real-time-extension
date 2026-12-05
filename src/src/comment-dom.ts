@@ -1,5 +1,6 @@
 import { getMarkupConfig } from './markup-config'
-import { DELETED_AUTHOR, getFullIDsFromPath } from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath, utcMs } from './common'
+import { EDITED_UNTIMED, NOT_EDITED } from './archive-messages'
 
 // A comment's replies sit inside it, so a plain lookup can land on a reply's part
 export function ownPart(comment: Element, selector: string): HTMLElement | undefined {
@@ -58,6 +59,54 @@ export function newRedditTombstone(comment: Element): 'removed' | 'deleted' | un
         : undefined
 }
 
+// Reddit's own removal of a comment on new reddit (SUBREDDIT-REMOVALS-PLAN-2026-12.md,
+// "Reddit's own removals", item 7's saves 50 and 51): a moderator's tombstone's
+// shape with its author kept, a real one, never a name in brackets as
+// "[unavailable]" is: unmarked as its author's deletion, no words slot at all,
+// its post and permalink kept, and the box a tombstone's notice sits in, a
+// div of class md with no slot on it, as Reddit's "Comment removed by Reddit"
+// is. A live comment's words box is a div.md too, carrying its slot, so a slot
+// Reddit renamed matches nothing. With the edit its row shows: Reddit's row
+// gives when it was written, and after "Edited" a second time, when it was
+// edited (NOT_EDITED, its time, or EDITED_UNTIMED where that time can't be
+// read). Undefined for anything else. Whether it's the reader's own is the
+// page's to say.
+export function newRedditMark(comment: Element): number | undefined {
+    const markup = getMarkupConfig()
+    const author = comment.getAttribute('author') || ''
+    if (!author || author.startsWith('[')) return undefined
+    if (markup.authorDeletedAttributes.some(name => comment.hasAttribute(name.toLowerCase()))) return undefined
+    if (markup.commentTextSlots.some(slot => ownPart(comment, `[slot="${slot}"]`))) return undefined
+    if (
+        !attributeOf(comment, markup.commentPostAttributes) ||
+        !attributeOf(comment, markup.commentPermalinkAttributes)
+    ) {
+        return undefined
+    }
+    if (!ownPart(comment, 'div.md:not([slot])')) return undefined
+    const edit = ownPart(comment, '[slot="commentMeta"]')?.querySelectorAll('faceplate-timeago')[1]
+    return edit ? utcMs(edit.getAttribute('ts')) || EDITED_UNTIMED : NOT_EDITED
+}
+
+// Old reddit's mark of Reddit's own removal: the comment's words box
+// (.entry .usertext-body) carries a class of Reddit's own, admin_takedown
+// (markup-config.ts redditRemovalClasses), whatever it holds, which no author
+// can type (item 7's save 52)
+export const isOldRedditTakedown = (el: Element) => {
+    const box = el.querySelector(':scope > .entry .usertext-body')
+    return !!box && getMarkupConfig().redditRemovalClasses.some(name => box.classList.contains(name))
+}
+// Reddit's own removal of a comment on old reddit: that box, on a comment that
+// keeps its author, a real one. One with no data-author, as one in save 52, is
+// left as before, since nothing shows its author kept. With the edit its
+// tagline shows (time.edited-timestamp), as newRedditMark's.
+export function oldRedditMark(el: Element): number | undefined {
+    const author = el.getAttribute('data-author') || ''
+    if (!author || author.startsWith('[') || !isOldRedditTakedown(el)) return undefined
+    const edit = el.querySelector(':scope > .entry .tagline time.edited-timestamp')
+    return edit ? utcMs(edit.getAttribute('datetime')) || EDITED_UNTIMED : NOT_EDITED
+}
+
 // The <details> a new reddit comment folds by: its own, or the one in the
 // shadow root it draws itself in, as on Reddit's pages of 2025, its own parts
 // slotted into it. Reddit's script follows the details' own toggle in both, so
@@ -114,17 +163,8 @@ export const isStickied = (comment: Element) =>
     comment.classList.contains('stickied') ||
     !!comment.querySelector(':scope > details > summary shreddit-comment-badges[stickied]')
 
-// Reddit's times: created="2026-04-01T07:52:53.242000+0000" and
-// ts="2026-04-01T08:19:32.758Z" on new reddit, datetime="2021-01-28T22:46:58+00:00"
-// on old. Read by a pattern, not Date.parse, whose reading of six fraction
-// digits and of +0000 is each engine's own. UTC milliseconds, or 0.
-const TIME = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(?:Z|\+00:?00)$/
-export const utcMs = (text: string | null | undefined): number => {
-    const m = TIME.exec(text || '')
-    if (!m) return 0
-    const [, year, month, day, hour, minute, second, fraction = ''] = m
-    return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second, +`${fraction}000`.slice(0, 3))
-}
+// Reddit's times (common.ts), as the pages here read them
+export { utcMs } from './common'
 
 // A comment's score, as the page shows it: none where its community hides
 // scores (2026-11-27 pages). New reddit gives a hidden score as 1, as Reddit's

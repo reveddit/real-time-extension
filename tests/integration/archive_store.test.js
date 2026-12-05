@@ -542,6 +542,65 @@ describe('the removals page’s read', () => {
     })
 })
 
+describe('Reddit’s own removals in the store', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('sets byReddit with a removal Reddit’s mark showed, clears it when a moderator’s shows, and keeps it where a read names neither', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b'), comment('t1_c')])
+        const marks = new Map([
+            ['t1_a', true],
+            ['t1_b', false],
+        ])
+        await showCopies('t3_post', ['t1_a', 't1_b'], NOW, 'thread', marks)
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, how: 'thread', byReddit: true })
+        expect((await stored()).t1_b).not.toHaveProperty('byReddit')
+        // A removal shown again with nothing said of whose keeps it
+        await showCopies('t3_post', ['t1_a'], NOW + 1000, 'check')
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, how: 'thread', byReddit: true })
+        // A moderator's removal seen later clears it
+        await showCopies('t3_post', ['t1_a'], NOW + 2000, 'thread', new Map([['t1_a', false]]))
+        expect((await stored()).t1_a).not.toHaveProperty('byReddit')
+        // Shown missing, before anything says why, it's never set
+        await showCopies('t3_post', ['t1_c'], NOW, undefined, new Map([['t1_c', true]]))
+        expect((await stored()).t1_c).not.toHaveProperty('byReddit')
+    })
+
+    it('carries byReddit with its removal through a read from before it, and drops both on a later live read or a check’s live answer', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b')])
+        const marks = new Map([
+            ['t1_a', true],
+            ['t1_b', true],
+        ])
+        await showCopies('t3_post', ['t1_a', 't1_b'], NOW, 'thread', marks)
+        await keepComments([comment('t1_a', { seen: NOW - 1000, html: '<p>Earlier</p>' })])
+        expect((await stored()).t1_a).toMatchObject({ removedAt: NOW, byReddit: true })
+        expect(await keptOfPost('t3_post')).toEqual([
+            { id: 't1_a', parent: 't3_post', removedAt: NOW, byReddit: true },
+            { id: 't1_b', parent: 't3_post', removedAt: NOW, byReddit: true },
+        ])
+        await keepComments([comment('t1_a', { seen: NOW + 1000 })])
+        expect((await stored()).t1_a).not.toHaveProperty('byReddit')
+        await markLive('t3_post', ['t1_b'], NOW + 1000)
+        expect((await stored()).t1_b).not.toHaveProperty('byReddit')
+        expect(await keptOfPost('t3_post')).toEqual([
+            { id: 't1_a', parent: 't3_post' },
+            { id: 't1_b', parent: 't3_post', liveAt: NOW + 1000 },
+        ])
+    })
+
+    it('lists Reddit’s removals for the removals page with byReddit, counted with the moderators’', async () => {
+        await keepComments([comment('t1_a'), comment('t1_b')])
+        await showCopies('t3_post', ['t1_a'], NOW, 'thread', new Map([['t1_a', true]]))
+        await showCopies('t3_post', ['t1_b'], NOW + 1000, 'check')
+        const { communities, copies } = await keptRemovals('', 0, 50)
+        expect(communities).toEqual([{ name: 'pics', removed: 2, unconfirmed: 0 }])
+        expect(copies.map(c => [c.id, c.how, c.byReddit])).toEqual([
+            ['t1_b', 'check', undefined],
+            ['t1_a', 'thread', true],
+        ])
+    })
+})
+
 describe('a thread’s title', () => {
     afterEach(() => closeArchiveStore())
 

@@ -23,9 +23,9 @@ export interface MarkupConfig {
     // Slots inside <shreddit-post>, the first of which takes the subscribe button
     postButtonSlots: string[]
     // What the personal archive (archive-page.ts, and a clicked check's read of
-    // a comment's own page in parse_html/new.ts ownCommentVerdict) reads a
-    // moderator's tombstone from, on <shreddit-comment>: the slot holding a comment's own words, which
-    // a tombstone lacks; the attributes marking its author's deletion, which a
+    // a comment's own page in parse_html/new.ts readOwnComment) reads a
+    // moderator's tombstone and Reddit's mark from, on <shreddit-comment>: the
+    // slot holding a comment's own words, which a tombstone lacks; the attributes marking its author's deletion, which a
     // moderator's removal lacks; and its post and its permalink, which only a
     // moderator's removal keeps. An added text slot makes a tombstone harder to
     // fill, and an added post or permalink name easier. An added deletion name
@@ -36,6 +36,11 @@ export interface MarkupConfig {
     authorDeletedAttributes: string[]
     commentPostAttributes: string[]
     commentPermalinkAttributes: string[]
+    // Classes on old reddit's words box (.usertext-body) that mark Reddit's own
+    // removal of the words, which no author can type (comment-dom.ts
+    // oldRedditMark). An added class marks more comments as Reddit's removal,
+    // which the same remote switch stops.
+    redditRemovalClasses: string[]
 }
 
 const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
@@ -48,6 +53,7 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     authorDeletedAttributes: ['is-comment-deleted'],
     commentPostAttributes: ['postId'],
     commentPermalinkAttributes: ['permalink'],
+    redditRemovalClasses: ['admin_takedown'],
 }
 
 // Each list's name in the feed
@@ -61,10 +67,14 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     authorDeletedAttributes: 'author_deleted_attributes',
     commentPostAttributes: 'comment_post_attributes',
     commentPermalinkAttributes: 'comment_permalink_attributes',
+    redditRemovalClasses: 'reddit_removal_classes',
 }
 const FIELDS = Object.keys(FEED_NAMES) as (keyof MarkupConfig)[]
 
 const ATTRIBUTE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/
+// A class name: letters, digits, _ and -, up to 40 characters
+const CLASS_NAME = /^[A-Za-z0-9_-]{1,40}$/
+const PATTERNS: Partial<Record<keyof MarkupConfig, RegExp>> = { redditRemovalClasses: CLASS_NAME }
 
 const withDefaults = (partial: Partial<MarkupConfig>): MarkupConfig =>
     Object.fromEntries(
@@ -84,7 +94,7 @@ export const sanitizeMarkupConfig = (raw: any): Partial<MarkupConfig> => {
     const out: Partial<MarkupConfig> = {}
     if (raw && typeof raw === 'object') {
         for (const field of FIELDS) {
-            const names = sanitizeNameList(raw[FEED_NAMES[field]] ?? raw[field], ATTRIBUTE_NAME, 8)
+            const names = sanitizeNameList(raw[FEED_NAMES[field]] ?? raw[field], PATTERNS[field] || ATTRIBUTE_NAME, 8)
             if (names.length) out[field] = names
         }
     }

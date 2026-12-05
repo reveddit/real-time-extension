@@ -302,6 +302,78 @@ test.describe('the personal archive', () => {
         expect(await bylineOf(page, A)).toBe('')
     })
 
+    // Reddit's own removal ("Reddit's own removals" in SUBREDDIT-REMOVALS-PLAN-2026-12.md)
+    test('shows the copy of a comment Reddit removed itself in its place on both sites, red "Removed by Reddit", its warning shown by a press that folds nothing', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await readFirst(context, worker)
+        const WARNING =
+            'Reveddit Real-Time note: Reddit removed this itself. Your copy stays in this browser. ' +
+            'Reposting it could put your account at risk.'
+        const labelOf = function () {
+            return {
+                tag: this.tagName,
+                text: this.textContent,
+                title: this.title,
+                expanded: this.getAttribute('aria-expanded'),
+                background: getComputedStyle(this).backgroundColor,
+            }
+        }
+        const page = await openNewReddit(
+            context,
+            THREAD,
+            thread([comment(A, { kind: 'reddit', replies: comment(REPLY, { parent: A, text: 'A reply' }) })]),
+        )
+        await expect(page.locator(KEPT)).toBeVisible()
+        const [copy] = await keptCopies(page)
+        expect(copy.text).toContain(WORDS)
+        await expect(page.getByText('Comment removed by Reddit')).toBeHidden()
+        expect(await onByline(page, A, 'label', labelOf)).toEqual({
+            tag: 'BUTTON',
+            text: 'Removed by Reddit',
+            title: WARNING,
+            expanded: 'false',
+            background: 'rgb(200, 50, 45)',
+        })
+        expect(await onByline(page, A, 'warning', shown)).toBe(false)
+        // A press shows the warning under the copy's line, and never folds
+        // the comment, whose row the line is in
+        const details = page.locator(`shreddit-comment[thingid="${A}"] > details`)
+        await onByline(page, A, 'label', press)
+        expect(await onByline(page, A, 'warning', shown)).toBe(true)
+        expect(await onByline(page, A, 'warning', textOfThis)).toBe(WARNING)
+        expect((await onByline(page, A, 'label', labelOf)).expanded).toBe('true')
+        expect(await details.evaluate(el => el.open)).toBe(true)
+        await expect(page.getByText('A reply')).toBeVisible()
+        await onByline(page, A, 'label', press)
+        expect(await onByline(page, A, 'warning', shown)).toBe(false)
+        expect(await details.evaluate(el => el.open)).toBe(true)
+        await page.close()
+
+        // Old reddit: Reddit's box filled at once, and counted in the note as Reddit's
+        const old = await open(
+            context,
+            `https://old.reddit.com${THREAD}`,
+            `<!doctype html><html><body>${OLD_REDDIT_LAYOUT}${oldThread([oldComment(A, { kind: 'reddit' })])}</body></html>`,
+        )
+        const tombstone = old.locator(`.thing.comment[data-fullname="${A}"]`)
+        await expect(tombstone.locator(`> .entry ${KEPT}`)).toBeVisible({ timeout: 30000 })
+        await expect(tombstone.getByText('[ Removed by Reddit ]')).toBeHidden()
+        const onOldFilled = (part, fn) =>
+            onCopy(old, part, fn, root => {
+                const [at] = nodesWhere(root, node => valueOf(node, 'data-fullname') === A)
+                const [entry] = nodesWhere(at, hasClass('entry'))
+                return nodesWhere(entry, hasClass(KEPT.slice(1)))[0]
+            })
+        expect(await onOldFilled('label', labelOf)).toMatchObject({ tag: 'BUTTON', text: 'Removed by Reddit', title: WARNING })
+        await expect.poll(() => noteText(old), { timeout: 30000 }).toContain('Reddit removed 1 comment itself.')
+        // Never kept as its words, nor dropped as its author's erasure
+        expect((await kept(worker))[A]).toBe(POST)
+    })
+
     test("lines a filled copy up with the comment beside it: who wrote it where that comment's author is, its lines where its words are", async ({
         context,
         worker,
@@ -1069,7 +1141,7 @@ test.describe('the removals page', () => {
     // The extension makes its store at the page's first read
     const madeEmpty = async openPage => {
         const page = await openPage('removals.html')
-        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
         await page.close()
     }
     const ask = Array.from({ length: 60 }, (_, i) =>
@@ -1129,7 +1201,7 @@ test.describe('the removals page', () => {
         await expect(dialog).toBeVisible()
         await expect(dialog).toContainText("not only the removed ones shown here. It can't be undone.")
         await dialog.getByRole('button', { name: 'forget' }).click()
-        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
         expect(new URL(page.url()).searchParams.get('sr')).toBeNull()
         expect(Object.values(await communitiesKept(worker))).not.toContain('AskHistorians')
     })
@@ -1154,7 +1226,7 @@ test.describe('the removals page', () => {
         const options = await openPage('options.html')
         const [fromOptions] = await Promise.all([
             context.waitForEvent('page'),
-            options.getByRole('link', { name: 'see the ones moderators removed ↗' }).click(),
+            options.getByRole('link', { name: 'see the ones moderators or Reddit removed ↗' }).click(),
         ])
         await expect(fromOptions).toHaveURL(at)
         // A thread that no longer shows a comment read on it
@@ -1176,7 +1248,7 @@ test.describe('the removals page', () => {
         await expect(page.getByText(/^When a moderator removes a comment you read on a Reddit thread/)).toBeVisible()
         await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute('href', '/src/options.html#personal-archive')
         await turnOn(worker)
-        await expect(page.getByText('None yet. When moderators remove a post or comment you read, it shows here.')).toBeVisible()
+        await expect(page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.')).toBeVisible()
     })
 
     test('opens quickly with 5,000 copies kept', async ({ worker, openPage }) => {

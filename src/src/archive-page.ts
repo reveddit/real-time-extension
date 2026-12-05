@@ -6,19 +6,14 @@
 // stops, and the background tells it when the archive is turned off or
 // cleared, and when copies are dropped or forgotten.
 import browser from 'webextension-polyfill'
-import {
-    DELETED_AUTHOR,
-    getFullIDsFromPath,
-    isErasedText,
-    isPlaceholderText,
-    isTitleStandIn,
-    VIEWER_BLOCKED,
-} from './common'
+import { DELETED_AUTHOR, getFullIDsFromPath, isErasedText, isTitleStandIn, VIEWER_BLOCKED } from './common'
 import {
     attributeOf,
     commentIdOf,
     commentSelector,
+    isOldRedditTakedown,
     newRedditCommentEl,
+    newRedditMark,
     newRedditScore,
     newRedditTombstone,
     oldRedditCommentId,
@@ -64,17 +59,16 @@ const OLD_REDDIT_COMMENT = '.thing.comment'
 // A score, where the page shows one (comment-dom.ts newRedditScore, oldRedditScore)
 const withScore = (score: number | undefined) => (score === undefined ? {} : { score })
 
-// What an author's edit erased: words of "[deleted]" or "[removed]"
-// (isErasedText), or none at all, with nothing but empty wrappers left. Its copy
-// goes, as a deletion's does (the user, 11-30). A picture or anything else
-// unknown left in it isn't nothing.
+// What an author's edit erased: words of "[deleted]" or "[removed]", or
+// Reddit's own forms typed as words (isErasedText), or none at all, with
+// nothing but empty wrappers left. Its copy goes, as a deletion's does (the
+// user, 11-30). A picture or anything else unknown left in it isn't nothing.
+// Reddit's own stand-in, which its markup marks as its removal (comment-dom.ts
+// newRedditMark, oldRedditMark), is read before this, never as words.
 const isErased = (words: Element) => {
     const text = (words.textContent || '').trim()
     return isErasedText(text) || (!text && !words.querySelector(':not(div, p, span, br)'))
 }
-// Reddit's own stand-in for words it took away, such as "[ Removed by Reddit ]",
-// which neither replaces a copy nor drops it
-const isRedditStandIn = (text: string) => isPlaceholderText(text) && !isErasedText(text)
 // A tombstone's notice, should one ever sit where the words of an account
 // deleted since go: Reddit's, not the author's, so the same
 const NOTICE = /^comment (?:removed by (?:moderator|reddit)|deleted by user)$/i
@@ -100,7 +94,7 @@ const wordsOf = (words: Element | null | undefined, keep: boolean, author: strin
     const shown = (words.textContent || '').trim()
     if (author === DELETED_AUTHOR && NOTICE.test(shown)) return undefined
     if (isErased(words)) return 'erased'
-    if (!keep || isRedditStandIn(shown)) return undefined
+    if (!keep) return undefined
     const html = keptCommentHTML(words)
     if (html.length <= MAX_KEPT_HTML) return html
     const text = keptCommentText(words)
@@ -161,6 +155,10 @@ function oldRedditComment(el: Element, ctx: PageContext, seen: number, keep: boo
     if (!isKeepable(author, ctx)) return undefined
     const [linkPost, , , linkSubreddit] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
     if ((linkPost || ctx.post) !== ctx.post) return undefined
+    // Words Reddit marked as its own removal, never words or an erasure: its
+    // copy shows as that removal (archive-missing.ts oldRedditView), or, with
+    // no author shown, nothing changes
+    if (isOldRedditTakedown(el)) return undefined
     const html = wordsOf(el.querySelector(':scope > .entry .usertext-body .md'), keep, author)
     if (html === undefined || html === 'erased') return html
     const parent = el.parentElement?.closest(OLD_REDDIT_COMMENT)
@@ -222,9 +220,12 @@ class Arrival {
     private toSave: PageComment[] = []
     // The thread's title, once the page shows it, sent with its comments
     private title = ''
-    // Moderators' tombstones, by id: to ask about, and asked about
+    // Moderators' tombstones, and comments Reddit's mark is on, by id: to ask
+    // about, and asked about
     private toAsk = new Map<string, Element>()
     private asking = new Map<string, Element>()
+    // Of those, the ones Reddit's mark is on, each with the edit it shows
+    private marks = new Map<string, number>()
     private askAfter = 0
     // Comments whose page shows their author deleted them
     private toDrop = new Set<string>()
@@ -304,11 +305,23 @@ class Arrival {
         if (!ID.test(id)) return
         if (this.isNewReddit) {
             const tombstone = newRedditTombstone(el)
+            if (tombstone) this.marks.delete(id)
             if (tombstone === 'removed') this.toAsk.set(id, el)
             if (tombstone === 'deleted' && this.isOfThisThread(el)) this.toDrop.add(id)
             // Anything else is kept, even by an account deleted since, whose
             // comments Reddit still shows, by "[deleted]"
             if (tombstone) return
+            // Reddit's own removal, asked about as a moderator's tombstone is,
+            // with the edit it shows. Never the reader's own, or one Reddit
+            // hides from them.
+            const mark = newRedditMark(el)
+            if (mark !== undefined) {
+                if (isKeepable(el.getAttribute('author') || '', this.ctx)) {
+                    this.toAsk.set(id, el)
+                    this.marks.set(id, mark)
+                }
+                return
+            }
         } else if (!el.hasAttribute('data-author') && !el.hasAttribute('data-fullname')) {
             // A tombstone, with no author or fullname. Old reddit's
             // "[removed]" gets its copy, as a removal, with the comments the
@@ -361,7 +374,13 @@ class Arrival {
                 this.asking.set(id, this.toAsk.get(id)!)
                 this.toAsk.delete(id)
             }
-            message({ action: ARCHIVE_SHOW, post: this.ctx.post, ids }).then(answer => this.answered(ids, answer))
+            const marked = ids.filter(id => this.marks.has(id))
+            const reddit = marked.length
+                ? { reddit: Object.fromEntries(marked.map(id => [id, this.marks.get(id)])) }
+                : {}
+            message({ action: ARCHIVE_SHOW, post: this.ctx.post, ids, ...reddit }).then(answer =>
+                this.answered(ids, answer),
+            )
         }
         this.sendSoon()
     }
@@ -384,13 +403,14 @@ class Arrival {
         }
     }
 
-    // Only the tombstone reported, still on the page and still a moderator's,
-    // under the post this answer is for, on the page of that post
+    // Only the tombstone reported, still on the page and still a moderator's
+    // or bearing Reddit's mark, under the post this answer is for, on the page
+    // of that post
     private fill(tombstone: Element, copy: ShownCopy) {
         if (
             !tombstone.isConnected ||
             commentIdOf(tombstone) !== copy.id ||
-            newRedditTombstone(tombstone) !== 'removed' ||
+            (newRedditTombstone(tombstone) !== 'removed' && newRedditMark(tombstone) === undefined) ||
             attributeOf(tombstone, getMarkupConfig().commentPostAttributes) !== this.ctx.post ||
             !this.isOfThisThread(tombstone)
         ) {
@@ -413,6 +433,7 @@ class Arrival {
         this.queue.clear()
         this.toAsk.clear()
         this.asking.clear()
+        this.marks.clear()
         this.toDrop.clear()
         this.toSave = []
     }

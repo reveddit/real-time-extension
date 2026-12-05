@@ -469,7 +469,7 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         await background.send({ action: 'archive-check', post: 't3_abc123', ids: [removed, read(2).id] }, tab)
         const lines = (await savedLines()).slice(before)
         expect(lines.filter(line => line.includes('personal archive'))).toEqual([
-            '[reveddit] personal archive: a check found 1 removed, 0 deleted, 1 live, 0 unknown',
+            '[reveddit] personal archive: a check found 1 removed, 0 removed by Reddit, 0 deleted, 1 live, 0 unknown',
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000

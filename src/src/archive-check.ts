@@ -5,7 +5,7 @@
 // on its own page, signed out with no cookies at all and never through a tab
 // (www-fetcher.ts UNLINKED_KINDS), under a kind of page of its own, so a route
 // refused to checks never rests monitoring's reads. Only the comment's own
-// element decides (parse_html/new.ts ownCommentVerdict). Never while a second
+// element decides (parse_html/new.ts readOwnComment). Never while a second
 // account signs in, monitoring rests or a monitoring cycle runs (as the bridge
 // waits for one), one check at a time, a fixed gap between reads.
 import { getWwwHtmlFetcher, refusedOnEveryRoute } from './www-fetcher'
@@ -13,7 +13,8 @@ import {
     buildCommentThreadUrl,
     classifyCommentPage,
     FetchHtml,
-    ownCommentVerdict,
+    OwnCommentRead,
+    readOwnComment,
     solveChallenge,
 } from './parse_html/new'
 import { isViewerConnecting } from './viewer'
@@ -41,16 +42,16 @@ const readOwnPage = async (
     id: string,
     post: string,
     subreddit: string,
-): Promise<CheckVerdict> => {
+): Promise<OwnCommentRead> => {
     const url = buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
-    if (!url) return 'unknown'
+    if (!url) return { verdict: 'unknown' }
     const servedForComment = (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
     const html = await fetchHtml(url, servedForComment)
-    const verdict = ownCommentVerdict(html, id)
-    if (verdict !== 'unknown' || servedForComment(html)) return verdict
+    const read = readOwnComment(html, id)
+    if (read.verdict !== 'unknown' || servedForComment(html)) return read
     // Reddit's challenge, solved once, as page-verify solves it
     const solved = solveChallenge(html, url)
-    return solved ? ownCommentVerdict(await fetchHtml(solved, servedForComment), id) : 'unknown'
+    return solved ? readOwnComment(await fetchHtml(solved, servedForComment), id) : { verdict: 'unknown' }
 }
 
 // What a failed read says of the page itself, which says nothing of the
@@ -66,8 +67,16 @@ const pageRefusal = (err: unknown): 'gone' | 'gated' | undefined => {
 }
 
 type CheckStop = 'busy' | 'resting' | 'failed' | 'off'
+// The verdicts, and for each 'reddit' the edit its page showed, which the
+// background weighs before it answers (archive-background.ts checkThread)
 type OwnPagesRead =
-    | { verdicts: Record<string, CheckVerdict>; later: string[]; stopped?: CheckStop; gated?: boolean }
+    | {
+          verdicts: Record<string, CheckVerdict>
+          edits: Record<string, number>
+          later: string[]
+          stopped?: CheckStop
+          gated?: boolean
+      }
     | { error: 'busy' }
 
 // Reads each comment's own page in turn. Right before each read, after the gap:
@@ -82,6 +91,7 @@ export const readOwnPages = async (
     if (checking) return { error: 'busy' }
     checking = true
     const verdicts: Record<string, CheckVerdict> = {}
+    const edits: Record<string, number> = {}
     try {
         const session = workerSession()
         const stored: Record<string, any> | undefined = await session?.get(LAST_READ_KEY).catch(() => undefined)
@@ -92,17 +102,21 @@ export const readOwnPages = async (
             // Never longer than the gap, whatever the clock did since
             const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
             if (wait > 0) await sleep(wait)
-            if (!(await stillWanted())) return { verdicts, later: left(), stopped: 'off' }
-            if (isCycleInFlight() || (await isViewerConnecting())) return { verdicts, later: left(), stopped: 'busy' }
-            if (await isRateLimitedNow()) return { verdicts, later: left(), stopped: 'resting' }
+            if (!(await stillWanted())) return { verdicts, edits, later: left(), stopped: 'off' }
+            if (isCycleInFlight() || (await isViewerConnecting())) {
+                return { verdicts, edits, later: left(), stopped: 'busy' }
+            }
+            if (await isRateLimitedNow()) return { verdicts, edits, later: left(), stopped: 'resting' }
             fetchHtml ??= (await getWwwHtmlFetcher({ kind: 'archive' })).fetchHtml
             lastReadAt = Date.now()
             session?.set({ [LAST_READ_KEY]: lastReadAt }).catch(() => {})
             try {
-                verdicts[id] = await readOwnPage(fetchHtml, id, post, subreddit)
+                const { verdict, edited } = await readOwnPage(fetchHtml, id, post, subreddit)
+                verdicts[id] = verdict
+                if (edited !== undefined) edits[id] = edited
             } catch (err) {
                 // A 429 rests monitoring too
-                if (noteRateLimited(err)) return { verdicts, later: left(), stopped: 'resting' }
+                if (noteRateLimited(err)) return { verdicts, edits, later: left(), stopped: 'resting' }
                 const refusal = pageRefusal(err)
                 if (refusal === 'gone') {
                     verdicts[id] = 'unknown'
@@ -110,13 +124,13 @@ export const readOwnPages = async (
                 }
                 if (refusal === 'gated') {
                     comments.slice(i).forEach(c => (verdicts[c.id] = 'unknown'))
-                    return { verdicts, later: [], gated: true }
+                    return { verdicts, edits, later: [], gated: true }
                 }
                 // No page came back: the rest wait for another check
-                return { verdicts, later: left(), stopped: 'failed' }
+                return { verdicts, edits, later: left(), stopped: 'failed' }
             }
         }
-        return { verdicts, later: [] }
+        return { verdicts, edits, later: [] }
     } finally {
         checking = false
     }

@@ -100,7 +100,7 @@ describe('the removals page', () => {
         await vi.waitFor(() => expect(cards()).toBe(2))
         expect(document.querySelector('h1').textContent).toBe('Removed posts and comments you read')
         expect(text()).toContain(
-            "Other people's posts and comments that moderators removed after you read them. Your copies are kept only in this browser.",
+            "Other people's posts and comments that moderators or Reddit removed after you read them. Your copies are kept only in this browser.",
         )
         expect(text()).toContain('Your own posts and comments are on History ↗')
         const communities = Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
@@ -124,6 +124,42 @@ describe('the removals page', () => {
         ])
         expect(text()).not.toMatch(/monitor|track|alert|archive/i)
         expect(text()).not.toContain('reveddit')
+    })
+
+    // Reddit's own removals ("Reddit's own removals" in
+    // SUBREDDIT-REMOVALS-PLAN-2026-12.md): the pill a button, since a touch
+    // screen has no hover, that shows its warning on a line of its own
+    it('marks a removal Reddit made itself "Removed by Reddit", its warning against reposting on hover and on a press, and says where it was found', async () => {
+        await keepComments([comment('t1_red'), comment('t1_chk'), comment('t1_mod')])
+        await showCopies('t3_post', ['t1_red'], NOW - 60 * 60 * 1000, 'thread', new Map([['t1_red', true]]))
+        await showCopies('t3_post', ['t1_chk'], NOW - 2 * 60 * 60 * 1000, 'check', new Map([['t1_chk', true]]))
+        await showCopies('t3_post', ['t1_mod'], NOW - 3 * 60 * 60 * 1000, 'thread', new Map([['t1_mod', false]]))
+        const { text, cards, buttons, document } = await openRemovals()
+        await vi.waitFor(() => expect(cards()).toBe(3))
+        const warning = 'Reddit removed this itself. Your copy stays in this browser. Reposting it could put your account at risk.'
+        const pills = buttons('Removed by Reddit')
+        expect(pills).toHaveLength(2)
+        expect(pills.map(pill => [pill.title, pill.getAttribute('type'), pill.getAttribute('aria-expanded')])).toEqual([
+            [warning, 'button', 'false'],
+            [warning, 'button', 'false'],
+        ])
+        expect(text()).not.toContain(warning)
+        pills[0].click()
+        await vi.waitFor(() => expect(text()).toContain(warning))
+        expect(pills[0].getAttribute('aria-expanded')).toBe('true')
+        expect(text().split(warning)).toHaveLength(2)
+        pills[0].click()
+        await vi.waitFor(() => expect(text()).not.toContain(warning))
+        expect(pills[0].getAttribute('aria-expanded')).toBe('false')
+        // The moderators' removal keeps its pill, which shows nothing more
+        const moderators = Array.from(document.querySelectorAll('span')).filter(span => span.textContent === 'Removed by moderators')
+        expect(moderators.map(pill => pill.title)).toEqual(["Removed by the community's moderators"])
+        expect(text()).toMatch(/Found removed 1 hour ago, where Reddit's page showed its own removal\./)
+        expect(text()).toMatch(/Found removed 2 hours ago, by its own page on Reddit\./)
+        expect(text()).toMatch(/Found removed 3 hours ago, where the thread showed a moderator's removal\./)
+        const communities = Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
+        expect(communities).toEqual(['r/pics 3 removed'])
+        expect(text()).not.toMatch(/monitor|track|alert|archive/i)
     })
 
     it('says only when a removal was found before the page noted how', async () => {
@@ -241,7 +277,7 @@ describe('the removals page', () => {
 
     it('says none yet when nothing was found removed', async () => {
         const { text } = await openRemovals()
-        await vi.waitFor(() => expect(text()).toContain('None yet. When moderators remove a post or comment you read, it shows here.'))
+        await vi.waitFor(() => expect(text()).toContain('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'))
     })
 
     it.each([
