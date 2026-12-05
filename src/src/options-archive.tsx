@@ -57,7 +57,7 @@ export function PersonalArchive() {
   }, [drawn])
 
   // Shown at once, then written: the write's storage event confirms it
-  const change = (changes: { on?: boolean; days?: number }) => {
+  const change = (changes: { on?: boolean; days?: number; profiles?: boolean }) => {
     setSettings(was => was && { ...was, ...changes })
     setArchiveSettings(changes)
   }
@@ -76,6 +76,13 @@ export function PersonalArchive() {
               checked={settings.on}
               onChange={on => change({ on })}
             />
+            {settings.on && (
+              <CheckField
+                label="Keep posts and comments from every profile page I open"
+                checked={settings.profiles}
+                onChange={profiles => change({ profiles })}
+              />
+            )}
             <Field>
               <label>keep each copy for</label>
               <select value={settings.days} onChange={e => change({ days: Number(e.target.value) })}>

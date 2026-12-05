@@ -34,6 +34,7 @@ import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
 import { PostOnPage, PostsPage, showThreadPostCopy, threadPost, threadPostEl } from './archive-posts'
+import { ProfilePage } from './archive-profile'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_STATE,
@@ -52,6 +53,7 @@ import {
     PageComment,
     PagePost,
     postsPageOf,
+    profilePageOf,
     SEND_EVERY_MS,
     ShownCopy,
 } from './archive-messages'
@@ -556,7 +558,8 @@ class Arrival {
 }
 
 // The watch of the page now: a thread's, a community's comment page's
-// (archive-listing.ts), or one of its pages of posts (archive-posts.ts)
+// (archive-listing.ts), one of its pages of posts (archive-posts.ts), or a
+// person's profile page (archive-profile.ts)
 interface PageWatch {
     readonly path: string
     stopped: boolean
@@ -616,14 +619,16 @@ export async function startArchive(isNewReddit: boolean) {
     const path = window.location.pathname
     const [post, comment, , subreddit] = getFullIDsFromPath(path)
     // Threads, old reddit's comment page of one community (Step 2), which new
-    // reddit hasn't, and one community's pages of posts on either (Step 3);
-    // not profiles or other listings
+    // reddit hasn't, one community's pages of posts on either (Step 3), and a
+    // person's profile page, which the background says whether to keep (Step
+    // 4); not other listings
     const community = isNewReddit ? '' : listingCommunity(path)
     const postsPage = post ? undefined : postsPageOf(path)
-    if (!community && !postsPage && (!post || !subreddit)) return
+    const profile = post || community || postsPage ? undefined : profilePageOf(path)
+    if (!community && !postsPage && !profile && (!post || !subreddit)) return
     const start = starts
     const [state, stored] = await Promise.all([
-        message({ action: ARCHIVE_STATE }),
+        message({ action: ARCHIVE_STATE, ...(profile && { profile: profile.owner }) }),
         browser.storage.local.get({ last_logged_in_user: '' }).catch(() => ({}) as any),
     ])
     if (start !== starts || window.location.pathname !== path) return
@@ -637,6 +642,10 @@ export async function startArchive(isNewReddit: boolean) {
     // On: an offer still asking goes, and one its person answered here stays, saying it's on
     if (!invite?.turnedOnHere) dropInvite()
     const me = String(stored.last_logged_in_user || '')
+    if (profile) {
+        if (state.profile === true) current = new ProfilePage(isNewReddit, profile.owner, me, met, presentSeen)
+        return
+    }
     current = community
         ? new CommentPage(community, me, presentSeen)
         : postsPage
@@ -687,6 +696,14 @@ function listen(isNewReddit: boolean) {
             return
         }
         if (request?.action !== ARCHIVE_CHANGED) return
+        // The profiles switch alone: a profile page starts or stops keeping,
+        // what it read unsaved if it stops
+        if (request.profiles === true) {
+            if (!profilePageOf(window.location.pathname)) return
+            stopArchive(false)
+            startArchive(isNewReddit)
+            return
+        }
         if (!request.on || request.reset) {
             // Off, or cleared: what this page read goes unsaved, and its copies
             // come off the page and out of what Back puts back. Cleared while

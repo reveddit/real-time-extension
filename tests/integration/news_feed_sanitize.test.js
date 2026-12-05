@@ -222,6 +222,28 @@ describe('the messages and fields it keeps', () => {
         })
     })
 
+    // Step 4: a person's profile page, its comments' cards and what's read from them
+    it('keeps the names a profile page’s comments are read by, as each is named, and nothing else', async () => {
+        serve({
+            messages: [],
+            options: {
+                markup: {
+                    profile_comment_tags: ['shreddit-profile-comment2', 'bad tag', '1x', 'a"b'],
+                    profile_comment_id_attributes: ['comment-id2', 'a b'],
+                    profile_author_attributes: ['author-name2', '[x]'],
+                    profile_words_ids: ['-post-rtjson-content2', 'a.b', 'x"]', 'x'.repeat(41)],
+                },
+            },
+        })
+        await fetchNews({ force: true })
+        expect(cachedFeed().options.markup).toEqual({
+            profileCommentTags: ['shreddit-profile-comment2'],
+            profileCommentIdAttributes: ['comment-id2'],
+            profileAuthorAttributes: ['author-name2'],
+            profileWordsIds: ['-post-rtjson-content2'],
+        })
+    })
+
     it.each(['old.reddit.com', 'evil.example', 5, null, undefined])('drops a legacy_host of %j', async host => {
         serve({ messages: [], options: { legacy_host: host } })
         await fetchNews({ force: true })

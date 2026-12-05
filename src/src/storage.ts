@@ -244,16 +244,25 @@ export interface ArchiveSettings {
     on: boolean
     days: number
     resetAt: number
+    // Keep what every profile page opened lists (Step 4 of
+    // SUBREDDIT-REMOVALS-PLAN-2026-12.md), off by default
+    profiles: boolean
 }
-const ARCHIVE_DEFAULTS: ArchiveSettings = { on: false, days: 30, resetAt: 0 }
+const ARCHIVE_DEFAULTS: ArchiveSettings = { on: false, days: 30, resetAt: 0, profiles: false }
 export const archiveSettingsOf = (stored: any): ArchiveSettings => ({
     on: stored?.on === true,
     days: ARCHIVE_DAYS.includes(stored?.days) ? stored.days : ARCHIVE_DEFAULTS.days,
     resetAt: Number(stored?.resetAt) || 0,
+    profiles: stored?.profiles === true,
 })
 export const getArchiveSettings = (): Promise<ArchiveSettings> =>
     readLocal(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, archiveSettingsOf)
-export const setArchiveSettings = (changes: { on?: boolean; days?: number; cleared?: boolean }): Promise<void> =>
+export const setArchiveSettings = (changes: {
+    on?: boolean
+    days?: number
+    profiles?: boolean
+    cleared?: boolean
+}): Promise<void> =>
     updateLocal<ArchiveSettings>(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, stored => {
         const settings = archiveSettingsOf(stored)
         const off = (changes.on === false && settings.on) || changes.cleared
@@ -261,6 +270,7 @@ export const setArchiveSettings = (changes: { on?: boolean; days?: number; clear
             ...settings,
             ...('on' in changes && { on: changes.on }),
             ...('days' in changes && { days: changes.days }),
+            ...('profiles' in changes && { profiles: changes.profiles }),
             ...(off && { resetAt: Date.now() }),
         })
     })

@@ -103,6 +103,19 @@ describe("the personal archive's section", () => {
         await vi.waitFor(() => expect(link()).toBeUndefined())
     })
 
+    // Step 4: profile pages kept only by a choice of the person's, off by default
+    it('offers the profiles switch while it’s on, off by default, and follows a change made elsewhere', async () => {
+        const { document, control, storageChanged } = await openArchive({ personal_archive: { on: true } })
+        const LABEL = 'Keep posts and comments from every profile page I open'
+        const profiles = () => Array.from(document.querySelectorAll('label')).find(el => el.textContent === LABEL)
+        await vi.waitFor(() => expect(profiles()).toBeTruthy())
+        expect(control(LABEL, 'input').checked).toBe(false)
+        storageChanged({ personal_archive: { newValue: { on: true, profiles: true } } }, 'local')
+        await vi.waitFor(() => expect(control(LABEL, 'input').checked).toBe(true))
+        storageChanged({ personal_archive: { newValue: { on: false, profiles: true } } }, 'local')
+        await vi.waitFor(() => expect(profiles()).toBeUndefined())
+    })
+
     it('says what clearing history leaves', async () => {
         const { document } = await openArchive({ personal_archive: { on: true } })
         expect(document.body.textContent).toContain("Clearing the browser's history or site data doesn't remove them")

@@ -392,9 +392,9 @@ const indexesOf = async () => {
 const VERSION_2 = {
     version: 2,
     stores: ['comments', 'posts', 'stretches', 'threads', 'totals'],
-    comments: ['communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
+    comments: ['authorCreated', 'communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
     threads: ['lastVisit'],
-    posts: ['communityCreated', 'goneAt', 'lastSeen', 'removedAt'],
+    posts: ['authorCreated', 'communityCreated', 'goneAt', 'lastSeen', 'removedAt'],
 }
 
 describe('version 2 of the store (the removals page)', () => {
@@ -409,6 +409,7 @@ describe('version 2 of the store (the removals page)', () => {
                 post: 't3_other',
                 parent: 't3_other',
                 subreddit: 'AskHistorians',
+                author: 'Some_One',
                 removedAt: NOW - 2 * DAY,
             }),
         ]
@@ -421,10 +422,22 @@ describe('version 2 of the store (the removals page)', () => {
         expect(await archiveUsage()).toEqual({ comments: 3, posts: 0, bytes: 600 })
         closeArchiveStore()
         expect(await indexesOf()).toEqual(VERSION_2)
-        // Each record's community is its subreddit lowercased, and nothing else changes
+        // Each record's community is its subreddit lowercased, its author's key
+        // its author lowercased, if it has one (Step 4), and nothing else changes
         expect(await stored()).toEqual(
-            Object.fromEntries(comments.map(c => [c.id, { ...c, community: c.subreddit.toLowerCase() }])),
+            Object.fromEntries(
+                comments.map(c => [
+                    c.id,
+                    {
+                        ...c,
+                        community: c.subreddit.toLowerCase(),
+                        ...(c.author && { authorKey: c.author.toLowerCase() }),
+                    },
+                ]),
+            ),
         )
+        expect((await stored()).t1_c.authorKey).toBe('some_one')
+        expect(await stored()).not.toHaveProperty('t1_d.authorKey')
         expect(await threads()).toEqual(Object.fromEntries(threadRecords.map(t => [t.post, t])))
         expect(await stored('stretches', 'community')).toEqual({})
         // Found by the new index under its community, whatever the case it was read in

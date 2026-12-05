@@ -62,6 +62,16 @@ export interface MarkupConfig {
     // added finds them where Reddit moves them; neither can mark a comment.
     listingTableIds: string[]
     renderLineClasses: string[]
+    // New reddit's profile pages (archive-profile.ts, Step 4): the element of
+    // a comment's card, the attribute on it holding the comment's id, the
+    // attribute on an element in it naming its author, and the id of the box
+    // holding its words (Phase 0 rounds 3 and 4, saves 76 and 82). A name
+    // added finds them where Reddit moves them; a card is kept only by its
+    // profile's person, so none can keep another's comment.
+    profileCommentTags: string[]
+    profileCommentIdAttributes: string[]
+    profileAuthorAttributes: string[]
+    profileWordsIds: string[]
 }
 export interface RemovalMark {
     name: string
@@ -89,6 +99,12 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     // #siteTable, and the footer's <p class="bottommenu debuginfo">
     listingTableIds: ['siteTable'],
     renderLineClasses: ['debuginfo'],
+    // <shreddit-profile-comment comment-id>, its overflow menu's author-name,
+    // and <div id="-post-rtjson-content">
+    profileCommentTags: ['shreddit-profile-comment'],
+    profileCommentIdAttributes: ['comment-id'],
+    profileAuthorAttributes: ['author-name'],
+    profileWordsIds: ['-post-rtjson-content'],
 }
 
 // Each list's name in the feed
@@ -108,6 +124,10 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     moderatorViewAttributes: 'moderator_view_attributes',
     listingTableIds: 'listing_table_ids',
     renderLineClasses: 'render_line_classes',
+    profileCommentTags: 'profile_comment_tags',
+    profileCommentIdAttributes: 'profile_comment_id_attributes',
+    profileAuthorAttributes: 'profile_author_attributes',
+    profileWordsIds: 'profile_words_ids',
 }
 // The lists of names; removalMarks, whose entries carry values, is merged apart
 type NameField = Exclude<keyof MarkupConfig, 'removalMarks'>
@@ -124,6 +144,7 @@ const PATTERNS: Partial<Record<NameField, RegExp>> = {
     removalClasses: CLASS_NAME,
     listingTableIds: CLASS_NAME,
     renderLineClasses: CLASS_NAME,
+    profileWordsIds: CLASS_NAME,
 }
 const MAX_NAMES = 8
 

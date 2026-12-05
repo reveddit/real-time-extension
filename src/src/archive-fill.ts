@@ -180,15 +180,28 @@ ${HEAD_STYLES}
 export const ago = (ms: number) => getPrettyDate(Math.floor(Math.min(ms, Date.now()) / 1000))
 const fullTime = (ms: number) => new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
 // When the copy was stored, short in its line, and where, when pointed at:
-// on a community's comment page, for one read only there (held low 33)
+// on a community's comment page, for one read only there (held low 33), or on
+// its author's profile page (Step 4), or while watching its author, for one
+// the person never read
 export const copyDetail = (readAt: number) => `Your copy, stored ${ago(readAt)}`
-export const copyDetailTitle = (readAt: number, listedIn?: string) =>
-    `Stored locally in this browser when you read it` +
-    (listedIn ? ` on ${communityLabel(listedIn)}'s comment page` : '') +
-    `, ${fullTime(readAt)}`
+export const copyDetailTitle = ({
+    readAt,
+    listingOnly,
+    profileOnly,
+    subreddit,
+    author,
+}: Pick<ShownCopy, 'readAt' | 'listingOnly' | 'profileOnly' | 'subreddit' | 'author'>) =>
+    (profileOnly === 'watch'
+        ? `Stored locally in this browser while watching u/${author}`
+        : `Stored locally in this browser when you read it` +
+          (profileOnly === 'visit'
+              ? ` on u/${author}'s profile`
+              : listingOnly && subreddit
+                ? ` on ${communityLabel(subreddit)}'s comment page`
+                : '')) + `, ${fullTime(readAt)}`
 const storedLine = (copy: ShownCopy) => {
     const detail = element('span', 'detail', copyDetail(copy.readAt))
-    detail.title = copyDetailTitle(copy.readAt, copy.listingOnly ? copy.subreddit : undefined)
+    detail.title = copyDetailTitle(copy)
     return detail
 }
 

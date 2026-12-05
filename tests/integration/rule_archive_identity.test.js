@@ -16,6 +16,9 @@
 // saves bound to that community the same way, and its new posts alone are
 // judged (archive-new-posts.ts): their gaps, copies and checks come only from
 // a tab showing that community's new posts, and name only its posts.
+// A person's profile page (archive-profile.ts) is on www, old and sh reddit:
+// its saves and drops are bound to that person, kept only while the profiles
+// switch is on and never from the reader's own, and its state says which.
 //
 // Each row is one sender, or one way a batch meets the tab's threads. Add a row
 // for a new kind of sender, and a new message to ARCHIVE_PAGE_ACTIONS.
@@ -105,6 +108,14 @@ const MESSAGES = {
     },
     'archive-posts-show': { action: 'archive-posts-show', community: 'pics', ids: [POST], unsettled: true },
     'archive-posts-check': { action: 'archive-posts-check', community: 'pics', ids: [POST] },
+    'archive-profile-save': {
+        action: 'archive-profile-save',
+        owner: 'someone',
+        comments: [record('t1_a', POST, { parent: '' })],
+        posts: [postRecord({ author: 'someone' })],
+        titles: { [POST]: 'Why did the Romans build roads?' },
+    },
+    'archive-profile-drop': { action: 'archive-profile-drop', owner: 'someone', ids: ['t1_a'] },
 }
 const FORBIDDEN = { ok: false, error: 'forbidden' }
 // A community's comment page, and the address each message comes from
@@ -117,11 +128,23 @@ const POSTS_ACTIONS = ['archive-posts-save']
 const NEW_POSTS_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
     action => action.startsWith('archive-posts-') && !POSTS_ACTIONS.includes(action),
 )
+// And a person's profile page
+const PROFILE = '/user/someone/comments/'
+const PROFILE_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(action => action.startsWith('archive-profile-'))
 const THREAD_ACTIONS = ARCHIVE_PAGE_ACTIONS.filter(
-    action => !LISTING_ACTIONS.includes(action) && !action.startsWith('archive-posts-'),
+    action =>
+        !LISTING_ACTIONS.includes(action) &&
+        !action.startsWith('archive-posts-') &&
+        !PROFILE_ACTIONS.includes(action),
 )
 const addressOf = action =>
-    LISTING_ACTIONS.includes(action) ? LISTING : action.startsWith('archive-posts-') ? POSTS_PAGE : THREAD
+    LISTING_ACTIONS.includes(action)
+        ? LISTING
+        : action.startsWith('archive-posts-')
+          ? POSTS_PAGE
+          : PROFILE_ACTIONS.includes(action)
+            ? PROFILE
+            : THREAD
 
 // A tab's content script, as the browser describes it
 const tabSender = (url, tab = {}, frameId = 0) => ({
@@ -145,7 +168,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: true } })
     delete browserMock.storage.session
     chrome.extension.inIncognitoContext = false
     _resetArchiveBackground()
@@ -277,6 +300,39 @@ describe('who may reach the personal archive', () => {
                 WWW + '/r/pics+news/new/',
                 WWW + '/user/someone/submitted/',
                 'https://chat.reddit.com/r/pics/new/',
+            ]
+            for (const [i, address] of others.entries()) {
+                expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)
+            }
+        },
+    )
+
+    // Each refused address is a tab of its own, which never showed the page
+    it.each(PROFILE_ACTIONS)(
+        'takes %s from a www, an old reddit and an sh reddit profile page, and from no other page',
+        async action => {
+            const pages = [
+                '/user/someone/',
+                '/user/SomeOne/comments/',
+                '/user/someone/submitted/',
+                '/user/someone/overview',
+                '/u/someone/',
+                '/user/someone/comments/?sort=new',
+            ]
+            for (const host of [WWW, 'https://old.reddit.com', 'https://sh.reddit.com']) {
+                for (const page of pages) {
+                    expect(await background.send(MESSAGES[action], tabSender(host + page))).toMatchObject({ ok: true })
+                }
+            }
+            const others = [
+                WWW + THREAD,
+                WWW + LISTING,
+                WWW + POSTS_PAGE,
+                WWW + '/user/other/comments/',
+                WWW + '/user/someone/saved/',
+                WWW + '/user/someone/comments/abc123/a_post_on_a_profile/',
+                WWW + '/user/me/',
+                'https://chat.reddit.com/user/someone/',
             ]
             for (const [i, address] of others.entries()) {
                 expect(await background.send(MESSAGES[action], tabSender(address, { id: 20 + i }))).toEqual(FORBIDDEN)

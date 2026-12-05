@@ -120,6 +120,7 @@ describe('the store’s posts', () => {
             subreddit: 'Pics',
             community: 'pics',
             author: 'poster',
+            authorKey: 'poster',
             created: NOW - 2 * DAY,
             title: 'A question about the Romans',
             html: '<p>What did they eat?</p>',

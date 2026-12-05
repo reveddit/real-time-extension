@@ -1,0 +1,582 @@
+// Step 4 of SUBREDDIT-REMOVALS-PLAN-2026-12.md, its first part: a person's
+// profile page kept while the profiles switch is on (archive-profile.ts), never
+// the reader's own and never a moderator's view, its comments with no parent
+// and its posts as Step 3 keeps them, each marked as read on a profile
+// (profileOnly) until a thread page reads it; the background's answers bound to
+// that person (archive-background.ts); and the store's author key
+// (archive-store.ts), kept from the first real author. The page's code is wired
+// to the real background and store, on synthetic profile pages built from the
+// Phase 0 saves' structure (../reddit-markup.js). Nothing here reads Reddit.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+import 'fake-indexeddb/auto'
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { parseHTML, DOMParser } from 'linkedom'
+import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import {
+    POST,
+    OTHER_POST,
+    THREAD,
+    comment,
+    thread,
+    listed,
+    oldPost,
+    oldProfilePage,
+    profileBatch,
+    profileComment,
+    profileFeed,
+    profilePost,
+} from '../reddit-markup.js'
+import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { SEND_EVERY_MS } from '../../src/src/archive-messages'
+import {
+    archiveSettingsChanged,
+    handleArchiveMessage,
+    _resetArchiveBackground,
+} from '../../src/src/archive-background'
+import { keepComments, keepPosts, keptOfIds, dropCopies, closeArchiveStore } from '../../src/src/archive-store'
+
+const { startArchive, _resetArchivePage } = await import('../../src/src/archive-page')
+
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+const HOUR = 60 * MINUTE
+const NOW = Date.UTC(2026, 11, 5, 12)
+const OWNER = 'someone'
+const COMMENTS_TAB = `/user/${OWNER}/comments/`
+// The person's nth comment: one a minute from ten hours before NOW, its id
+// rising with its time, as Reddit's do
+const BASE = NOW - 10 * HOUR
+const idOf = n => `t1_p${n.toString(36).padStart(4, '0')}`
+const timeOf = n => BASE + n * MINUTE
+const wordsOf = n => `Words of ${idOf(n)}`
+// A time as new reddit's cards give it, to the microsecond
+const cardTime = ms => new Date(ms).toISOString().replace(/Z$/, '000+0000')
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => to - i)
+const card = (n, options = {}) =>
+    profileComment(idOf(n), {
+        author: OWNER,
+        created: cardTime(timeOf(n)),
+        text: wordsOf(n),
+        title: 'A thread of theirs',
+        score: n % 7,
+        ...options,
+    })
+const POST_A = 't3_pa0001'
+const POST_B = 't3_pa0002'
+const postCard = (id, options = {}) =>
+    profilePost(id, {
+        author: OWNER,
+        postTitle: `The post ${id}`,
+        created: cardTime(timeOf(50)),
+        text: `<p>Text of ${id}</p>`,
+        score: 5,
+        ...options,
+    })
+// As a page sends it, or a thread page: the person's comment on POST
+const record = (n, changes = {}) => ({
+    id: idOf(n),
+    post: POST,
+    parent: POST,
+    subreddit: 'pics',
+    author: OWNER,
+    created: timeOf(n),
+    html: `<p>${wordsOf(n)}</p>`,
+    seen: NOW - HOUR,
+    ...changes,
+})
+
+const freshStore = async () => {
+    closeArchiveStore()
+    await new Promise(resolve => {
+        const r = indexedDB.deleteDatabase('personal-archive')
+        r.onsuccess = r.onerror = r.onblocked = resolve
+    })
+}
+// Everything in one of the store's stores, as a test reads it: none before
+// anything was kept, when the store isn't made yet, and none is made here
+const stored = async (name, key) => {
+    const db = await new Promise(resolve => {
+        const r = indexedDB.open('personal-archive')
+        r.onupgradeneeded = () => r.transaction.abort()
+        r.onsuccess = () => resolve(r.result)
+        r.onerror = event => {
+            event.preventDefault?.()
+            resolve(undefined)
+        }
+    })
+    if (!db) return {}
+    try {
+        if (!db.objectStoreNames.contains(name)) return {}
+        const all = await new Promise(resolve => {
+            const r = db.transaction(name).objectStore(name).getAll()
+            r.onsuccess = () => resolve(r.result)
+        })
+        return Object.fromEntries(all.map(item => [item[key], item]))
+    } finally {
+        db.close()
+    }
+}
+const comments = () => stored('comments', 'id')
+const posts = () => stored('posts', 'id')
+const threads = () => stored('threads', 'post')
+
+// --- The page, with the background ---
+
+let document, sent, told, tabListeners, roots, here
+// The page's closed shadow roots, each kept as it's made
+const proto = parseHTML('<html></html>').window.HTMLElement.prototype
+const realAttach = proto.attachShadow
+// IndexedDB's own work, which fake time doesn't move
+const flush = async () => {
+    for (let i = 0; i < 25; i++) await new Promise(resolve => setImmediate(resolve))
+}
+const run = async ms => {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+        await flush()
+        await vi.advanceTimersByTimeAsync(Math.min(50, end - Date.now()))
+    }
+    await flush()
+}
+const fromTab = (id, url) => ({ tab: { id, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url })
+const settingsOf = (changes = {}) => ({ on: true, days: 30, resetAt: 0, profiles: true, ...changes })
+
+// A page load in tab 5, read at the clock's time, as a new document
+const load = async (body, { host = 'www.reddit.com', path = COMMENTS_TAB, search = '', wait } = {}) => {
+    _resetArchivePage()
+    const url = `https://${host}${path}${search}`
+    here = url
+    Object.defineProperty(performance, 'timeOrigin', { value: Date.now(), configurable: true })
+    const sender = fromTab(5, url)
+    tabListeners = []
+    browserMock.runtime.sendMessage = async message => {
+        sent.push(structuredClone(message))
+        return structuredClone(await handleArchiveMessage(structuredClone(message), sender))
+    }
+    browserMock.runtime.onMessage = { addListener: listener => tabListeners.push(listener) }
+    const newReddit = host !== 'old.reddit.com'
+    const parsed = parseHTML(
+        newReddit
+            ? `<!doctype html><html device="desktop"><body><shreddit-app><main>${body}</main></shreddit-app></body></html>`
+            : `<!doctype html><html><body>${body}</body></html>`,
+        { location: { pathname: path, search, origin: `https://${host}`, hostname: host, href: url } },
+    )
+    document = parsed.document
+    for (const [name, value] of Object.entries({
+        window: parsed.window,
+        document,
+        MutationObserver: parsed.window.MutationObserver,
+        Node: parsed.window.Node,
+        DOMParser,
+    })) {
+        vi.stubGlobal(name, value)
+    }
+    await startArchive(newReddit)
+    await run(wait ?? SEND_EVERY_MS + 500)
+}
+const sentOf = action => sent.filter(m => m.action === action)
+// Cards Reddit's script adds, made in the page's own document
+const fragment = html => {
+    const box = document.createElement('div')
+    box.innerHTML = html
+    return [...box.childNodes]
+}
+// The switch changed in options, as the background hears it
+const switchTo = async changes => {
+    const oldValue = __getLocalStorage()[ARCHIVE_SETTINGS_KEY]
+    const newValue = { ...oldValue, ...changes }
+    __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = newValue
+    archiveSettingsChanged({ [ARCHIVE_SETTINGS_KEY]: { oldValue, newValue } })
+    await run(SEND_EVERY_MS + 500)
+}
+
+const setUp = async (settings = settingsOf(), me = 'me') => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW })
+    __resetStorage({}, { last_logged_in_user: me, [ARCHIVE_SETTINGS_KEY]: settings })
+    delete browserMock.storage.session
+    _resetArchiveBackground()
+    sent = []
+    told = []
+    roots = new Map()
+    globalThis.fetch = vi.fn(async () => {
+        throw new Error('nothing here reads Reddit')
+    })
+    proto.attachShadow = function (init) {
+        const root = realAttach.call(this, init)
+        roots.set(this, root)
+        return root
+    }
+    // What the background tells Reddit's tabs reaches this one
+    browserMock.tabs.query = async () => [{ id: 5, url: here }]
+    browserMock.tabs.sendMessage = async (_, message) => {
+        told.push(structuredClone(message))
+        tabListeners.forEach(listener => listener(structuredClone(message)))
+    }
+    await freshStore()
+}
+const tearDown = () => {
+    _resetArchivePage()
+    proto.attachShadow = realAttach
+    delete performance.timeOrigin
+    delete browserMock.tabs.sendMessage
+    closeArchiveStore()
+    vi.useRealTimers()
+}
+
+describe('a person’s profile page, kept while the profiles switch is on', () => {
+    beforeEach(() => setUp())
+    afterEach(tearDown)
+
+    it('keeps their comments on new reddit, those in the feed’s load-more observer too, each with no parent, its thread’s title and where it was read', async () => {
+        await load(profileFeed(range(101, 108).map(n => card(n)), { observed: 3 }))
+        expect(sent[0]).toEqual({ action: 'archive-state', profile: OWNER })
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual(range(101, 108).map(idOf).sort())
+        expect(kept[idOf(108)]).toEqual({
+            id: idOf(108),
+            post: POST,
+            parent: '',
+            subreddit: 'pics',
+            community: 'pics',
+            authorKey: OWNER,
+            profileOnly: 'visit',
+            author: OWNER,
+            created: timeOf(108),
+            score: 108 % 7,
+            html: `<p>${wordsOf(108)}</p>`,
+            firstSeen: NOW,
+            readAt: NOW,
+            lastSeen: NOW,
+            bytes: expect.any(Number),
+        })
+        expect((await threads())[POST]).toMatchObject({ title: 'A thread of theirs', count: 8 })
+        // One batch, bound to the person
+        expect(sentOf('archive-profile-save')).toHaveLength(1)
+        expect(sentOf('archive-profile-save')[0]).toMatchObject({ owner: OWNER, posts: [] })
+    })
+
+    it('keeps the cards of a batch Reddit adds as the person scrolls, those in its load-more observer too', async () => {
+        await load(profileFeed(range(107, 108).map(n => card(n)), { after: idOf(107) }))
+        vi.setSystemTime(NOW + MINUTE)
+        document
+            .querySelector('faceplate-partial[slot="load-after"]')
+            .replaceWith(...fragment(profileBatch(range(103, 106).map(n => card(n)), { observed: 2, after: idOf(103) })))
+        await run(SEND_EVERY_MS + 500)
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual(range(103, 108).map(idOf).sort())
+        // Each seen when it came
+        expect(kept[idOf(108)].firstSeen).toBe(NOW)
+        expect(kept[idOf(104)].firstSeen).toBeGreaterThanOrEqual(NOW + MINUTE)
+        expect(kept[idOf(104)].profileOnly).toBe('visit')
+    })
+
+    it('keeps their posts from the posts tab with their text, and the overview’s posts and comments alike', async () => {
+        await load(profileFeed([postCard(POST_A), postCard(POST_B, { text: undefined })]), {
+            path: `/user/${OWNER}/submitted/`,
+        })
+        let kept = await posts()
+        expect(kept[POST_A]).toMatchObject({
+            author: OWNER,
+            authorKey: OWNER,
+            community: 'pics',
+            title: `The post ${POST_A}`,
+            html: `<p>Text of ${POST_A}</p>`,
+            score: 5,
+            profileOnly: 'visit',
+            readAt: NOW,
+        })
+        // A post with no text slot has no text
+        expect(kept[POST_B]).toMatchObject({ html: '', profileOnly: 'visit' })
+        expect(await comments()).toEqual({})
+        await freshStore()
+        await load(profileFeed([card(103), postCard(POST_A), card(102)]), { path: `/user/${OWNER}/` })
+        kept = await posts()
+        expect(Object.keys(kept)).toEqual([POST_A])
+        expect(Object.keys(await comments()).sort()).toEqual([idOf(102), idOf(103)])
+    })
+
+    it('keeps their comments and posts on old reddit, the posts without their text', async () => {
+        await load(
+            oldProfilePage([
+                listed(idOf(103), timeOf(103), { author: OWNER, text: wordsOf(103), title: 'A thread of theirs' }),
+                oldPost(POST_A, { author: OWNER, title: `The post ${POST_A}`, created: timeOf(102), score: 3 }),
+                listed(idOf(101), timeOf(101), { author: OWNER, text: wordsOf(101), post: OTHER_POST }),
+            ]),
+            { host: 'old.reddit.com', path: `/user/${OWNER}/` },
+        )
+        const kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(101), idOf(103)])
+        expect(kept[idOf(103)]).toMatchObject({
+            post: POST,
+            parent: '',
+            author: OWNER,
+            authorKey: OWNER,
+            created: Math.floor(timeOf(103) / 1000) * 1000,
+            html: `<p>${wordsOf(103)}</p>`,
+            profileOnly: 'visit',
+        })
+        expect(kept[idOf(101)].post).toBe(OTHER_POST)
+        expect((await threads())[POST].title).toBe('A thread of theirs')
+        // Listed without its text, as old reddit's pages of posts list a post (held low 168)
+        expect((await posts())[POST_A]).toMatchObject({ html: '', textUnread: true, profileOnly: 'visit', score: 3 })
+    })
+
+    it('keeps only the person’s own cards', async () => {
+        await load(
+            profileFeed([
+                card(104),
+                card(103, { author: 'someone_else' }),
+                postCard(POST_A, { author: 'someone_else' }),
+                card(102, { author: 'SomeOne' }),
+            ]),
+            { path: `/user/${OWNER}/` },
+        )
+        expect(Object.keys(await comments()).sort()).toEqual([idOf(102), idOf(104)])
+        expect(await posts()).toEqual({})
+    })
+
+    it('never keeps the reader’s own profile, whatever case its address is in', async () => {
+        await setUp(settingsOf(), 'SomeOne')
+        await load(profileFeed([card(104), postCard(POST_A)]), { path: '/user/someONE/comments/' })
+        expect(sent).toEqual([{ action: 'archive-state', profile: 'someONE' }])
+        expect(await comments()).toEqual({})
+        // Nor what a page sends anyway
+        expect(
+            await handleArchiveMessage(
+                { action: 'archive-profile-save', owner: 'someone', comments: [record(104, { parent: '' })] },
+                fromTab(5, here),
+            ),
+        ).toEqual({ ok: false, error: 'off' })
+        expect(await comments()).toEqual({})
+    })
+
+    it('keeps nothing with the switch off, nor with the archive off', async () => {
+        await setUp(settingsOf({ profiles: false }))
+        await load(profileFeed([card(104), postCard(POST_A)]))
+        expect(sent).toEqual([{ action: 'archive-state', profile: OWNER }])
+        await setUp(settingsOf({ on: false }))
+        await load(profileFeed([card(104), postCard(POST_A)]))
+        expect(sent).toEqual([{ action: 'archive-state', profile: OWNER }])
+        expect(await comments()).toEqual({})
+        expect(await posts()).toEqual({})
+    })
+
+    it('keeps nothing with the remote switch for profile pages off', async () => {
+        __getLocalStorage().dev_disable_archive_profiles = true
+        await load(profileFeed([card(104), postCard(POST_A)]))
+        expect(sent).toEqual([{ action: 'archive-state', profile: OWNER }])
+        expect(await comments()).toEqual({})
+    })
+
+    // K2, and held low 172: a profile reads a moderator's view, and K2's marks
+    // on a comment's card (a post card's marks are read from 4b on)
+    it('keeps nothing on a moderator’s view, nor a comment K2’s marks show removed', async () => {
+        await load(
+            '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>' +
+                profileFeed([card(104), postCard(POST_A)]),
+        )
+        expect(sent).toEqual([{ action: 'archive-state', profile: OWNER }])
+        await load(profileFeed([card(104), card(103, { verdict: 'MOD_REMOVED' }), card(102)]))
+        expect(Object.keys(await comments()).sort()).toEqual([idOf(102), idOf(104)])
+    })
+
+    it('drops the copy of a comment it lists erased, as a thread page does, and only the person’s', async () => {
+        await keepComments([record(103), record(102), record(101, { author: 'someone_else' })])
+        await load(profileFeed([card(104), card(103, { text: '[deleted]' }), card(102, { html: '<p> </p>' })]))
+        const kept = await comments()
+        expect(kept).not.toHaveProperty(idOf(103))
+        expect(kept).not.toHaveProperty(idOf(102))
+        expect(kept[idOf(104)]).toMatchObject({ profileOnly: 'visit' })
+        expect(told).toContainEqual({ action: 'archive-dropped', ids: [idOf(103), idOf(102)] })
+        // Bound to the person: another's copy stays
+        expect(
+            await handleArchiveMessage(
+                { action: 'archive-profile-drop', owner: OWNER, ids: [idOf(101)] },
+                fromTab(5, here),
+            ),
+        ).toEqual({ ok: true, dropped: 0 })
+        expect((await comments())[idOf(101)]).toMatchObject({ html: `<p>${wordsOf(101)}</p>` })
+    })
+
+    it('starts when the switch is turned on, reading the cards already there, and stops when it’s turned off', async () => {
+        await setUp(settingsOf({ profiles: false }))
+        await load(profileFeed([card(104), card(103)]))
+        expect(await comments()).toEqual({})
+        vi.setSystemTime(NOW + MINUTE)
+        await switchTo({ profiles: true })
+        expect(told).toContainEqual({ action: 'archive-changed', on: true, profiles: true })
+        let kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
+        expect(kept[idOf(104)].firstSeen).toBe(NOW + MINUTE)
+        // Off again: what it reads after is kept nowhere
+        await switchTo({ profiles: false })
+        document.querySelector('shreddit-feed').append(...fragment(`<article>${card(102)}</article>`))
+        await run(SEND_EVERY_MS + 500)
+        kept = await comments()
+        expect(Object.keys(kept).sort()).toEqual([idOf(103), idOf(104)])
+        expect(sentOf('archive-profile-save')).toHaveLength(1)
+    })
+})
+
+describe('a copy read only on a profile, on its thread page', () => {
+    beforeEach(() => setUp())
+    afterEach(tearDown)
+
+    const note = () => [...roots].find(([host]) => host.className === 'rev-archive-note' && host.isConnected)?.[1]
+    const noteText = () => note()?.querySelector('.note')?.textContent || ''
+
+    it('shows at once in grey in the note, where its place isn’t known, saying where it was read', async () => {
+        await load(profileFeed(range(101, 103).map(n => card(n))))
+        vi.setSystemTime(NOW + HOUR)
+        // The whole thread, without 102
+        await load(thread([comment(idOf(101)), comment(idOf(103))]), { path: THREAD })
+        expect(noteText()).toContain("1 comment you read isn't shown on Reddit now")
+        expect(noteText()).toContain("One whose place isn't on the page:")
+        const host = [...roots.keys()].find(
+            el =>
+                el.classList?.contains('rev-kept-copy') &&
+                roots.get(el).querySelector('.copy')?.textContent.includes(wordsOf(102)),
+        )
+        expect(roots.get(host).querySelector('.label').textContent).toBe('Removed or deleted')
+        expect(roots.get(host).querySelector('.detail').title).toMatch(
+            /^Stored locally in this browser when you read it on u\/someone's profile, /,
+        )
+        // Read on the thread now, the others are no longer only a profile's
+        const kept = await comments()
+        expect(kept[idOf(101)]).not.toHaveProperty('profileOnly')
+        expect(kept[idOf(102)].profileOnly).toBe('visit')
+    })
+})
+
+describe('the store’s profile fields', () => {
+    beforeEach(freshStore)
+    afterEach(() => closeArchiveStore())
+
+    it('marks a copy read on a profile until a thread page reads it, naming the latest page only a listing or profile read', async () => {
+        await keepComments([record(1, { parent: '' })], new Map(), 'profile')
+        expect((await comments())[idOf(1)].profileOnly).toBe('visit')
+        // A community's comment page then: the latest page it was read on
+        await keepComments([record(1, { parent: '', seen: NOW })], new Map(), 'listing')
+        expect((await comments())[idOf(1)]).toMatchObject({ listingOnly: true })
+        expect((await comments())[idOf(1)]).not.toHaveProperty('profileOnly')
+        await keepComments([record(1, { parent: '', seen: NOW + 1 })], new Map(), 'profile')
+        expect((await comments())[idOf(1)]).toMatchObject({ profileOnly: 'visit' })
+        expect((await comments())[idOf(1)]).not.toHaveProperty('listingOnly')
+        // Its thread page: no longer only a profile's, and a profile read after leaves it so
+        await keepComments([record(1, { seen: NOW + 2 })])
+        expect((await comments())[idOf(1)]).not.toHaveProperty('profileOnly')
+        expect((await comments())[idOf(1)].parent).toBe(POST)
+        await keepComments([record(1, { parent: '', seen: NOW + 3 })], new Map(), 'profile')
+        expect((await comments())[idOf(1)]).not.toHaveProperty('profileOnly')
+        expect((await comments())[idOf(1)].parent).toBe(POST)
+    })
+
+    it('marks a post read on a profile the same way', async () => {
+        const post = { id: POST_A, subreddit: 'Pics', author: 'SomeOne', created: timeOf(1), title: 'A title', score: 1 }
+        await keepPosts([{ ...post, html: '<p>Text</p>', seen: NOW - HOUR }], 'profile')
+        expect((await posts())[POST_A]).toMatchObject({ profileOnly: 'visit', authorKey: 'someone' })
+        await keepPosts([{ ...post, seen: NOW - 1 }], 'new')
+        expect((await posts())[POST_A]).toMatchObject({ listingOnly: true })
+        expect((await posts())[POST_A]).not.toHaveProperty('profileOnly')
+        await keepPosts([{ ...post, html: '<p>Text</p>', seen: NOW }], 'thread')
+        expect((await posts())[POST_A]).not.toHaveProperty('listingOnly')
+        await keepPosts([{ ...post, seen: NOW + 1 }], 'profile')
+        expect((await posts())[POST_A]).not.toHaveProperty('profileOnly')
+    })
+
+    // Held low 178: a deleted account's item read live names its author "[deleted]"
+    it('keeps the author’s key from the first real author, over a later read naming the account deleted', async () => {
+        await keepComments([record(1, { author: 'SomeOne' })])
+        await keepComments([record(1, { author: '[deleted]', seen: NOW })])
+        expect((await comments())[idOf(1)]).toMatchObject({ author: '[deleted]', authorKey: 'someone' })
+        const post = { id: POST_A, subreddit: 'pics', created: timeOf(1), title: 'A title', html: '<p>Text</p>' }
+        await keepPosts([{ ...post, author: 'SomeOne', seen: NOW - HOUR }], 'thread')
+        await keepPosts([{ ...post, author: '[deleted]', seen: NOW }], 'thread')
+        expect((await posts())[POST_A]).toMatchObject({ author: '[deleted]', authorKey: 'someone' })
+        // One first read with its account deleted has only that
+        await keepComments([record(2, { author: '[deleted]' })])
+        expect((await comments())[idOf(2)].authorKey).toBe('[deleted]')
+    })
+
+    it('finds copies by id, never a dropped one’s bare record', async () => {
+        // 2's reply holds up a bare record of it
+        await keepComments([record(1), record(2), record(3, { parent: idOf(2) })])
+        await dropCopies(POST, [idOf(2)], NOW)
+        expect((await comments())[idOf(2)]).toMatchObject({ deletedAt: NOW, html: '' })
+        expect((await keptOfIds([idOf(1), idOf(2), idOf(3), idOf(4)])).map(kept => kept.id)).toEqual([
+            idOf(1),
+            idOf(3),
+        ])
+    })
+})
+
+describe('what the background takes from a profile page', () => {
+    beforeEach(async () => {
+        await setUp()
+        here = `https://www.reddit.com${COMMENTS_TAB}`
+    })
+    afterEach(tearDown)
+
+    const state = (profile, url = here, tab = 5) =>
+        handleArchiveMessage({ action: 'archive-state', profile }, fromTab(tab, url))
+    const save = (request, url = here) =>
+        handleArchiveMessage({ action: 'archive-profile-save', owner: OWNER, ...request }, fromTab(5, url))
+
+    it('says whether the profile a page shows is kept, and refuses one it doesn’t show', async () => {
+        expect(await state(OWNER)).toEqual({ ok: true, on: true, profile: true })
+        expect(await state('SomeOne')).toEqual({ ok: true, on: true, profile: true })
+        expect(await state('someone_else')).toEqual({ ok: false, error: 'forbidden' })
+        expect(await state('some one')).toEqual({ ok: false, error: 'forbidden' })
+        expect(await state(5)).toEqual({ ok: false, error: 'forbidden' })
+        // A tab of its own, which never showed the profile
+        expect(await state(OWNER, `https://www.reddit.com${THREAD}`, 7)).toEqual({ ok: false, error: 'forbidden' })
+        // A thread page asks as before
+        expect(
+            await handleArchiveMessage({ action: 'archive-state' }, fromTab(6, `https://www.reddit.com${THREAD}`)),
+        ).toEqual({ ok: true, on: true })
+        __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = settingsOf({ profiles: false })
+        _resetArchiveBackground()
+        expect(await state(OWNER)).toEqual({ ok: true, on: true, profile: false })
+        __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = settingsOf()
+        __getLocalStorage().last_logged_in_user = 'SOMEONE'
+        _resetArchiveBackground()
+        expect(await state(OWNER)).toEqual({ ok: true, on: true, profile: false })
+    })
+
+    it('keeps only the person’s comments with no parent and their posts, and titles only of threads it keeps a comment of', async () => {
+        expect(
+            await save({
+                comments: [
+                    record(104, { parent: '' }),
+                    record(103, { parent: '', author: 'someone_else' }),
+                    record(102, { parent: POST }),
+                    record(101, { parent: '', author: 'SOMEONE', post: OTHER_POST }),
+                ],
+                posts: [
+                    { id: POST_A, subreddit: 'pics', author: OWNER, created: timeOf(1), title: 'Theirs', seen: NOW },
+                    { id: POST_B, subreddit: 'pics', author: 'someone_else', created: timeOf(1), title: 'Not', seen: NOW },
+                ],
+                titles: { [POST]: 'A thread of theirs', t3_nothere: 'Another', [OTHER_POST]: '[ Removed by moderator ]' },
+            }),
+        ).toEqual({ ok: true, kept: 3 })
+        expect(Object.keys(await comments()).sort()).toEqual([idOf(101), idOf(104)])
+        expect(Object.keys(await posts())).toEqual([POST_A])
+        const titled = await threads()
+        expect(titled[POST].title).toBe('A thread of theirs')
+        expect(titled[OTHER_POST]).not.toHaveProperty('title')
+        expect(titled).not.toHaveProperty('t3_nothere')
+    })
+
+    it('refuses a batch past its size, or of the wrong shape', async () => {
+        const many = range(1, 501).map(n => record(n, { parent: '' }))
+        expect(await save({ comments: many })).toEqual({ ok: false, error: 'forbidden' })
+        expect(await save({ comments: 'all' })).toEqual({ ok: false, error: 'forbidden' })
+        expect(await save({ posts: {} })).toEqual({ ok: false, error: 'forbidden' })
+        expect(await save({ comments: [], titles: ['x'] })).toEqual({ ok: false, error: 'forbidden' })
+        expect(await save({ owner: '../me', comments: [] })).toEqual({ ok: false, error: 'forbidden' })
+        expect(await comments()).toEqual({})
+    })
+})

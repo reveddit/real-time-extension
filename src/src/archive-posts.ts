@@ -251,12 +251,24 @@ export const cardPost = (
     me: string,
     seen: number,
 ): PagePost | undefined => {
+    const post = listedPost(isNewReddit, el, me, seen, community)
+    return post && sameCommunity(post.subreddit, community) ? post : undefined
+}
+// The same of a card of any community, as a person's profile page lists them
+// (Step 4, archive-profile.ts), its community the card's own
+export const listedPost = (
+    isNewReddit: boolean,
+    el: Element,
+    me: string,
+    seen: number,
+    community = '',
+): PagePost | undefined => {
     const id = isNewReddit
         ? attributeOf(el, getMarkupConfig().postIdAttributes)
         : el.getAttribute('data-fullname') || ''
     if (!POST.test(id) || (!isNewReddit && el.getAttribute('data-promoted') === 'true')) return undefined
     const shown = (isNewReddit ? newRedditPost : oldRedditPost)(el, id, community, { me }, seen)
-    if (shown?.state !== 'live' || !sameCommunity(shown.post.subreddit, community)) return undefined
+    if (shown?.state !== 'live') return undefined
     if (isNewReddit && el.getAttribute('view-type') === WHOLE_TEXT_VIEW && shown.post.html) return shown.post
     const { html: _, ...listed } = shown.post
     return listed

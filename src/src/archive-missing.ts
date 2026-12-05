@@ -807,8 +807,9 @@ export class MissingComments {
         style.textContent = NOTE_STYLES
         const inThread = entries.filter(entry => !entry.inNote)
         const inNote = entries.filter(entry => entry.inNote)
-        // Not "here" when one was read only on a community's comment page
-        const where = entries.some(entry => entry.copy.listingOnly) ? '' : ' here'
+        // Not "here" when one was read only on a community's comment page or
+        // a person's profile page
+        const where = entries.some(entry => entry.copy.listingOnly || entry.copy.profileOnly) ? '' : ' here'
         const lines = [
             fromLine(),
             entries.length &&

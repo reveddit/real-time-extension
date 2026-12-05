@@ -87,6 +87,23 @@ const ARCHIVE_MESSAGE = {
     },
     'archive-posts-show': { community: 'pics', ids: ['t3_a'], unsettled: true },
     'archive-posts-check': { community: 'pics', ids: ['t3_a'] },
+    'archive-profile-save': {
+        owner: 'someone',
+        comments: [
+            {
+                id: 't1_a',
+                post: 't3_a',
+                parent: '',
+                subreddit: 'pics',
+                author: 'someone',
+                created: 1000,
+                html: '<p>Words</p>',
+                seen: 2000,
+            },
+        ],
+        posts: [],
+    },
+    'archive-profile-drop': { owner: 'someone', ids: ['t1_a'] },
 }
 const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
@@ -111,7 +128,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+    __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: true } })
     for (const value of Object.values(store)) if (vi.isMockFunction(value)) value.mockClear()
 })
 
@@ -153,6 +170,13 @@ describe('what reveddit.com can ask the extension', () => {
             await background.send(withArchive(action), { tab: { id: 9, url }, frameId: 0, url })
         }
         expect(storeCalls().sort()).toEqual(['keptPostsIn', 'postsGaps', 'recordPostChecks', 'showListedPosts'])
+    })
+
+    it('and so does a person’s profile page, with the profiles switch on', async () => {
+        const url = 'https://www.reddit.com/user/someone/comments/'
+        await background.send(withArchive('archive-profile-save'), { tab: { id: 10, url }, frameId: 0, url })
+        await background.send(withArchive('archive-profile-drop'), { tab: { id: 10, url }, frameId: 0, url })
+        expect(storeCalls()).toEqual(expect.arrayContaining(['keepComments', 'keptOfIds', 'dropCopies']))
     })
 
     it('and so does a thread page’s post', async () => {

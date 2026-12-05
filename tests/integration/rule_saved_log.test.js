@@ -411,6 +411,9 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         score: 1,
         seen: Date.now(),
     })
+    // A person's profile page (Step 4), and what it lists of theirs
+    const PROFILE_URL = 'https://www.reddit.com/user/someauthor/comments/'
+    const profileTab = { tab: { id: 9, url: PROFILE_URL }, frameId: 0, url: PROFILE_URL }
     const NAMED = /t1_|t3_|abc123|secretsub|someauthor|comments\//
     const REMOVALS_URL = 'chrome-extension://fakeid/src/removals.html'
     const removalsPage = { url: REMOVALS_URL, tab: { id: 8, url: REMOVALS_URL } }
@@ -508,6 +511,28 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
                 ),
         ],
         [
+            "a profile page's batch every 3 seconds",
+            i =>
+                background.send(
+                    {
+                        action: 'archive-profile-save',
+                        owner: 'someauthor',
+                        comments: [listedRead(i), listedRead(i + 1000)],
+                        posts: [listedPost(i)],
+                        titles: { t3_abc123: 'A title someone read' },
+                    },
+                    profileTab,
+                ),
+        ],
+        [
+            "its erasures' drops every 3 seconds",
+            i =>
+                background.send(
+                    { action: 'archive-profile-drop', owner: 'someauthor', ids: [read(i).id] },
+                    profileTab,
+                ),
+        ],
+        [
             'a batch every 3 seconds that a full disk refuses',
             i => background.send({ action: 'archive-save', comments: [read(i)] }, tab),
             fullDisk,
@@ -524,7 +549,7 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
     ]
 
     beforeEach(async () => {
-        __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = { on: true, days: 30, resetAt: 0 }
+        __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = { on: true, days: 30, resetAt: 0, profiles: true }
         _resetArchiveBackground()
         await clearArchive()
     })

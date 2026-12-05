@@ -636,6 +636,11 @@ test.describe('the personal archive', () => {
         await expect.poll(settings).toMatchObject({ on: true, days: 30 })
         await row('keep each copy for').locator('select').selectOption('7')
         await expect.poll(settings).toMatchObject({ on: true, days: 7 })
+        // Profile pages only by a choice of the person's, off until then (Step 4)
+        const profiles = row('Keep posts and comments from every profile page I open').locator('input[type="checkbox"]')
+        await expect(profiles).not.toBeChecked()
+        await profiles.check()
+        await expect.poll(settings).toMatchObject({ on: true, days: 7, profiles: true })
         // Not with the page's save, which writes the synced options whole
         expect(await worker.evaluate(() => chrome.storage.sync.get('options').then(r => r.options))).toEqual(options)
         await expect(page.getByText('No comments kept yet.')).toBeVisible()
@@ -1660,12 +1665,13 @@ test.describe('the removals page', () => {
         expect(after).toMatchObject({
             version: 2,
             stores: ['comments', 'posts', 'stretches', 'threads', 'totals'],
-            indexes: ['communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
+            indexes: ['authorCreated', 'communityCreated', 'goneAt', 'lastSeen', 'post', 'removedAt'],
             count: COUNT,
         })
         expect(after.first).toMatchObject({
             id: 't1_v0',
             community: 'pics',
+            authorKey: 'someone',
             removedAt: expect.any(Number),
             checkedAt: expect.any(Number),
             bytes: 600,

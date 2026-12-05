@@ -14,9 +14,12 @@
 // third store keeps, for the note's link back. Step 3's posts have a store of
 // their own, apart from threads, whose lastVisit a post glimpsed on a list
 // mustn't move, with a running count and size in a fifth (totals), so the cap
-// and the usage line read no post records.
+// and the usage line read no post records. Step 4 finds comments and posts by
+// their author too, lowercased, and time: a person's profile page in one
+// range.
 import {
     CheckVerdict,
+    CommentSource,
     compareIds,
     KeptRef,
     LISTED_AFTER_MS,
@@ -28,11 +31,12 @@ import {
     PagePost,
     PostSource,
     PostsGap,
+    ProfileOnly,
     RemovalHow,
     RemovalsCommunity,
     RemovedCopy,
 } from './archive-messages'
-import { isTitleStandIn } from './common'
+import { DELETED_AUTHOR, isTitleStandIn } from './common'
 
 const DB_NAME = 'personal-archive'
 const DB_VERSION = 2
@@ -48,6 +52,9 @@ const BY_GONE_AT = 'goneAt'
 // The community, lowercased, with when each comment was posted: a listing
 // page's stretch in one range
 const BY_COMMUNITY_CREATED = 'communityCreated'
+// The author, lowercased, with when each was posted: a person's profile page's
+// stretch in one range (Step 4)
+const BY_AUTHOR_CREATED = 'authorCreated'
 // Each community's first-page stretches, by the community lowercased
 const STRETCHES = 'stretches'
 // Step 3's posts, by id, found as comments are: by when they were found
@@ -62,9 +69,19 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     // Its subreddit lowercased, for the index by community and time. A record
     // kept before version 2 gets it in the upgrade.
     community: string
+    // Its author lowercased, for the index by author and time (Step 4): kept
+    // from the first read that named a real author, so an account deleted
+    // since, which a later read names "[deleted]", is still found as theirs
+    // (held low 178). A bare record has none. A record kept before version 2
+    // gets it in the upgrade.
+    authorKey?: string
     // Read only on a community's comment page, which gives no parent: set by
     // a listing's read, and cleared by its thread's
     listingOnly?: true
+    // Read only on its author's profile page, which gives no parent either:
+    // set by a profile page's read, and cleared by its thread's, as
+    // listingOnly. Of the two, the latest such read's.
+    profileOnly?: ProfileOnly
     firstSeen: number
     // When it was last read live: the date its copy shows
     readAt: number
@@ -116,9 +133,14 @@ type ThreadChange = Pick<KeptThread, 'subreddit' | 'lastVisit' | 'count' | 'byte
 // for the removal fields. The removal fields are the comments'.
 export interface KeptPost extends Omit<PagePost, 'seen' | 'html'> {
     community: string
+    // Its author lowercased, as a comment's
+    authorKey: string
     html: string
     // Read only on pages of posts, never on its thread page
     listingOnly?: true
+    // Read only on its author's profile page, never on its thread page or a
+    // page of posts, as a comment's
+    profileOnly?: ProfileOnly
     // Kept only from a community's hot, top or rising, never its thread page
     // or its new posts: the size pass drops these first
     glimpsed?: true
@@ -151,6 +173,10 @@ interface KeptStretches {
 
 const communityOf = (kept: Pick<KeptComment, 'subreddit'> & { community?: string }) =>
     kept.community ?? kept.subreddit.toLowerCase()
+// An author's key: their name lowercased, or, for an account deleted since,
+// the key an earlier read gave
+const authorKeyOf = (author: string, was?: { authorKey?: string }) =>
+    author && author !== DELETED_AUTHOR ? author.toLowerCase() : (was?.authorKey ?? author.toLowerCase())
 
 const request = <T>(r: IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -181,23 +207,31 @@ const open = (): Promise<IDBDatabase> => {
                 comments.createIndex(BY_REMOVED_AT, 'removedAt')
                 comments.createIndex(BY_GONE_AT, 'goneAt')
                 comments.createIndex(BY_COMMUNITY_CREATED, ['community', 'created'])
+                comments.createIndex(BY_AUTHOR_CREATED, ['authorKey', 'created'])
                 db.createObjectStore(STRETCHES, { keyPath: 'community' })
                 const posts = db.createObjectStore(POSTS, { keyPath: 'id' })
                 posts.createIndex(BY_REMOVED_AT, 'removedAt')
                 posts.createIndex(BY_GONE_AT, 'goneAt')
                 posts.createIndex(BY_COMMUNITY_CREATED, ['community', 'created'])
+                posts.createIndex(BY_AUTHOR_CREATED, ['authorKey', 'created'])
                 posts.createIndex(BY_LAST_SEEN, 'lastSeen')
                 db.createObjectStore(TOTALS)
-                // Records version 1 kept: each its community. Its bytes stay
-                // as counted, as sizes are approximate.
+                // Records version 1 kept: each its community, and its author
+                // lowercased, but a bare record, which keeps no author. Its
+                // bytes stay as counted, as sizes are approximate.
                 if (event.oldVersion >= 1) {
                     const walking = comments.openCursor()
                     walking.onsuccess = () => {
                         const cursor = walking.result
                         if (!cursor) return
                         const kept = cursor.value as KeptComment
-                        if (kept.community === undefined) {
-                            cursor.update({ ...kept, community: String(kept.subreddit || '').toLowerCase() })
+                        const author = String(kept.author || '')
+                        if (kept.community === undefined || (author && kept.authorKey === undefined)) {
+                            cursor.update({
+                                ...kept,
+                                community: kept.community ?? String(kept.subreddit || '').toLowerCase(),
+                                ...(author && { authorKey: author.toLowerCase() }),
+                            })
                         }
                         cursor.continue()
                     }
@@ -339,19 +373,20 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
     }
 }
 
-// What a thread page showed, or a community's comment page listed
-// (fromListing), which gives no parent: its copies stay marked read only
-// there until their thread's page reads them. A later read overwrites the
-// words and keeps when it was first seen. A record never moves to another
-// post, since a comment's post never changes, and a parent once known stays.
-// A read later than a removal, a check's live answer or the copy's showing
-// where the thread no longer showed it clears each, as it does a check's
-// unknown answer. With the titles of the threads the page showed, each kept
-// on its thread's record if it has none. Returns how many it kept.
+// What a thread page showed, or a community's comment page listed, or a
+// person's profile page (from), which give no parent: its copies stay marked
+// read only there until their thread's page reads them, by the latest such
+// page. A later read overwrites the words and keeps when it was first seen.
+// A record never moves to another post, since a comment's post never changes,
+// and a parent once known stays. A read later than a removal, a check's live
+// answer or the copy's showing where the thread no longer showed it clears
+// each, as it does a check's unknown answer. With the titles of the threads
+// the page showed, each kept on its thread's record if it has none. Returns
+// how many it kept.
 export const keepComments = (
     comments: PageComment[],
     titles = new Map<string, string>(),
-    fromListing = false,
+    from: CommentSource = 'thread',
 ): Promise<number> =>
     inTransaction('readwrite', async (store, threads) => {
         const changes = new Map<string, ThreadChange>()
@@ -369,13 +404,17 @@ export const keepComments = (
             const words = !was || bare || seen >= was.readAt ? comment : was
             // A score once shown stays, should a later read find it hidden
             const score = words.score ?? was?.score ?? comment.score
+            // Never read on its thread page so far
+            const pageOnly = !was || bare || !!was.listingOnly || !!was.profileOnly
             const record: KeptComment = {
                 id: comment.id,
                 post: comment.post,
                 parent: was?.parent || comment.parent,
                 subreddit: words.subreddit,
                 community: words.subreddit.toLowerCase(),
-                ...(fromListing && (!was || bare || was.listingOnly) && { listingOnly: true as const }),
+                authorKey: authorKeyOf(words.author, bare ? undefined : was),
+                ...(from === 'listing' && pageOnly && { listingOnly: true as const }),
+                ...(from === 'profile' && pageOnly && { profileOnly: 'visit' as const }),
                 author: words.author,
                 created: words.created || was?.created || comment.created,
                 ...(score !== undefined && { score }),
@@ -417,15 +456,17 @@ export const keepComments = (
     })
 
 // The posts a page showed live (Step 3): a thread page's post, or the cards of
-// a community's pages of posts (from). A read that shows a post's text keeps
-// it, and moves readAt, unless an earlier read's is newer; one that lists the
-// post without it (html left out) leaves the text and readAt as they were. A
-// title is kept once and never replaced, and never one of Reddit's stand-ins:
-// a read showing one isn't live and keeps nothing. Any read clears a removal,
+// a community's pages of posts or of its author's profile page (from). A read
+// that shows a post's text keeps it, and moves readAt, unless an earlier
+// read's is newer; one that lists the post without it (html left out) leaves
+// the text and readAt as they were. A title is kept once and never replaced,
+// and never one of Reddit's stand-ins: a read showing one isn't live and
+// keeps nothing. Any read clears a removal,
 // a check's answers and the post's going missing found before it, as for
-// comments. A post read on its thread page is no longer one only listed, nor
-// one read on hot, top or rising (glimpsed) once its thread or the new posts
-// showed it. Returns how many it kept.
+// comments. A post read on its thread page is no longer one only listed or
+// only on a profile page, by the latest such page, as a comment, nor one read
+// on hot, top or rising (glimpsed) once any other page showed it. Returns how
+// many it kept.
 export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         let kept = 0
@@ -443,17 +484,22 @@ export const keepPosts = (posts: PagePost[], from: PostSource): Promise<number> 
             const score = fresh ? (post.score ?? was?.score) : was.score
             const link = was?.link || post.link
             const subreddit = was?.subreddit || post.subreddit
+            const author = fresh ? post.author : was.author
+            // Never read on its thread page so far
+            const pageOnly = !was || !!was.listingOnly || !!was.profileOnly
             const record: KeptPost = {
                 id: post.id,
                 subreddit,
                 community: subreddit.toLowerCase(),
-                author: fresh ? post.author : was.author,
+                authorKey: authorKeyOf(author, was),
+                author,
                 created: was?.created || post.created,
                 title: was?.title || post.title,
                 html: takeText ? html : (was?.html ?? ''),
                 ...(link && { link }),
                 ...(score !== undefined && { score }),
-                ...(from !== 'thread' && (!was || was.listingOnly) && { listingOnly: true as const }),
+                ...((from === 'new' || from === 'ranked') && pageOnly && { listingOnly: true as const }),
+                ...(from === 'profile' && pageOnly && { profileOnly: 'visit' as const }),
                 ...(from === 'ranked' && (!was || was.glimpsed) && { glimpsed: true as const }),
                 ...(!takeText && (!was || was.textUnread) && { textUnread: true as const }),
                 firstSeen: Math.min(was?.firstSeen ?? seen, seen),
@@ -861,6 +907,18 @@ export const keptInCommunity = (community: string, ids: string[]): Promise<KeptC
         for (const id of ids) {
             const kept: KeptComment | undefined = await request(store.get(id))
             if (kept && communityOf(kept) === wanted && !kept.deletedAt) found.push(kept)
+        }
+        return found
+    })
+
+// The records of these comments, of any community, for a person's profile
+// page (Step 4) to weigh by their author. Never a bare record.
+export const keptOfIds = (ids: string[]): Promise<KeptComment[]> =>
+    inTransaction('readonly', async store => {
+        const found: KeptComment[] = []
+        for (const id of new Set(ids)) {
+            const kept: KeptComment | undefined = await request(store.get(id))
+            if (kept && !kept.deletedAt) found.push(kept)
         }
         return found
     })

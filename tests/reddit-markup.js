@@ -20,8 +20,10 @@ const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/com
 // millisecond) as created-timestamp, link as content-href, score, its
 // subreddit-name, text in its text-body slot, and authorDeleted marks a
 // deleted account's post is-author-deleted. A card is drawn in view, the
-// layout every saved card had, cardView, unless told another; slim draws a
-// pinned post's slim card, its text slot three divs down (save 31).
+// layout every saved card had, cardView, unless told another, in a
+// community's feed unless context names another (a profile's, Step 4, whose
+// value nothing reads); slim draws a pinned post's slim card, its text slot
+// three divs down (save 31).
 // A post's text as new reddit draws it (Phase 0, saves 27 to 31 and 37 to 46b):
 // a text-body element holding the rtjson box, which on a card on a page of
 // posts sits inside a link to the thread. text null draws the slot alone.
@@ -47,6 +49,7 @@ export const postElement = (
         text,
         card = false,
         view = 'cardView',
+        context = 'SubredditFeed',
         slim = false,
         subreddit = SUBREDDIT,
         authorDeleted = false,
@@ -60,7 +63,7 @@ export const postElement = (
     (link ? ` content-href="${link}"` : '') +
     (score !== undefined ? ` score="${score}"` : '') +
     (authorDeleted ? ' is-author-deleted' : '') +
-    (card ? ` view-type="${view}" view-context="SubredditFeed"` : '') +
+    (card ? ` view-type="${view}" view-context="${context}"` : '') +
     (slim ? ' is-slim-card stickied highlighted' : '') +
     (attributes ? ` ${attributes}` : '') +
     `>` +
@@ -535,3 +538,75 @@ export const oldPostsPage = (things, { rendered } = {}) =>
         .map(thing => `${thing}<div class="clearleft"></div>`)
         .join('')}</div></div>` +
     (rendered === undefined ? '' : renderLine(rendered))
+
+// A person's profile page on new reddit (Step 4; Phase 0 rounds 3 and 4, saves
+// 76, 77, 82 and 83, their structure only). Each comment a
+// <shreddit-profile-comment> card naming itself (comment-id) and its permalink
+// (href, with ?context=3), its community's link and its thread's title in a
+// link in an h2, its author's link and its time in the meta beside it, its
+// words in a box whose id is "-post-rtjson-content", nothing before the dash,
+// and its action row, which carries its score, a moderation-verdict that's
+// empty unless verdict gives one, and its overflow menu naming its author
+// (author-name). words false draws the box empty. Names, ids and words are
+// made up.
+export const profileComment = (
+    id,
+    {
+        author = 'someone',
+        post = POST,
+        subreddit = SUBREDDIT,
+        title = 'A title',
+        text = 'Words',
+        html,
+        created = CREATED,
+        score = 1,
+        scoreHidden = false,
+        verdict = '',
+    } = {},
+) => {
+    const permalink = `/r/${subreddit}/comments/${post.slice(3)}/comment/${id.slice(3)}/?context=3`
+    const ts = created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')
+    const hover = (href, inner) => `<faceplate-hovercard><a href="${href}">${inner}</a></faceplate-hovercard>`
+    return (
+        `<shreddit-profile-comment comment-id="${id}" href="${permalink}" user-id="t2_x">` +
+        `<div><a aria-label="${title}" href="${permalink}"></a><div><div>` +
+        `<div><faceplate-tracker>${hover(`/r/${subreddit}/`, '<span avatar></span>')}</faceplate-tracker>` +
+        `<div><faceplate-tracker>${hover(`/r/${subreddit}/`, `r/${subreddit}`)}</faceplate-tracker><span>•</span>` +
+        `<h2><a href="/r/${subreddit}/comments/${post.slice(3)}/a_title/" target="_self">${title}</a></h2></div></div>` +
+        `<shreddit-stop-propagation><div><span id="comment-author-meta-${id}">${hover(`/user/${author}/`, author)}</span>` +
+        `<faceplate-timeago short ts="${ts}"><time>1h</time></faceplate-timeago>` +
+        `<shreddit-comment-badges thing-id="${id}"></shreddit-comment-badges></div></shreddit-stop-propagation></div>` +
+        `<div><div><div id="-post-rtjson-content" dir="auto">${html ?? `<p>${text}</p>`}</div></div></div>` +
+        `<faceplate-perfmark></faceplate-perfmark>` +
+        `<div><shreddit-comment-action-row slot="actionRow" comment-id="${id}" permalink="${permalink}" score="${score}"` +
+        ` moderation-verdict="${verdict}"${scoreHidden ? ' is-score-hidden' : ''}>` +
+        `<shreddit-overflow-menu slot="overflow" author-name="${author}" comment-id="${id}" post-id="${post}"` +
+        ` comment-created-timestamp="${ts}" permalink="${permalink}"></shreddit-overflow-menu>` +
+        `</shreddit-comment-action-row></div></div></div></shreddit-profile-comment>`
+    )
+}
+// A profile's post: Step 3's card, in a profile's feed
+export const profilePost = (id, options = {}) =>
+    postElement(id, { card: true, context: 'ProfileFeed', postTitle: 'A post of theirs', ...options })
+// A profile tab's feed as the server sends it, and a batch Reddit's script adds
+// as the person scrolls (saves 76 and 82): each card in an <article>, the last
+// `observed` inside the load-more observer Reddit puts among them, and, where
+// after is given, the next batch's partial at the end, its cursor after
+const profileArticles = (cards, observed) => {
+    const all = [].concat(cards)
+    const cut = all.length - Math.min(observed, all.length)
+    return (
+        articles(all.slice(0, cut)) +
+        (cut < all.length ? `<shreddit-feed-load-more-observer>${articles(all.slice(cut))}</shreddit-feed-load-more-observer>` : '')
+    )
+}
+const loadAfter = after =>
+    after ? `<faceplate-partial slot="load-after" loading="lazy" src="/svc/shreddit/profiles/profile_comments-more-posts/new/?after=${after}"></faceplate-partial>` : ''
+export const profileFeed = (cards, { observed = 0, after } = {}) =>
+    `<shreddit-feed>${profileArticles(cards, observed)}${loadAfter(after)}</shreddit-feed>`
+export const profileBatch = (cards, { observed = 0, after } = {}) =>
+    `<faceplate-batch>${profileArticles(cards, observed)}${loadAfter(after)}</faceplate-batch>`
+// And on old reddit (saves 80 and 81): its things in #siteTable, each with a
+// clearleft after it, comments with their thread's title above them (listed)
+// and posts without their text (oldPost)
+export const oldProfilePage = things => oldPostsPage(things)

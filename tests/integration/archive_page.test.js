@@ -440,10 +440,12 @@ describe('saving what a new reddit thread shows', () => {
 
     // A community's front page is a page of posts (archive-posts.ts), whose
     // cards are each in an <article>: a thread's post and comments drawn
-    // there are neither
-    it('saves nothing on a profile, nor a thread drawn on a community’s page of posts', async () => {
+    // there are neither. A profile page asks whether it's kept
+    // (archive-profile.ts), and keeps nothing the background doesn't say to.
+    it('saves nothing on a profile it isn’t told to keep, nor a thread drawn on a community’s page of posts', async () => {
         await open('/user/someone/', thread([comment('t1_a')]))
-        expect(sent).toEqual([])
+        expect(sent).toEqual([{ action: 'archive-state', profile: 'someone' }])
+        sent = []
         await open('/r/pics/', thread([comment('t1_a')]))
         expect(sent).toEqual([{ action: 'archive-state' }])
     })
@@ -615,9 +617,20 @@ describe('tombstones on new reddit', () => {
         expect(copyDetail(Date.UTC(2026, 10, 23, 12))).toBe('Your copy, stored 3 days, 21 hours ago')
         expect(copyDetail(Date.UTC(2024, 0, 5, 12))).toBe('Your copy, stored 2 years, 11 months ago')
         expect(copyDetail(CREATED_MS + 60 * 60 * 1000 - 30 * 1000)).toBe('Your copy, stored 30 seconds ago')
-        const title = copyDetailTitle(Date.UTC(2026, 10, 23, 12))
+        const readAt = Date.UTC(2026, 10, 23, 12)
+        const title = copyDetailTitle({ readAt })
         expect(title.startsWith('Stored locally in this browser when you read it, ')).toBe(true)
         expect(title).toContain('2026')
+        // Where a copy no thread page showed was read (Steps 2 and 4)
+        expect(copyDetailTitle({ readAt, listingOnly: true, subreddit: 'Pics' })).toMatch(
+            /^Stored locally in this browser when you read it on r\/Pics's comment page, .*2026/,
+        )
+        expect(copyDetailTitle({ readAt, profileOnly: 'visit', author: 'someone' })).toMatch(
+            /^Stored locally in this browser when you read it on u\/someone's profile, .*2026/,
+        )
+        expect(copyDetailTitle({ readAt, profileOnly: 'watch', author: 'someone' })).toMatch(
+            /^Stored locally in this browser while watching u\/someone, .*2026/,
+        )
     })
 
     it('fills a tombstone Reddit draws anew on the same page, as when the sort changes', async () => {

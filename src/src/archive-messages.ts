@@ -55,6 +55,13 @@ export const ARCHIVE_POSTS_CHECK = 'archive-posts-check'
 // the post; and a drop of the copy of one its author deleted
 export const ARCHIVE_POST_SHOW = 'archive-post-show'
 export const ARCHIVE_POST_DROP = 'archive-post-drop'
+// Step 4: a person's profile page (archive-profile.ts), bound to the person
+// its tab shows, kept only with the profiles switch on (or, later, while the
+// person is watched): saving the posts and comments of theirs it lists, and
+// drops of copies whose words it lists erased. ARCHIVE_STATE names the person
+// (profile) to learn whether the page is kept.
+export const ARCHIVE_PROFILE_SAVE = 'archive-profile-save'
+export const ARCHIVE_PROFILE_DROP = 'archive-profile-drop'
 // From the extension's own pages
 export const ARCHIVE_USAGE = 'archive-usage'
 export const ARCHIVE_CLEAR = 'archive-clear'
@@ -83,6 +90,8 @@ export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_POSTS_CHECK,
     ARCHIVE_POST_SHOW,
     ARCHIVE_POST_DROP,
+    ARCHIVE_PROFILE_SAVE,
+    ARCHIVE_PROFILE_DROP,
 ]
 export const ARCHIVE_ACTIONS = [...ARCHIVE_PAGE_ACTIONS, ARCHIVE_USAGE, ARCHIVE_CLEAR, ARCHIVE_REMOVALS, ARCHIVE_FORGET]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
@@ -158,6 +167,10 @@ export const pastEditRule = (edited: number, readAt: number) =>
     edited !== NOT_EDITED && (edited === EDITED_UNTIMED || edited > readAt)
 export const isEditSeen = (edited: unknown): edited is number =>
     typeof edited === 'number' && Number.isSafeInteger(edited) && edited >= EDITED_UNTIMED
+// Where a copy was read only, never on its thread page: on a person's profile
+// page the person opened ('visit'), or, later in Step 4, by a background read
+// while watching its author ('watch'), which the person never read
+export type ProfileOnly = 'visit' | 'watch'
 // A comment kept for a thread, as its page compares them with what it shows
 export interface KeptRef {
     id: string
@@ -198,9 +211,12 @@ export interface PagePost {
 }
 // Where a post was read: its thread page, a community's new posts, or its
 // front page, hot, best, top or rising, whose posts are only glimpsed (the
-// size pass drops those first)
-export type PostSource = 'thread' | 'new' | 'ranked'
-export type ListedPostSource = Exclude<PostSource, 'thread'>
+// size pass drops those first), or its author's profile page (Step 4)
+export type PostSource = 'thread' | 'new' | 'ranked' | 'profile'
+export type ListedPostSource = 'new' | 'ranked'
+// And a comment: its thread page, a community's comment page, which gives no
+// parent, or its author's profile page, which gives none either
+export type CommentSource = 'thread' | 'listing' | 'profile'
 // The longest a post's kept text may be: Reddit allows 40,000 characters of
 // it, which runs longer as HTML. Past it, its words alone.
 export const MAX_KEPT_POST_HTML = 120000
@@ -252,6 +268,8 @@ export interface ShownCopy {
     deleted?: true
     // Read only on a community's comment page, never on its thread's
     listingOnly?: true
+    // Read only on its author's profile page (Step 4), never on its thread's
+    profileOnly?: ProfileOnly
     // On a community's comment page, where each copy names its thread: its
     // post, community and title, where kept. A post's own copy (Step 3) has
     // its title here too, and its link where it has one.
@@ -336,6 +354,18 @@ export interface ListingStretch {
     oldest: string
     newest: string
     readAt: number
+}
+
+// A person's profile page (Step 4): its comments tab, its posts tab
+// (submitted) or its overview, which mixes both, of the person the address
+// names. Never another of its lists (saved, upvoted and the like), which
+// aren't the person's own items.
+const PROFILE_PATH = /^\/(?:user|u)\/([A-Za-z0-9_-]{1,32})(?:\/(comments|submitted|overview)?)?\/?$/
+export type ProfileTab = 'comments' | 'posts' | 'overview'
+export const profilePageOf = (path: string): { owner: string; tab: ProfileTab } | undefined => {
+    const [, owner, tab] = PROFILE_PATH.exec(path) || []
+    if (!owner || owner.toLowerCase() === 'me') return undefined
+    return { owner, tab: tab === 'comments' ? 'comments' : tab === 'submitted' ? 'posts' : 'overview' }
 }
 
 // A community as Reddit names it: a profile's (u_name) as u/name

@@ -121,6 +121,11 @@ export const MECHANISM_ARCHIVE_CHECK = 'archiveCheck'
 // to 'off' if reddit changes that page: nothing more is kept or judged there,
 // and its copies, checks and stretches stop. Thread pages go on as before.
 export const MECHANISM_ARCHIVE_LISTING = 'archiveListing'
+// The personal archive on people's profile pages (archive-profile.ts, Step 4
+// of SUBREDDIT-REMOVALS-PLAN-2026-12.md): keeping what they list and judging
+// what they no longer list. On by default. Flip to 'off' if reddit changes
+// those pages: nothing more is kept or judged there. Thread pages go on.
+export const MECHANISM_ARCHIVE_PROFILES = 'archiveProfiles'
 
 interface NewsFeed {
     messages: NewsMessage[]

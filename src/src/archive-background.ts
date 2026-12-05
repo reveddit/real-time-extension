@@ -7,7 +7,9 @@
 // community. Old reddit's comment page of a community does the same, bound to
 // that community (Step 2, archive-listing.ts), its automatic checks capped by
 // the hour across every such page, and so does a community's new posts, for
-// its posts (Step 3, archive-posts.ts), under the same hourly cap. The
+// its posts (Step 3, archive-posts.ts), under the same hourly cap. A person's
+// profile page saves the posts and comments of theirs it lists, bound to that
+// person, while the profiles switch is on (Step 4, archive-profile.ts). The
 // extension's own pages read the usage line and clear, and the
 // removals page, in a tab of this browser's own identity, reads the removals
 // and forgets copies. Nothing from reveddit.com reaches here: it sends only
@@ -17,7 +19,12 @@ import { getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { isMechanismDisabled } from './request-gates'
-import { MECHANISM_ARCHIVE_FILL, MECHANISM_ARCHIVE_CHECK, MECHANISM_ARCHIVE_LISTING } from './news'
+import {
+    MECHANISM_ARCHIVE_FILL,
+    MECHANISM_ARCHIVE_CHECK,
+    MECHANISM_ARCHIVE_LISTING,
+    MECHANISM_ARCHIVE_PROFILES,
+} from './news'
 import { dlog } from './diaglog'
 import {
     ARCHIVE_SETTINGS_KEY,
@@ -54,6 +61,8 @@ import {
     ARCHIVE_POSTS_CHECK,
     ARCHIVE_POST_SHOW,
     ARCHIVE_POST_DROP,
+    ARCHIVE_PROFILE_SAVE,
+    ARCHIVE_PROFILE_DROP,
     ARCHIVE_ACTIONS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
@@ -71,6 +80,7 @@ import {
     listingCommunity,
     pastEditRule,
     postsPageOf,
+    profilePageOf,
     CheckVerdict,
     ListedComment,
     PageComment,
@@ -93,6 +103,7 @@ import {
     keptOfPost,
     keptUnder,
     keptInCommunity,
+    keptOfIds,
     listingGaps,
     postsGaps,
     showListedPosts,
@@ -119,6 +130,7 @@ export const ASKED_PER_MINUTE = 60
 const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
 const DEV_DISABLE_ARCHIVE_CHECK_KEY = 'dev_disable_archive_check'
 const DEV_DISABLE_ARCHIVE_LISTING_KEY = 'dev_disable_archive_listing'
+const DEV_DISABLE_ARCHIVE_PROFILES_KEY = 'dev_disable_archive_profiles'
 const PRUNED_AT_KEY = 'personal_archive_pruned_at'
 const ROOM_MADE_KEY = 'personal_archive_room_made'
 
@@ -191,8 +203,10 @@ const listingPlace = (community: string) => `listing:${community.toLowerCase()}`
 // A community's pages of posts (Step 3), on any archive host: new reddit's on
 // www and sh, old reddit's on old and on www for an account set to it
 const postsPlace = (community: string) => `posts:${community.toLowerCase()}`
-// The place an address shows: its post, its community's comment page, or its
-// community's pages of posts
+// A person's profile page (Step 4), any of its tabs, on any archive host
+const profilePlace = (owner: string) => `profile:${owner.toLowerCase()}`
+// The place an address shows: its post, its community's comment page, its
+// community's pages of posts, or a person's profile page
 const placeOf = (url: string | undefined): string => {
     const post = postOf(url)
     if (post) return post
@@ -200,8 +214,11 @@ const placeOf = (url: string | undefined): string => {
         const { hostname, pathname } = new URL(url || '')
         const community = LISTING_HOSTS.includes(hostname) ? listingCommunity(pathname) : ''
         if (community) return listingPlace(community)
-        const postsPage = ARCHIVE_HOSTS.includes(hostname) ? postsPageOf(pathname) : undefined
-        return postsPage ? postsPlace(postsPage.community) : ''
+        if (!ARCHIVE_HOSTS.includes(hostname)) return ''
+        const postsPage = postsPageOf(pathname)
+        if (postsPage) return postsPlace(postsPage.community)
+        const profile = profilePageOf(pathname)
+        return profile ? profilePlace(profile.owner) : ''
     } catch {
         return ''
     }
@@ -280,7 +297,11 @@ export const archiveSettingsChanged = (changes: Record<string, chrome.storage.St
     const was = archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].oldValue)
     const now = archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].newValue)
     settings = Promise.resolve(now)
-    if (was.on === now.on && was.resetAt === now.resetAt) return
+    if (was.on === now.on && was.resetAt === now.resetAt) {
+        // The profiles switch alone: profile pages start or stop keeping
+        if (was.profiles !== now.profiles) messageRedditTabs({ action: ARCHIVE_CHANGED, on: now.on, profiles: true })
+        return
+    }
     messageRedditTabs({ action: ARCHIVE_CHANGED, on: now.on, reset: now.resetAt !== was.resetAt })
 }
 
@@ -533,7 +554,16 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             ? { ok: false, error: 'off', invite: true }
             : { ok: false, error: 'off' }
     }
-    if (action === ARCHIVE_STATE) return { ok: true, on: true }
+    if (action === ARCHIVE_STATE) {
+        // A profile page asks whether it's kept
+        if (request.profile === undefined) return { ok: true, on: true }
+        return isOwner(request.profile) && threadsFor(tab, url, now).includes(profilePlace(request.profile))
+            ? { ok: true, on: true, profile: await profileKept(request.profile, settingsNow) }
+            : FORBIDDEN
+    }
+    if (action === ARCHIVE_PROFILE_SAVE || action === ARCHIVE_PROFILE_DROP) {
+        return profileMessage(request, tab, url, now)
+    }
     if (LISTING_ACTIONS.includes(action)) return listingMessage(request, tab, url, now)
     if (action === ARCHIVE_POSTS_SAVE) return saveListedPosts(request, tab, url, now)
     if (POSTS_ACTIONS.includes(action)) return newPostsMessage(request, tab, url, now)
@@ -675,7 +705,7 @@ const savedAnswer = async (save: () => Promise<number>) => {
 // What a page gets of the copies it shows, filled or placed: removals found
 // (how), each one's byReddit set or cleared as showCopies takes it, or copies
 // of comments the thread no longer shows, and whether each was read only on a
-// community's comment page, which its words say
+// community's comment page or its author's profile page, which its words say
 const asShown = ({
     id,
     author,
@@ -687,6 +717,7 @@ const asShown = ({
     byReddit,
     deletedAt,
     listingOnly,
+    profileOnly,
     subreddit,
 }: KeptComment): ShownCopy => ({
     id,
@@ -699,6 +730,7 @@ const asShown = ({
     ...(removedAt && byReddit && { byReddit }),
     ...(deletedAt && { deleted: true as const }),
     ...(listingOnly && { listingOnly: true as const, subreddit }),
+    ...(profileOnly && { profileOnly }),
 })
 // A thread page's post's copy: what was read of it, with its title and link,
 // and when it was found removed, and whether by Reddit
@@ -1057,7 +1089,7 @@ const saveListed = async (request: any, community: string) => {
             for (const [post, title] of Object.entries(titles || {})) {
                 if (POST.test(post) && isTitle(title) && fit.some(c => c.post === post)) kept.set(post, title)
             }
-            const saved = await keepComments(fit, kept, true)
+            const saved = await keepComments(fit, kept, 'listing')
             await keepUnderCap(at)
             return saved
         }),
@@ -1135,6 +1167,85 @@ const checkListing = async (community: string, ids: string[], asked: boolean) =>
         ...(stopped && { stopped }),
         ...(gated && { gated: true }),
     }
+}
+
+// --- A person's profile page (Step 4, archive-profile.ts) ---
+
+// A profile's person as an address names one
+const isOwner = (name: unknown): name is string => typeof name === 'string' && /^[\w-]{1,32}$/.test(name)
+// The person signed in to Reddit here, whose own posts and comments are
+// History's, never kept from their own profile page
+const isMe = async (name: string) => {
+    const stored: Record<string, unknown> = await browser.storage.local
+        .get({ last_logged_in_user: '' })
+        .catch(() => ({ last_logged_in_user: '' }))
+    const me = String(stored.last_logged_in_user || '')
+    return !!me && me.toLowerCase() === name.toLowerCase()
+}
+// Whether a person's profile page is kept: with the profiles switch on, never
+// the person's own, and never with the remote switch off
+const profileKept = async (owner: string, settingsNow: ArchiveSettings) =>
+    settingsNow.on &&
+    settingsNow.profiles &&
+    !(await isMe(owner)) &&
+    !(await isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false))
+
+// Each message is bound to the person whose profile page the tab shows, or one
+// it just left, as a thread's saves are: only their posts and comments, each
+// with no parent, as a profile page gives none, with their threads' titles,
+// each only for a thread a comment saved is of, and never a stand-in; and
+// drops of their comments' copies whose words it lists erased
+const profileMessage = async (request: any, tab: chrome.tabs.Tab & { id: number }, url: string, now: number) => {
+    const { action, owner } = request
+    if (!isOwner(owner) || !threadsFor(tab, url, now).includes(profilePlace(owner))) return FORBIDDEN
+    if (!(await profileKept(owner, await currentSettings()))) return { ok: false, error: 'off' }
+    const theirs = (author: unknown) => typeof author === 'string' && author.toLowerCase() === owner.toLowerCase()
+    if (action === ARCHIVE_PROFILE_DROP) {
+        const { ids } = request
+        if (!isIds(ids)) return FORBIDDEN
+        if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
+            return { ok: true, dropped: 0 }
+        }
+        const records = (await keptOfIds(ids)).filter(kept => kept.authorKey === owner.toLowerCase())
+        return {
+            ok: true,
+            dropped: await dropAndTell(
+                byPost(
+                    records.map(kept => kept.id),
+                    records,
+                ),
+            ),
+        }
+    }
+    const { comments = [], posts = [], titles } = request
+    if (!Array.isArray(comments) || comments.length > MAX_SAVE_BATCH) return FORBIDDEN
+    if (!Array.isArray(posts) || posts.length > MAX_SAVE_BATCH) return FORBIDDEN
+    if (
+        titles !== undefined &&
+        (!titles || typeof titles !== 'object' || Array.isArray(titles) || Object.keys(titles).length > MAX_SAVE_BATCH)
+    ) {
+        return FORBIDDEN
+    }
+    const at = Date.now()
+    return savedAnswer(() =>
+        inTurn(async () => {
+            const { on, resetAt } = await currentSettings()
+            const inTime = (seen: number) => seen >= resetAt && seen <= at + MINUTE_MS
+            const fit = comments.filter(
+                c => on && isPageComment(c) && c.parent === '' && theirs(c.author) && inTime(c.seen),
+            )
+            const fitPosts = posts.filter(p => on && isPagePost(p) && theirs(p.author) && inTime(p.seen))
+            if (!fit.length && !fitPosts.length) return 0
+            const kept = new Map<string, string>()
+            for (const [post, title] of Object.entries(titles || {})) {
+                if (POST.test(post) && isTitle(title) && fit.some(c => c.post === post)) kept.set(post, title)
+            }
+            const saved = fit.length ? await keepComments(fit, kept, 'profile') : 0
+            const savedPosts = fitPosts.length ? await keepPosts(fitPosts, 'profile') : 0
+            await keepUnderCap(at)
+            return saved + savedPosts
+        }),
+    )
 }
 
 // --- A community's new posts (Step 3, archive-posts.ts) ---
