@@ -498,6 +498,49 @@ describe('the removals page', () => {
 describe('the people watched', () => {
     const HOUR = 60 * 60 * 1000
 
+    // A copy changed as only a later piece of the plan changes it
+    const changed = (store, id, changes) =>
+        new Promise((resolve, reject) => {
+            const open = indexedDB.open('personal-archive')
+            open.onsuccess = () => {
+                const db = open.result
+                const tx = db.transaction(store, 'readwrite')
+                const get = tx.objectStore(store).get(id)
+                get.onsuccess = () => tx.objectStore(store).put({ ...get.result, ...changes })
+                tx.oncomplete = () => {
+                    db.close()
+                    resolve()
+                }
+                tx.onerror = () => reject(tx.error)
+            }
+            open.onerror = () => reject(open.error)
+        })
+
+    it('says a copy kept only while watching was kept while watching its person, and where a listing of theirs showed a removal', async () => {
+        await keepPosts([post('t3_w', { author: 'someone', seen: NOW - 3 * HOUR })], 'watch')
+        await showPost('t3_w', true, NOW - HOUR, 'listing')
+        await keepComments([comment('t1_w', { seen: NOW - 5 * HOUR })], new Map(), 'watch')
+        await showCopies('t3_post', ['t1_w'], NOW - 2 * HOUR, 'check')
+        await keepComments([comment('t1_r', { seen: NOW - 4 * HOUR })])
+        await showCopies('t3_post', ['t1_r'], NOW - HOUR / 2, 'thread', new Map([['t1_r', true]]))
+        await changed('comments', 't1_r', { how: 'listing' })
+        background.people = [{ name: 'someone', since: NOW - DAY }]
+        const { words, document } = await openRemovals('?u=someone')
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_r', 'Words of t3_w', 'Words of t1_w']))
+        const cardTexts = Array.from(document.querySelectorAll('button'))
+            .filter(b => b.textContent === 'Forget this copy')
+            .map(b => b.closest('div').parentElement.textContent)
+        expect(cardTexts[0]).toMatch(
+            /Your copy, kept in this browser when you read it 4 hours ago\. Found removed 30 minutes ago, where Reddit's listing showed its own removal\./,
+        )
+        expect(cardTexts[1]).toMatch(
+            /Your copy, kept in this browser while watching u\/someone, 3 hours ago\. Found removed 1 hour ago, where Reddit's listing showed a moderator's removal\./,
+        )
+        expect(cardTexts[2]).toMatch(
+            /Your copy, kept in this browser while watching u\/someone, 5 hours ago\. Found removed 2 hours ago, by its own page on Reddit\./,
+        )
+    })
+
     it('lists each above the communities with their removals found and when last read, and shows one’s removals, the copies kept only while watching among them', async () => {
         await keepComments([
             comment('t1_a'),

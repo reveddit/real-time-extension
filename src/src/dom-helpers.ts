@@ -200,10 +200,13 @@ export function keptCommentText(source: Element): string {
 
 // A comment's HTML as Reddit rendered it (its feeds, old pages and JSON).
 // Reddit escapes what people type, and keeping only what markdown makes means
-// a slip there still can't run script on reddit.com.
+// a slip there still can't run script on reddit.com. Drawn as kept words are,
+// with keeping's media rule, so a copy kept from Reddit's JSON while watching
+// (archive-watch.ts) fetches nothing either (held low 56); words a page kept
+// are drawn as they were.
 export function setRedditHTML(target: Element, html: string) {
     const parsed = new DOMParser().parseFromString(`<html><body>${html}`, 'text/html')
-    target.replaceChildren(...markdownNodes(parsed.body))
+    target.replaceChildren(...markdownNodes(parsed.body, document, true))
 }
 
 /**

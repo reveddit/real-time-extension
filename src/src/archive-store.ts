@@ -195,6 +195,12 @@ const communityOf = (kept: Pick<KeptComment, 'subreddit'> & { community?: string
 // the key an earlier read gave
 const authorKeyOf = (author: string, was?: { authorKey?: string }) =>
     author && author !== DELETED_AUTHOR ? author.toLowerCase() : (was?.authorKey ?? author.toLowerCase())
+// Where a copy was read only, as the pages that read it left it, which a
+// background read while watching leaves as they are
+const pagesOf = (was: { listingOnly?: true; profileOnly?: ProfileOnly }) => ({
+    ...(was.listingOnly && { listingOnly: true as const }),
+    ...(was.profileOnly && { profileOnly: was.profileOnly }),
+})
 
 const request = <T>(r: IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -394,7 +400,11 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
 // What a thread page showed, or a community's comment page listed, or a
 // person's profile page (from), which give no parent: its copies stay marked
 // read only there until their thread's page reads them, by the latest such
-// page. A later read overwrites the words and keeps when it was first seen.
+// page. Or a background read while watching their author ('watch'), which
+// no one here read: a copy it keeps first is kept only while watching, one a
+// page read stays as that page left it, and the thread's last visit doesn't
+// move (held low 60). A later read overwrites the words and keeps when it was
+// first seen.
 // A record never moves to another post, since a comment's post never changes,
 // and a parent once known stays. A read later than a removal, a check's live
 // answer or the copy's showing where the thread no longer showed it clears
@@ -437,6 +447,7 @@ export const keepComments = (
                 authorKey,
                 ...(from === 'listing' && pageOnly && { listingOnly: true as const }),
                 ...(from === 'profile' && pageOnly && { profileOnly: 'visit' as const }),
+                ...(from === 'watch' && (!was || bare ? { profileOnly: 'watch' as const } : pagesOf(was))),
                 ...(((!bare && was?.watched) || marks.watched.has(authorKey)) && { watched: true as const }),
                 author: words.author,
                 created: words.created || was?.created || comment.created,
@@ -460,7 +471,7 @@ export const keepComments = (
             store.put(record)
             addChange(changes, comment.post, {
                 subreddit: comment.subreddit,
-                lastVisit: seen,
+                lastVisit: from === 'watch' ? 0 : seen,
                 count: was && !bare ? 0 : 1,
                 bytes: record.bytes - (was?.bytes || 0),
             })
@@ -488,9 +499,11 @@ export const keepComments = (
 // a check's answers and the post's going missing found before it, as for
 // comments. A post read on its thread page is no longer one only listed or
 // only on a profile page, by the latest such page, as a comment, nor one read
-// on hot, top or rising (glimpsed) once any other page showed it. A watched
-// person's carries the mark, as a comment's, and a paused person's isn't
-// kept. Returns how many it kept.
+// on hot, top or rising (glimpsed) once any other page showed it. A
+// background read while watching its author ('watch') changes none of these
+// for a post a page read, as for a comment. A watched person's carries the
+// mark, as a comment's, and a paused person's isn't kept. Returns how many it
+// kept.
 export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks = NO_MARKS): Promise<number> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         let kept = 0
@@ -528,6 +541,10 @@ export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks
                 ...((from === 'new' || from === 'ranked') && pageOnly && { listingOnly: true as const }),
                 ...(from === 'profile' && pageOnly && { profileOnly: 'visit' as const }),
                 ...(from === 'ranked' && (!was || was.glimpsed) && { glimpsed: true as const }),
+                ...(from === 'watch' &&
+                    (!was
+                        ? { profileOnly: 'watch' as const }
+                        : { ...pagesOf(was), ...(was.glimpsed && { glimpsed: true as const }) })),
                 ...(!takeText && (!was || was.textUnread) && { textUnread: true as const }),
                 firstSeen: Math.min(was?.firstSeen ?? seen, seen),
                 readAt: takeText || !was ? seen : was.readAt,
@@ -561,19 +578,27 @@ export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks
 // alike for a post removed and one held for review: gone (goneAt), never a
 // removal, with how 'thread', which tells a page of posts a banner was seen,
 // and newer than a check's live answer, which it clears (Review 5, finding
-// 40); a known removal stays one under it. Seen now, either way. Returns the
-// record, where one is kept.
-export const showPost = (post: string, removed: boolean, now: number): Promise<KeptPost | undefined> =>
+// 40); a known removal stays one under it. Seen now, either way. Or what a
+// watched person's listing marks it (how 'listing', archive-watch.ts): its
+// removed_by_category "moderator" as the moderators' mark, and any other but
+// its author's deletion as the banner. Returns the record, where one is
+// kept.
+export const showPost = (
+    post: string,
+    removed: boolean,
+    now: number,
+    how: RemovalHow = 'thread',
+): Promise<KeptPost | undefined> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         const kept: KeptPost | undefined = await request(store.get(post))
         if (!kept) return undefined
         const was = kept.bytes
         kept.lastSeen = Math.max(kept.lastSeen, now)
         if (removed) {
-            if (!kept.removedAt) Object.assign(kept, { removedAt: now, how: 'thread' as const })
+            if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
             delete kept.byReddit
             delete kept.goneAt
-        } else if (!kept.removedAt) Object.assign(kept, { goneAt: kept.goneAt ?? now, how: 'thread' as const })
+        } else if (!kept.removedAt) Object.assign(kept, { goneAt: kept.goneAt ?? now, how })
         delete kept.liveAt
         kept.bytes = 0
         kept.bytes = sizeOf(kept)
@@ -1149,6 +1174,30 @@ export const profileGaps = (
         }
         return gaps
     })
+// A watched person's kept comments, or posts, that a background read of
+// their listing (archive-watch.ts) doesn't list, made from `from` until
+// LISTED_AFTER_MS before the read: each one a check may find removed, unless
+// it's known removed already or a check found it live (Step 4's "Judging a
+// read"). Newest first, at most MAX_GAPS.
+export const watchGaps = (
+    author: string,
+    kind: ProfileKind,
+    listed: string[],
+    from: number,
+    readAt: number,
+): Promise<(KeptComment | KeptPost)[]> =>
+    inTransaction('readonly', async (comments, _threads, _stretches, posts) => {
+        const latest = readAt - LISTED_AFTER_MS
+        if (from > latest) return []
+        const range = IDBKeyRange.bound([author.toLowerCase(), from], [author.toLowerCase(), latest])
+        const found = await missingOfAuthor(
+            kind === 'comments' ? comments : posts,
+            range,
+            listed.map(id => ({ id })),
+            readAt,
+        )
+        return found.filter(kept => !kept.removedAt).slice(0, MAX_GAPS)
+    })
 // A person's kept comments, or posts, made within range (by the author
 // index) that a read listing them doesn't list and that weren't read at or
 // after it, newest first: a comment by readAt, a post by lastSeen, which
@@ -1309,6 +1358,7 @@ export const keptRemovals = (
                 removedAt: removedAt!,
                 ...(how && { how }),
                 ...(byReddit && { byReddit }),
+                ...(kept.profileOnly === 'watch' && { watchOnly: true as const }),
             }
             // A post is its own thread: its title is its own, and its link
             // where it has one

@@ -104,6 +104,19 @@ describe('both modes refused', () => {
         expect(modesSent()).toEqual(['no-store', 'no-cache', 'no-store', 'default', 'no-cache'])
     })
 
+    // Watching's reads of other people's listings (archive-watch.ts) are a
+    // kind of their own, apart from monitoring's of the user's own (held
+    // low 52 of SUBREDDIT-REMOVALS-PLAN-2026-12.md)
+    it("keeps a kind of request of its own apart from the same request's, so neither's double block skips the other's retry", async () => {
+        const listing = 'https://www.reddit.com/user/someone/comments.json?sort=new&limit=100&raw_json=1'
+        vi.stubGlobal('fetch', vi.fn(refusing()))
+        expect(await fetchJsonLoggedIn(listing, 'watch:')).toMatchObject({ blocked: true, refused: true })
+        expect(await fetchJsonLoggedIn(listing, 'watch:')).toMatchObject({ blocked: true, refused: false })
+        expect(await fetchJsonLoggedIn(listing)).toMatchObject({ blocked: true, refused: true })
+        expect(await fetchJsonLoggedIn(listing)).toMatchObject({ blocked: true, refused: false })
+        expect(modesSent()).toEqual(['default', 'no-cache', 'default', 'default', 'no-cache', 'default'])
+    })
+
     it('takes the retry again once that kind of request gets through', async () => {
         vi.stubGlobal('fetch', vi.fn(refusing()))
         await fetchLoggedIn(url)

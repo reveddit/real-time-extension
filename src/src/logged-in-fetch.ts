@@ -130,6 +130,8 @@ interface LoggedInFetchOptions {
     onSwitched?: (blocked: RequestCache, answered: RequestCache, status: number) => void
     // Whether an answer is the edge's block page, isBlockPage unless given
     isBlock?: (res: Response) => boolean | Promise<boolean>
+    // A kind of request of its own (fetchJsonLoggedIn)
+    kindOf?: string
 }
 
 const fetchInMode = (url: string, cache: RequestCache, signal?: AbortSignal) =>
@@ -143,7 +145,7 @@ export const fetchLoggedIn = async (
     opts: LoggedInFetchOptions = {},
 ): Promise<{ response: Response; blockPage: boolean; retried: boolean }> => {
     const modes = opts.modes ?? LOGGED_IN_CACHE_MODES
-    const kind = requestKind(url)
+    const kind = (opts.kindOf ?? '') + requestKind(url)
     const doubleBlock = doubleBlockKey(kind, modes)
     await loadState()
     const first = firstMode(kind, modes)
@@ -216,10 +218,12 @@ interface LoggedInJson {
     json?: any
 }
 
-export const fetchJsonLoggedIn = (url: string): Promise<LoggedInJson> =>
+// kindOf: a kind of request of its own, as watching's reads of other people's
+// listings (archive-watch.ts) have, apart from monitoring's of the user's own
+export const fetchJsonLoggedIn = (url: string, kindOf = ''): Promise<LoggedInJson> =>
     withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
         try {
-            const { response, blockPage, retried } = await fetchLoggedIn(url, { signal })
+            const { response, blockPage, retried } = await fetchLoggedIn(url, { signal, kindOf })
             if (blockPage) {
                 return { ok: false, status: 403, blocked: true, refused: retried }
             }

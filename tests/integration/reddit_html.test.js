@@ -1,9 +1,12 @@
 // A removed comment goes back on the page through setRedditHTML, which keeps
-// only what Reddit's markdown makes, and icons through icon()
+// only what Reddit's markdown makes, by keeping's rules: a picture, GIF or
+// video drawn as a link, so drawing fetches nothing, and no class of the
+// page's (held low 56 of SUBREDDIT-REMOVALS-PLAN-2026-12.md, for words kept
+// from Reddit's JSON while watching); and icons through icon()
 import { describe, it, expect, beforeEach } from 'vitest'
 import { parseHTML, DOMParser } from 'linkedom'
 import { markdownToHTML } from '../../src/src/ui/markdown.ts'
-import { icon, setRedditHTML } from '../../src/src/dom-helpers.ts'
+import { icon, keptCommentHTML, setRedditHTML } from '../../src/src/dom-helpers.ts'
 
 beforeEach(() => {
     globalThis.document = parseHTML('<html><body></body></html>').document
@@ -72,13 +75,41 @@ describe('setRedditHTML', () => {
         expect(el.innerHTML).toBe('<p>ab</p>')
     })
 
-    it('keeps words and web addresses, and no handler, style or id', () => {
+    it('keeps words and web addresses, and no handler, style, id or class', () => {
         const el = put(
             '<p id="x" class="c" style="position: fixed" onclick="alert(1)">t' +
+                '<a href="https://example.com/" class="c" title="t" onclick="alert(1)">link</a>' +
                 '<img src="https://i.redd.it/a.png" onerror="alert(1)" alt="a" srcset="https://x.example/b.png 2x"></p>',
         )
-        expect(attributes(el.querySelector('p'))).toEqual(['class=c'])
-        expect(attributes(el.querySelector('img'))).toEqual(['alt=a', 'src=https://i.redd.it/a.png'])
+        expect(attributes(el.querySelector('p'))).toEqual([])
+        expect([...el.querySelectorAll('a')].map(attributes)).toEqual([
+            ['href=https://example.com/', 'title=t'],
+            ['href=https://i.redd.it/a.png'],
+        ])
+    })
+
+    // Words kept from Reddit's JSON were never reduced as a page's are, and
+    // the background has no document to reduce them in
+    it('draws a picture, a GIF or a video as a link to it, so drawing fetches nothing, and a spoiler as one', () => {
+        const el = put(
+            '<p><img src="https://i.redd.it/a.png" alt="a"> <video src="https://v.redd.it/b"></video> ' +
+                '<span class="md-spoiler-text">hidden</span> <a href="https://example.com/"><img src="https://example.com/c.png"></a></p>',
+        )
+        expect(el.querySelector('img, video')).toBe(null)
+        expect(el.innerHTML).toBe(
+            '<p><a href="https://i.redd.it/a.png">[image]</a> <a href="https://v.redd.it/b">[video]</a> ' +
+                '<span class="md-spoiler-text">hidden</span> <a href="https://example.com/">[image]</a></p>',
+        )
+    })
+
+    it('draws words a page kept as they were', () => {
+        const source = document.createElement('div')
+        source.innerHTML =
+            '<p class="_1qeIAgB0cPwnLhDF9XSiJM">a <a href="https://example.com/">link</a> <img src="https://i.redd.it/a.png"> ' +
+            '<shreddit-spoiler>hidden</shreddit-spoiler></p><blockquote><p>quoted</p></blockquote>'
+        const kept = keptCommentHTML(source)
+        expect(kept).toContain('[image]')
+        expect(put(kept).innerHTML).toBe(kept)
     })
 
     it("gives a link that isn't a web address its words but not its address", () => {
@@ -94,14 +125,16 @@ describe('setRedditHTML', () => {
             'e:#s',
             'f:mailto:a@example.com',
         ])
-        expect(el.querySelector('img').getAttribute('src')).toBe(null)
+        // A picture with no web address is its label alone
+        expect(el.querySelector('img')).toBe(null)
+        expect(el.textContent).toBe('abc[image]def')
     })
 
     it('lets other tags give way to their words, and leaves out comments', () => {
         const el = put(
             '<!-- SC_OFF --><div class="md"><form><button>press</button><input value="v"></form><custom-el>words</custom-el></div><!-- SC_ON -->',
         )
-        expect(el.innerHTML).toBe('<div class="md">presswords</div>')
+        expect(el.innerHTML).toBe('<div>presswords</div>')
     })
 
     it('keeps escaped tags as words', () => {

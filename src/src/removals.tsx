@@ -95,16 +95,24 @@ const authorName = (author: string) => (author === DELETED_AUTHOR ? DELETED_AUTH
 const sameCommunity = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 // Where and how the copy was kept, and how its removal was found. A removal
-// found before the archive noted how says only when.
-const keptLine = ({ readAt, removedAt, how, byReddit }: RemovedCopy) =>
-  `Your copy, kept in this browser when you read it ${ago(readAt)}. Found removed ${ago(removedAt)}` +
+// found before the archive noted how says only when. A copy kept only while
+// watching its author was read by no one here (Step 4).
+const keptLine = ({ author, readAt, removedAt, how, byReddit, watchOnly }: RemovedCopy) =>
+  (watchOnly
+    ? `Your copy, kept in this browser while watching ${authorName(author)}, ${ago(readAt)}.`
+    : `Your copy, kept in this browser when you read it ${ago(readAt)}.`) +
+  ` Found removed ${ago(removedAt)}` +
   (how === 'thread'
     ? byReddit
       ? ", where Reddit's page showed its own removal."
       : ", where the thread showed a moderator's removal."
     : how === 'check'
       ? ', by its own page on Reddit.'
-      : '.')
+      : how === 'listing'
+        ? byReddit
+          ? ", where Reddit's listing showed its own removal."
+          : ", where Reddit's listing showed a moderator's removal."
+        : '.')
 
 // The words as the copies on Reddit's pages mark them: a red line down their
 // left and a faint red tint (content.css), here with values of their own,
@@ -732,7 +740,9 @@ function Removals() {
           </Communities>
         </>
       )}
-      <SectionHeader>{person ? `u/${person}` : community ? communityLabel(community) : 'Newest found first'}</SectionHeader>
+      <SectionHeader>
+        {person ? `u/${person}` : community ? communityLabel(community) : 'Newest found first'}
+      </SectionHeader>
       {community && (
         <Row>
           <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>
@@ -742,9 +752,7 @@ function Removals() {
       )}
       {person && (
         <Row>
-          {watched && (
-            <ForgetButton onClick={e => setStopFrom(e.currentTarget)}>Stop watching u/{person}</ForgetButton>
-          )}
+          {watched && <ForgetButton onClick={e => setStopFrom(e.currentTarget)}>Stop watching u/{person}</ForgetButton>}
           <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>Forget their copies</ForgetButton>
         </Row>
       )}

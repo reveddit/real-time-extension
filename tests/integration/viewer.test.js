@@ -1162,6 +1162,32 @@ describe('checking the user’s items through the second account', () => {
         expect(await fetchJsonAsViewer(thread, viewer)).toMatchObject({ ok: true })
     })
 
+    // Watching's reads of other people's listings (archive-watch.ts) are a
+    // kind of their own (held low 52 of SUBREDDIT-REMOVALS-PLAN-2026-12.md)
+    it("a kind of request of its own pauses apart from the same request's, which still takes its retry", async () => {
+        const viewer = { name: 'bob', token: TOKEN, cookies: [], connectedAt: 1 }
+        const listing = 'https://www.reddit.com/user/someone/comments.json?sort=new&limit=100&raw_json=1'
+        // Each kind finds its own mode, and then both modes are refused
+        globalThis.fetch = vi.fn(async () => json(200, { data: { children: [] } }))
+        await fetchJsonAsViewer(listing, viewer, 'watch:')
+        await fetchJsonAsViewer(listing, viewer)
+        expect(Object.keys(_viewerFetchState.preferredCacheMode).sort()).toEqual([
+            `${TOKEN}:watch:www.reddit.com/user/_/comments.json`,
+            `${TOKEN}:www.reddit.com/user/_/comments.json`,
+        ])
+        globalThis.fetch = vi.fn(refusing())
+        expect(await fetchJsonAsViewer(listing, viewer, 'watch:')).toMatchObject({ blocked: true })
+        expect(await fetchJsonAsViewer(listing, viewer, 'watch:')).toMatchObject({ blocked: true })
+        expect(await fetchJsonAsViewer(listing, viewer)).toMatchObject({ blocked: true })
+        expect(globalThis.fetch.mock.calls.map(c => c[1].cache)).toEqual([
+            'default',
+            'no-cache',
+            'default',
+            'default',
+            'no-cache',
+        ])
+    })
+
     it('a pause recorded while the clock ran ahead ends once the clock is put right, and is dropped', async () => {
         const viewer = { name: 'bob', token: TOKEN, cookies: [], connectedAt: 1 }
         const kind = `${TOKEN}:www.reddit.com/api/me.json`

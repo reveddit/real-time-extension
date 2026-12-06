@@ -318,7 +318,7 @@ const showsProfileTab = (tab: chrome.tabs.Tab, url: string, owner: string, kind:
 // Read once, then kept up by the background's own storage listener: a
 // content script has none.
 let settings: Promise<ArchiveSettings> | undefined
-const currentSettings = () =>
+export const currentSettings = () =>
     (settings ??= getArchiveSettings().catch(() => {
         settings = undefined
         return archiveSettingsOf(undefined)
@@ -352,7 +352,7 @@ const SUBREDDIT = /^(?:[\w-]{1,32}|a:t5_[a-z0-9]{1,20})$/
 const isTime = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t) && t >= 0
 // Whole, and within what archive-page.ts reads
 const isScore = (s: unknown) => s === undefined || (Number.isSafeInteger(s) && Math.abs(s as number) < 1e9)
-const isPageComment = (c: any): c is PageComment =>
+export const isPageComment = (c: any): c is PageComment =>
     !!c &&
     typeof c === 'object' &&
     [c.id, c.post, c.parent, c.subreddit, c.author, c.html].every(value => typeof value === 'string') &&
@@ -367,7 +367,7 @@ const isPageComment = (c: any): c is PageComment =>
     c.html.length <= MAX_KEPT_HTML
 // A post as a page read it live (Step 3): never with one of Reddit's title
 // stand-ins, which a live post doesn't show, and with a link only off Reddit
-const isPagePost = (p: any): p is PagePost =>
+export const isPagePost = (p: any): p is PagePost =>
     !!p &&
     typeof p === 'object' &&
     [p.id, p.subreddit, p.author].every(value => typeof value === 'string') &&
@@ -393,7 +393,7 @@ const isRedditMarks = (marks: unknown): marks is Record<string, number> =>
     Object.entries(marks).every(([id, edited]) => ID.test(id) && isEditSeen(edited))
 // A thread's title as its page showed it: never one of Reddit's stand-ins for
 // a removed post's, nor anything else a title can't be
-const isTitle = (title: unknown): title is string =>
+export const isTitle = (title: unknown): title is string =>
     typeof title === 'string' &&
     title.length <= MAX_TITLE &&
     title.trim() === title &&
@@ -430,7 +430,7 @@ const takeAsks = (minutes: Map<number, Minute>, tabId: number, wanted: number, n
 // The store's writes, one after another, so a save asked for after a Clear
 // reads the time of the Clear before it writes
 let storeTurn: Promise<unknown> = Promise.resolve()
-const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
+export const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
     const run = storeTurn.then(task)
     storeTurn = run.catch(() => {})
     return run
@@ -466,7 +466,7 @@ const roomFound = async () => {
 // The cap holds between the daily prunes too: a page can send large comments
 // faster than a day. Checked from the stored totals, at most once a minute.
 let capCheckedAt = -Infinity
-const keepUnderCap = async (now: number) => {
+export const keepUnderCap = async (now: number) => {
     if (isFresh(capCheckedAt, MINUTE_MS, now)) return
     capCheckedAt = now
     if ((await archiveUsage()).bytes > _archiveLimits.capBytes) {
@@ -879,8 +879,10 @@ const dropCopiesOf = async (groups: [string, string[]][], now = Date.now()) => {
     for (const [post, ids] of groups) dropped.push(...(await dropCopies(post, ids, now)))
     return dropped
 }
-const dropAndTell = async (groups: [string, string[]][]) => {
-    const dropped = await inTurn(() => dropCopiesOf(groups))
+// wanted: asked again in the store's turn, as a watch read asks whether its
+// person is still watched (archive-watch.ts)
+export const dropAndTell = async (groups: [string, string[]][], wanted?: () => Promise<boolean>) => {
+    const dropped = await inTurn(async () => (!wanted || (await wanted()) ? dropCopiesOf(groups) : []))
     if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
     return dropped.length
 }
@@ -935,7 +937,7 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
 }
 
 // Whether a check still goes on: the archive on, and not cleared since it began
-const wantedSince = (resetAt: number) => async () => {
+export const wantedSince = (resetAt: number) => async () => {
     const settingsNow = await currentSettings()
     return settingsNow.on && settingsNow.resetAt === resetAt
 }
@@ -1275,7 +1277,7 @@ const writeWatched = (people: WatchedPerson[]) => browser.storage.local.set({ [W
 const watchedNamed = (people: WatchedPerson[], name: string) =>
     people.find(person => person.name.toLowerCase() === name.toLowerCase())
 // Whose copies keeping marks, and whose it skips (archive-store.ts WatchMarks)
-const watchMarks = async (): Promise<WatchMarks> => {
+export const watchMarks = async (): Promise<WatchMarks> => {
     const people = await readWatched()
     return {
         watched: new Set(people.map(person => person.name.toLowerCase())),

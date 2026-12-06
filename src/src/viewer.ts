@@ -587,7 +587,9 @@ interface ViewerAnswer {
     status: number
     blocked: boolean
 }
-export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount): Promise<ViewerJson> =>
+// kindOf: a kind of request of its own, as watching's reads of other people's
+// listings (archive-watch.ts) have, apart from monitoring's of the user's own
+export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount, kindOf = ''): Promise<ViewerJson> =>
     inModes(
         url,
         viewer,
@@ -607,6 +609,7 @@ export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount): Promise<V
         // A 200 that isn't JSON is a challenge or some other page in its
         // place, not the edge letting the request through
         answer => answer.ok || answer.status !== 200,
+        kindOf,
     )
 
 // A page as the second account, for a check of an item's own page
@@ -644,8 +647,9 @@ const inModes = async <T extends ViewerAnswer>(
     viewer: ViewerAccount,
     once: (cache: RequestCache) => Promise<T | ViewerAnswer>,
     passed: (answer: T | ViewerAnswer) => boolean,
+    kindOf = '',
 ): Promise<T | ViewerAnswer> => {
-    const kind = `${viewer.token}:${requestKind(url)}`
+    const kind = `${viewer.token}:${kindOf}${requestKind(url)}`
     // Past the edge, whatever the resource said: keep that mode. No answer at
     // all (status 0) says nothing about it.
     // An answer past the edge also ends any memory of both modes refused.

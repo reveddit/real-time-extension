@@ -173,9 +173,10 @@ export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number; liveA
 // review, as the banner shows for both.
 export type CheckVerdict = 'removed' | 'reddit' | 'deleted' | 'live' | 'unknown' | 'held'
 // How a removal was found: where the thread showed it (a moderator's
-// tombstone, old reddit's "[removed]", Reddit's mark), or by a check of its
-// own page
-export type RemovalHow = 'thread' | 'check'
+// tombstone, old reddit's "[removed]", Reddit's mark), by a check of its own
+// page, or where a watched person's listing showed it (Step 4's "Judging a
+// read": a post's removed_by_category "moderator")
+export type RemovalHow = 'thread' | 'check' | 'listing'
 // The edit a page shows on a comment that bears Reddit's mark: none, when it
 // was (UTC ms), or edited at a time the page doesn't give
 export const NOT_EDITED = 0
@@ -237,12 +238,15 @@ export interface PagePost {
 }
 // Where a post was read: its thread page, a community's new posts, or its
 // front page, hot, best, top or rising, whose posts are only glimpsed (the
-// size pass drops those first), or its author's profile page (Step 4)
-export type PostSource = 'thread' | 'new' | 'ranked' | 'profile'
+// size pass drops those first), or its author's profile page (Step 4), or a
+// background read of its author's listing while watching them, which no one
+// read (Step 4's "Watching", archive-watch.ts)
+export type PostSource = 'thread' | 'new' | 'ranked' | 'profile' | 'watch'
 export type ListedPostSource = 'new' | 'ranked'
 // And a comment: its thread page, a community's comment page, which gives no
-// parent, or its author's profile page, which gives none either
-export type CommentSource = 'thread' | 'listing' | 'profile'
+// parent, or its author's profile page, which gives none either, or a
+// background read while watching its author, which gives its parent
+export type CommentSource = 'thread' | 'listing' | 'profile' | 'watch'
 // The longest a post's kept text may be: Reddit allows 40,000 characters of
 // it, which runs longer as HTML. Past it, its words alone.
 export const MAX_KEPT_POST_HTML = 120000
@@ -440,6 +444,9 @@ export interface RemovedCopy {
     removedAt: number
     how?: RemovalHow
     byReddit?: true
+    // Kept only while watching its author (profileOnly 'watch'): no one here
+    // read it
+    watchOnly?: true
     title?: string
     link?: string
 }
