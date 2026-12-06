@@ -651,17 +651,11 @@ const checkStarted = async (resetAt: number): Promise<boolean> => {
             continue
         }
         await takeReads(reading.size, now)
-        const going = async () =>
-            (await stillWanted()) &&
-            !(await isOff()) &&
-            !(await checksOff()) &&
-            (await hasBrowserLogin()) &&
-            isSameWatch(watch, await readWatched())
         const read = await checkWatched(
             key,
             comments.filter(kept => reading.has(kept.id)),
             posts.filter(kept => reading.has(kept.id)),
-            going,
+            checkGoing(watch, stillWanted),
             resetAt,
         )
         await giveBackReads(reading.size - ('error' in read ? 0 : read.reads), now)
@@ -677,6 +671,16 @@ const checkStarted = async (resetAt: number): Promise<boolean> => {
     }
     return true
 }
+
+// Whether a check still goes on before its next page: the archive on and not
+// cleared, watching's and the checks' remote switches on, the login there, and
+// the person still the same watch
+const checkGoing = (watch: WatchedPerson, stillWanted: () => Promise<boolean>) => async () =>
+    (await stillWanted()) &&
+    !(await isOff()) &&
+    !(await checksOff()) &&
+    (await hasBrowserLogin()) &&
+    isSameWatch(watch, await readWatched())
 
 // Thrown by a read's fetch when the round must end before a page goes out:
 // nothing of that read is kept or judged, and the person stays due
