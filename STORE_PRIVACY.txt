@@ -6,18 +6,18 @@ Edge's form won't save text that looks like code, such as a function name follow
 
 Privacy policy URL: https://www.reveddit.com/about/extension-privacy/
 Remote code: No
-Data usage: tick Authentication information, Website content, Web history and all three certifications. Leave Personally identifiable information unticked: a reddit username is a pseudonym. Web history: with the private copy of comments turned on, the extension keeps which reddit threads the user read and when, in this browser only. Chrome's FAQ says local-only handling must still be disclosed.
+Data usage: tick Authentication information, Website content, Web history and all three certifications. Leave Personally identifiable information unticked: a reddit username is a pseudonym. Web history: with the private copy turned on, the extension keeps which reddit threads, community pages and profiles the user read and when, in this browser only. Chrome's FAQ says local-only handling must still be disclosed.
 Uninstall survey: on Chrome and Edge, the form the browser opens after an uninstall has one answer filled in, with the browser's name and version, the system and the extension's version. Google, which hosts the form, gets that with the page, as the privacy policy says. It uses no permission. Firefox opens the form with nothing filled in.
 
 
 SINGLE PURPOSE
 
-To show Reddit users what moderators removed: it notifies them about their own and subscribed posts and comments, and, if they turn it on, shows their own private copy of a comment they read in place of one a moderator removed later.
+To show Reddit users what moderators or Reddit removed: it notifies them about their own and subscribed posts and comments, and, if they turn it on, shows their own private copy of a post or comment they read in place of one removed later, and tells them when people they choose to watch have one removed.
 
 
 HOST PERMISSIONS
 
-The extension checks the user's own and subscribed Reddit posts and comments for removal. reddit.com: its background fetches reddit pages and JSON. It reads the user's own listing and subscribed items with their login, then checks their own items logged out or as their optional second account. It also restores the cookies these reads use. Its content script shows removal status and subscribe buttons on reddit pages and, if the user turns it on, keeps copies of comments they read, in the browser, to show where a moderator removes one. To check one, it reads its page as their second account, else with their login, else logged out. reveddit.com: its content script tells its pages the extension is installed, adds subscribe links and marks items seen. Those pages can ask it for a fixed list of public reddit paths, read with the user's login as reddit refuses them logged out. The page gets the data, never the login. It also downloads a settings file. It makes no requests to other sites.
+reddit.com: its background fetches reddit pages and JSON to check the user's own and subscribed posts and comments for removal: their listing and subscribed items with their login, their own items logged out or as their optional second account, restoring the cookies they use. Its content script shows removal status and subscribe buttons and, if turned on, keeps copies of posts and comments read, only in the browser, to show removed ones. To check one, it reads its page as their second account, else with their login, else logged out. Every six hours it reads and keeps the newest posts and comments of people the user watches, as the second account or with their login. reveddit.com: its content script tells its pages the extension is installed, adds subscribe links and marks items seen. Those pages can ask it for a fixed list of public reddit paths, read with the user's login, and get the data, never the login. It also downloads a settings file, and makes no requests to other sites.
 
 
 COOKIES
@@ -50,19 +50,19 @@ Reads the cookies reddit.com sets in its answers to the extension's own logged-o
 
 STORAGE
 
-Keeps user preferences, subscribed usernames and content IDs, the text, status and history of monitored content, a diagnostic log the user can copy into a bug report, and cached state such as the last logged-in user. It also keeps copies of reddit.com cookies, login included: the user's own, an optional second account's, and those of its logged-out reads. chrome.storage.sync holds settings, subscriptions and each item's status and history, which roam with browser sync; chrome.storage.local holds the rest. If the user turns it on, IndexedDB keeps a private copy of the comments they read on reddit threads, with which threads and when, for 30 days by default and at most 250 MB. That copy never leaves the browser, and clearing browser history doesn't clear it: the options page does. Other data leaves only through that sync, a log the user copies, the item IDs, usernames and markers on its own requests to reddit.com, and reveddit.com links the user opens. Cookies only go to reddit.com.
+Keeps user preferences, subscribed and watched usernames, subscribed content IDs, the text, status and history of monitored content, a diagnostic log the user can copy into a bug report, and cached state such as the last logged-in user. It also keeps copies of reddit.com cookies, login included: the user's own, an optional second account's, and those of its logged-out reads. chrome.storage.sync holds settings, subscriptions and each item's status and history, which roam with browser sync; chrome.storage.local holds the rest. If turned on, IndexedDB keeps a private copy of the posts and comments they read on reddit and of people they watch, with where and when, for 30 days by default and at most 250 MB, cleared from the options page, not with browser history. Data leaves the browser only through that sync, a log or note the user copies, the item IDs, usernames and markers on its own requests to reddit.com, and reveddit.com links the user opens. Cookies only go to reddit.com.
 
 
 CONTEXTMENUS
 
-Adds a "reveddit subscribe" item to the right-click menu on links to reddit and reveddit posts, comments and user profiles, so the user can monitor that post or comment for removal, or add that username to their subscriptions.
+Adds a "reveddit subscribe" item to the right-click menu on links to reddit and reveddit posts, comments and user profiles, so the user can monitor that post or comment for removal, or open a page asking whether to watch that person's posts and comments for removals.
 
 
 NOTIFICATIONS
 
-The extension shows a notification when content the user monitors is removed, locked, unlocked or approved again, and when the user asks for a test notification.
+The extension shows a notification when content the user monitors is removed, locked, unlocked or approved again, when someone the user watches has a post or comment removed, and when the user asks for a test notification.
 
 
 ALARMS
 
-Schedules the periodic background check of the user's Reddit content for removal and lock changes: one recurring alarm at an interval the user can set (default: every minute), so notifications arrive promptly. Its tick also refreshes the extension's small settings file, at most hourly, and once a day removes private comment copies past the user's chosen age or the size limit. A second, one-time alarm runs only during an optional second-account sign-in: it ends a sign-in left open for 15 minutes, so the user's own login goes back.
+Schedules the periodic background check of the user's Reddit content for removal and lock changes: one recurring alarm at an interval the user can set (default: every minute), so notifications arrive promptly. Its tick also refreshes the extension's small settings file, at most hourly, and once a day removes private copies past the user's chosen age or the size limit. While the user watches anyone, a second recurring alarm, every 15 minutes, reads the newest posts and comments of watched people who are due. A one-time alarm runs only during an optional second-account sign-in: it ends a sign-in left open for 15 minutes, so the user's own login goes back.

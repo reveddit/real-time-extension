@@ -591,7 +591,7 @@ function Removals() {
       text={watchConfirmText(watchAsk.name)}
       confirmLabel="watch"
       {...(shown.state === 'off' && {
-        note: 'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+        note: 'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
         action: (
           <BlueLink href="/src/options.html#personal-archive" target="_blank">
             Turn it on in options ↗

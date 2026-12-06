@@ -136,8 +136,8 @@ export const ARCHIVE_TEXT_GONE = 'archive-text-gone'
 
 // What the invites on the popup and the welcome banner say
 export const ARCHIVE_INVITE_TEXT =
-    'When a moderator removes a comment you read on a Reddit thread, your copy can show in its place, marked ' +
-    'as yours. Copies are kept only in this browser, and you can clear them in options.'
+    'When moderators or Reddit remove a post or comment you read, your copy can show in its place, marked as ' +
+    'yours. Copies are kept only in this browser, and you can clear them in options.'
 // What a copy of a comment Reddit removed itself says when its label is
 // pointed at or pressed, on Reddit's pages (archive-fill.ts) and the removals
 // page (the user's warning, 12-04)

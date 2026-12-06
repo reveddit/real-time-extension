@@ -1,8 +1,11 @@
 // The page the popup's release card links to, about the release news.ts names
-// in WHATS_NEW_RELEASE (no tab opens on update). For 0.0.6.0 it's the personal
-// archive's: what a person gets, its one-click switch near the top, a picture
-// of a kept copy in a thread, and where its copies stay (the user, 12-03).
-// Earlier versions' notes are on the news page's version history, not here.
+// in WHATS_NEW_RELEASE (no tab opens on update). For 0.0.6.1 it's the personal
+// archive's posts, communities and watching (SUBREDDIT-REMOVALS-PLAN-2026-12.md):
+// what a person gets, 0.0.6.0's one-click switch near the top for those who
+// haven't turned it on, what's new for those who have, its picture of a kept
+// copy in a thread, and where copies stay. People already opted in learn of the
+// change here, with no separate note (the user, 12-03). Earlier versions' notes
+// are on the news page's version history, not here.
 import { useEffect, useRef } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
@@ -164,7 +167,7 @@ function ArchiveSwitch() {
       )}
       {on && (
         <>
-          <p className="on">✓ It&apos;s on. The comments you read from now on are kept in this browser.</p>
+          <p className="on">✓ It&apos;s on. The posts and comments you read from now on are kept in this browser.</p>
           <Small>You can clear them or turn this off in {options}.</Small>
         </>
       )}
@@ -227,26 +230,56 @@ function WhatsNew() {
       <Hero>
         {/* The release the page tells of, which later releases' cards link here too */}
         <Kicker>New in version {WHATS_NEW_RELEASE}</Kicker>
-        <Title>See comments moderators removed after you read them</Title>
+        <Title>See removed posts and comments you read, by community</Title>
         <Lead>
-          Turn this on, and the extension keeps a private copy of the comments you read on Reddit. If a moderator
-          removes one later, your copy shows in its place, marked as yours.
+          Turn this on, and the extension keeps a private copy of the posts and comments you read on Reddit. When
+          moderators or Reddit remove one later, your copy shows in its place, marked as yours, and a page lists them
+          by community.
         </Lead>
         <ArchiveSwitch />
       </Hero>
+
+      <Heading>New in this version</Heading>
+      <Points>
+        <li>
+          Posts are kept too, on threads and on a community&apos;s pages of posts. So are the comments on old
+          Reddit&apos;s page of a community&apos;s newest comments.
+        </li>
+        <li>
+          A new page,{' '}
+          <BlueLink href={chrome.runtime.getURL('src/removals.html')} target="_blank" rel="noreferrer">
+            Removed posts and comments you read
+          </BlueLink>
+          , lists by community the ones moderators or Reddit removed.
+        </li>
+        <li>
+          You can watch people you choose: their newest posts and comments are read about 4 times a day, and
+          you&apos;re told when moderators or Reddit remove one. Start from the popup on their profile, or right-click
+          a link to them and choose &quot;reveddit subscribe&quot;.
+        </li>
+        <li>Ones Reddit removed itself show too, marked &quot;Removed by Reddit&quot;.</li>
+        <li>
+          In{' '}
+          <BlueLink href={optionsUrl()} target="_blank" rel="noreferrer">
+            options
+          </BlueLink>
+          , you can also keep what&apos;s listed on every profile page you open.
+        </li>
+      </Points>
 
       <Heading>What it looks like in a thread</Heading>
       <KeptCopyPicture />
 
       <Heading>How it works</Heading>
       <Points>
-        <li>It keeps the comments you read on new and old Reddit, not your own, which the extension already watches.</li>
         <li>
-          Each copy stays for 30 days after you last see its comment. You can choose 7 or 90 days in options.
+          It keeps the posts and comments you read on new and old Reddit, not your own, which the extension already
+          checks.
         </li>
+        <li>Each copy stays for 30 days after you last see it. You can choose 7 or 90 days in options.</li>
         <li>
-          When a thread stops showing a comment you read, the extension reads that comment&apos;s page on Reddit to
-          tell a moderator&apos;s removal from its author&apos;s deletion. If its author deleted it, your copy goes too.
+          When Reddit stops showing one you read, the extension reads its page on Reddit to tell a moderator&apos;s
+          removal from its author&apos;s deletion. If its author deleted it, your copy goes too.
         </li>
         <li>Copies never leave this browser, and private windows keep none.</li>
       </Points>

@@ -478,7 +478,7 @@ describe('the removals page', () => {
         Object.assign(background, { on: false, ...state })
         const { text, document } = await openRemovals()
         await vi.waitFor(() => expect(text()).toContain('Turn it on in options ↗'))
-        expect(text()).toContain('When a moderator removes a comment you read on a Reddit thread, your copy can show in its place')
+        expect(text()).toContain('When moderators or Reddit remove a post or comment you read, your copy can show in its place')
         expect(text().includes('the copies kept before stay in this browser until you clear them')).toBe(kept)
         const link = Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Turn it on in options ↗')
         expect(link.getAttribute('href')).toBe('/src/options.html#personal-archive')
@@ -675,7 +675,7 @@ describe('the people watched', () => {
         const { dialog, answerDialog } = await openRemovals('?watch=AskAnswerer')
         await vi.waitFor(() => expect(dialog()).toBeDefined())
         expect(dialog().textContent).toContain(
-            'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+            'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
         )
         const link = Array.from(dialog().querySelectorAll('a')).find(a => a.textContent === 'Turn it on in options ↗')
         expect(link.getAttribute('href')).toBe('/src/options.html#personal-archive')

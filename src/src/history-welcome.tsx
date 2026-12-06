@@ -42,7 +42,7 @@ function ArchiveInvite() {
   if (on === null || inIncognitoContext()) return null
   return (
     <ArchivePart className="archive-invite">
-      <h3>Keep a private copy of comments you read?</h3>
+      <h3>Keep a private copy of posts and comments you read?</h3>
       <p>{ARCHIVE_INVITE_TEXT}</p>
       {on ? (
         <p>

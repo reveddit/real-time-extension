@@ -556,7 +556,7 @@ test.describe('the personal archive', () => {
         )
         await expect(page.locator(INVITE)).toBeVisible()
         expect(await inviteText(page)).toContain('Reveddit Real-Time note')
-        expect(await inviteText(page)).toContain('Keep a copy of the comments you read?')
+        expect(await inviteText(page)).toContain('Keep a copy of the posts and comments you read?')
         expect(await page.evaluate(sel => document.querySelector(sel).nextElementSibling.tagName, INVITE)).toBe(
             'SHREDDIT-COMMENT-TREE',
         )
@@ -566,7 +566,7 @@ test.describe('the personal archive', () => {
         expect(await archiveOn(worker)).toBe(false)
         await clickInvite(page, 'turn-on')
         await expect.poll(() => archiveOn(worker)).toBe(true)
-        await expect.poll(() => inviteText(page)).toContain('Copies of the comments you read are on')
+        await expect.poll(() => inviteText(page)).toContain('Copies of the posts and comments you read are on')
         // And the thread's comments are kept from then on
         await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST })
     })
@@ -658,7 +658,7 @@ test.describe('the personal archive', () => {
             worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive))
         // The page's rows don't tie a label to its control, so each is found by its row
         const row = label => page.locator('label', { hasText: label }).locator('..')
-        const box = row('Keep a private copy of comments you read').locator('input[type="checkbox"]')
+        const box = row('Keep a private copy of posts and comments you read').locator('input[type="checkbox"]')
         await expect(box).not.toBeChecked()
         await box.check()
         await expect.poll(settings).toMatchObject({ on: true, days: 30 })
@@ -671,13 +671,13 @@ test.describe('the personal archive', () => {
         await expect.poll(settings).toMatchObject({ on: true, days: 7, profiles: true })
         // Not with the page's save, which writes the synced options whole
         expect(await worker.evaluate(() => chrome.storage.sync.get('options').then(r => r.options))).toEqual(options)
-        await expect(page.getByText('No comments kept yet.')).toBeVisible()
-        await page.getByRole('button', { name: 'clear saved comments' }).click()
-        const dialog = page.getByRole('dialog', { name: 'Clear saved comments' })
+        await expect(page.getByText('No posts or comments kept yet.')).toBeVisible()
+        await page.getByRole('button', { name: 'clear saved posts and comments' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Clear saved posts and comments' })
         await expect(dialog).toBeVisible()
         await dialog.getByRole('button', { name: 'cancel' }).click()
         expect((await settings()).resetAt).toBe(0)
-        await page.getByRole('button', { name: 'clear saved comments' }).click()
+        await page.getByRole('button', { name: 'clear saved posts and comments' }).click()
         await dialog.getByRole('button', { name: 'clear', exact: true }).click()
         await expect.poll(async () => (await settings()).resetAt).toBeGreaterThan(0)
     })
@@ -1718,7 +1718,7 @@ test.describe('the removals page', () => {
 
     test('offers the copies while off, and says none yet once on', async ({ worker, openPage }) => {
         const page = await openPage('removals.html')
-        await expect(page.getByText(/^When a moderator removes a comment you read on a Reddit thread/)).toBeVisible()
+        await expect(page.getByText(/^When moderators or Reddit remove a post or comment you read/)).toBeVisible()
         await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
             'href',
             '/src/options.html#personal-archive',
@@ -1941,7 +1941,7 @@ test.describe('watching a person', () => {
         const page = await openPage('removals.html?watch=SomeOne')
         const dialog = page.getByRole('dialog', { name: 'Watch u/SomeOne?' })
         await expect(dialog).toContainText(
-            'Watching keeps their copies with yours, so it needs "Keep a private copy of comments you read" on.',
+            'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
         )
         await expect(dialog.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
             'href',

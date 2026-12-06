@@ -647,7 +647,7 @@ describe("the personal archive's release card", () => {
         const { document } = await openPopup({ release: LATER })
         await vi.waitFor(() => expect(invite(document)).toBeTruthy())
         await new Promise(resolve => setTimeout(resolve, 50))
-        expect(headings(document)).toEqual(['v0.0.6.1 released', 'Keep a private copy of comments you read?'])
+        expect(headings(document)).toEqual(['v0.0.6.1 released', 'Keep a private copy of posts and comments you read?'])
     })
 })
 

@@ -92,7 +92,9 @@ describe('the welcome banner', () => {
     it('offers the archive, and turns it on with one click', async () => {
         const page = await openWelcome()
         await vi.waitFor(() => expect(invite(page.document)).toBeTruthy())
-        expect(invite(page.document).querySelector('h3').textContent).toBe('Keep a private copy of comments you read?')
+        expect(invite(page.document).querySelector('h3').textContent).toBe(
+            'Keep a private copy of posts and comments you read?',
+        )
         ;[...invite(page.document).querySelectorAll('button')].find(b => b.textContent === 'Turn it on').click()
         await vi.waitFor(() => expect(page.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
         page.storageChanged({ personal_archive: { newValue: page.__getLocalStorage().personal_archive } }, 'local')

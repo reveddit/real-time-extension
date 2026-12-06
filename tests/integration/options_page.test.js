@@ -77,7 +77,7 @@ describe("the personal archive's section", () => {
     const openArchive = async local => {
         const page = await openPage(() => import('../../src/src/options.tsx'), { options: { interval: 1 } }, local)
         const { document } = page
-        await vi.waitFor(() => expect(document.body.textContent).toContain('Comments you read'))
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Posts and comments you read'))
         const control = (label, tag) =>
             Array.from(document.querySelectorAll('label'))
                 .find(el => el.textContent.startsWith(label))
@@ -149,5 +149,44 @@ describe("the personal archive's section", () => {
     it('says what clearing history leaves', async () => {
         const { document } = await openArchive({ personal_archive: { on: true } })
         expect(document.body.textContent).toContain("Clearing the browser's history or site data doesn't remove them")
+    })
+
+    // Posts are kept since Step 3, and community and profile pages and
+    // watching since Steps 2 and 4, so the section's words name them all
+    it('names posts and comments, the pages they’re kept from, and watching', async () => {
+        const { document, control } = await openArchive({ personal_archive: { on: true } })
+        const text = document.body.textContent
+        expect(text).toContain('Posts and comments you read')
+        expect(control('Keep a private copy of posts and comments you read (only in this browser)', 'input')).toBeTruthy()
+        expect(text).toContain(
+            "your copy shows in its place, marked as yours: on threads, on a community's pages, and on profile pages when they're kept.",
+        )
+        expect(text).toContain('For people you watch, it reads their newest posts and comments about 4 times a day, signed in')
+        expect(text).not.toContain('copy of comments you read')
+        expect(text).not.toContain('Comments you read')
+    })
+
+    // The store's totals as the background answers them, posts counted apart
+    // from comments (Step 3), and a kind with none left out
+    it.each([
+        [{ comments: 0, posts: 0, bytes: 0 }, 'No posts or comments kept yet.'],
+        [{ comments: 1, posts: 0, bytes: 2048 }, '1 comment kept, about 2 KB'],
+        [{ comments: 0, posts: 3, bytes: 5000 }, '3 posts kept, about 5 KB'],
+        [{ comments: 12345, posts: 1, bytes: 9.4 * 1024 * 1024 }, '12,345 comments and 1 post kept, about 9 MB'],
+        [{ comments: 2, posts: 67, bytes: 300 }, '2 comments and 67 posts kept, about 1 KB'],
+    ])('says what’s kept, from %o', async (usage, line) => {
+        const { document } = await openPage(
+            () => {
+                chrome.runtime.sendMessage = (message, answer) => {
+                    const reply = message?.action === 'archive-usage' ? { ok: true, ...usage } : undefined
+                    if (answer) answer(reply)
+                    return Promise.resolve(reply)
+                }
+                return import('../../src/src/options.tsx')
+            },
+            { options: { interval: 1 } },
+            { personal_archive: { on: true } },
+        )
+        await vi.waitFor(() => expect(document.body.textContent).toContain(line))
     })
 })

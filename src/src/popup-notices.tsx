@@ -202,7 +202,10 @@ export function ArchiveInvite({
         &times;
       </button>
       <h4>
-        {release ? `New in v${release}: keep a private copy of comments you read?` : 'Keep a private copy of comments you read?'}
+        {/* The archive's own release (ARCHIVE_RELEASE) kept comments only, and its card says so */}
+        {release
+          ? `New in v${release}: keep a private copy of comments you read?`
+          : 'Keep a private copy of posts and comments you read?'}
       </h4>
       <div className="md-body">
         {ARCHIVE_INVITE_TEXT}{' '}

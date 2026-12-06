@@ -12,13 +12,15 @@ import { ARCHIVE_USAGE, ARCHIVE_CLEAR } from './archive-messages'
 import { inIncognitoContext } from './viewer'
 import { Note, DiagActions, Field, FieldStack, CheckField, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
 
-// "12,345 comments, about 9 MB", from the totals the store keeps (approximate)
-const usageLine = ({ comments, bytes }: { comments: number; bytes: number }) =>
-  comments
-    ? `${comments.toLocaleString('en-US')} ${comments === 1 ? 'comment' : 'comments'} kept, about ${
+// "12,345 comments and 67 posts kept, about 9 MB", from the totals the store
+// keeps (approximate), each kind counted apart and left out when there's none
+const counted = (count: number, kind: string) => `${count.toLocaleString('en-US')} ${count === 1 ? kind : `${kind}s`}`
+const usageLine = ({ comments, posts, bytes }: { comments: number; posts: number; bytes: number }) =>
+  comments || posts
+    ? `${[comments && counted(comments, 'comment'), posts && counted(posts, 'post')].filter(Boolean).join(' and ')} kept, about ${
         bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${Math.round(bytes / 1024 / 1024)} MB`
       }`
-    : 'No comments kept yet.'
+    : 'No posts or comments kept yet.'
 
 // The personal archive's controls (archive-*.ts). They're kept in this browser,
 // apart from the synced options: each writes the moment it changes, not with
@@ -30,7 +32,7 @@ export function PersonalArchive() {
   const [clearFailed, setClearFailed] = useState(false)
 
   const loadUsage = () =>
-    sendMessageAny({ action: ARCHIVE_USAGE }, (resp: { ok?: boolean; comments: number; bytes: number }) => {
+    sendMessageAny({ action: ARCHIVE_USAGE }, (resp: { ok?: boolean; comments: number; posts: number; bytes: number }) => {
       void runtimeAny.lastError
       setUsage(resp?.ok ? usageLine(resp) : '')
     })
@@ -65,14 +67,17 @@ export function PersonalArchive() {
   if (!settings) return null
   return (
     <>
-      <SectionHeader id="personal-archive">Comments you read</SectionHeader>
+      <SectionHeader id="personal-archive">Posts and comments you read</SectionHeader>
       {inIncognitoContext() ? (
-        <Note>Private and incognito windows keep no copies of the comments you read. Change this from a normal window.</Note>
+        <Note>
+          Private and incognito windows keep no copies of the posts and comments you read. Change this from a normal
+          window.
+        </Note>
       ) : (
         <>
           <FieldStack>
             <CheckField
-              label="Keep a private copy of comments you read (only in this browser)"
+              label="Keep a private copy of posts and comments you read (only in this browser)"
               checked={settings.on}
               onChange={on => change({ on })}
             />
@@ -110,26 +115,28 @@ export function PersonalArchive() {
             )}
           </FieldStack>
           <Note>
-            When a Reddit thread no longer shows a comment you read, your copy shows in its place, marked as yours.
-            To tell a moderator&apos;s removal from its author&apos;s deletion, the extension reads that comment&apos;s
-            own page on Reddit, a few per visit: as your second account if one is connected, otherwise with your Reddit
-            login, or signed out if you have none. It takes down the copy of one its author deleted. Until then, or if
-            Reddit doesn&apos;t say, the copy is marked as removed or deleted. Copies never
-            leave this browser, and private windows keep none. Clearing the browser&apos;s
-            history or site data doesn&apos;t remove them, so use the button below. A copy goes once you haven&apos;t
-            seen its comment for the days chosen above, and if the disk gets nearly full the browser may remove them.
+            When Reddit no longer shows a post or comment you read, your copy shows in its place, marked as yours: on
+            threads, on a community&apos;s pages, and on profile pages when they&apos;re kept. To tell a moderator&apos;s
+            removal from its author&apos;s deletion, the extension reads that post&apos;s or comment&apos;s own page on
+            Reddit, a few per visit: as your second account if one is connected, otherwise with your Reddit login, or
+            signed out if you have none. It takes down the copy of one its author deleted. Until then, or if Reddit
+            doesn&apos;t say, the copy is marked as removed or deleted. For people you watch, it reads their newest posts
+            and comments about 4 times a day, signed in, and keeps them with the rest, shown only once moderators or
+            Reddit remove them. Copies never leave this browser, and private windows keep none. Clearing the
+            browser&apos;s history or site data doesn&apos;t remove them, so use the button below. A copy goes once you
+            haven&apos;t seen it for the days chosen above, and if the disk gets nearly full the browser may remove them.
           </Note>
           {usage && <Note>{usage}</Note>}
           {clearFailed && <Note>Clearing didn&apos;t finish. Try again.</Note>}
           <DiagActions>
             <Button variant="secondary" onClick={e => setConfirmFrom(e.currentTarget)}>
-              clear saved comments
+              clear saved posts and comments
             </Button>
           </DiagActions>
           <ConfirmDialog
             anchor={confirmFrom}
-            title="Clear saved comments"
-            text="This deletes every copy of a comment you read that's kept in this browser. It can't be undone."
+            title="Clear saved posts and comments"
+            text="This deletes every copy of a post or comment kept in this browser, those of people you watch included. It can't be undone."
             confirmLabel="clear"
             onConfirm={() => {
               setConfirmFrom(null)

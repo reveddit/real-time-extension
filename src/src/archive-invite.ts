@@ -64,14 +64,14 @@ ${FROM_STYLES}
 
 // What the note says: its question, then once its person turns it on here, that it's on
 const ASKING = [
-    'Keep a copy of the comments you read?',
-    'When a moderator removes a comment after you read it, your copy can show in its place, marked as yours. ' +
-        'Copies are kept only in this browser.',
+    'Keep a copy of the posts and comments you read?',
+    'When moderators or Reddit remove a post or comment after you read it, your copy can show in its place, ' +
+        'marked as yours. Copies are kept only in this browser.',
 ]
 const TURNED_ON = [
-    'Copies of the comments you read are on',
-    'From now on, when a moderator removes a comment you read, your copy shows in its place. You can clear the ' +
-        "copies or turn this off in the extension's options.",
+    'Copies of the posts and comments you read are on',
+    'From now on, when moderators or Reddit remove a post or comment you read, your copy shows in its place. You ' +
+        "can clear the copies or turn this off in the extension's options.",
 ]
 const NOT_TURNED_ON = "It didn't turn on. Try again, or turn it on in the extension's options."
 
