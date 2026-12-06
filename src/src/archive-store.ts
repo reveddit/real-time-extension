@@ -1123,24 +1123,17 @@ export const profileGaps = (
     first: boolean,
 ): Promise<ProfileGap[]> =>
     inTransaction('readonly', async (comments, _threads, _stretches, posts) => {
-        const wanted = author.toLowerCase()
         const newest = listed[0]
         const oldest = listed[listed.length - 1]
         const after = Math.floor(oldest.created / 1000) * 1000 + 1000
         const latest = renderedAt - LISTED_AFTER_MS
         const before = first ? latest : Math.floor(newest.created / 1000) * 1000
-        const onPage = new Set(listed.map(item => item.id))
+        if (first ? after > before : after >= before) return []
+        const range = IDBKeyRange.bound([author.toLowerCase(), after], [author.toLowerCase(), before], false, !first)
+        const found = await missingOfAuthor(kind === 'comments' ? comments : posts, range, listed, renderedAt)
         const gaps: ProfileGap[] = []
-        if (first ? after > before : after >= before) return gaps
-        const range = IDBKeyRange.bound([wanted, after], [wanted, before], false, !first)
-        const store = kind === 'comments' ? comments : posts
-        const found = (await request(store.index(BY_AUTHOR_CREATED).getAll(range))) as (KeptComment | KeptPost)[]
-        for (const kept of found.reverse()) {
+        for (const kept of found) {
             if (gaps.length >= MAX_GAPS) break
-            if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt) || kept.created > latest) continue
-            if ('deletedAt' in kept && kept.deletedAt) continue
-            const lastRead = kind === 'comments' ? (kept as KeptComment).readAt : (kept as KeptPost).lastSeen
-            if (lastRead >= renderedAt) continue
             gaps.push({
                 id: kept.id,
                 created: kept.created,
@@ -1156,6 +1149,27 @@ export const profileGaps = (
         }
         return gaps
     })
+// A person's kept comments, or posts, made within range (by the author
+// index) that a read listing them doesn't list and that weren't read at or
+// after it, newest first: a comment by readAt, a post by lastSeen, which
+// every read of it moves. Never a bare record, nor one a check found live,
+// until it's read live or a removal shows, nor one made later than
+// LISTED_AFTER_MS before the read.
+const missingOfAuthor = async (
+    store: IDBObjectStore,
+    range: IDBKeyRange,
+    listed: { id: string }[],
+    renderedAt: number,
+): Promise<(KeptComment | KeptPost)[]> => {
+    const onPage = new Set(listed.map(item => item.id))
+    const found = (await request(store.index(BY_AUTHOR_CREATED).getAll(range))) as (KeptComment | KeptPost)[]
+    return found.reverse().filter(kept => {
+        if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt)) return false
+        if (kept.created > renderedAt - LISTED_AFTER_MS) return false
+        if ('deletedAt' in kept && kept.deletedAt) return false
+        return ('post' in kept ? kept.readAt : kept.lastSeen) < renderedAt
+    })
+}
 
 // Checks that came back unknown or found a removal: these comments aren't read
 // again on their own for a day, or ever once removed (dueForCheck)

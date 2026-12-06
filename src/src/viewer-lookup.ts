@@ -65,28 +65,40 @@ const VIEWER_VERDICT_TTL_MS: Record<ViewerVerdict, number> = {
     unknown: 30 * 60 * 1000,
 }
 
-interface ViewerListing {
+export interface ViewerListing {
     items: Map<string, any>
     // ids at or above it were walked; 0 when the listing was walked to its end
     floor: number
+    // When the oldest item walked was made (UTC ms), where any says
+    oldest?: number
     status?: number
     error?: string
 }
 
-const readViewerListing = async (
-    viewer: ViewerAccount,
+// A JSON read of Reddit's: the second account's (fetchJsonAsViewer), or the
+// person's own login's (logged-in-fetch.ts fetchJsonLoggedIn)
+export type FetchJson = (url: string) => Promise<{ ok: boolean; status: number; blocked: boolean; json?: any }>
+
+// A person's comments or posts listing, newest first, walked with the fetch
+// given: a page after the first only while goOn says the pages so far don't
+// reach far enough, at most VIEWER_LISTING_PAGES pages. Monitoring's lookup
+// walks the user's own down to the oldest item asked about
+// (readViewerListing), and watching walks a watched person's back 2 days
+// (archive-watch.ts).
+export const walkListing = async (
+    fetchJson: FetchJson,
     username: string,
     tab: 'comments' | 'submitted',
-    needed: number[],
+    goOn: (walked: ViewerListing) => boolean,
 ): Promise<ViewerListing> => {
     const items = new Map<string, any>()
     let floor = Infinity
+    let oldest: number | undefined
     let after = ''
     for (let page = 0; page < VIEWER_LISTING_PAGES; page++) {
-        const r = await fetchJsonAsViewer(
+        const r = await fetchJson(
             `${www_reddit}user/${encodeURIComponent(username)}/${tab}.json?sort=new&limit=100&raw_json=1` +
                 (after ? `&after=${encodeURIComponent(after)}` : ''),
-            viewer,
         )
         const children = r.json?.data?.children
         if (!r.ok || !Array.isArray(children)) {
@@ -101,28 +113,45 @@ const readViewerListing = async (
             // view's pagination: what the pages before it showed still stands,
             // and the floor says how far that reached. A 429 still ends the lookup.
             if (page > 0 && r.status !== 429) {
-                dlog('feed', `[reveddit] second account: ${tab} listing stopped after ${page} pages: ${error}`)
-                return { items, floor }
+                dlog('feed', `[reveddit] ${tab} listing stopped after ${page} pages: ${error}`)
+                return { items, floor, ...(oldest !== undefined && { oldest }) }
             }
-            return { items, floor, status: r.status, error }
+            return { items, floor, ...(oldest !== undefined && { oldest }), status: r.status, error }
         }
         for (const child of children) {
             const name = child?.data?.name
             if (typeof name === 'string' && name.startsWith(tab === 'comments' ? 't1_' : 't3_')) {
                 items.set(name, child.data)
                 floor = Math.min(floor, fullnameValue(name))
+                const created = Number(child.data.created_utc) * 1000
+                if (created > 0 && Number.isFinite(created)) oldest = Math.min(oldest ?? created, created)
             }
         }
+        const walked = { items, floor, ...(oldest !== undefined && { oldest }) }
         after = String(r.json?.data?.after || '')
         if (!after) {
-            return { items, floor: 0 }
+            return { ...walked, floor: 0 }
         }
-        if (!needed.length || Math.min(...needed) >= floor) {
+        if (!goOn(walked)) {
             break
         }
     }
-    return { items, floor }
+    return { items, floor, ...(oldest !== undefined && { oldest }) }
 }
+
+// The user's own listing as the second account, down to the oldest item asked about
+const readViewerListing = (
+    viewer: ViewerAccount,
+    username: string,
+    tab: 'comments' | 'submitted',
+    needed: number[],
+): Promise<ViewerListing> =>
+    walkListing(
+        url => fetchJsonAsViewer(url, viewer),
+        username,
+        tab,
+        walked => needed.length > 0 && Math.min(...needed) < walked.floor,
+    )
 
 // An item reddit's JSON shows removed, in a listing or its thread
 const showsRemoved = (id: string, item: any): boolean =>
