@@ -23,21 +23,24 @@ import {
 import { getMarkupConfig } from './markup-config'
 import { keptCommentText, keptPostHTML } from './dom-helpers'
 import { message } from './archive-missing'
-import { CopyState, placePostCopy, postNoteOf } from './archive-fill'
+import { copyShown, CopyState, placeCardCopy, placePostCopy, postNoteOf, removeKeptCopies } from './archive-fill'
 import { pageRenderedAt } from './archive-listing'
 import { NewPosts, serverList } from './archive-new-posts'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_POSTS_SAVE,
+    ARCHIVE_POSTS_SHOW,
     EDITED_UNTIMED,
     EDIT_UNSHOWN,
     isExternalLink,
     ListedPostSource,
+    MAX_ASKED,
     MAX_KEPT_POST_HTML,
     MAX_SAVE_BATCH,
     MAX_TITLE,
     NOT_EDITED,
     PagePost,
+    RedditPostMark,
     SEND_EVERY_MS,
     ShownCopy,
 } from './archive-messages'
@@ -318,6 +321,121 @@ export const listedPost = (
     return listed
 }
 
+// Reddit's own removal a card shows, on a community's pages of posts or a
+// person's profile page ("Reddit's own removals"): its title stand-in over a
+// post whose author is kept, a real one and not the reader, with the edit the
+// card shows of its text. Old reddit's card shows it in its tagline, as its
+// thread page does (save 05); new reddit's cards show none (held low 164:
+// 1yckcan, edited, shows none on its cards, saves 28 to 31), so they say they
+// can't. Only the title: no card opens its text's box, where old reddit's
+// admin_takedown would show. Never a promoted card, nor one K2's marks show
+// removed, as a moderator's view draws it.
+export const cardRedditMark = (
+    isNewReddit: boolean,
+    el: Element,
+    me: string,
+): { id: string; subreddit: string; author: string; mark: RedditPostMark } | undefined => {
+    const id = isNewReddit
+        ? attributeOf(el, getMarkupConfig().postIdAttributes)
+        : el.getAttribute('data-fullname') || ''
+    if (!POST.test(id) || (!isNewReddit && el.getAttribute('data-promoted') === 'true')) return undefined
+    if (isNewReddit ? newRedditPostMarkedRemoved(el) : oldRedditMarkedRemoved(el)) return undefined
+    const shown: PostOnPage | undefined = (isNewReddit ? newRedditPost : oldRedditPost)(el, id, '', { me }, 0)
+    if (shown?.state !== 'removed' || !shown.byReddit || !shown.titled || shown.authorGone) return undefined
+    const subreddit = isNewReddit
+        ? el.getAttribute('subreddit-name') || getFullIDsFromPath(el.getAttribute('permalink') || '')[3] || ''
+        : el.getAttribute('data-subreddit') || ''
+    const author = el.getAttribute(isNewReddit ? 'author' : 'data-author') || ''
+    return { id, subreddit, author, mark: { edited: shown.edited, title: true } }
+}
+
+// How long an ask the background put off waits, as a thread page's does
+const ASK_AGAIN_MS = 60 * 1000
+
+// The copies of what a page of cards lists under Reddit's own mark, asked for
+// as its cards are read: each card's mark named, the background weighing it
+// before anything is marked, and each copy drawn in its card's place (draw)
+// while the card is there, the drawing saying whether it still shows the
+// mark. A card Reddit draws again is asked for again only once the copy drawn
+// is gone from the page, as when Reddit draws its whole feed again. What the
+// background puts off is asked again in a minute; an ask it doesn't answer
+// isn't. Its copies come down when it stops.
+export class MarkedCards<Mark> {
+    stopped = false
+    private waiting = new Map<string, { el: Element; mark: Mark }>()
+    private drawn = new Set<string>()
+    private asking = false
+    private again?: ReturnType<typeof setTimeout>
+    private askAfter = 0
+
+    constructor(
+        private ask: (ids: string[], marks: Record<string, Mark>) => Promise<any>,
+        private draw: (el: Element, copy: ShownCopy) => boolean,
+    ) {}
+
+    add(id: string, el: Element, mark: Mark) {
+        if (this.stopped || (this.drawn.has(id) && copyShown(id))) return
+        this.waiting.set(id, { el, mark })
+        this.askSoon()
+    }
+    forgotten(ids: string[]) {
+        ids.forEach(id => this.drawn.delete(id))
+    }
+
+    private askSoon() {
+        if (this.stopped || this.asking || this.again || !this.waiting.size) return
+        const wait = this.askAfter - Date.now()
+        if (wait > 0) {
+            this.again = setTimeout(() => {
+                this.again = undefined
+                this.askSoon()
+            }, wait)
+            return
+        }
+        this.asking = true
+        this.askAll()
+            .catch(() => {})
+            .finally(() => {
+                this.asking = false
+                this.askSoon()
+            })
+    }
+
+    private async askAll() {
+        while (this.waiting.size && !this.stopped && Date.now() >= this.askAfter) {
+            const batch = [...this.waiting].slice(0, MAX_ASKED)
+            batch.forEach(([id]) => this.waiting.delete(id))
+            const cards = new Map(batch)
+            const ids = batch.map(([id]) => id)
+            const answer = await this.ask(ids, Object.fromEntries(batch.map(([id, { mark }]) => [id, mark])))
+            if (this.stopped) return
+            for (const copy of (answer?.copies || []) as ShownCopy[]) {
+                const card = cards.get(copy.id)
+                if (card?.el.isConnected && !copy.deleted && this.draw(card.el, copy)) this.drawn.add(copy.id)
+            }
+            const later = ((answer?.later as string[]) || []).filter(id => cards.has(id) && !this.waiting.has(id))
+            if (!later.length) continue
+            later.forEach(id => this.waiting.set(id, cards.get(id)!))
+            this.askAfter = Date.now() + ASK_AGAIN_MS
+        }
+    }
+
+    stop() {
+        if (this.stopped) return
+        this.stopped = true
+        clearTimeout(this.again)
+        this.waiting.clear()
+        removeKeptCopies([...this.drawn])
+    }
+}
+
+// A card's post's copy, drawn after it red while the card still shows
+// Reddit's title over that post
+export const drawCardCopy = (isNewReddit: boolean, me: string) => (el: Element, copy: ShownCopy) =>
+    !!copy.removedAt &&
+    cardRedditMark(isNewReddit, el, me)?.id === copy.id &&
+    !!placeCardCopy(isNewReddit, el, copy, copy.byReddit ? 'reddit' : 'removed')
+
 // The longest a slice of reading runs, idle or not
 const SLICE_MS = 10
 type Deadline = { timeRemaining: () => number }
@@ -332,8 +450,9 @@ const whenIdle = (task: (deadline: Deadline) => void) => {
 // once when the tab is hidden or the next arrival starts. A card met before in
 // this document, as Back puts a left page's nodes back, isn't read again. On
 // its new posts, each list of cards that came at once is judged too
-// (archive-new-posts.ts). Nothing on a moderator's view, whose cards carry the
-// moderators' menus.
+// (archive-new-posts.ts). On every one, a card of its community under
+// Reddit's title asks for its post's copy, drawn after the card (MarkedCards).
+// Nothing on a moderator's view, whose cards carry the moderators' menus.
 export class PostsPage {
     readonly path = window.location.pathname
     stopped = false
@@ -343,6 +462,7 @@ export class PostsPage {
     private sendTimer?: ReturnType<typeof setTimeout>
     private watch?: MutationObserver
     private judge?: NewPosts
+    private marked?: MarkedCards<RedditPostMark>
 
     constructor(
         private isNewReddit: boolean,
@@ -359,6 +479,10 @@ export class PostsPage {
         }
         const selector = isNewReddit ? NEW_REDDIT_CARD : OLD_REDDIT_CARD
         if (from === 'new') this.judge = new NewPosts(isNewReddit, community)
+        this.marked = new MarkedCards(
+            (ids, reddit) => message({ action: ARCHIVE_POSTS_SHOW, community, ids, reddit }),
+            drawCardCopy(isNewReddit, me),
+        )
         const fresh = Array.from(document.querySelectorAll(selector)).filter(el => this.take(el, presentSeen))
         // The server's list, judged by its render line on old reddit, and on
         // new reddit by when it came, as is a fresh list a move within the
@@ -374,12 +498,14 @@ export class PostsPage {
 
     // Shown again from the back/forward cache: the same cards, read already
     recount() {}
-    // Only the new posts page draws copies
+    // Copies dropped come down wherever they're drawn (archive-fill.ts
+    // dropKeptCopies): only the judge, on its new posts, counts them
     dropped(ids: string[]) {
         this.judge?.dropped(ids)
     }
     forgotten(ids: string[]) {
         this.judge?.forgotten(ids)
+        this.marked?.forgotten(ids)
     }
 
     private take(el: Element, seen: number) {
@@ -445,11 +571,18 @@ export class PostsPage {
                 this.queue.delete(el)
                 const post = el.isConnected && cardPost(this.isNewReddit, el, this.community, this.me, seen)
                 if (post) this.toSave.push(post)
+                else if (el.isConnected) this.markOf(el)
                 if (performance.now() >= until) break
             }
             this.sendSoon()
             this.readSoon()
         })
+    }
+
+    // Reddit's title over a card of its community: its copy asked for
+    private markOf(el: Element) {
+        const marked = cardRedditMark(this.isNewReddit, el, this.me)
+        if (marked && sameCommunity(marked.subreddit, this.community)) this.marked?.add(marked.id, el, marked.mark)
     }
 
     private sendSoon() {
@@ -480,6 +613,7 @@ export class PostsPage {
         this.stopped = true
         this.watch?.disconnect()
         this.judge?.stop()
+        this.marked?.stop()
         clearTimeout(this.sendTimer)
         document.removeEventListener('visibilitychange', this.whenHidden)
         window.removeEventListener('pagehide', this.whenLeft)

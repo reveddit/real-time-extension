@@ -10,13 +10,17 @@
 // 3 and 4, saves 76, 77, 82 and 83); old reddit lists its .thing.comment and
 // .thing.link in #siteTable (saves 80 and 81). The overview mixes both. Read
 // from the page alone. Its comments tab and its posts tab sorted new are
-// judged too (archive-profile-judge.ts).
+// judged too (archive-profile-judge.ts). On any tab, Reddit's own removal of
+// an item of theirs it lists asks for that item's copy, drawn in its place:
+// its title over a post's card, and old reddit's admin_takedown box on a
+// comment ("Reddit's own removals").
 import { getFullIDsFromPath, isTitleStandIn } from './common'
 import {
     attributeOf,
     isModeratorView,
     isOldRedditTakedown,
     newRedditMarkedRemoved,
+    oldRedditMark,
     oldRedditMarkedRemoved,
     oldRedditScore,
     utcMs,
@@ -24,13 +28,15 @@ import {
 import { getMarkupConfig } from './markup-config'
 import { message } from './archive-missing'
 import { wordsOf } from './archive-words'
-import { listedPost } from './archive-posts'
+import { cardRedditMark, drawCardCopy, listedPost, MarkedCards } from './archive-posts'
+import { fillOldRedditTombstone } from './archive-fill'
 import { pageRenderedAt, RES_PAGE_MARKER } from './archive-listing'
 import { ProfileJudge, profileCommentAuthor } from './archive-profile-judge'
 import { orphaned } from './run-token'
 import {
     ARCHIVE_PROFILE_DROP,
     ARCHIVE_PROFILE_SAVE,
+    ARCHIVE_PROFILE_SHOW,
     judgedProfileTab,
     MAX_ASKED,
     MAX_SAVE_BATCH,
@@ -38,6 +44,7 @@ import {
     PageComment,
     PagePost,
     ProfileKind,
+    RedditPostMark,
     SEND_EVERY_MS,
 } from './archive-messages'
 
@@ -55,9 +62,10 @@ const titleText = (el: Element | null | undefined) => {
 const sameName = (a: string, b: string) => !!a && a.toLowerCase() === b.toLowerCase()
 
 // What a comment's card shows: the comment read live, with its thread's title
-// where the card shows one; or its words an author's edit erased, whose copy
-// goes, as on a thread page
-type CommentRead = { comment: PageComment; title?: string } | { erased: string }
+// where the card shows one; its words an author's edit erased, whose copy
+// goes, as on a thread page; or Reddit's own removal of it, with the edit the
+// card shows, its copy asked for as a removal naming it
+type CommentRead = { comment: PageComment; title?: string } | { erased: string } | { reddit: string; edited: number }
 
 // New reddit's card (save 76): its id, its permalink naming its community,
 // post and itself, its author on the element its overflow menu is, its time,
@@ -101,14 +109,19 @@ const newRedditComment = (el: Element, owner: string, seen: number): CommentRead
 // Old reddit's (save 80), as its community's comment page lists one (Step 2):
 // the thing's fullname, author, community and permalink, its time, score and
 // words, and its thread's title in the line above it. Reddit's own removal,
-// marked on its words' box, is left for later; K2's marks as on a thread page.
+// marked on its words' box, as that page reads it (oldRedditMark), its box's
+// words never kept; K2's marks as on a thread page.
 const oldRedditComment = (el: Element, owner: string, seen: number): CommentRead | undefined => {
     const id = el.getAttribute('data-fullname') || ''
     const subreddit = el.getAttribute('data-subreddit') || ''
     const author = el.getAttribute('data-author') || ''
     const [post] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
     if (!ID.test(id) || !POST.test(post || '') || !subreddit || !sameName(author, owner)) return undefined
-    if (oldRedditMarkedRemoved(el) || isOldRedditTakedown(el)) return undefined
+    if (oldRedditMarkedRemoved(el)) return undefined
+    if (isOldRedditTakedown(el)) {
+        const edited = oldRedditMark(el)
+        return edited === undefined ? undefined : { reddit: id, edited }
+    }
     const html = wordsOf(el.querySelector(':scope > .entry .usertext-body .md'), true, author)
     if (html === 'erased') return { erased: id }
     const created = utcMs(el.querySelector(':scope > .entry .tagline time')?.getAttribute('datetime'))
@@ -196,6 +209,8 @@ export class ProfilePage {
     private cards: { comments: string; posts: string }
     private selector: string
     private judge?: ProfileJudge
+    private markedPosts?: MarkedCards<RedditPostMark>
+    private markedComments?: MarkedCards<number>
 
     constructor(
         private isNewReddit: boolean,
@@ -213,6 +228,15 @@ export class ProfilePage {
             this.stopped = true
             return
         }
+        this.markedPosts = new MarkedCards(
+            (ids, reddit) => message({ action: ARCHIVE_PROFILE_SHOW, owner, kind: 'posts', ids, reddit }),
+            drawCardCopy(isNewReddit, me),
+        )
+        this.markedComments = new MarkedCards(
+            (ids, reddit) => message({ action: ARCHIVE_PROFILE_SHOW, owner, kind: 'comments', ids, reddit }),
+            (el, copy) =>
+                !!copy.removedAt && oldRedditMark(el) !== undefined && fillOldRedditTombstone(el as HTMLElement, copy),
+        )
         const fresh = Array.from(document.querySelectorAll(this.selector)).filter(el => this.take(el, presentSeen))
         if (isNewReddit) {
             if (judgeNow) this.judgeLists(fresh, presentSeen, window.location.search)
@@ -233,6 +257,8 @@ export class ProfilePage {
     }
     forgotten(ids: string[]) {
         this.judge?.forgotten(ids)
+        this.markedPosts?.forgotten(ids)
+        this.markedComments?.forgotten(ids)
     }
 
     // The tab's kind as the address shows it sorted new, or none
@@ -351,16 +377,24 @@ export class ProfilePage {
         })
     }
 
+    // A card of theirs: kept read live; or, under Reddit's own removal, its
+    // copy asked for (MarkedCards)
     private look(el: Element, seen: number) {
         if (el.matches(this.cards.posts)) {
             const post = listedPost(this.isNewReddit, el, this.me, seen)
             if (post && sameName(post.author, this.owner)) this.postsToSave.push(post)
+            const marked = post ? undefined : cardRedditMark(this.isNewReddit, el, this.me)
+            if (marked && sameName(marked.author, this.owner)) this.markedPosts?.add(marked.id, el, marked.mark)
             return
         }
         const read = (this.isNewReddit ? newRedditComment : oldRedditComment)(el, this.owner, seen)
         if (!read) return
         if ('erased' in read) {
             this.toDrop.add(read.erased)
+            return
+        }
+        if ('reddit' in read) {
+            this.markedComments?.add(read.reddit, el, read.edited)
             return
         }
         this.toSave.push(read.comment)
@@ -405,6 +439,8 @@ export class ProfilePage {
         this.stopped = true
         this.watch?.disconnect()
         this.judge?.stop()
+        this.markedPosts?.stop()
+        this.markedComments?.stop()
         clearTimeout(this.sendTimer)
         document.removeEventListener('visibilitychange', this.whenHidden)
         window.removeEventListener('pagehide', this.whenLeft)

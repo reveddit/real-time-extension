@@ -131,6 +131,8 @@ import {
     showListedPosts,
     showProfileCopies,
     showProfilePosts,
+    showListedRedditPosts,
+    showProfileRedditPosts,
     keptPostsIn,
     keptPostsOf,
     recordPostChecks,
@@ -608,6 +610,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     }
     if (action === ARCHIVE_PROFILE_SAVE || action === ARCHIVE_PROFILE_DROP) {
         return profileMessage(request, tab, url, now)
+    }
+    if ((action === ARCHIVE_POSTS_SHOW || action === ARCHIVE_PROFILE_SHOW) && request.reddit !== undefined) {
+        return listedRedditMessage(request, tab, url, now)
     }
     if (PROFILE_JUDGE_ACTIONS.includes(action)) return profileJudgeMessage(request, tab, url, now)
     if (LISTING_ACTIONS.includes(action)) return listingMessage(request, tab, url, now)
@@ -1554,7 +1559,7 @@ const profileJudgeMessage = async (request: any, tab: chrome.tabs.Tab & { id: nu
               )
     }
     // Only the copies of items it no longer lists, before a check: Reddit's
-    // own marks on what it lists are read later ("Reddit's own removals")
+    // own marks on what it lists ask apart (listedRedditMessage)
     if (request.unsettled !== true) return FORBIDDEN
     if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
         return { ok: true, copies: [], later: [] }
@@ -1569,6 +1574,69 @@ const profileJudgeMessage = async (request: any, tab: chrome.tabs.Tab & { id: nu
               })
             : (await inTurn(() => showProfilePosts(owner, wanted, now))).map(asShownPost)
     return { ok: true, copies, later: ids.slice(granted) }
+}
+
+// Reddit's own marks on what a page of cards lists ("Reddit's own removals"):
+// a community's pages of posts, any sort, and a person's profile page, any
+// tab. Each is a removal the page itself shows, so its copy is asked for as a
+// tombstone's is, bound to the place the tab shows now, its community's or
+// its person's, every id named with the mark its card shows. A post's only
+// under Reddit's title, as no card opens its text's box, weighed as a thread
+// page's post is (showRedditPost); a comment's only on a profile page, old
+// reddit's admin_takedown box, weighed as a comment page's are
+// (redditMarksShown). A copy that goes tells Reddit's tabs ARCHIVE_DROPPED,
+// and one whose text goes tells them ARCHIVE_TEXT_GONE, the asking one too.
+// Off with the place's own switches, and with the fills'.
+const listedRedditMessage = async (request: any, tab: chrome.tabs.Tab & { id: number }, url: string, now: number) => {
+    const { action, community, owner, kind, ids, reddit, unsettled } = request
+    const onPosts = action === ARCHIVE_POSTS_SHOW
+    if (onPosts ? !isCommunity(community) : !isOwner(owner) || (kind !== 'comments' && kind !== 'posts')) {
+        return FORBIDDEN
+    }
+    const ofPosts = onPosts || kind === 'posts'
+    if (unsettled !== undefined || !isIds(ids, ofPosts ? POST : ID)) return FORBIDDEN
+    if (
+        !reddit ||
+        typeof reddit !== 'object' ||
+        Array.isArray(reddit) ||
+        Object.keys(reddit).length !== ids.length ||
+        ids.some(id => !(id in reddit)) ||
+        (ofPosts ? !ids.every(id => isRedditPostMark(reddit[id]) && reddit[id].title) : !isRedditMarks(reddit))
+    ) {
+        return FORBIDDEN
+    }
+    if (![placeOf(tab.url), placeOf(url)].includes(onPosts ? postsPlace(community) : profilePlace(owner))) {
+        return FORBIDDEN
+    }
+    if (
+        onPosts
+            ? await isMechanismDisabled(DEV_DISABLE_ARCHIVE_LISTING_KEY, MECHANISM_ARCHIVE_LISTING, false)
+            : !(await profileKept(owner, await currentSettings()))
+    ) {
+        return { ok: false, error: 'off' }
+    }
+    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
+        return { ok: true, copies: [], later: [] }
+    }
+    const granted = takeAsks(asked.tombstones, tab.id, ids.length, now)
+    const marks = Object.fromEntries(ids.slice(0, granted).map(id => [id, reddit[id]]))
+    const later = ids.slice(granted)
+    if (!ofPosts) {
+        const copies = await redditMarksShown(
+            wanted => keptOfAuthor(owner, wanted),
+            (wanted, at, how, byReddit) => showProfileCopies(owner, wanted, at, how, byReddit),
+            Object.keys(marks),
+            marks,
+            now,
+        )
+        return { ok: true, copies, later }
+    }
+    const { shown, dropped, textGone } = await inTurn(() =>
+        onPosts ? showListedRedditPosts(community, marks, now) : showProfileRedditPosts(owner, marks, now),
+    )
+    if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    if (textGone.length) messageRedditTabs({ action: ARCHIVE_TEXT_GONE, ids: textGone })
+    return { ok: true, copies: shown.map(asShownPost), later }
 }
 
 // --- A community's new posts (Step 3, archive-posts.ts) ---
@@ -1597,7 +1665,8 @@ const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number
     if (!isIds(ids, POST)) return FORBIDDEN
     if (action === ARCHIVE_POSTS_CHECK) return checkPosts(community, ids, request.asked === true)
     // Only the copies of posts it no longer lists, before a check: a post's
-    // removal shows on its own thread page
+    // removal shows on its own thread page, and Reddit's title over a card it
+    // lists asks apart (listedRedditMessage)
     if (request.unsettled !== true) return FORBIDDEN
     if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false)) {
         return { ok: true, copies: [], later: [] }

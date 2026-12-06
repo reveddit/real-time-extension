@@ -547,6 +547,8 @@ export const noteShownCopy = (id: string, el: HTMLElement) => {
     shown = shown.filter(entry => entry.el.deref())
     shown.push({ id, el: new WeakRef(el) })
 }
+// Whether a copy of this id shows on the page now, however it was drawn
+export const copyShown = (id: string) => shown.some(entry => entry.id === id && !!entry.el.deref()?.isConnected)
 
 // A thread page's post's copy (archive-posts.ts) and the note it stands in for:
 // the extension's post note (content-reddit.ts), which names its post, and
@@ -584,6 +586,32 @@ export function placePostCopy(
     filledIn.set(host, document.documentElement)
     noteShownCopy(copy.id, host)
     return host
+}
+
+// The copy of a post whose card shows it removed (Reddit's title over a card
+// of a community's pages of posts or a person's profile page), right after
+// the card: after new reddit's <article> around it, and after old reddit's
+// thing and the clearleft its row ends with, in a wrapper of its own, as a
+// page of posts puts the copies of the posts it no longer lists. Its text
+// folds as theirs does. None when a copy of the post shows already, however
+// it was drawn: a judge's of a post its list left out included.
+export function placeCardCopy(
+    isNewReddit: boolean,
+    card: Element,
+    copy: ShownCopy,
+    state: CopyState,
+): HTMLElement | undefined {
+    if (copyShown(copy.id)) return undefined
+    const slot = (isNewReddit && card.closest('article')) || card
+    const next = slot.nextElementSibling
+    const after = !isNewReddit && next?.classList.contains('clearleft') ? next : slot
+    const host = keptCopyHost(copy, state)
+    host.setAttribute(KEPT_POST, copy.id)
+    const at = element('div', PLACED, host)
+    after.after(at)
+    if (copy.html) makeFoldable(host, false, () => {})
+    noteShownCopy(copy.id, at)
+    return at
 }
 
 // How far in from the copy's edge the tombstone's notice starts: Reddit

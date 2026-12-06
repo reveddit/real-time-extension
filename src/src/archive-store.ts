@@ -673,6 +673,48 @@ const markRedditPost = (
     return textGone ? 'text gone' : 'marked'
 }
 
+// Reddit's title over the posts a page of cards lists ("Reddit's own
+// removals"): a community's pages of posts, any sort, of its community, or a
+// person's profile page, any tab, of theirs. Each copy is weighed as
+// showRedditPost weighs a thread page's post, all in one turn, how 'thread'
+// as a page showed it. Returns the records kept, and the ids of the copies
+// that went and of those whose text did.
+export const showListedRedditPosts = (community: string, marks: Record<string, RedditPostMark>, now: number) =>
+    showRedditPostsWhere(ofCommunity(community), marks, now)
+export const showProfileRedditPosts = (author: string, marks: Record<string, RedditPostMark>, now: number) =>
+    showRedditPostsWhere(ofAuthor(author), marks, now)
+const showRedditPostsWhere = (
+    inScope: (kept: KeptPost) => boolean,
+    marks: Record<string, RedditPostMark>,
+    now: number,
+): Promise<{ shown: KeptPost[]; dropped: string[]; textGone: string[] }> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const shown: KeptPost[] = []
+        const dropped: string[] = []
+        const textGone: string[] = []
+        let count = 0
+        let bytes = 0
+        for (const [id, mark] of Object.entries(marks)) {
+            const kept: KeptPost | undefined = await request(store.get(id))
+            if (!kept || !inScope(kept)) continue
+            const was = kept.bytes
+            const weighed = markRedditPost(kept, mark, now, 'thread')
+            if (weighed === 'dropped') {
+                store.delete(id)
+                count--
+                bytes -= was
+                dropped.push(id)
+                continue
+            }
+            store.put(kept)
+            bytes += kept.bytes - was
+            shown.push(kept)
+            if (weighed === 'text gone') textGone.push(id)
+        }
+        await addToPostTotals(totals, count, bytes)
+        return { shown, dropped, textGone }
+    })
+
 // A post its author deleted, as its thread page shows: its copy goes, deleted
 // outright, as nothing hangs under a post's record, unless it's a known
 // removal, which stays one (the user, 12-02, as for comments), but not one
