@@ -218,7 +218,7 @@ export const linksWhatsNew = (version: string): boolean => compareVersions(versi
 // release. A release not announced leaves this as it is. No tab opens on update
 // (the user, 12-05): 0.0.6.0's came up over what people were doing, restoring
 // minimized windows, and read as spam.
-export const NEW_BADGE_RELEASE = '0.0.6.0'
+export const NEW_BADGE_RELEASE = '0.0.6.1'
 
 // An update from before the announced release to it or past it, so an update
 // that skips over it counts too
