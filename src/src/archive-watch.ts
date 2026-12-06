@@ -32,7 +32,7 @@ import { BLOCK_PAGE_ERROR, FetchJson, ViewerListing, walkListing } from './viewe
 import { isViewerConnecting } from './viewer'
 import { isCycleInFlight } from './monitoring'
 import { MECHANISM_ARCHIVE_WATCH } from './news'
-import { isFresh, isMechanismDisabled, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
+import { extraCap, extraReadsWait, isFresh, isMechanismDisabled, noteRateLimited, readLocal } from './request-gates'
 import { messageRedditTabs } from './www-fetcher'
 import {
     ARCHIVE_CHANGED,
@@ -460,7 +460,9 @@ const ROUND_MINUTES = 15
 // Each person is due 6 hours after their last read
 export const WATCH_DUE_MS = 6 * HOUR_MS
 // At most 6 reads an hour for everyone watched (W-d), each read's time kept in
-// local storage, so a stopped worker or browser keeps the count (held low 53)
+// local storage, so a stopped worker or browser keeps the count (held low 53);
+// 3 while the extras' caps are halved, for a day after one of them met a 429
+// (request-gates.ts extrasHalved)
 export const WATCH_READS_PER_HOUR = 6
 export const WATCH_READS_KEY = 'archive_watch_reads'
 // The refused reads in a row, when the last came and whose they were, in
@@ -554,8 +556,10 @@ const answered = async () => {
 }
 
 // Never while a monitoring cycle runs, a second account signs in or Reddit
-// limits the extension
-const mustWait = async () => isCycleInFlight() || (await isViewerConnecting()) || (await isRateLimitedNow())
+// limits the extension, nor after a 429 until the person's own posts and
+// comments have been read: every watch read is an extra read
+// (request-gates.ts extraReadsWait)
+const mustWait = async () => isCycleInFlight() || (await isViewerConnecting()) || (await extraReadsWait())
 
 // When a person is due: 6 hours after their last read, or, never read, or read
 // at a time ahead of now by a clock since put right, from the watch's start
@@ -696,7 +700,7 @@ const checkStarted = async (resetAt: number): Promise<boolean> => {
         )
         const checkable = new Set([...comments, ...posts].map(kept => kept.id))
         const gone = entry.ids.filter(id => !checkable.has(id))
-        const left = WATCH_READS_PER_HOUR - (await readsThisHour(now)).length
+        const left = (await extraCap(WATCH_READS_PER_HOUR)) - (await readsThisHour(now)).length
         const reading = new Set(entry.ids.filter(id => checkable.has(id)).slice(0, Math.max(0, left)))
         if (!reading.size) {
             await settle(key, entry, gone)
@@ -739,7 +743,7 @@ const checkGoing = (watch: WatchedPerson, stillWanted: () => Promise<boolean>) =
 
 const WEEK_MS = 7 * DAY_MS
 // The hour's reads a weekly read leaves for a person's: their block read and
-// the first page of each tab
+// the first page of each tab, so none goes while the hour's cap is halved
 const READ_ROOM = 3
 // When a known removal is due its weekly read: a week after the later of when
 // its own page was last read and when it was found, of those not dated ahead
@@ -763,7 +767,7 @@ const rereadAt = (kept: { removedAt?: number; checkedAt?: number }, now: number)
 const rereadWeekly = async (people: WatchedPerson[], resetAt: number) => {
     if ((await checksOff()) || !(await hasBrowserLogin())) return
     const now = Date.now()
-    const room = WATCH_READS_PER_HOUR - READ_ROOM - (await readsThisHour(now)).length
+    const room = (await extraCap(WATCH_READS_PER_HOUR)) - READ_ROOM - (await readsThisHour(now)).length
     if (room <= 0) return
     const watching = people.filter(person => !person.paused)
     const { comments, posts } = await knownRemovalsOf(watching.map(person => person.name))
@@ -840,7 +844,7 @@ const round = async () => {
     if (await mustWait()) return
     if (!person) return rereadWeekly(people, resetAt)
     // Room for a read's first page of each tab
-    const left = WATCH_READS_PER_HOUR - (await readsThisHour(then)).length
+    const left = (await extraCap(WATCH_READS_PER_HOUR)) - (await readsThisHour(then)).length
     if (left < 2) return
     await inReadTurn(() => readDue(person, left, resetAt))
 }
@@ -878,9 +882,10 @@ const noListing = async (
         await answered()
         return pause(person, stillWanted, `its listing answered ${status}`)
     }
-    // A 429 rests every read of Reddit's; the edge's block page in both
-    // cache modes, that account's checks and watch reads
-    if (status === 429) noteRateLimited(new Error('www.reddit.com request failed: 429'))
+    // A 429 rests every read of Reddit's, and halves the extras' caps; the
+    // edge's block page in both cache modes, that account's checks and watch
+    // reads
+    if (status === 429) noteRateLimited(new Error('www.reddit.com request failed: 429'), true)
     if (blocked) await as.rest()
     const refused = await refuse(person)
     dlog(

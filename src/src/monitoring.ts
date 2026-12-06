@@ -16,7 +16,7 @@ import {
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
 import { logActivityHourly } from './activity-counts'
-import { isRateLimitedNow, flagIfRateLimited } from './request-gates'
+import { isRateLimitedNow, flagIfRateLimited, noteCycleDone } from './request-gates'
 import { FOLLOWED_POST_IDS_KEY } from './followed-lookup'
 import { withTimeout, canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { dlog } from './diaglog'
@@ -318,20 +318,27 @@ export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff
         const other = Object.keys(storage.other_subscriptions || {})
         const now = Math.floor(Date.now() / 1000)
 
+        // Whether the user's own posts and comments were read
+        let ownRead = false
         stopIfSigningIn()
             // Always check for logged-in user, regardless of subscription status
             .then(() => checkForChanges_loggedInUser(storage))
-            .then(async () => {
+            .then(async read => {
+                ownRead = read === true
                 await stopIfSigningIn()
                 // Also check other subscriptions if any exist
                 if (other.length) {
                     return checkForChanges_other(storage)
                 }
             })
-            .then(() => {
+            .then(async () => {
                 chrome.storage.sync.set({ last_check: now })
                 endCycle()
                 dlog('cycle', '[reveddit] checkForChanges: cycle done')
+                // Read through to its end, the person's own posts and comments
+                // read: unless a 429 came meanwhile, extra reads may go once an
+                // hour has passed since the last one (request-gates.ts)
+                if (ownRead) await noteCycleDone(startedAt)
                 return maybeFireBacklogSummary(storage)
             })
             .catch(error => {
@@ -364,6 +371,8 @@ const getGraceUser = async (): Promise<string | null> => {
     }
 }
 
+// Resolves true once the user's own posts and comments were read, which lets
+// extra reads go after a 429 (request-gates.ts noteCycleDone)
 const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
     // First get the current logged-in user — with failure class, so a broken
     // detection channel isn't mistaken for "logged out" and silently skipped.
@@ -565,6 +574,7 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                         await noteItemsCheck(loggedInUser, false)
                     }
                 })
+                .then(() => itemsRead)
         })
         .catch(error => {
             dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))

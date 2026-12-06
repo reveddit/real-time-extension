@@ -46,7 +46,7 @@ import {
     ViewerAccount,
 } from './viewer'
 import { FetchJson, viewerRestUntil } from './viewer-lookup'
-import { failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
+import { extraReadsWait, failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
 import {
     fetchJsonLoggedIn,
     fetchLoggedIn,
@@ -280,8 +280,9 @@ const noteGated = async (subreddit: string) => {
 // expired since the worker started, and Reddit is asked who it is, at most
 // every half hour (viewer.ts checkViewerIdentity), an answer naming no one or
 // someone else passing it over. 'limited' after a 429 there, which rests every
-// read of Reddit's, as any 429 does.
-const workingViewer = async (): Promise<ViewerAccount | null | 'limited'> => {
+// read of Reddit's, as any 429 does, and is an extra read's where extra says
+// the read it's asked for is one (request-gates.ts extraReadsWait).
+const workingViewer = async (extra: boolean): Promise<ViewerAccount | null | 'limited'> => {
     const viewer = await getViewer()
     if (!viewer) return null
     const loginNames = await getRemoteLoginCookies()
@@ -295,7 +296,7 @@ const workingViewer = async (): Promise<ViewerAccount | null | 'limited'> => {
     try {
         return (await checkViewerIdentity(viewer)) === 'signed_out' ? null : viewer
     } catch (err) {
-        return noteRateLimited(err) ? 'limited' : null
+        return noteRateLimited(err, extra) ? 'limited' : null
     }
 }
 
@@ -314,10 +315,14 @@ type CheckStop = 'busy' | 'resting' | 'failed' | 'off'
 // Who reads a comment in this community now, or why no one may: with every
 // signed-in account resting while the browser has a login, the check waits
 // ('resting'), never reading signed out
-const readerFor = async (subreddit: string, signedOut: () => Promise<FetchHtml>): Promise<Reader | CheckStop> => {
+const readerFor = async (
+    subreddit: string,
+    signedOut: () => Promise<FetchHtml>,
+    extra: boolean,
+): Promise<Reader | CheckStop> => {
     const login = await hasBrowserLogin()
     if (!(login && (await isGated(subreddit)))) {
-        const viewer = await workingViewer()
+        const viewer = await workingViewer(extra)
         if (viewer === 'limited') return 'resting'
         if (viewer) return { as: 'viewer', fetchHtml: asViewer(viewer), viewer }
     }
@@ -344,7 +349,8 @@ export interface WatchReader {
 }
 export const watchReader = async (): Promise<WatchReader | 'signed_out' | 'resting'> => {
     if (!(await hasBrowserLogin())) return 'signed_out'
-    const viewer = await workingViewer()
+    // Every watch read is an extra read
+    const viewer = await workingViewer(true)
     if (viewer === 'limited') return 'resting'
     if (viewer) {
         return {
@@ -393,9 +399,14 @@ type OwnPagesRead =
 // account there is, ends the check: its comments left are unknown, and those of
 // any other thread, as a community's comment page asks about many, wait
 // (held low 15), since a gate may be one thread's alone, as an adult post's.
+// extra: the check is an extra read, one the archive makes on its own, which
+// also waits after a 429 until the person's own posts and comments have been
+// read (request-gates.ts extraReadsWait), and whose 429 halves the extras'
+// caps; a person's click isn't one, and waits only for the backoff.
 export const readOwnPages = async (
     comments: { id: string; post: string; subreddit: string; watched?: true }[],
     stillWanted: () => Promise<boolean>,
+    extra: boolean,
 ): Promise<OwnPagesRead> => {
     if (checking) return { error: 'busy' }
     checking = true
@@ -420,8 +431,10 @@ export const readOwnPages = async (
             if (isCycleInFlight() || (await isViewerConnecting())) {
                 return { verdicts, edits, retitled, later: left(), reads, stopped: 'busy' }
             }
-            if (await isRateLimitedNow()) return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
-            const reader = await readerFor(subreddit, signedOutFetch)
+            if (extra ? await extraReadsWait() : await isRateLimitedNow()) {
+                return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
+            }
+            const reader = await readerFor(subreddit, signedOutFetch, extra)
             if (typeof reader === 'string') return { verdicts, edits, retitled, later: left(), reads, stopped: reader }
             noteRead()
             reads++
@@ -439,7 +452,9 @@ export const readOwnPages = async (
                 if (titled) retitled.push(id)
             } catch (err) {
                 // A 429 rests monitoring too
-                if (noteRateLimited(err)) return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
+                if (noteRateLimited(err, extra)) {
+                    return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
+                }
                 if (err instanceof SignedInRefusal && err.why === 'blocked') {
                     await rest(reader)
                     return { verdicts, edits, retitled, later: left(), reads, stopped: 'failed' }

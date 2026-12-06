@@ -322,6 +322,11 @@ export const WHY_STOPPED: Record<string, string> = {
     hourly:
         `Communities' comment pages and new posts, and profile pages, share at most ${LISTING_CHECKS_PER_HOUR} ` +
         'checks an hour, so the rest wait for a later visit.',
+    // The same while that hour's cap is halved, for a day after a check or a
+    // watch read met a 429 (request-gates.ts extrasHalved)
+    halved:
+        "Reddit asked the extension to slow down, so communities' comment pages and new posts, and profile pages, " +
+        `share at most ${LISTING_CHECKS_PER_HOUR / 2} checks an hour for now, and the rest wait for a later visit.`,
 }
 export const STATE_WORDS: Record<CopyState, string> = {
     removed: 'removed by moderators',

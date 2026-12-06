@@ -178,7 +178,26 @@ describe('the people watched', () => {
             people: [{ name: 'SomeOne', since: expect.any(Number), removed: 1 }],
             me: 'Me_Myself',
             signedIn: false,
+            wait: false,
+            halved: false,
         })
+    })
+
+    it('says whether checks and watching wait after a 429, and whether their hourly caps are halved', async () => {
+        await watch('start', 'SomeOne')
+        const MINUTE = 60 * 1000
+        // Monitoring met it half an hour ago: extra reads wait, at full caps
+        await browserMock.storage.local.set({ rate_limit_last_hit: Date.now() - 30 * MINUTE })
+        expect(await watch('list')).toMatchObject({ ok: true, wait: true, halved: false })
+        // An extra read met it: their caps are halved too
+        await browserMock.storage.local.set({ rate_limit_extra_hit: Date.now() - 30 * MINUTE })
+        expect(await watch('list')).toMatchObject({ ok: true, wait: true, halved: true })
+        // Two hours on, they read again, still halved for the day
+        await browserMock.storage.local.set({
+            rate_limit_last_hit: Date.now() - 121 * MINUTE,
+            rate_limit_extra_hit: Date.now() - 121 * MINUTE,
+        })
+        expect(await watch('list')).toMatchObject({ ok: true, wait: false, halved: true })
     })
 
     it('says whether the browser has a Reddit login, without which no one is read', async () => {

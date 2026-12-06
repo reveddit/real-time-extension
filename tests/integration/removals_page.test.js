@@ -95,6 +95,8 @@ const answer = async message => {
                 people: background.people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) })),
                 me: background.me,
                 signedIn: background.signedIn,
+                wait: background.wait === true,
+                halved: background.halved === true,
             }
         }
         if (message.op === 'start') {
@@ -747,6 +749,54 @@ describe('the people watched', () => {
             await vi.waitFor(() => expect(button('Start again')).toBeDefined())
             expect(text().split('Sign in to Reddit to watch')).toHaveLength(lines + 1)
             expect(text()).toContain("Reddit doesn't show u/other's profile now.")
+        },
+    )
+})
+
+// Your own posts and comments first (the plan's section of that name): after
+// a 429, checks and watch reads wait, and after one of them met it, their
+// hourly caps are halved for a day, as the background says
+// (archive_watch.test.js, own_first.test.js)
+describe('while Reddit limits reads', () => {
+    const WAIT =
+        'Reddit is limiting reads from this browser, so checks and watching wait. Your own posts and comments are checked first.'
+    const FEWER = 'Watching fewer people means fewer reads.'
+
+    it('says at its top that checks and watching wait, and reads again when Reddit limits reads or monitoring reads through', async () => {
+        await keepComments([comment('t1_a')])
+        await showCopies('t3_post', ['t1_a'], NOW, 'thread')
+        background.wait = true
+        const { text, words, document, storageChanged } = await openRemovals()
+        await vi.waitFor(() => expect(words()).toEqual(['Words of t1_a']))
+        expect(document.querySelector('[role="status"]').textContent).toBe(WAIT)
+        expect(text().indexOf(WAIT)).toBeLessThan(text().indexOf('People you watch'))
+        // A monitoring cycle read through, which may end the wait
+        background.wait = false
+        storageChanged({ monitoring_clean_cycle: { newValue: NOW } }, 'local')
+        await vi.waitFor(() => expect(text()).not.toContain(WAIT))
+        expect(words()).toEqual(['Words of t1_a'])
+        // Another 429
+        background.wait = true
+        storageChanged({ rate_limit_last_hit: { newValue: NOW } }, 'local')
+        await vi.waitFor(() => expect(text()).toContain(WAIT))
+    })
+
+    it.each([
+        ['halved, with someone watched', true, ['someone'], true],
+        ['halved, with no one watched', true, [], false],
+        ['whole, with someone watched', false, ['someone'], false],
+    ])(
+        'adds under the people watched that watching fewer means fewer reads, with the caps %s: %s',
+        async (_, halved, names, says) => {
+            background.halved = halved
+            background.people = names.map(name => ({ name, since: NOW - DAY }))
+            const { text } = await openRemovals()
+            await vi.waitFor(() => expect(text()).toContain('People you watch'))
+            expect(text().includes(FEWER)).toBe(says)
+            if (says) {
+                expect(text().indexOf(FEWER)).toBeGreaterThan(text().indexOf('u/someone'))
+                expect(text()).not.toContain(WAIT)
+            }
         },
     )
 })

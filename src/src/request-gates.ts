@@ -2,7 +2,13 @@ import browser from 'webextension-polyfill'
 import { CAPABILITY_REST_KEY, getRemoteMechanism, resolveMechanismDisabled } from './news'
 import { dlogSummary, dlog } from './diaglog'
 import { setWarningBadge } from './common'
-import { recordRateLimitHit, getRateLimitBackoffRemainingMs } from './storage'
+import {
+    recordRateLimitHit,
+    getRateLimitBackoffRemainingMs,
+    getRateLimitHits,
+    CLEAN_CYCLE_KEY,
+    EXTRAS_HALVED_MS,
+} from './storage'
 import { isRateLimitError } from './parse_html/common'
 import { oneAtATime } from './one-at-a-time'
 
@@ -134,7 +140,8 @@ const RATE_LIMIT_STATUSES = new Set([429])
 export const failedStatus = (err: unknown): number =>
     Number(/request failed: (\d+)/.exec(String((err as Error)?.message ?? err ?? ''))?.[1]) || 0
 
-export const flagIfRateLimited = (err: Error) => {
+// extra: an extra read met it (extraReadsWait), which halves the extras' caps
+export const flagIfRateLimited = (err: Error, extra = false) => {
     const status = failedStatus(err)
     if (!status) return
     if (RATE_LIMIT_STATUSES.has(status)) {
@@ -147,7 +154,7 @@ export const flagIfRateLimited = (err: Error) => {
     // trigger backoff — otherwise the alarm would needlessly pause monitoring.
     if (status === 429) {
         dlog('ratelimit', '[reveddit] 429 from Reddit — scheduling monitoring backoff')
-        recordRateLimitHit()
+        recordRateLimitHit(extra)
     }
 }
 
@@ -158,11 +165,12 @@ export const isRateLimitedNow = async (): Promise<boolean> => (await getRateLimi
 
 // A 429 enters the shared backoff and tells the caller to stop its loop. Only
 // a 429: a 403 is about one route, which the fetcher already moved off.
-export const noteRateLimited = (err: any): boolean => {
+// extra: an extra read met it (extraReadsWait).
+export const noteRateLimited = (err: any, extra = false): boolean => {
     if (!isRateLimitError(err)) {
         return false
     }
-    flagIfRateLimited(err instanceof Error ? err : new Error(String(err)))
+    flagIfRateLimited(err instanceof Error ? err : new Error(String(err)), extra)
     return true
 }
 
@@ -171,3 +179,50 @@ export const noteRateLimited = (err: any): boolean => {
 // backoff doesn't immediately re-trip the limiter (which for a heavy commenter
 // turns into a permanent skip-verify-skip loop — issue #14's suspected shape).
 export const RECENT_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000
+
+// Your own posts and comments first (the user, 12-04). Extra reads are those
+// the personal archive makes on its own: a thread page's few checks a visit,
+// the checks of communities' comment pages, pages of posts and profile pages,
+// and every watch read (its listings, the checks it starts, its block and
+// weekly reads). A click on a copy's check button isn't one, nor is
+// monitoring. After any 429 they wait an hour from it, and for a monitoring
+// cycle begun after it that reads the person's own posts and comments and
+// reads through to "cycle done" with no 429 (noteCycleDone), so theirs are
+// read first; if none gets there, as with monitoring off or no one signed
+// in, two hours. The cycle's start is kept in local storage, as the last
+// 429's time is, so a stopped worker keeps both.
+export const EXTRA_READS_WAIT_MS = RECENT_RATE_LIMIT_WINDOW_MS
+export const EXTRA_READS_WAIT_MOST_MS = 2 * RECENT_RATE_LIMIT_WINDOW_MS
+
+// A monitoring cycle that began at startedAt read the person's own posts and
+// comments and reached "cycle done": kept unless a 429 came since it began,
+// one it met or any other's
+export const noteCycleDone = async (startedAt: number) => {
+    try {
+        const { last } = await getRateLimitHits()
+        if (last < startedAt) await browser.storage.local.set({ [CLEAN_CYCLE_KEY]: startedAt })
+    } catch {}
+}
+
+// Whether extra reads wait: while the backoff runs, and after it, as above.
+// A 429 dated ahead of now, by a clock since put right, holds them no longer
+// than its backoff.
+export const extraReadsWait = async (): Promise<boolean> => {
+    if (await isRateLimitedNow()) return true
+    const { last } = await getRateLimitHits()
+    const since = Date.now() - last
+    if (!last || since < 0 || since >= EXTRA_READS_WAIT_MOST_MS) return false
+    if (since < EXTRA_READS_WAIT_MS) return true
+    return (await readLocal(CLEAN_CYCLE_KEY, 0)) <= last
+}
+
+// Whether the extras' hourly caps are halved: an extra read met a 429, and a
+// day hasn't passed with none since (storage.ts recordRateLimitHit). A 429
+// dated ahead of now halves nothing.
+export const extrasHalved = async (): Promise<boolean> => {
+    const { last, extra } = await getRateLimitHits()
+    const since = Date.now() - last
+    return !!extra && since >= 0 && since < EXTRAS_HALVED_MS
+}
+// An extra hourly cap as it stands now: halved, rounded down, while extrasHalved
+export const extraCap = async (cap: number) => ((await extrasHalved()) ? Math.floor(cap / 2) : cap)

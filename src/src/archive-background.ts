@@ -18,7 +18,7 @@ import browser from 'webextension-polyfill'
 import { getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
-import { isMechanismDisabled, readLocal } from './request-gates'
+import { extraReadsWait, extrasHalved, isMechanismDisabled, readLocal } from './request-gates'
 import {
     MECHANISM_ARCHIVE_FILL,
     MECHANISM_ARCHIVE_CHECK,
@@ -511,15 +511,19 @@ const keepListingReads = () =>
     workerSession()
         ?.set({ [LISTING_READS_KEY]: listingReads })
         .catch(() => {})
-// Up to wanted of what's left of the hour, taken now. A time to come, as
-// after the clock went back, counts as long ago.
+// Up to wanted of what's left of the hour, taken now, and whether the hour's
+// cap was halved, as for a day after an extra read met a 429
+// (request-gates.ts extrasHalved). A time to come, as after the clock went
+// back, counts as long ago.
 const takeListingChecks = async (wanted: number, now: number) => {
     await loadListingReads()
+    const halved = await extrasHalved()
+    const cap = halved ? LISTING_CHECKS_PER_HOUR / 2 : LISTING_CHECKS_PER_HOUR
     listingReads = listingReads.filter(t => isFresh(t, HOUR_MS, now))
-    const granted = Math.max(0, Math.min(wanted, LISTING_CHECKS_PER_HOUR - listingReads.length))
+    const granted = Math.max(0, Math.min(wanted, cap - listingReads.length))
     listingReads.push(...Array<number>(granted).fill(now))
     if (granted) keepListingReads()
-    return granted
+    return { granted, halved }
 }
 // Those taken at that time that no page was read for, as when the check
 // stopped first
@@ -938,11 +942,13 @@ export const checksOff = async () =>
 // it hold it up (dropCopies); a comment found live isn't shown or read again
 // on its own until it's read live or a removal shows (markLive, K1); an
 // unknown isn't read again on its own for a day (dueForCheck). The page never
-// hears of an edit. A person's own check reads whatever they asked about. A
-// thread closed to the reading account (archive-check.ts: the person's login,
-// or the only account there is) leaves every comment asked about but those
-// read unknown, and the answer says so: its page reads no more of it on its
-// own that visit. A few comments at once; the rest wait. Turned off or
+// hears of an edit. A person's own check reads whatever they asked about,
+// and one on its own waits after a 429 until the person's own posts and
+// comments have been read (readOwnPages, extra). A thread closed to the
+// reading account (archive-check.ts: the person's login, or the only account
+// there is) leaves every comment asked about but those read unknown, and the
+// answer says so: its page reads no more of it on its own that visit. A few
+// comments at once; the rest wait. Turned off or
 // cleared meanwhile, the check stops and changes nothing. Its one log line
 // holds counts only.
 const checkThread = async (post: string, ids: string[], asked: boolean) => {
@@ -952,7 +958,7 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
     const records = (await keptUnder(post, ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(
         kept => asked || dueForCheck(kept, now),
     )
-    const read = await readOwnPages(records, stillWanted)
+    const read = await readOwnPages(records, stillWanted, !asked)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, stopped, gated } = read
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
@@ -1316,9 +1322,11 @@ export const watchRedditMarks = async (
 // (checkThread), across threads: a community's comment page, of its
 // community's, or a person's comments tab, of theirs (kept). One its page
 // asks for on its own takes from the hour's checks across every such page,
-// and what the hour has no room for waits ('hourly'); a person's own isn't
-// counted. A thread closed to the reading account leaves its own comments
-// unknown, and the rest wait.
+// and what the hour has no room for waits ('hourly', or 'halved' while the
+// hour's cap is halved); a person's own isn't counted, nor waits after a 429
+// for the person's own posts and comments to be read first, as one on its
+// own does (readOwnPages, extra). A thread closed to the reading account
+// leaves its own comments unknown, and the rest wait.
 const checkListedComments = async (
     which: string,
     kept: (ids: string[]) => Promise<KeptComment[]>,
@@ -1330,16 +1338,18 @@ const checkListedComments = async (
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const now = Date.now()
     const records = (await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(record => asked || dueForCheck(record, now))
-    const granted = asked ? records.length : await takeListingChecks(records.length, now)
+    const { granted, halved } = asked
+        ? { granted: records.length, halved: false }
+        : await takeListingChecks(records.length, now)
     const capped = records.slice(granted).map(record => record.id)
     const reading = records.slice(0, granted)
     const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
-        ? await readOwnPages(reading, stillWanted)
+        ? await readOwnPages(reading, stillWanted, !asked)
         : { verdicts: {}, edits: {}, retitled: [], later: [], reads: 0 }
     if (!asked) giveBackListingChecks(granted - ('error' in read ? 0 : read.reads), now)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, gated } = read
-    const stopped = read.stopped || (capped.length ? 'hourly' : undefined)
+    const stopped = read.stopped || (capped.length ? (halved ? 'halved' : 'hourly') : undefined)
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
     weighVerdicts(reading, read)
     const unknown = idsOf(verdicts, 'unknown')
@@ -1439,9 +1449,11 @@ export const forgetQueuedChecks = async (name: string) => {
 // browser's own identity, as its removals are, and only while the archive is
 // on, whose copies watching keeps; and whether the browser has a Reddit login,
 // without which no one is read ("Sign in to Reddit to watch",
-// archive-check.ts watchReader). A start names a person as Reddit names one,
-// never the person signed in, at most 10 at once, and marks every copy of
-// theirs kept already; one of a paused person starts them again. A stop
+// archive-check.ts watchReader); and whether extra reads wait after a 429
+// and whether their hourly caps are halved (request-gates.ts extraReadsWait,
+// extrasHalved), which the page says. A start names a person as Reddit names
+// one, never the person signed in, at most 10 at once, and marks every copy
+// of theirs kept already; one of a paused person starts them again. A stop
 // deletes the copies kept only while watching them, outright, as forgetting
 // does, and tells Reddit tabs so. Their profile tabs hear of either, as of the
 // profiles switch. Its log lines name no one.
@@ -1464,6 +1476,8 @@ const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
             people: people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) || 0 })),
             me: String(stored.last_logged_in_user || ''),
             signedIn: await hasBrowserLogin(),
+            wait: await extraReadsWait(),
+            halved: await extrasHalved(),
         }
     }
     if (op === 'start') {
@@ -1729,8 +1743,9 @@ const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number
 // community's new posts, of its community's, or a person's posts tab, of
 // theirs (kept, record). Under the hour's cap shared with communities' comment
 // pages (checkListedComments): one its page asks for on its own takes from
-// it, and what the hour has no room for waits ('hourly'); a person's own isn't
-// counted. Reddit's own removal is weighed by the edit rule
+// it, and what the hour has no room for waits ('hourly', or 'halved'); a
+// person's own isn't counted, nor waits as one on its own does after a 429.
+// Reddit's own removal is weighed by the edit rule
 // (weighPostVerdicts). A known removal stays one under a banner or its
 // author's deletion, as a comment's does (weighVerdicts), but a copy marked
 // watched goes on its author's deletion, which for it includes a removal's
@@ -1754,19 +1769,22 @@ const checkListedPosts = async (
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const now = Date.now()
     const records = (await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(post => asked || dueForCheck(post, now))
-    const granted = asked ? records.length : await takeListingChecks(records.length, now)
+    const { granted, halved } = asked
+        ? { granted: records.length, halved: false }
+        : await takeListingChecks(records.length, now)
     const capped = records.slice(granted).map(post => post.id)
     const reading = records.slice(0, granted)
     const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
         ? await readOwnPages(
               reading.map(post => ({ id: post.id, post: post.id, subreddit: post.subreddit, watched: post.watched })),
               stillWanted,
+              !asked,
           )
         : { verdicts: {}, edits: {}, retitled: [], later: [], reads: 0 }
     if (!asked) giveBackListingChecks(granted - ('error' in read ? 0 : read.reads), now)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, gated } = read
-    const stopped = read.stopped || (capped.length ? 'hourly' : undefined)
+    const stopped = read.stopped || (capped.length ? (halved ? 'halved' : 'hourly') : undefined)
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
     const retitled = weighPostVerdicts(reading, verdicts, read)
     for (const post of reading) {
@@ -1853,6 +1871,7 @@ export const checkWatched = async (
             ...posts.map(({ id, subreddit, watched }) => ({ id, post: id, subreddit, ...(watched && { watched }) })),
         ],
         going,
+        true,
     )
     if ('error' in read) return read
     if (!(await wantedSince(resetAt)())) return { ...read, recorded: false, removed: [] }

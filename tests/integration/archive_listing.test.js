@@ -740,6 +740,26 @@ describe('a community’s comment page, read again', () => {
         )
     })
 
+    // Your own posts and comments first (the plan's section of that name)
+    it('checks only half as many an hour for a day after a check met a 429, and says why the rest wait', async () => {
+        await load(listing(range(100, 112)))
+        vi.setSystemTime(NOW + HOUR)
+        // A check met a 429 two hours ago: checks read again, half as many
+        Object.assign(__getLocalStorage(), {
+            rate_limit_last_hit: Date.now() - 2 * HOUR,
+            rate_limit_extra_hit: Date.now() - 2 * HOUR,
+        })
+        for (const n of range(101, 111)) pages[idOf(n)] = commentPage(idOf(n), { author: '[unavailable]' })
+        await load(listing([112, 100]))
+        expect(requests).toEqual([111, 110, 109].map(idOf))
+        vi.setSystemTime(NOW + HOUR + 2 * MINUTE)
+        await load(listing([112, 100]))
+        expect(requests).toEqual(range(107, 111).map(idOf))
+        expect(noteText()).toContain(
+            "Reddit asked the extension to slow down, so communities' comment pages and new posts, and profile pages, share at most 5 checks an hour for now, and the rest wait for a later visit.",
+        )
+    })
+
     it('checks nothing on its own in a private community, though a click still reads', async () => {
         const privately = ns => oldListing(listedHere(ns, { type: 'private' }), { rendered: Date.now() })
         await load(privately(range(100, 104)))

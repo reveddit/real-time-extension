@@ -768,7 +768,7 @@ const RATE_LIMIT_LEVEL_KEY = 'rate_limit_level'
 // on the first success, but the verification budget stays reduced for a while
 // after (see computeAbsentVerifyBudget) so a recovered cycle doesn't burst
 // straight back into the limiter.
-const RATE_LIMIT_LAST_HIT_KEY = 'rate_limit_last_hit'
+export const RATE_LIMIT_LAST_HIT_KEY = 'rate_limit_last_hit'
 export const RATE_LIMIT_BASE_MS = 2 * 60 * 1000 // 2 minutes
 const RATE_LIMIT_MAX_MS = 30 * 60 * 1000 // 30 minutes
 
@@ -778,17 +778,51 @@ const RATE_LIMIT_MAX_MS = 30 * 60 * 1000 // 30 minutes
 // would otherwise erase it
 const BACKOFF_LOCK = 'rate_limit_backoff'
 
-export const recordRateLimitHit = (): Promise<number> =>
+// When a monitoring cycle began that read the person's own posts and
+// comments through to its end with no 429 (request-gates.ts noteCycleDone),
+// which lets extra reads go an hour after the last 429
+export const CLEAN_CYCLE_KEY = 'monitoring_clean_cycle'
+// When an extra read (request-gates.ts extraReadsWait: one the personal
+// archive makes on its own) last met a 429, which halves the extras' hourly
+// caps until a day passes with no 429 ("Your own posts and comments first"):
+// kept through any 429 less than a day after the one before, and cleared by
+// the first 429 after a day with none, unless an extra read met that one too.
+// A 429 that monitoring met sets nothing.
+const RATE_LIMIT_EXTRA_HIT_KEY = 'rate_limit_extra_hit'
+export const EXTRAS_HALVED_MS = 24 * 60 * 60 * 1000
+
+export const recordRateLimitHit = (extra = false): Promise<number> =>
     oneAtATime(BACKOFF_LOCK, async () => {
-        const result = await browser.storage.local.get({ [RATE_LIMIT_LEVEL_KEY]: 0 })
+        const result = await browser.storage.local.get({
+            [RATE_LIMIT_LEVEL_KEY]: 0,
+            [RATE_LIMIT_LAST_HIT_KEY]: 0,
+            [RATE_LIMIT_EXTRA_HIT_KEY]: 0,
+        })
         const level = (result[RATE_LIMIT_LEVEL_KEY] as number) || 0
         const waitMs = Math.min(RATE_LIMIT_BASE_MS * Math.pow(2, level), RATE_LIMIT_MAX_MS)
+        const now = Date.now()
+        const last = Number(result[RATE_LIMIT_LAST_HIT_KEY]) || 0
+        const kept = Number(result[RATE_LIMIT_EXTRA_HIT_KEY]) || 0
+        const extraHit = extra ? now : now - last < EXTRAS_HALVED_MS ? kept : 0
         await browser.storage.local.set({
-            [RATE_LIMIT_UNTIL_KEY]: Date.now() + waitMs,
+            [RATE_LIMIT_UNTIL_KEY]: now + waitMs,
             [RATE_LIMIT_LEVEL_KEY]: level + 1,
-            [RATE_LIMIT_LAST_HIT_KEY]: Date.now(),
+            [RATE_LIMIT_LAST_HIT_KEY]: now,
+            ...(extraHit && { [RATE_LIMIT_EXTRA_HIT_KEY]: extraHit }),
         })
+        if (kept && !extraHit) await browser.storage.local.remove(RATE_LIMIT_EXTRA_HIT_KEY)
         return waitMs
+    })
+
+// When the last 429 came, and the last an extra read met, 0 for none, after
+// any hit still being written
+export const getRateLimitHits = (): Promise<{ last: number; extra: number }> =>
+    afterWrites(BACKOFF_LOCK, async () => {
+        const result = await browser.storage.local.get({ [RATE_LIMIT_LAST_HIT_KEY]: 0, [RATE_LIMIT_EXTRA_HIT_KEY]: 0 })
+        return {
+            last: Number(result[RATE_LIMIT_LAST_HIT_KEY]) || 0,
+            extra: Number(result[RATE_LIMIT_EXTRA_HIT_KEY]) || 0,
+        }
     })
 
 export const getMsSinceLastRateLimitHit = async (): Promise<number | null> => {

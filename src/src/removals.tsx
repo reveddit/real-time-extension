@@ -38,7 +38,7 @@ import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import { setRedditHTML, SPOILER_CLASS } from './dom-helpers'
-import { ARCHIVE_SETTINGS_KEY } from './storage'
+import { ARCHIVE_SETTINGS_KEY, CLEAN_CYCLE_KEY, RATE_LIMIT_LAST_HIT_KEY } from './storage'
 import { ConfirmDialog } from './options-shared'
 import {
   ARCHIVE_FORGET,
@@ -79,10 +79,13 @@ interface Answer {
   total?: number
   // The people watched, the person signed in, and whether the browser has a
   // Reddit login, without which no one is read (archive-background.ts
-  // watchMessage)
+  // watchMessage); and whether extra reads wait after a 429, and whether
+  // their hourly caps are halved
   people?: WatchedShown[]
   me?: string
   signedIn?: boolean
+  wait?: boolean
+  halved?: boolean
 }
 const ask = (request: object): Promise<Answer | undefined> =>
   browser.runtime.sendMessage(request).then(
@@ -363,6 +366,11 @@ type Shown =
       people: WatchedShown[]
       me: string
       signedIn: boolean
+      // After a 429, checks and watch reads wait for the person's own posts
+      // and comments to be read first, and for a day after one of them met
+      // it, read half as much (request-gates.ts extraReadsWait, extrasHalved)
+      wait: boolean
+      halved: boolean
     }
 
 // What's listed: one community's removals, one person's, or neither for all
@@ -443,18 +451,22 @@ function Removals() {
       people: (people?.ok && people.people) || [],
       me: (people?.ok && people.me) || '',
       signedIn: !(people?.ok && people.signedIn === false),
+      wait: !!(people?.ok && people.wait),
+      halved: !!(people?.ok && people.halved),
     })
   }, [])
 
   const readAgain = useCallback(() => read(chosen, wanted.current), [read, chosen])
 
-  // Read at once, and again whenever the page is shown again or the archive
-  // is turned on, off or cleared
+  // Read at once, and again whenever the page is shown again, the archive is
+  // turned on, off or cleared, or Reddit limits reads or monitoring reads
+  // through after it, which may end the wait the page shows
   useEffect(() => {
     readAgain()
     const onVisible = () => document.visibilityState === 'visible' && readAgain()
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && ARCHIVE_SETTINGS_KEY in changes) readAgain()
+      if (area !== 'local') return
+      if ([ARCHIVE_SETTINGS_KEY, RATE_LIMIT_LAST_HIT_KEY, CLEAN_CYCLE_KEY].some(key => key in changes)) readAgain()
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('pageshow', readAgain)
@@ -646,7 +658,7 @@ function Removals() {
     )
   }
 
-  const { communities, copies, total, people, signedIn } = shown
+  const { communities, copies, total, people, signedIn, wait, halved } = shown
   const community =
     chosen.community && (communities.find(c => sameCommunity(c.name, chosen.community))?.name || chosen.community)
   const person = chosen.person && (people.find(p => samePerson(p.name, chosen.person))?.name || chosen.person)
@@ -654,6 +666,12 @@ function Removals() {
   return (
     <Page>
       {header}
+      {wait && (
+        <Lead role="status">
+          Reddit is limiting reads from this browser, so checks and watching wait. Your own posts and comments are
+          checked first.
+        </Lead>
+      )}
       <SectionHeader>People you watch</SectionHeader>
       <Lead>Posts and comments of people you watch that moderators or Reddit removed. Kept only in this browser.</Lead>
       {people.length === 0 ? (
@@ -687,6 +705,7 @@ function Removals() {
           ))}
         </PeopleList>
       )}
+      {halved && people.length > 0 && <Lead>Watching fewer people means fewer reads.</Lead>}
       <WatchForm
         onSubmit={e => {
           e.preventDefault()
