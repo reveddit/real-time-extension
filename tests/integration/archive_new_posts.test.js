@@ -659,6 +659,79 @@ describe('a community’s new posts on new reddit, read again', () => {
         expect(kept[idOf(101)]).toMatchObject({ watched: true })
     })
 
+    // Step 4: a post kept only while watching its author, which the person
+    // never read, is drawn only once known removed (findings 118 and 126)
+    it('holds apart a missing post kept only while watching: neither drawn nor counted, checked after the copies drawn, red once its check reads it removed, and its banner alone or deletion unsaid', async () => {
+        await keepPosts([record(104)], 'new')
+        await keepPosts([record(103), record(102), record(101)], 'watch')
+        holdPages()
+        pages = {
+            [idOf(104)]: postPage(104, { postTitle: STAND_IN }),
+            [idOf(103)]: postPage(103, { postTitle: STAND_IN }),
+            [idOf(102)]: postPage(102, { banner: BANNER }),
+            [idOf(101)]: postPage(101, { author: '[deleted]', banner: BANNER }),
+        }
+        await load(feed([105, 100]), { wait: 500 })
+        expect(order()).toEqual([idOf(105), `copy ${idOf(104)}`, idOf(100)])
+        expect(sentOf('archive-posts-show').flatMap(m => m.ids)).toEqual([idOf(104)])
+        expect(noteText()).toContain("1 post you read in this stretch of r/pics isn't listed now")
+        // After the copy drawn, within the load's 3: the newest held apart
+        expect(sentOf('archive-posts-check')).toEqual([
+            { action: 'archive-posts-check', community: 'pics', ids: [104, 103, 102].map(idOf), asked: false },
+        ])
+        await answerUntil(3)
+        expect(order()).toEqual([idOf(105), `copy ${idOf(104)}`, `copy ${idOf(103)}`, idOf(100)])
+        expect(labelOf(103)).toBe('Removed by moderators')
+        expect(noteText()).toContain("2 posts kept in this browser aren't listed in this stretch of r/pics now")
+        expect(noteText()).toContain("Reddit's pages say moderators removed 2 posts.")
+        expect(noteText()).not.toContain('held for review')
+        // The next load reads the last: its author's deletion, unsaid
+        vi.setSystemTime(NOW + HOUR)
+        await load(feed([105, 100]), { wait: 500 })
+        await answerUntil(4)
+        expect(requests).toEqual([104, 103, 102, 101].map(idOf))
+        expect(order()).toEqual([idOf(105), `copy ${idOf(104)}`, `copy ${idOf(103)}`, idOf(100)])
+        expect(noteText()).not.toContain('deleted by its author')
+        const kept = await stored()
+        expect(idOf(101) in kept).toBe(false)
+        // Reddit's banner alone, recorded as for any post, drawn nowhere
+        expect(kept[idOf(102)]).toMatchObject({ goneAt: expect.any(Number), how: 'check', profileOnly: 'watch' })
+    })
+
+    it('says nothing of a post kept only while watching that its check finds still on Reddit', async () => {
+        await keepPosts([record(103)], 'watch')
+        pages[idOf(103)] = postPage(103)
+        await load(feed([105, 100]))
+        expect(requests).toEqual([idOf(103)])
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+    })
+
+    it('asks no check of a post kept only while watching that a check read today', async () => {
+        await keepPosts([record(103), record(102)], 'watch')
+        await recordPostChecks('pics', { [idOf(103)]: 'unknown' }, NOW)
+        await load(feed([105, 100]))
+        expect(sentOf('archive-posts-check').map(m => m.ids)).toEqual([[idOf(102)]])
+    })
+
+    it('puts up no note for a check of posts kept only while watching alone that Reddit doesn’t answer', async () => {
+        await keepPosts([record(103)], 'watch')
+        globalThis.fetch = vi.fn(async url => {
+            requests.push(pageIdOf(url))
+            return res(500, '')
+        })
+        await load(feed([105, 100]))
+        expect(requests).toEqual([idOf(103)])
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+        // A copy drawn, the same answer: the note says why
+        await keepPosts([record(104)], 'new')
+        vi.setSystemTime(NOW + 2 * DAY)
+        await load(feed([105, 100]))
+        expect(copies()).toHaveLength(1)
+        expect(noteText()).toContain("Reddit didn't answer")
+    })
+
     it('judges nothing on a moderator’s view, nor a list it can’t read whole or one past the address’s after=', async () => {
         await load(feed(range(100, 108)))
         vi.setSystemTime(NOW + HOUR)

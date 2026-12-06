@@ -13,10 +13,12 @@
 // review" once Reddit's banner was seen on it alone; otherwise grey "Removed
 // or deleted", checked by its own thread page (archive-check.ts), a few a
 // load, which its batches share, within the hour's cap shared with
-// communities' comment pages, or at a person's click. The note above the
-// feed says what Reddit's pages said. Never on a moderator's view, where
-// PostsPage stops. Each message is bound to the community whose new posts the
-// tab shows (archive-background.ts).
+// communities' comment pages, or at a person's click. A copy kept only while
+// watching its author (Step 4) is held apart, as on a comment page
+// (archive-listing.ts), and shown only once known removed, red, as a check
+// may find it. The note above the feed says what Reddit's pages said. Never
+// on a moderator's view, where PostsPage stops. Each message is bound to the
+// community whose new posts the tab shows (archive-background.ts).
 import { attributeOf, isModeratorView, PLACED, utcMs } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { element } from './dom-helpers'
@@ -50,6 +52,7 @@ import {
     CheckVerdict,
     communityLabel,
     dueForCheck,
+    heldApart,
     MAX_ASKED,
     MAX_CHECKED_AT_ONCE,
     PostsGap,
@@ -183,7 +186,7 @@ export class NewPosts {
             this.slotsOf.set(gap.id, slots)
             fresh.push(gap.id)
         }
-        await this.show(fresh)
+        await this.show(fresh.filter(id => !heldApart(this.gaps.get(id))))
         if (this.stopped) return
         this.render()
         this.checkNext()
@@ -264,7 +267,8 @@ export class NewPosts {
     // The next check, once none runs and none is held off: what a person asked
     // about first, then copies due on their own (dueForCheck), up to
     // CHECKED_PER_VISIT for the page and all its batches, never-checked first,
-    // then highest on the page, the newest
+    // then highest on the page, the newest, and after every copy drawn, those
+    // held apart whose arrival is still on the page, in the same order
     private checkNext(byPerson = false) {
         if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return
         for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
@@ -286,13 +290,27 @@ export class NewPosts {
             .sort((a, b) => Number(!unsettled(a)) - Number(!unsettled(b)) || b.created - a.created)
             .slice(0, room)
             .map(gap => gap.id)
-        if (due.length) this.check(due, false).catch(() => {})
+        const held = [...this.gaps.values()]
+            .filter(
+                gap =>
+                    heldApart(gap) &&
+                    !this.checkedHere.has(gap.id) &&
+                    !!this.slotsOf.get(gap.id)?.some(slot => slot.isConnected) &&
+                    dueForCheck(gap, now),
+            )
+            .sort((a, b) => Number(!unsettled(a)) - Number(!unsettled(b)) || b.created - a.created)
+            .slice(0, room - due.length)
+            .map(gap => gap.id)
+        if (due.length || held.length) this.check([...due, ...held], false).catch(() => {})
     }
 
     // A check of these posts' own thread pages, as the comment page's
-    // (archive-listing.ts CommentPage.check)
+    // (archive-listing.ts CommentPage.check): a copy held apart is drawn,
+    // red, once it reads removed, and nothing else it reads is said, Reddit's
+    // banner alone included
     private async check(ids: string[], asked: boolean) {
         if (this.stopped || this.checking || !this.checks) return
+        const held = new Set(ids.filter(id => heldApart(this.gaps.get(id))))
         this.checking = true
         for (const id of ids) {
             this.inCheck.add(id)
@@ -334,17 +352,24 @@ export class NewPosts {
         }
         // Its author's deletion, or the post still on Reddit: the copy comes down
         this.takeDown([...deleted, ...live])
+        // Held apart, found removed: its copy, as the check marked it
+        for (const copy of (answer?.ok && Array.isArray(answer.copies) ? answer.copies : []) as ShownCopy[]) {
+            if (held.has(copy.id) && copy.removedAt) this.place(copy)
+        }
         if (answer?.error === 'off') this.checks = false
         // Reddit resting or not answering, a post closed to the reading
         // account, or the hour's checks spent: nothing more on its own this load
         if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
-        this.deletedFound += deleted.length
-        this.liveFound += live.length
-        this.told = answer?.ok
-            ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
-            : answer?.error === 'off'
-              ? ''
-              : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        const shownOf = (found: string[]) => found.filter(id => !held.has(id)).length
+        this.deletedFound += shownOf(deleted)
+        this.liveFound += shownOf(live)
+        if (shownOf(ids)) {
+            this.told = answer?.ok
+                ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
+                : answer?.error === 'off'
+                  ? ''
+                  : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        }
         if (busy) {
             this.checkAfter = now + AGAIN_MS
             clearTimeout(this.again)
@@ -449,8 +474,12 @@ export class NewPosts {
                 element(
                     'p',
                     'status',
-                    `${posts(entries.length)} you read in this stretch of ${communityLabel(this.community)} ` +
-                        `${entries.length === 1 ? "isn't" : "aren't"} listed now`,
+                    // Not read at all where one was kept only while watching its author
+                    entries.some(entry => entry.copy.profileOnly === 'watch')
+                        ? `${posts(entries.length)} kept in this browser ${entries.length === 1 ? "isn't" : "aren't"} ` +
+                              `listed in this stretch of ${communityLabel(this.community)} now`
+                        : `${posts(entries.length)} you read in this stretch of ${communityLabel(this.community)} ` +
+                              `${entries.length === 1 ? "isn't" : "aren't"} listed now`,
                 ),
             said && element('p', 'told', said),
             said && removalsLink(this.community),

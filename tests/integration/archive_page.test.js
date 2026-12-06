@@ -1164,7 +1164,7 @@ describe('what the page leaves out, as counted', () => {
             [],
         ],
     ])('in place: %s', (_, kept, view, inPlace) => {
-        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [], parents: new Map() })
+        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [], parents: new Map(), held: [] })
     })
 
     it.each([
@@ -1175,8 +1175,9 @@ describe('what the page leaves out, as counted', () => {
             inPlace: [],
             orphans: ['t1_b'],
             parents: new Map(),
+            held: [],
         })
-        expect(missingCandidates([ref], page())).toEqual({ inPlace: [], orphans: [], parents: new Map() })
+        expect(missingCandidates([ref], page())).toEqual({ inPlace: [], orphans: [], parents: new Map(), held: [] })
     })
 
     it('lists a bare record apart with the copy under it, never on its own', () => {
@@ -1188,11 +1189,13 @@ describe('what the page leaves out, as counted', () => {
             inPlace: [],
             orphans: ['t1_d', 't1_r'],
             parents: new Map(),
+            held: [],
         })
         expect(missingCandidates(chain.slice(0, 1), page({ whole: true }))).toEqual({
             inPlace: [],
             orphans: [],
             parents: new Map(),
+            held: [],
         })
     })
 
@@ -1277,7 +1280,12 @@ describe('what the page leaves out, as counted', () => {
             [],
         ],
     ])('past one found live: %s', (_, kept, view, inPlace, parents) => {
-        expect(missingCandidates(kept, page(view))).toEqual({ inPlace, orphans: [], parents: new Map(parents) })
+        expect(missingCandidates(kept, page(view))).toEqual({
+            inPlace,
+            orphans: [],
+            parents: new Map(parents),
+            held: [],
+        })
     })
 
     it('lists apart the reply of one found live with no place, never the one found live', () => {
@@ -1289,6 +1297,92 @@ describe('what the page leaves out, as counted', () => {
             inPlace: [],
             orphans: ['t1_r'],
             parents: new Map([['t1_r', 't1_nobody']]),
+            held: [],
+        })
+    })
+
+    // Step 4: a copy kept only while watching its author, not known removed
+    const WATCH = { profileOnly: 'watch' }
+    it.each([
+        [
+            'held apart where it would be in place, never drawn',
+            [{ id: 't1_w', parent: 't1_a', ...WATCH }],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            { inPlace: [], held: ['t1_w'] },
+        ],
+        [
+            'not named while the page may still load it',
+            [{ id: 't1_w', parent: 't1_a', ...WATCH }],
+            { on: ['t1_a'] },
+            { inPlace: [], held: [] },
+        ],
+        [
+            'held apart where its place isn’t known, once the whole thread shows',
+            [{ id: 't1_w', parent: 't1_nobody', ...WATCH }],
+            { whole: true },
+            { inPlace: [], held: ['t1_w'] },
+        ],
+        [
+            'its reply in place under the nearest ancestor past it, passed through for placing',
+            [
+                { id: 't1_r', parent: 't1_w' },
+                { id: 't1_w', parent: 't1_a', ...WATCH },
+            ],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            { inPlace: ['t1_r'], held: ['t1_w'], parents: [['t1_r', 't1_a']] },
+        ],
+        [
+            'its reply at the top level, past two, one found live',
+            [
+                { id: 't1_r', parent: 't1_w' },
+                { id: 't1_w', parent: 't1_live', ...WATCH },
+                { id: 't1_live', parent: POST, liveAt: CREATED_MS },
+            ],
+            {},
+            // Itself past the one found live, for when it's drawn
+            {
+                inPlace: ['t1_r'],
+                held: ['t1_w'],
+                parents: [
+                    ['t1_r', POST],
+                    ['t1_w', POST],
+                ],
+            },
+        ],
+        [
+            'its missing parent in place, ahead, and it held apart',
+            [
+                { id: 't1_w', parent: 't1_m', ...WATCH },
+                { id: 't1_m', parent: 't1_a' },
+            ],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            { inPlace: ['t1_m'], held: ['t1_w'] },
+        ],
+        [
+            'in place once known removed',
+            [{ id: 't1_w', parent: 't1_a', ...WATCH, removedAt: CREATED_MS }],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            { inPlace: ['t1_w'], held: [] },
+        ],
+        [
+            'old reddit’s "[removed]" on it, asked for as a removal',
+            [{ id: 't1_w', parent: POST, ...WATCH }],
+            { on: ['t1_w'], removals: ['t1_w'] },
+            { inPlace: ['t1_w'], held: [] },
+        ],
+        [
+            'one read only on its author’s profile page, shown as any',
+            [{ id: 't1_v', parent: 't1_a', profileOnly: 'visit' }],
+            { on: ['t1_a'], complete: ['t1_a'] },
+            { inPlace: ['t1_v'], held: [] },
+        ],
+    ])('kept only while watching: %s', (_, kept, view, { inPlace, held, parents = [] }) => {
+        const found = missingCandidates(kept, page(view))
+        expect(found).toEqual({
+            inPlace: view.whole ? [] : inPlace,
+            orphans: view.whole ? inPlace : [],
+            parents: new Map(parents),
+            held,
         })
     })
 })
@@ -2368,6 +2462,208 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(note().querySelector('.told').textContent).toBe(
             "Reddit's page says moderators removed 1 comment. Reddit removed 1 comment itself.",
         )
+    })
+
+    // Step 4: a copy kept only while watching its author, which the person
+    // never read, is drawn only once known removed (findings 118 and 126)
+    const WATCH = { profileOnly: 'watch' }
+    const watchCopyOf = (id, removedAt) => ({ ...copyOf(id), ...WATCH, ...(removedAt && { removedAt }) })
+
+    it('holds apart a missing copy kept only while watching: never asked for or drawn, checked after the copies drawn, and drawn red once a check reads it removed, its reply under the comment above meanwhile', async () => {
+        let removedAt
+        answers['archive-kept'] = () => ({
+            ok: true,
+            checks: true,
+            kept: [
+                { id: 't1_reply', parent: 't1_w' },
+                { id: 't1_w', parent: 't1_a', ...WATCH, ...(removedAt && { removedAt }) },
+                { id: 't1_gone', parent: 't1_a' },
+                { id: 't1_a', parent: POST },
+            ],
+        })
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => (id === 't1_w' ? watchCopyOf(id, removedAt) : copyOf(id))),
+            later: [],
+        })
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-show').flatMap(m => m.ids)).not.toContain('t1_w')
+        expect(placed('t1_w')).toBeNull()
+        expect(placed('t1_reply').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(noteText()).toContain("2 comments you read here aren't shown on Reddit now")
+        expect(note().querySelectorAll('.jump')).toHaveLength(2)
+        // After the copies drawn, in the visit's room
+        expect(sentOf('archive-check')).toHaveLength(1)
+        expect(sentOf('archive-check')[0].ids).toHaveLength(3)
+        expect(sentOf('archive-check')[0].ids.at(-1)).toBe('t1_w')
+        removedAt = Date.now()
+        answer({
+            ok: true,
+            verdicts: { t1_reply: 'unknown', t1_gone: 'unknown', t1_w: 'removed' },
+            copies: [],
+            later: [],
+        })
+        await settled()
+        // Counted again: known removed now, it's asked for and drawn red in its place
+        expect(sentOf('archive-show').at(-1)).toEqual({
+            action: 'archive-show',
+            post: POST,
+            ids: ['t1_w'],
+            unsettled: true,
+        })
+        expect(placed('t1_w').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(saidOf(hostOf('t1_w'))).toBe('Removed by moderators')
+        expect(buttonOf(hostOf('t1_w')).hidden).toBe(true)
+        expect(noteText()).toContain("3 comments kept in this browser aren't shown on Reddit now")
+        expect(noteText()).toContain("Reddit's page says moderators removed 1 comment.")
+        expect(sentOf('archive-check')).toHaveLength(1)
+    })
+
+    it('draws a copy kept only while watching red "Removed by Reddit" once its check reads Reddit’s removal', async () => {
+        let removedAt
+        answers['archive-kept'] = () => ({
+            ok: true,
+            checks: true,
+            kept: [
+                { id: 't1_w', parent: 't1_a', ...WATCH, ...(removedAt && { removedAt, byReddit: true }) },
+                { id: 't1_a', parent: POST },
+            ],
+        })
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...watchCopyOf(id, removedAt), byReddit: true })),
+            later: [],
+        })
+        let answer
+        answers['archive-check'] = () => new Promise(resolve => (answer = resolve))
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')).toEqual([{ action: 'archive-check', post: POST, ids: ['t1_w'], asked: false }])
+        removedAt = Date.now()
+        answer({ ok: true, verdicts: { t1_w: 'reddit' }, copies: [], later: [] })
+        await settled()
+        expect(saidOf(hostOf('t1_w'))).toBe('Removed by Reddit')
+        expect(noteText()).toContain("1 comment kept in this browser isn't shown on Reddit now")
+        expect(noteText()).toContain('Reddit removed 1 comment itself.')
+    })
+
+    it.each([
+        ['its author’s deletion, live or neither', { t1_w1: 'deleted', t1_w2: 'live', t1_w3: 'unknown' }, {}],
+        ['a check Reddit stops', {}, { stopped: 'resting' }],
+        ['a check Reddit doesn’t answer', {}, { stopped: 'failed' }],
+    ])('says nothing of copies kept only while watching that a check reads %s', async (_, verdicts, how) => {
+        keptHere(
+            { id: 't1_w1', parent: 't1_a', ...WATCH },
+            { id: 't1_w2', parent: 't1_a', ...WATCH },
+            { id: 't1_w3', parent: POST, ...WATCH },
+            { id: 't1_a', parent: POST },
+        )
+        answers['archive-check'] = ({ ids }) => ({
+            ok: true,
+            verdicts,
+            copies: [],
+            later: ids.filter(id => !(id in verdicts)),
+            ...how,
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-show')).toEqual([])
+        expect(sentOf('archive-check')).toEqual([
+            { action: 'archive-check', post: POST, ids: ['t1_w1', 't1_w2', 't1_w3'], asked: false },
+        ])
+        expect(document.querySelectorAll('.rev-kept-copy')).toHaveLength(0)
+        expect(note()).toBeUndefined()
+    })
+
+    it('keeps what the note said of the copies drawn through a check that reads one kept only while watching deleted', async () => {
+        keptHere(
+            { id: 't1_gone', parent: 't1_a' },
+            { id: 't1_w', parent: 't1_a', ...WATCH },
+            { id: 't1_a', parent: POST },
+        )
+        answers['archive-check'] = () => ({
+            ok: true,
+            verdicts: { t1_gone: 'deleted', t1_w: 'deleted' },
+            copies: [],
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(sentOf('archive-check')[0].ids).toEqual(['t1_gone', 't1_w'])
+        expect(noteText()).toContain('1 comment was deleted by its author, so its copy is gone.')
+    })
+
+    it.each([
+        ['only those due', ['t1_wa', 't1_wb'], [['t1_wb']]],
+        [
+            'those no check has read yet first, within the visit’s room',
+            ['t1_wa', 't1_wb', 't1_wc', 't1_wd', 't1_we'],
+            [['t1_wc', 't1_wd', 't1_we']],
+        ],
+    ])('checks copies kept only while watching as it checks those drawn: %s', async (_, ids, checked) => {
+        const now = Date.now()
+        const refs = {
+            // Read today, and Reddit's page didn't say: not due
+            t1_wa: { checkedAt: now - 1000 },
+            // Read two days ago: due again, after those never read
+            t1_wb: { checkedAt: now - 2 * 24 * 60 * 60 * 1000 },
+        }
+        keptHere(...ids.map(id => ({ id, parent: POST, ...WATCH, ...refs[id] })))
+        answers['archive-check'] = verdictsAll('unknown')
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check').map(m => m.ids)).toEqual(checked)
+    })
+
+    it('checks a copy kept only while watching once a visit, though its check didn’t read it', async () => {
+        keptHere({ id: 't1_w', parent: POST, ...WATCH })
+        let calls = 0
+        answers['archive-check'] = ({ ids }) =>
+            ++calls > 2 ? new Promise(() => {}) : { ok: true, verdicts: {}, copies: [], later: ids }
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toEqual([{ action: 'archive-check', post: POST, ids: ['t1_w'], asked: false }])
+    })
+
+    it('fills old reddit’s "[removed]" on a copy kept only while watching at once, asked for as a removal, and never checks it', async () => {
+        keptHere({ id: 't1_w', parent: POST, ...WATCH })
+        answers['archive-show'] = ({ ids, unsettled }) => ({
+            ok: true,
+            copies: unsettled ? [] : ids.map(id => watchCopyOf(id, Date.now())),
+            later: [],
+        })
+        await open(THREAD, oldThread([oldComment('t1_w', { kind: 'removed' })]), { newReddit: false })
+        await settled()
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_w'] }])
+        const host = document.querySelector('.thing.comment.deleted > .entry .rev-kept-copy')
+        expect(saidOf(host)).toBe('Removed by moderators')
+        expect(noteText()).toContain("1 comment kept in this browser isn't shown on Reddit now")
+        await vi.advanceTimersByTimeAsync(2 * 60 * 1000)
+        expect(sentOf('archive-check')).toEqual([])
+    })
+
+    it('draws a copy kept only while watching that is known removed at once on a later visit, red, and says it was kept in this browser', async () => {
+        keptHere(
+            { id: 't1_w', parent: 't1_a', ...WATCH, removedAt: CREATED_MS },
+            { id: 't1_gone', parent: 't1_a' },
+            { id: 't1_a', parent: POST },
+        )
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => (id === 't1_w' ? watchCopyOf(id, CREATED_MS) : copyOf(id))),
+            later: [],
+        })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(saidOf(hostOf('t1_w'))).toBe('Removed by moderators')
+        expect(noteText()).toContain("2 comments kept in this browser aren't shown on Reddit now")
+        expect(sentOf('archive-check').flatMap(m => m.ids)).not.toContain('t1_w')
     })
 
     // A copy placed in the thread folds by a button before who wrote it

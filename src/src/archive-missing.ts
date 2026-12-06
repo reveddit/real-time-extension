@@ -16,8 +16,13 @@
 // under it need it (archive-store.ts dropCopies). A comment a check finds live
 // comes down with no line, and isn't shown or read again on its own until it's
 // read live or a removal shows (K1): a kept reply of it goes where its copy
-// would have. The note lists each copy, with a line that scrolls to it, and
-// links to the removals page for the thread's community.
+// would have. So does a reply of a copy kept only while watching its author
+// (Step 4), which the person never read: where its comment is missing, it's
+// held apart (heldApart), never asked for, drawn or counted, checked after
+// the copies drawn, and drawn red once a check finds it removed, while
+// nothing else a check finds of it is said (Review 32, finding 126). The note
+// lists each copy, with a line that scrolls to it, and links to the removals
+// page for the thread's community.
 import browser from 'webextension-polyfill'
 import {
     commentIdOf,
@@ -56,6 +61,7 @@ import {
     LISTING_CHECKS_PER_HOUR,
     dueForCheck,
     communityLabel,
+    heldApart,
     KeptRef,
     ShownCopy,
     CheckVerdict,
@@ -142,14 +148,18 @@ interface PageView {
 // A bare record of a comment its author deleted counts only in a chain, as an
 // ancestor of a copy: never on its own. A comment a check found live is
 // passed through: never shown, and a reply of it goes under the nearest
-// ancestor past it, on the page or shown, or the post, as parents give it.
+// ancestor past it, on the page or shown, or the post, as parents give it. So
+// is a copy held apart (heldApart), which is named on its own (held) where it
+// would be shown otherwise, for its check; old reddit's "[removed]" and
+// Reddit's mark are removals, as for any copy.
 export function missingCandidates(
     kept: KeptRef[],
     page: PageView,
-): { inPlace: string[]; orphans: string[]; parents: Map<string, string> } {
+): { inPlace: string[]; orphans: string[]; parents: Map<string, string>; held: string[] } {
     const byId = new Map(kept.map(ref => [ref.id, ref]))
     const inPlace: string[] = []
     const orphans: string[] = []
+    const held: string[] = []
     const parents = new Map<string, string>()
     const taken = new Set<string>()
     const take = (into: string[], id: string) => {
@@ -157,11 +167,14 @@ export function missingCandidates(
         taken.add(id)
         into.push(id)
     }
-    // A member's parent, past any comments found live that the page leaves out
+    const takeMember = (into: string[]) => (member: KeptRef) => take(heldApart(member) ? held : into, member.id)
+    // A member's parent, past any comments found live, or held apart, that
+    // the page leaves out
+    const passes = (above: KeptRef) => liveGap(above) || heldApart(above)
     const placeOf = (member: KeptRef) => {
         let parent = member.parent
         const passed = new Set<string>()
-        for (let above = byId.get(parent); above && liveGap(above) && !page.has(parent); above = byId.get(parent)) {
+        for (let above = byId.get(parent); above && passes(above) && !page.has(parent); above = byId.get(parent)) {
             if (passed.has(parent)) break
             passed.add(parent)
             parent = above.parent
@@ -186,16 +199,16 @@ export function missingCandidates(
             member = above
         }
         if (!anchor) {
-            if (page.wholeThread) chain.forEach(member => take(orphans, member.id))
+            if (page.wholeThread) chain.forEach(takeMember(orphans))
             continue
         }
         const nothingHides = anchor.startsWith('t3_')
             ? page.topLevelLoaded && !page.single
             : page.showsAllReplies(anchor) && (!page.single || page.underFocus(anchor))
-        if (nothingHides) chain.forEach(member => take(inPlace, member.id))
+        if (nothingHides) chain.forEach(takeMember(inPlace))
     }
     for (const id of page.removals) if (byId.has(id) && !byId.get(id)!.deleted) take(inPlace, id)
-    return { inPlace, orphans, parents }
+    return { inPlace, orphans, parents, held }
 }
 
 const within = (focused: Element | null | undefined, el: Element | null | undefined) =>
@@ -420,8 +433,12 @@ export class MissingComments {
     private told = ''
     private deletedFound = 0
     private liveFound = 0
-    // Where each copy goes whose parent a check found live (missingCandidates)
+    // Where each copy goes whose parent a check found live, or is held apart
+    // (missingCandidates)
     private parents = new Map<string, string>()
+    // Copies held apart where their comments are missing, for checks alone,
+    // as the last count found them (heldApart)
+    private held: string[] = []
     private stopped = false
     private timer?: ReturnType<typeof setTimeout>
     private again?: ReturnType<typeof setTimeout>
@@ -464,8 +481,9 @@ export class MissingComments {
             this.kept = answer?.ok && Array.isArray(answer.kept) ? answer.kept : []
             this.checks = !!answer?.checks
             const page = (this.isNewReddit ? newRedditView : oldRedditView)(this.post, this.focus)
-            const { inPlace, orphans, parents } = missingCandidates(this.kept, page)
+            const { inPlace, orphans, parents, held } = missingCandidates(this.kept, page)
             this.parents = parents
+            this.held = held
             await this.show(inPlace, orphans, page.removals, page.marks)
             if (this.stopped) return
             this.render()
@@ -599,7 +617,8 @@ export class MissingComments {
     // The next check, once none runs and none is held off: copies a person
     // asked about first, then those due on their own (dueForCheck), up to
     // CHECKED_PER_VISIT a visit, each once: those no check has read yet
-    // first, then the highest on the page
+    // first, then the highest on the page, and after every copy drawn, those
+    // held apart, which have no place
     private checkNext(byPerson = false) {
         if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return
         for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
@@ -630,13 +649,24 @@ export class MissingComments {
             )
             .slice(0, room)
             .map(([id]) => id)
-        if (due.length) this.check(due, false).catch(() => {})
+        const held = this.held
+            .filter(id => {
+                const ref = refs.get(id)
+                return !this.checkedHere.has(id) && !!ref && heldApart(ref) && dueForCheck(ref, now)
+            })
+            .sort((a, b) => Number(!unsettled(refs.get(a))) - Number(!unsettled(refs.get(b))))
+            .slice(0, room - due.length)
+        if (due.length || held.length) this.check([...due, ...held], false).catch(() => {})
     }
 
     // A check of these comments' own pages: on its own, or one a person asked
-    // for with a copy's button
+    // for with a copy's button. A copy held apart is drawn once it reads
+    // removed, by the count that follows, and nothing else it reads is said:
+    // its deletion adds nothing to the note's, and a check of such copies
+    // alone leaves the note's word as it was (Review 32, finding 126).
     private async check(ids: string[], asked: boolean) {
         if (this.stopped || this.checking || !this.checks) return
+        const held = new Set(ids.filter(id => heldApart(this.kept.find(ref => ref.id === id))))
         this.checking = true
         for (const id of ids) {
             this.inCheck.add(id)
@@ -694,13 +724,16 @@ export class MissingComments {
         // Reddit resting or not answering, or the thread closed to the reading
         // account: the rest wait for the next visit, or a person's own check
         if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
-        this.deletedFound += deleted.length
-        this.liveFound += live.length
-        this.told = answer?.ok
-            ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
-            : answer?.error === 'off'
-              ? ''
-              : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        const shownOf = (found: string[]) => found.filter(id => !held.has(id)).length
+        this.deletedFound += shownOf(deleted)
+        this.liveFound += shownOf(live)
+        if (shownOf(ids)) {
+            this.told = answer?.ok
+                ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
+                : answer?.error === 'off'
+                  ? ''
+                  : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        }
         if (busy) {
             this.checkAfter = now + AGAIN_MS
             // From now, so the count it starts can check: a timer set earlier,
@@ -710,6 +743,8 @@ export class MissingComments {
             this.soonAgain()
         }
         this.render()
+        // One held apart, found removed, is drawn as the known removal it is now
+        if ([...held].some(id => verdicts[id] === 'removed' || verdicts[id] === 'reddit')) this.soon()
         this.checkNext()
     }
 
@@ -743,6 +778,7 @@ export class MissingComments {
         }
         dropKeptCopies(ids)
         this.kept = this.kept.filter(ref => !ids.includes(ref.id))
+        this.held = this.held.filter(id => !ids.includes(id))
         if (!this.stopped) this.render()
     }
 
@@ -768,6 +804,7 @@ export class MissingComments {
         }
         removeKeptCopies(ids)
         this.kept = this.kept.filter(ref => !gone.has(ref.id))
+        this.held = this.held.filter(id => !gone.has(id))
         if (!this.stopped) this.render()
     }
 
@@ -814,15 +851,19 @@ export class MissingComments {
         const inThread = entries.filter(entry => !entry.inNote)
         const inNote = entries.filter(entry => entry.inNote)
         // Not "here" when one was read only on a community's comment page or
-        // a person's profile page
+        // a person's profile page, and not read at all when one was kept only
+        // while watching its author (Step 4's "Thread pages")
         const where = entries.some(entry => entry.copy.listingOnly || entry.copy.profileOnly) ? '' : ' here'
+        const which = entries.some(entry => entry.copy.profileOnly === 'watch')
+            ? 'kept in this browser'
+            : `you read${where}`
         const lines = [
             fromLine(),
             entries.length &&
                 element(
                     'p',
                     'status',
-                    `${comments(entries.length)} you read${where} ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now`,
+                    `${comments(entries.length)} ${which} ${entries.length === 1 ? "isn't" : "aren't"} shown on Reddit now`,
                 ),
             inThread.length &&
                 element(

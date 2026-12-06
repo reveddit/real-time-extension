@@ -49,6 +49,7 @@ import {
     dropCopies,
     keepComments,
     keepPosts,
+    markChecked,
     markLive,
     profileGaps,
     recordProfilePostChecks,
@@ -202,9 +203,12 @@ describe('what a person’s tab no longer lists (profileGaps)', () => {
         await dropCopies(POST, [idOf(101), idOf(102)])
         await showCopies(POST, [idOf(104)], NOW, 'thread', new Map([[idOf(104), true]]))
         await showCopies(POST, [idOf(103)], NOW, 'check')
+        // Each read only on the profile page, as the page holds apart one
+        // kept only while watching (heldApart)
+        const visit = { profileOnly: 'visit' }
         expect(await profileGaps(OWNER, 'comments', [stretch(105), stretch(100)], NOW + HOUR, false)).toEqual([
-            { id: idOf(104), created: timeOf(104), post: POST, removedAt: NOW, byReddit: true },
-            { id: idOf(103), created: timeOf(103), post: POST, removedAt: NOW },
+            { id: idOf(104), created: timeOf(104), post: POST, removedAt: NOW, byReddit: true, ...visit },
+            { id: idOf(103), created: timeOf(103), post: POST, removedAt: NOW, ...visit },
         ])
         await keepPosts(
             range(100, 105).map(n => postRecord(n)),
@@ -218,10 +222,10 @@ describe('what a person’s tab no longer lists (profileGaps)', () => {
         // A thread page's banner alone
         await showPost(postIdOf(101), false, NOW)
         expect(await profileGaps(OWNER, 'posts', [postStretch(105), postStretch(100)], NOW + HOUR, false)).toEqual([
-            { id: postIdOf(104), created: timeOf(104), checkedAt: NOW, removedAt: NOW, byReddit: true },
-            { id: postIdOf(103), created: timeOf(103), checkedAt: NOW, removedAt: NOW },
-            { id: postIdOf(102), created: timeOf(102), checkedAt: NOW },
-            { id: postIdOf(101), created: timeOf(101), held: true },
+            { id: postIdOf(104), created: timeOf(104), checkedAt: NOW, removedAt: NOW, byReddit: true, ...visit },
+            { id: postIdOf(103), created: timeOf(103), checkedAt: NOW, removedAt: NOW, ...visit },
+            { id: postIdOf(102), created: timeOf(102), checkedAt: NOW, ...visit },
+            { id: postIdOf(101), created: timeOf(101), held: true, ...visit },
         ])
     })
 
@@ -560,6 +564,83 @@ describe('a person’s comments tab on new reddit, read again', () => {
         link.click()
         await run(500)
         expect(sentOf('archive-open-removals')).toEqual([{ action: 'archive-open-removals' }])
+    })
+
+    // Step 4: a comment kept only while watching them, which the person never
+    // read, is drawn only once known removed (findings 118 and 126)
+    it('holds apart a missing comment kept only while watching them: neither drawn nor counted, checked after the copies drawn, red once its check reads it removed, and its deletion unsaid', async () => {
+        await keep([record(104)])
+        await keepComments([record(103), record(102), record(101)], new Map(), 'watch')
+        vi.setSystemTime(NOW + HOUR)
+        holdPages()
+        pages = {
+            [idOf(104)]: removedPage(104),
+            [idOf(103)]: removedPage(103),
+            [idOf(102)]: commentPage(idOf(102), { kind: 'deleted' }),
+        }
+        await load(feed([105, 100]), { wait: 500 })
+        expect(order()).toEqual([idOf(105), copyAt(idOf(104)), idOf(100)])
+        expect(sentOf('archive-profile-show').flatMap(m => m.ids)).toEqual([idOf(104)])
+        expect(noteText()).toContain("1 comment you read on u/someone's profile isn't listed now")
+        // After the copy drawn, within the load's 3: the newest held apart
+        expect(sentOf('archive-profile-check')).toEqual([
+            {
+                action: 'archive-profile-check',
+                owner: OWNER,
+                kind: 'comments',
+                ids: [104, 103, 102].map(idOf),
+                asked: false,
+            },
+        ])
+        await answerUntil(3)
+        expect(order()).toEqual([idOf(105), copyAt(idOf(104)), copyAt(idOf(103)), idOf(100)])
+        expect(labelOf(idOf(103))).toBe('Removed by moderators')
+        expect(partOf(idOf(103), '.detail').title).toContain('while watching u/someone')
+        expect(noteText()).toContain("2 comments kept in this browser aren't listed on u/someone's profile now")
+        expect(noteText()).toContain("Reddit's pages say moderators removed 2 comments.")
+        expect(noteText()).not.toContain('deleted by its author')
+        expect(document.body.innerHTML + copies().map(copy => copy.text)).not.toContain('Deleted by its author')
+        expect(idOf(102) in (await stored('comments'))).toBe(false)
+        // Not reached in the load's 3, and never drawn meanwhile
+        expect(requests).toEqual([104, 103, 102].map(idOf))
+        expect(copyOf(idOf(101))).toBeUndefined()
+    })
+
+    it('says nothing of a comment kept only while watching them that its check finds still on Reddit', async () => {
+        await keepComments([record(103)], new Map(), 'watch')
+        vi.setSystemTime(NOW + HOUR)
+        pages[idOf(103)] = commentPage(idOf(103))
+        await load(feed([105, 100]))
+        expect(requests).toEqual([idOf(103)])
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+    })
+
+    it('asks no check of a comment kept only while watching them that a check read today', async () => {
+        await keepComments([record(103), record(102)], new Map(), 'watch')
+        vi.setSystemTime(NOW + HOUR)
+        await markChecked(POST, [idOf(103)], NOW)
+        await load(feed([105, 100]))
+        expect(sentOf('archive-profile-check').map(m => m.ids)).toEqual([[idOf(102)]])
+    })
+
+    it('puts up no note for a check of comments kept only while watching them alone that Reddit doesn’t answer', async () => {
+        await keepComments([record(103)], new Map(), 'watch')
+        vi.setSystemTime(NOW + HOUR)
+        globalThis.fetch = vi.fn(async url => {
+            requests.push(pageIdOf(url))
+            return res(500, '')
+        })
+        await load(feed([105, 100]))
+        expect(requests).toEqual([idOf(103)])
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+        // A copy drawn, the same answer: the note says why
+        await keep([record(104)])
+        vi.setSystemTime(NOW + 48 * HOUR)
+        await load(feed([105, 100]))
+        expect(copies()).toHaveLength(1)
+        expect(noteText()).toContain("Reddit didn't answer")
     })
 
     it('runs a first page up to when it came: their newest comment missing, with one older listed', async () => {

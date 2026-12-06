@@ -214,7 +214,16 @@ export interface KeptRef {
     // A bare record of a comment its author deleted, kept while copies under it
     // hold it up: shown only as their tombstone, never on its own
     deleted?: true
+    // Read only on its author's profile page, or kept only while watching them
+    profileOnly?: ProfileOnly
 }
+// A copy kept only while watching its author (Step 4), which the person never
+// read, and not known removed: where its item is missing, a page holds it
+// apart, never asking for it, drawing it or counting it, and checks it after
+// the copies drawn, as only a removal found shows it, red (Review 31, finding
+// 118). One a page shows removed is asked for as a removal, as any is.
+export const heldApart = (ref?: { profileOnly?: ProfileOnly; removedAt?: number; deleted?: true }) =>
+    ref?.profileOnly === 'watch' && !ref.removedAt && !ref.deleted
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
 export const MAX_KEPT_HTML = 40000
@@ -364,11 +373,14 @@ export interface ListingGap {
     checkedAt?: number
     removedAt?: number
     byReddit?: true
+    // Kept only while watching its author, or read only on their profile
+    profileOnly?: ProfileOnly
 }
 // A kept post of the community a new posts page's stretch doesn't list, by
 // the same rule (archive-store.ts postsGaps): when a check last read it, when
-// it was found removed and whether by Reddit, and, with no removal known,
-// whether Reddit's banner was seen on it alone (held)
+// it was found removed and whether by Reddit, with no removal known, whether
+// Reddit's banner was seen on it alone (held), and where it was read only, as
+// a comment's (heldApart)
 export interface PostsGap {
     id: string
     created: number
@@ -376,6 +388,7 @@ export interface PostsGap {
     removedAt?: number
     byReddit?: true
     held?: true
+    profileOnly?: ProfileOnly
 }
 // A kept comment or post of a person a profile tab's stretch doesn't list, by
 // the same rule (archive-store.ts profileGaps): a comment's as a comment

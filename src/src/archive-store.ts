@@ -22,6 +22,7 @@ import {
     CommentSource,
     compareIds,
     dueForCheck,
+    heldApart,
     KeptRef,
     LISTED_AFTER_MS,
     ListedComment,
@@ -583,7 +584,9 @@ export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks
 // watched person's listing marks it (how 'listing', archive-watch.ts): its
 // removed_by_category "moderator" as the moderators' mark, and any other but
 // its author's deletion as the banner. Returns the record, where one is
-// kept.
+// kept. A copy kept only while watching that isn't known removed is no copy
+// under a banner alone on its thread page, and nothing moves for it, so the
+// post keeps the extension's post note (heldApart, Step 4's "Watched people").
 export const showPost = (
     post: string,
     removed: boolean,
@@ -592,7 +595,7 @@ export const showPost = (
 ): Promise<KeptPost | undefined> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         const kept: KeptPost | undefined = await request(store.get(post))
-        if (!kept) return undefined
+        if (!kept || (!removed && how === 'thread' && heldApart(kept))) return undefined
         const was = kept.bytes
         kept.lastSeen = Math.max(kept.lastSeen, now)
         if (removed) {
@@ -656,6 +659,7 @@ export const postsGaps = (community: string, listed: ListedComment[], renderedAt
                 ...(kept.removedAt && { removedAt: kept.removedAt }),
                 ...(kept.removedAt && kept.byReddit && { byReddit: true as const }),
                 ...(!kept.removedAt && kept.goneAt && kept.how && { held: true as const }),
+                ...(kept.profileOnly && { profileOnly: kept.profileOnly }),
             })
         }
         return gaps
@@ -665,7 +669,8 @@ export const postsGaps = (community: string, listed: ListedComment[], renderedAt
 // check: each seen now, and gone from now (goneAt) unless known removed or
 // gone already, as showListedCopies does for comments. Never one a check
 // found live, until it's read live or a removal shows, nor one of another
-// community. Returns the records shown.
+// community, nor one kept only while watching that isn't known removed, for
+// which nothing moves (heldApart). Returns the records shown.
 export const showListedPosts = (community: string, ids: string[], now: number): Promise<KeptPost[]> =>
     showPostsWhere(ofCommunity(community), ids, now)
 // The same for a person's profile tab (Step 4), each of theirs
@@ -728,7 +733,7 @@ const showPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[], now
         let bytes = 0
         for (const id of new Set(ids)) {
             const kept: KeptPost | undefined = await request(store.get(id))
-            if (!kept || !inScope(kept) || (kept.liveAt && !kept.removedAt)) continue
+            if (!kept || !inScope(kept) || (kept.liveAt && !kept.removedAt) || heldApart(kept)) continue
             const was = kept.bytes
             kept.lastSeen = Math.max(kept.lastSeen, now)
             if (!kept.removedAt) kept.goneAt ??= now
@@ -841,7 +846,9 @@ const recordPostChecksWhere = (
 // shown: a removal found (how), in place of a moderator's tombstone, old
 // reddit's "[removed]" or Reddit's mark, or once a check found it removed; or,
 // with no how, where a thread no longer shows it, before anything says why, a
-// bare record there as its tombstone. A removal found clears what a check
+// bare record there as its tombstone, but never a copy kept only while
+// watching that isn't known removed, for which nothing moves (heldApart,
+// Review 31, findings 118 and 120). A removal found clears what a check
 // found live and its going missing; one shown missing is counted so until
 // then, unless a check found it live, whose absence isn't shown. byReddit
 // follows the removal each id's read showed: true sets it, as Reddit's mark
@@ -935,7 +942,7 @@ const showWhere = async (
         if (!kept || !inScope(kept)) continue
         // Nothing to fill a moderator's tombstone with
         if (how && kept.deletedAt) continue
-        if (!how && kept.liveAt && !kept.removedAt) continue
+        if (!how && ((kept.liveAt && !kept.removedAt) || heldApart(kept))) continue
         if (shownFor !== 'weekly read' || !kept.removedAt) kept.lastSeen = Math.max(kept.lastSeen, now)
         if (how) {
             if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
@@ -1025,12 +1032,13 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
 
 // The comments kept under a post, for its page to find the ones it no longer
 // shows: their ids and parents, when a check last read them, when they were
-// found removed or live, and which are bare records of comments their authors
-// deleted
+// found removed or live, which are bare records of comments their authors
+// deleted, and which were read only on their authors' profiles or kept only
+// while watching them, which the page holds apart (heldApart)
 export const keptOfPost = (post: string): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
         ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
-            ({ id, parent, checkedAt, removedAt, byReddit, liveAt, deletedAt }) => ({
+            ({ id, parent, checkedAt, removedAt, byReddit, liveAt, deletedAt, profileOnly }) => ({
                 id,
                 parent,
                 ...(checkedAt && { checkedAt }),
@@ -1038,6 +1046,7 @@ export const keptOfPost = (post: string): Promise<KeptRef[]> =>
                 ...(removedAt && byReddit && { byReddit }),
                 ...(liveAt && { liveAt }),
                 ...(deletedAt && { deleted: true as const }),
+                ...(profileOnly && { profileOnly }),
             }),
         ),
     )
@@ -1133,6 +1142,7 @@ export const listingGaps = (
                     ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
                     ...(kept.removedAt && { removedAt: kept.removedAt }),
                     ...(kept.removedAt && kept.byReddit && { byReddit: true as const }),
+                    ...(kept.profileOnly && { profileOnly: kept.profileOnly }),
                 })
             }
         }
@@ -1193,6 +1203,7 @@ export const profileGaps = (
                     !kept.removedAt &&
                     (kept as KeptPost).goneAt &&
                     (kept as KeptPost).how && { held: true as const }),
+                ...(kept.profileOnly && { profileOnly: kept.profileOnly }),
             })
         }
         return gaps

@@ -22,6 +22,12 @@ import {
     keepPosts,
     showPost,
     recordPostChecks,
+    showListedCopies,
+    showProfileCopies,
+    showListedPosts,
+    showProfilePosts,
+    listingGaps,
+    postsGaps,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -863,5 +869,99 @@ describe('a check that finds a comment live (K1)', () => {
         await dropCopies('t3_post', ['t1_a'], NOW)
         await markLive('t3_post', ['t1_a'], NOW + 1000)
         expect((await stored()).t1_a).not.toHaveProperty('liveAt')
+    })
+})
+
+// Step 4's "Watched people": a copy kept only while watching its author, which
+// the person never read, is drawn only once known removed. The background
+// holds the same line as the pages (Review 31, findings 118 and 120).
+describe('copies kept only while watching, held apart where their items are missing', () => {
+    const post = (id, changes = {}) => ({
+        id,
+        subreddit: 'pics',
+        author: 'someone',
+        created: NOW - 2 * DAY,
+        title: 'A title',
+        html: '<p>Text</p>',
+        seen: NOW - DAY,
+        ...changes,
+    })
+    const keepBoth = async () => {
+        await keepComments([comment('t1_read')])
+        await keepComments([comment('t1_w')], new Map(), 'watch')
+        await keepPosts([post('t3_read')], 'new')
+        await keepPosts([post('t3_w')], 'watch')
+    }
+
+    it('names them to each page, as kept only while watching', async () => {
+        await keepBoth()
+        expect(await keptOfPost('t3_post')).toEqual([
+            { id: 't1_read', parent: 't3_post' },
+            { id: 't1_w', parent: 't3_post', profileOnly: 'watch' },
+        ])
+        const listed = [
+            { id: 't1_zzz', created: NOW - DAY },
+            { id: 't1_000', created: NOW - 3 * DAY },
+        ]
+        expect((await listingGaps('pics', listed, NOW, false, NOW)).gaps).toEqual([
+            { id: 't1_w', post: 't3_post', created: NOW - 2 * DAY, profileOnly: 'watch' },
+            { id: 't1_read', post: 't3_post', created: NOW - 2 * DAY },
+        ])
+        const posts = [
+            { id: 't3_zzz', created: NOW - DAY },
+            { id: 't3_000', created: NOW - 3 * DAY },
+        ]
+        expect(await postsGaps('pics', posts, NOW)).toEqual([
+            { id: 't3_w', created: NOW - 2 * DAY, profileOnly: 'watch' },
+            { id: 't3_read', created: NOW - 2 * DAY },
+        ])
+    })
+
+    it('shows none to an ask for missing copies, and moves nothing for it', async () => {
+        await keepBoth()
+        const before = await stored()
+        const beforePosts = await stored('posts')
+        const beforeThreads = await threads()
+        expect((await showCopies('t3_post', ['t1_w', 't1_read'], NOW)).map(kept => kept.id)).toEqual(['t1_read'])
+        expect((await showListedCopies('pics', ['t1_w'], NOW)).shown).toEqual([])
+        expect((await showProfileCopies('someone', ['t1_w'], NOW)).shown).toEqual([])
+        expect(await showListedPosts('pics', ['t3_w'], NOW)).toEqual([])
+        expect(await showProfilePosts('someone', ['t3_w'], NOW)).toEqual([])
+        // A thread page's banner alone
+        expect(await showPost('t3_w', false, NOW)).toBeUndefined()
+        expect((await stored()).t1_w).toEqual(before.t1_w)
+        expect((await stored('posts')).t3_w).toEqual(beforePosts.t3_w)
+        expect((await stored()).t1_read).toMatchObject({ lastSeen: NOW, goneAt: NOW })
+        expect((await threads())['t3_post'].lastVisit).toBe(NOW)
+        expect(beforeThreads['t3_post'].lastVisit).not.toBe(NOW)
+    })
+
+    it('marks one a page shows removed as any, and shows it from then on', async () => {
+        await keepBoth()
+        expect(await showCopies('t3_post', ['t1_w'], NOW, 'thread', new Map([['t1_w', true]]))).toEqual([
+            expect.objectContaining({
+                id: 't1_w',
+                removedAt: NOW,
+                how: 'thread',
+                byReddit: true,
+                profileOnly: 'watch',
+            }),
+        ])
+        expect(await showPost('t3_w', true, NOW)).toMatchObject({ removedAt: NOW, how: 'thread', profileOnly: 'watch' })
+        // Known removed: shown where it's missing
+        expect((await showCopies('t3_post', ['t1_w'], NOW + DAY)).map(kept => kept.id)).toEqual(['t1_w'])
+        expect((await showListedPosts('pics', ['t3_w'], NOW + DAY)).map(kept => kept.id)).toEqual(['t3_w'])
+        expect(await keptOfPost('t3_post')).toContainEqual({
+            id: 't1_w',
+            parent: 't3_post',
+            removedAt: NOW,
+            byReddit: true,
+            profileOnly: 'watch',
+        })
+    })
+
+    it('still takes a watched person’s listing’s word for a post under the banner alone', async () => {
+        await keepBoth()
+        expect(await showPost('t3_w', false, NOW, 'listing')).toMatchObject({ goneAt: NOW, how: 'listing' })
     })
 })

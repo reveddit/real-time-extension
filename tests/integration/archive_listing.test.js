@@ -755,6 +755,79 @@ describe('a community’s comment page, read again', () => {
         expect(labelOf(102)).toBe('Removed by moderators')
     })
 
+    it('holds apart a missing copy kept only while watching: neither drawn nor counted, checked after the copies drawn, red once its check reads it removed, and its deletion unsaid', async () => {
+        // 105 and 103 read on this page before; 104 and 102 kept only while
+        // watching their author, never read here
+        await keepComments([record(105), record(103)], new Map(), 'listing')
+        await keepComments([record(104), record(102)], new Map(), 'watch')
+        holdPages()
+        pages = {
+            [idOf(105)]: commentPage(idOf(105), { kind: 'removed' }),
+            [idOf(103)]: commentPage(idOf(103)),
+            [idOf(104)]: commentPage(idOf(104), { kind: 'removed' }),
+            [idOf(102)]: commentPage(idOf(102), { kind: 'deleted' }),
+        }
+        await load(listing([106, 101, 100]), { wait: 500 })
+        expect(order()).toEqual([idOf(106), `copy ${idOf(105)}`, `copy ${idOf(103)}`, idOf(101), idOf(100)])
+        expect(sentOf('archive-listing-show').flatMap(m => m.ids)).toEqual([idOf(105), idOf(103)])
+        expect(noteText()).toContain("2 comments you read in this stretch of r/pics aren't listed now")
+        expect(noteText()).toContain("They're checked a few at a time as you browse.")
+        // After the copies drawn, within the load's 3: the newest held apart
+        expect(sentOf('archive-listing-check')).toEqual([
+            { action: 'archive-listing-check', community: 'pics', ids: [105, 103, 104].map(idOf), asked: false },
+        ])
+        await answerUntil(3)
+        expect(order()).toEqual([idOf(106), `copy ${idOf(105)}`, `copy ${idOf(104)}`, idOf(101), idOf(100)])
+        expect(labelOf(104)).toBe('Removed by moderators')
+        expect(buttonOf(104).hidden).toBe(true)
+        expect(noteText()).toContain("2 comments kept in this browser aren't listed in this stretch of r/pics now")
+        expect(noteText()).toContain("Reddit's pages say moderators removed 2 comments.")
+        expect(noteText()).toContain('1 comment is still on Reddit, so its copy is gone.')
+        // The next load reads the other: its author's deletion, unsaid
+        vi.setSystemTime(NOW + HOUR)
+        await load(listing([106, 101, 100]), { wait: 500 })
+        await answerUntil(4)
+        expect(requests).toEqual([105, 103, 104, 102].map(idOf))
+        expect(idOf(102) in (await comments())).toBe(false)
+        expect(order()).toEqual([idOf(106), `copy ${idOf(105)}`, `copy ${idOf(104)}`, idOf(101), idOf(100)])
+        expect(noteText()).not.toContain('deleted by its author')
+        expect(copies().some(copy => copy.text.includes('Deleted by its author'))).toBe(false)
+    })
+
+    it('puts up no note for a check of copies kept only while watching alone that Reddit doesn’t answer', async () => {
+        await keepComments([record(104)], new Map(), 'watch')
+        globalThis.fetch = vi.fn(async url => {
+            requests.push(commentIdOf(url))
+            return res(500, '')
+        })
+        await load(listing([106, 101, 100]))
+        expect(requests).toEqual([idOf(104)])
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+        // A copy drawn, the same answer: the note says why
+        await keepComments([record(103)], new Map(), 'listing')
+        vi.setSystemTime(NOW + 2 * DAY)
+        await load(listing([106, 101, 100]))
+        expect(copies()).toHaveLength(1)
+        expect(noteText()).toContain("Reddit didn't answer")
+    })
+
+    it('says nothing of copies kept only while watching that its checks find still on Reddit or can’t tell, and reads one no more that day', async () => {
+        await keepComments([record(104), record(103)], new Map(), 'watch')
+        pages[idOf(104)] = commentPage(idOf(104))
+        pages[idOf(103)] = commentPage(idOf(103), { author: '[unavailable]' })
+        await load(listing([106, 101, 100]))
+        expect(requests).toEqual([104, 103].map(idOf))
+        expect(copies()).toEqual([])
+        expect(note()).toBeUndefined()
+        // An hour on: the one still on Reddit is no gap, and the other was read today
+        vi.setSystemTime(NOW + HOUR)
+        await load(listing([106, 101, 100]))
+        expect(requests).toEqual([104, 103].map(idOf))
+        expect(sentOf('archive-listing-check')).toHaveLength(1)
+        expect(note()).toBeUndefined()
+    })
+
     it('shows the comments of a page Reddit removed itself filled in red, and judges the rest as before', async () => {
         await load(listing(range(100, 104)))
         vi.setSystemTime(NOW + HOUR)

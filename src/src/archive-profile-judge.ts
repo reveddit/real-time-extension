@@ -18,9 +18,11 @@
 // its time puts it: red when known removed, otherwise grey, checked by its own
 // page (archive-check.ts), 3 for a load or a new feed and all its batches
 // (held low 181), within the hour's cap shared with communities' pages, or at
-// a person's click. The note above the list says what Reddit's pages said.
-// Never on a moderator's view. Each message is bound to the tab the page
-// shows (archive-background.ts).
+// a person's click. A copy kept only while watching the person is held apart,
+// as on a community's comment page (archive-listing.ts), and shown only once
+// known removed, red, as a check may find it. The note above the list says
+// what Reddit's pages said. Never on a moderator's view. Each message is
+// bound to the tab the page shows (archive-background.ts).
 import { attributeOf, isModeratorView, PLACED, utcMs } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { element } from './dom-helpers'
@@ -55,6 +57,7 @@ import {
     CheckVerdict,
     compareIds,
     dueForCheck,
+    heldApart,
     inListOrder,
     ListedComment,
     MAX_ASKED,
@@ -234,7 +237,7 @@ export class ProfileJudge {
             this.slotsOf.set(gap.id, slots)
             fresh.push(gap.id)
         }
-        await this.show(fresh)
+        await this.show(fresh.filter(id => !heldApart(this.gaps.get(id))))
         if (this.stopped) return
         this.render()
         this.checkNext()
@@ -326,9 +329,11 @@ export class ProfileJudge {
     // The next check, once none runs and none is held off: what a person asked
     // about first, then copies due on their own (dueForCheck), up to
     // CHECKED_PER_VISIT for the list and all its batches, never-checked first,
-    // then the newest. A community closed to the reading account is met by a
-    // check and noted for a day (archive-check.ts), as on new reddit's new
-    // posts, whose cards don't give their community's type either.
+    // then the newest, and after every copy drawn, those held apart whose
+    // arrival is still on the page, in the same order. A community closed to
+    // the reading account is met by a check and noted for a day
+    // (archive-check.ts), as on new reddit's new posts, whose cards don't give
+    // their community's type either.
     private checkNext(byPerson = false) {
         if (!this.checks || this.checking || this.stopped || (!byPerson && Date.now() < this.checkAfter)) return
         for (const id of this.asked) if (!this.shown.has(id)) this.asked.delete(id)
@@ -350,12 +355,26 @@ export class ProfileJudge {
             .sort((a, b) => Number(!unsettled(a)) - Number(!unsettled(b)) || b.created - a.created)
             .slice(0, room)
             .map(gap => gap.id)
-        if (due.length) this.check(due, false).catch(() => {})
+        const held = [...this.gaps.values()]
+            .filter(
+                gap =>
+                    heldApart(gap) &&
+                    !this.checkedHere.has(gap.id) &&
+                    !!this.slotsOf.get(gap.id)?.some(slot => slot.isConnected) &&
+                    dueForCheck(gap, now),
+            )
+            .sort((a, b) => Number(!unsettled(a)) - Number(!unsettled(b)) || b.created - a.created)
+            .slice(0, room - due.length)
+            .map(gap => gap.id)
+        if (due.length || held.length) this.check([...due, ...held], false).catch(() => {})
     }
 
-    // A check of these items' own pages, as a community's pages check theirs
+    // A check of these items' own pages, as a community's pages check theirs:
+    // a copy held apart is drawn, red, once it reads removed, and nothing else
+    // it reads is said, Reddit's banner alone included
     private async check(ids: string[], asked: boolean) {
         if (this.stopped || this.checking || !this.checks) return
+        const held = new Set(ids.filter(id => heldApart(this.gaps.get(id))))
         this.checking = true
         for (const id of ids) {
             this.inCheck.add(id)
@@ -407,17 +426,24 @@ export class ProfileJudge {
         if (this.kind === 'comments') this.dropped(deleted)
         else this.takeDown(deleted)
         this.takeDown(live)
+        // Held apart, found removed: its copy, as the check marked it
+        for (const copy of (answer?.ok && Array.isArray(answer.copies) ? answer.copies : []) as ShownCopy[]) {
+            if (held.has(copy.id) && copy.removedAt) this.place(copy)
+        }
         if (answer?.error === 'off') this.checks = false
         // Reddit resting or not answering, a community closed to the reading
         // account, or the hour's checks spent: nothing more on its own this load
         if (!busy && (!answer?.ok || answer.stopped || answer.gated)) this.checksDone = true
-        this.deletedFound += deleted.length
-        this.liveFound += live.length
-        this.told = answer?.ok
-            ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
-            : answer?.error === 'off'
-              ? ''
-              : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        const shownOf = (found: string[]) => found.filter(id => !held.has(id)).length
+        this.deletedFound += shownOf(deleted)
+        this.liveFound += shownOf(live)
+        if (shownOf(ids)) {
+            this.told = answer?.ok
+                ? (answer.stopped && WHY_STOPPED[answer.stopped]) || ''
+                : answer?.error === 'off'
+                  ? ''
+                  : WHY_STOPPED[answer?.error] || WHY_STOPPED.failed
+        }
         if (busy) {
             this.checkAfter = now + AGAIN_MS
             clearTimeout(this.again)
@@ -525,8 +551,12 @@ export class ProfileJudge {
                 element(
                     'p',
                     'status',
-                    `${noun(entries.length)} you read on u/${this.owner}'s profile ` +
-                        `${entries.length === 1 ? "isn't" : "aren't"} listed now`,
+                    // Not read at all where one was kept only while watching the person
+                    entries.some(entry => entry.copy.profileOnly === 'watch')
+                        ? `${noun(entries.length)} kept in this browser ${entries.length === 1 ? "isn't" : "aren't"} ` +
+                              `listed on u/${this.owner}'s profile now`
+                        : `${noun(entries.length)} you read on u/${this.owner}'s profile ` +
+                              `${entries.length === 1 ? "isn't" : "aren't"} listed now`,
                 ),
             said && element('p', 'told', said),
             said && removalsLink(),
