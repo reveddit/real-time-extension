@@ -51,6 +51,7 @@ import {
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
+    ARCHIVE_TEXT_GONE,
     ARCHIVE_LISTING_SAVE,
     ARCHIVE_LISTING_GAPS,
     ARCHIVE_LISTING_SHOW,
@@ -90,8 +91,11 @@ import {
     dueForCheck,
     inListOrder,
     isEditSeen,
+    isRedditPostMark,
     listingCommunity,
+    NOT_EDITED,
     pastEditRule,
+    pastPostEditRule,
     postsPageOf,
     profilePageOf,
     judgedProfileTab,
@@ -107,6 +111,7 @@ import {
     keepComments,
     keepPosts,
     showPost,
+    showRedditPost,
     dropPost,
     showCopies,
     showListedCopies,
@@ -700,9 +705,15 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     // mark shown with the post's author gone is the deletion of a copy marked
     // watched, which goes, never drawn (finding 174): the moderators' mark
     // asks with authorGone, any other copy shown as the removal, and Reddit's
-    // drops watchedOnly, as it says nothing of any other.
+    // drops watchedOnly, as it says nothing of any other. Reddit's own with
+    // its author kept asks naming its mark (reddit), weighed by the edit rule
+    // as the copy is marked (showRedditPost): a copy past it under old
+    // reddit's box alone goes, as its author's erasure, and tabs hear
+    // ARCHIVE_DROPPED; one whose text goes under Reddit's title is shown with
+    // its title and any link, and tabs hear ARCHIVE_TEXT_GONE, the asking one
+    // too (Review 38, finding 162).
     if (action === ARCHIVE_POST_SHOW || action === ARCHIVE_POST_DROP) {
-        const { post, removed, authorGone, watchedOnly } = request
+        const { post, removed, authorGone, watchedOnly, reddit } = request
         if (
             !POST.test(post) ||
             ![authorGone, watchedOnly].every(flag => flag === undefined || flag === true) ||
@@ -711,6 +722,12 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             return FORBIDDEN
         }
         if (action === ARCHIVE_POST_SHOW && (typeof removed !== 'boolean' || (authorGone && !removed))) return FORBIDDEN
+        if (
+            reddit !== undefined &&
+            (action !== ARCHIVE_POST_SHOW || removed !== true || authorGone !== undefined || !isRedditPostMark(reddit))
+        ) {
+            return FORBIDDEN
+        }
         const own =
             action === ARCHIVE_POST_SHOW ? showsPost(tab, url, post) : threadsFor(tab, url, Date.now()).includes(post)
         if (!own) return FORBIDDEN
@@ -723,6 +740,15 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
             if (action === ARCHIVE_POST_DROP || dropped) return { ok: true, dropped: dropped ? 1 : 0 }
         }
         if (!takeAsks(asked.tombstones, tab.id, 1, now)) return { ok: true, later: true }
+        if (reddit) {
+            const { kept, dropped, textGone } = await inTurn(() => showRedditPost(post, reddit, now, 'thread'))
+            if (dropped) {
+                messageRedditTabs({ action: ARCHIVE_DROPPED, ids: [post] })
+                return { ok: true, dropped: 1 }
+            }
+            if (textGone) messageRedditTabs({ action: ARCHIVE_TEXT_GONE, ids: [post] })
+            return { ok: true, ...(kept && { copy: asShownPost(kept) }) }
+        }
         const kept = await inTurn(() => showPost(post, removed, now))
         return { ok: true, ...(kept && { copy: asShownPost(kept) }) }
     }
@@ -948,6 +974,27 @@ export const wantedSince = (resetAt: number) => async () => {
 }
 const idsOf = (verdicts: Record<string, CheckVerdict>, verdict: CheckVerdict) =>
     Object.keys(verdicts).filter(id => verdicts[id] === verdict)
+
+// A post check's 'reddit' weighed against each record, as weighVerdicts
+// weighs a comment's: old reddit's admin_takedown box alone, past the edit
+// rule, is its author's erasure, 'deleted'. Reddit's title is never undone:
+// returned with the edit its page showed, for the store, which deletes the
+// kept text of a copy past the rule as it marks it, unless it's a known
+// removal already (recordPostChecks; Review 37, finding 155).
+const weighPostVerdicts = (
+    records: KeptPost[],
+    verdicts: Record<string, CheckVerdict>,
+    { edits, retitled }: { edits: Record<string, number>; retitled: string[] },
+): Record<string, number> => {
+    const titled: Record<string, number> = {}
+    for (const post of records) {
+        if (verdicts[post.id] !== 'reddit') continue
+        const edited = edits[post.id] ?? NOT_EDITED
+        if (retitled.includes(post.id)) titled[post.id] = edited
+        else if (pastPostEditRule(edited, post)) verdicts[post.id] = 'deleted'
+    }
+    return titled
+}
 
 // What the reads said, weighed against each record: Reddit's mark on a
 // comment edited since its copy's words were last read live is its author's
@@ -1213,7 +1260,7 @@ const checkListedComments = async (
     const reading = records.slice(0, granted)
     const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
         ? await readOwnPages(reading, stillWanted)
-        : { verdicts: {}, edits: {}, later: [], reads: 0 }
+        : { verdicts: {}, edits: {}, retitled: [], later: [], reads: 0 }
     if (!asked) giveBackListingChecks(granted - ('error' in read ? 0 : read.reads), now)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, gated } = read
@@ -1479,7 +1526,7 @@ const profileJudgeMessage = async (request: any, tab: chrome.tabs.Tab & { id: nu
             : checkListedPosts(
                   'profile page',
                   wanted => keptPostsOf(owner, wanted),
-                  (verdicts, at) => recordProfilePostChecks(owner, verdicts, at),
+                  (verdicts, at, retitled) => recordProfilePostChecks(owner, verdicts, at, retitled),
                   ids,
                   request.asked === true,
               )
@@ -1544,16 +1591,23 @@ const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number
 // theirs (kept, record). Under the hour's cap shared with communities' comment
 // pages (checkListedComments): one its page asks for on its own takes from
 // it, and what the hour has no room for waits ('hourly'); a person's own isn't
-// counted. A known removal stays one under a banner or its author's deletion,
-// as a comment's does (weighVerdicts), but a copy marked watched goes on its
-// author's deletion, which for it includes a removal's mark shown with the
-// author gone (readOwnPost, finding 174). Each verdict goes into the store
-// (recordPostChecks), and a deletion tells Reddit's tabs, whose copies come
-// down.
+// counted. Reddit's own removal is weighed by the edit rule
+// (weighPostVerdicts). A known removal stays one under a banner or its
+// author's deletion, as a comment's does (weighVerdicts), but a copy marked
+// watched goes on its author's deletion, which for it includes a removal's
+// mark shown with the author gone (readOwnPost, finding 174). Each verdict
+// goes into the store (recordPostChecks), a deletion tells Reddit's tabs,
+// whose copies come down, and a post's text deleted under Reddit's title
+// tells them too, whose copies show their titles and any links alone, the
+// asking page's among them (Review 38, finding 162).
 const checkListedPosts = async (
     which: string,
     kept: (ids: string[]) => Promise<KeptPost[]>,
-    record: (verdicts: Record<string, CheckVerdict>, now: number) => Promise<{ shown: KeptPost[]; dropped: string[] }>,
+    record: (
+        verdicts: Record<string, CheckVerdict>,
+        now: number,
+        retitled: Record<string, number>,
+    ) => Promise<{ shown: KeptPost[]; dropped: string[]; textGone: string[] }>,
     ids: string[],
     asked: boolean,
 ) => {
@@ -1569,20 +1623,22 @@ const checkListedPosts = async (
               reading.map(post => ({ id: post.id, post: post.id, subreddit: post.subreddit, watched: post.watched })),
               stillWanted,
           )
-        : { verdicts: {}, edits: {}, later: [], reads: 0 }
+        : { verdicts: {}, edits: {}, retitled: [], later: [], reads: 0 }
     if (!asked) giveBackListingChecks(granted - ('error' in read ? 0 : read.reads), now)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, gated } = read
     const stopped = read.stopped || (capped.length ? 'hourly' : undefined)
     if (stopped === 'off' || !(await stillWanted())) return { ok: false, error: 'off' }
+    const retitled = weighPostVerdicts(reading, verdicts, read)
     for (const post of reading) {
         const verdict = verdicts[post.id]
         if (post.removedAt && ((verdict === 'deleted' && !post.watched) || verdict === 'held')) {
             verdicts[post.id] = post.byReddit ? 'reddit' : 'removed'
         }
     }
-    const { shown, dropped } = await inTurn(() => record(verdicts, Date.now()))
+    const { shown, dropped, textGone } = await inTurn(() => record(verdicts, Date.now(), retitled))
     if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    if (textGone.length) messageRedditTabs({ action: ARCHIVE_TEXT_GONE, ids: textGone })
     const [removed, byReddit, deleted, live, held] = (['removed', 'reddit', 'deleted', 'live', 'held'] as const).map(
         verdict => idsOf(verdicts, verdict).length,
     )
@@ -1606,7 +1662,7 @@ const checkPosts = (community: string, ids: string[], asked: boolean) =>
     checkListedPosts(
         'new posts page',
         wanted => keptPostsIn(community, wanted),
-        (verdicts, now) => recordPostChecks(community, verdicts, now),
+        (verdicts, now, retitled) => recordPostChecks(community, verdicts, now, retitled),
         ids,
         asked,
     )
@@ -1622,9 +1678,12 @@ const checkPosts = (community: string, ids: string[], asked: boolean) =>
 // since resetAt: a removal marked, with how 'check' and no thread's last visit
 // moved, as no one visited one; Reddit's mark past the edit rule taken as its
 // author's erasure (weighVerdicts); a deletion dropping the copy, which is
-// marked watched (finding 46). A post's go in as recordProfilePostChecks takes
-// them, which keeps a known removal of an unmarked copy through a deletion
-// itself, as checkListedPosts' weighing does; a round's checks read none known
+// marked watched (finding 46). A post's are weighed as a page's check weighs
+// them (weighPostVerdicts), Reddit's title taking the text of a copy past the
+// edit rule, and tabs told so (ARCHIVE_TEXT_GONE), and go in as
+// recordProfilePostChecks takes them, which keeps a known removal of an
+// unmarked copy through a deletion itself, as checkListedPosts' weighing
+// does; a round's checks read none known
 // removed, and a weekly read's, marked watched as every copy of a watched
 // person is, a deletion drops. recorded says whether they went in, and removed which
 // removals they were the first to find: copies that had no removedAt in the
@@ -1676,11 +1735,13 @@ export const checkWatched = async (
         return []
     })
     if (Object.keys(ofPosts).length) {
-        const { dropped } = await inTurn(async () => {
+        const retitled = weighPostVerdicts(posts, ofPosts, read)
+        const { dropped, textGone } = await inTurn(async () => {
             firstFound(await keptPostsOf(owner, [...idsOf(ofPosts, 'removed'), ...idsOf(ofPosts, 'reddit')]))
-            return recordProfilePostChecks(owner, ofPosts, Date.now())
+            return recordProfilePostChecks(owner, ofPosts, Date.now(), retitled)
         })
         if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+        if (textGone.length) messageRedditTabs({ action: ARCHIVE_TEXT_GONE, ids: textGone })
     }
     const [removed, byReddit, deleted, live, held] = (['removed', 'reddit', 'deleted', 'live', 'held'] as const).map(
         verdict => idsOf(ofComments, verdict).length + idsOf(ofPosts, verdict).length,

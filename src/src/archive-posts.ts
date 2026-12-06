@@ -46,16 +46,17 @@ const POST = /^t3_[a-z0-9]{1,20}$/
 
 // What a page shows of a post: read live, with what's kept of it; removed,
 // by moderators (their title stand-in, or old reddit's "[removed]") or by
-// Reddit itself (its title stand-in, or old reddit's admin_takedown box),
-// with the edit the page shows of its text (none, when, or edited at a time
-// it doesn't give; on new reddit, that it can't show one), and whether its
-// author is gone, which for a watched person's copy is their deletion
-// (authorGone, finding 174); under Reddit's banner alone, with its author
-// kept, removed or held for review; or deleted by its author.
+// Reddit itself (its title stand-in, whether or not old reddit's
+// admin_takedown box is there too, titled, or that box alone), with the edit
+// the page shows of its text (none, when, or edited at a time it doesn't give;
+// on new reddit, that it can't show one), and whether its author is gone,
+// which for a watched person's copy is their deletion (authorGone, finding
+// 174); under Reddit's banner alone, with its author kept, removed or held for
+// review; or deleted by its author.
 export type PostOnPage =
     | { state: 'live'; post: PagePost }
     // authorGone: shown with the post's author gone, a watched person's deletion (finding 174)
-    | { state: 'removed'; byReddit: boolean; edited: number; authorGone?: true }
+    | { state: 'removed'; byReddit: boolean; edited: number; titled?: true; authorGone?: true }
     | { state: 'banner' }
     | { state: 'deleted' }
 
@@ -124,6 +125,7 @@ const newRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
             state: 'removed',
             byReddit: true,
             edited: EDIT_UNSHOWN,
+            titled: true,
             ...(authorGone && { authorGone: true as const }),
         } as const
     }
@@ -178,6 +180,7 @@ const oldRedditPost = (el: Element, post: string, subreddit: string, reader: Rea
             state: 'removed',
             byReddit: true,
             edited: edit ? utcMs(edit.getAttribute('datetime')) || EDITED_UNTIMED : NOT_EDITED,
+            ...(isRedditRemovalText(title) && { titled: true as const }),
         } as const
     }
     // With the author gone, Reddit's stand-in says nothing of whose it is, but

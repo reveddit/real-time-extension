@@ -18,7 +18,7 @@ import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { commentPage, postElement } from '../reddit-markup.js'
+import { commentPage, oldPost, oldThread, postElement } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
@@ -517,6 +517,67 @@ describe('a weekly read’s verdict', () => {
             expect(now).not.toHaveProperty('removedAt')
             expect(close(now.liveAt)).toBe(true)
         }
+    })
+
+    // Reddit's own removal of a known removal of theirs (Review 37, finding
+    // 155; Review 38, low 165)
+    const removedPostWithText = async () => {
+        const found = Date.now() - 8 * DAY
+        await keepPosts(
+            [
+                {
+                    id: 't3_p1',
+                    subreddit: 'pics',
+                    author: 'someone',
+                    created: found - DAY,
+                    title: 'The title of t3_p1',
+                    html: '<p>Text of t3_p1</p>',
+                    seen: found - HOUR,
+                },
+            ],
+            'thread',
+        )
+        await showPost('t3_p1', true, found)
+        await markWatched('someone')
+        return found
+    }
+
+    it('keeps a known removal Reddit retitled since with its text, when and how it was found, taking Reddit’s label, and tells nothing', async () => {
+        signIn()
+        const found = await removedPostWithText()
+        await watchingSomeone()
+        const was = await stored('posts', 't3_p1')
+        pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })
+        await watchRound()
+        expect(reads()).toEqual(['t3_p1'])
+        expect(await stored('posts', 't3_p1')).toMatchObject({
+            removedAt: found,
+            how: 'thread',
+            byReddit: true,
+            html: '<p>Text of t3_p1</p>',
+            lastSeen: was.lastSeen,
+        })
+        expect(told).toEqual([])
+        expect(notices).toEqual([])
+    })
+
+    it('drops a known removal of theirs that old reddit shows in Reddit’s box alone, edited since its copy was read, as its author’s erasure', async () => {
+        signIn()
+        await removedPostWithText()
+        await watchingSomeone()
+        pages.t3_p1 = oldThread([], {
+            post: 't3_p1',
+            postThing: oldPost('t3_p1', {
+                author: 'someone',
+                title: 'The title of t3_p1',
+                boxText: '[removed]',
+                takedown: true,
+                edited: true,
+            }),
+        })
+        await watchRound()
+        expect(await stored('posts', 't3_p1')).toBeUndefined()
+        expect(told).toContainEqual(expect.objectContaining({ action: 'archive-dropped', ids: ['t3_p1'] }))
     })
 
     it('leaves a removal still shown to go once its person hasn’t seen it for the days they chose', async () => {

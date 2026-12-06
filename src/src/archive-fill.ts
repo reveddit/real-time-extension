@@ -813,6 +813,26 @@ export function dropKeptCopies(ids: string[]) {
     })
 }
 
+// Posts' kept text the background deleted (ARCHIVE_TEXT_GONE), in this tab or
+// another: each copy shown of one keeps its state, its title and any link,
+// and loses its text, unfolded first, with the fold that folded it
+export function dropKeptText(ids: string[]) {
+    for (const { id, el } of shown) {
+        const copy = el.deref()
+        if (!copy || !POST_ID.test(id) || !ids.includes(id)) continue
+        const host = copy.classList.contains(KEPT_COPY)
+            ? copy
+            : copy.querySelector<HTMLElement>(`:scope > .${KEPT_COPY}`)
+        const own = host ? parts.get(host) : undefined
+        if (!own) continue
+        own.fold?.(false)
+        own.box.querySelector(':scope > .byline > .fold')?.remove()
+        const body = own.box.querySelector<HTMLElement>(':scope > .body')
+        body?.replaceChildren()
+        if (body) body.hidden = true
+    }
+}
+
 // Takes copies down, from the page and from the nodes Back would put back: all
 // of them when the archive is turned off or cleared, or those of the comments
 // whose copies were dropped. A placed copy's replies stay where it was, and a

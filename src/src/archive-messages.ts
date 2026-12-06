@@ -51,8 +51,10 @@ export const ARCHIVE_POSTS_GAPS = 'archive-posts-gaps'
 export const ARCHIVE_POSTS_SHOW = 'archive-posts-show'
 export const ARCHIVE_POSTS_CHECK = 'archive-posts-check'
 // And a thread page's post: the copy of one its page shows removed, by the
-// moderators' mark (removed: true) or by Reddit's banner alone, drawn under
-// the post; and a drop of the copy of one its author deleted. A removal's mark
+// moderators' mark (removed: true), by Reddit's own (removed: true, with
+// reddit: the edit the page shows of its text and whether Reddit's title
+// marks it, RedditPostMark) or by Reddit's banner alone, drawn under the
+// post; and a drop of the copy of one its author deleted. A removal's mark
 // with the post's author gone is a watched person's deletion for a copy marked
 // watched (Step 4, finding 174): the moderators' mark asks with authorGone,
 // and Reddit's drops with watchedOnly.
@@ -127,6 +129,10 @@ export const ARCHIVE_DROPPED = 'archive-dropped'
 // And when copies are forgotten on the removals page: they come down as
 // clearing takes them, never as an author's deletion (ARCHIVE_DROPPED)
 export const ARCHIVE_FORGOTTEN = 'archive-forgotten'
+// And when a post's kept text is deleted, as Reddit's title marks the post and
+// the edit rule takes its text: a page showing its copy draws it with its
+// title and any link alone, in the state it has (Review 38, finding 162)
+export const ARCHIVE_TEXT_GONE = 'archive-text-gone'
 
 // What the invites on the popup and the welcome banner say
 export const ARCHIVE_INVITE_TEXT =
@@ -177,8 +183,8 @@ export type CheckVerdict = 'removed' | 'reddit' | 'deleted' | 'live' | 'unknown'
 // page, or where a watched person's listing showed it (Step 4's "Judging a
 // read": a post's removed_by_category "moderator")
 export type RemovalHow = 'thread' | 'check' | 'listing'
-// The edit a page shows on a comment that bears Reddit's mark: none, when it
-// was (UTC ms), or edited at a time the page doesn't give
+// The edit a page shows on a comment or a post that bears Reddit's mark:
+// none, when it was (UTC ms), or edited at a time the page doesn't give
 export const NOT_EDITED = 0
 export const EDITED_UNTIMED = -1
 // A post on new reddit, whose pages show a post's edit nowhere (Step 3): its
@@ -194,6 +200,25 @@ export const pastEditRule = (edited: number, readAt: number) =>
     edited !== NOT_EDITED && (edited === EDITED_UNTIMED || edited > readAt)
 export const isEditSeen = (edited: unknown): edited is number =>
     typeof edited === 'number' && Number.isSafeInteger(edited) && edited >= EDITED_UNTIMED
+// A post's text's: as a comment's, but on new reddit's markup, which shows no
+// post's edit (EDIT_UNSHOWN), past it for a copy marked watched alone, whose
+// words a background read may have refreshed (Review 37, finding 157)
+export const pastPostEditRule = (edited: number, kept: { readAt: number; watched?: true }) =>
+    edited === EDIT_UNSHOWN ? !!kept.watched : pastEditRule(edited, kept.readAt)
+// Reddit's own removal of a post, as a page or a check reads it: the edit it
+// shows of the post's text, and whether Reddit's title marks it (title),
+// which no edit undoes, rather than old reddit's admin_takedown box alone,
+// which past the edit rule is its author's erasure. New reddit's markup shows
+// only the title, and no edit.
+export interface RedditPostMark {
+    edited: number
+    title: boolean
+}
+export const isRedditPostMark = (mark: any): mark is RedditPostMark =>
+    !!mark &&
+    typeof mark === 'object' &&
+    typeof mark.title === 'boolean' &&
+    (isEditSeen(mark.edited) || (mark.title && mark.edited === EDIT_UNSHOWN))
 // Where a copy was read only, never on its thread page: on a person's profile
 // page the person opened ('visit'), or, later in Step 4, by a background read
 // while watching its author ('watch'), which the person never read

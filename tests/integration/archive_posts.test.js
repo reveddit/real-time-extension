@@ -37,12 +37,20 @@ import {
     pruneArchive,
     showCopies,
     showPost,
+    showRedditPost,
 } from '../../src/src/archive-store'
 
 const { startArchive, _resetArchivePage, stopArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
 const { threadPost, threadPostEl } = await import('../../src/src/archive-posts')
-const { NOT_EDITED, EDITED_UNTIMED, EDIT_UNSHOWN, ARCHIVE_CHANGED, ARCHIVE_DROPPED, ARCHIVE_FORGOTTEN } =
-    await import('../../src/src/archive-messages')
+const {
+    NOT_EDITED,
+    EDITED_UNTIMED,
+    EDIT_UNSHOWN,
+    ARCHIVE_CHANGED,
+    ARCHIVE_DROPPED,
+    ARCHIVE_FORGOTTEN,
+    ARCHIVE_TEXT_GONE,
+} = await import('../../src/src/archive-messages')
 
 const DAY = 24 * 60 * 60 * 1000
 const HOUR = 60 * 60 * 1000
@@ -344,6 +352,131 @@ describe('the store’s posts', () => {
         const kept = await stored()
         expect(Object.keys(kept).sort()).toEqual(['t3_c', 't3_d'])
         expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_c.bytes + kept.t3_d.bytes })
+    })
+
+    // Reddit's own removal of a post, as its thread page shows it, weighed by
+    // the edit rule before anything is marked ("Reddit's own removals";
+    // Review 37, findings 155 and 157; Review 38, low 165)
+    const title = (edited = NOT_EDITED) => ({ edited, title: true })
+    const box = (edited = NOT_EDITED) => ({ edited, title: false })
+    it('marks a post under Reddit’s title Reddit’s removal, its text kept where not edited since it was read, moving neither its text nor when it was read', async () => {
+        await keepPosts([post('t3_a'), post('t3_b'), post('t3_c')], 'thread')
+        await changePost('t3_a', { goneAt: NOW - 2 * HOUR, liveAt: NOW - 2 * HOUR, checkedAt: NOW - 2 * HOUR })
+        const shown = await showRedditPost('t3_a', title(), NOW, 'thread')
+        expect(shown).toEqual({ kept: expect.any(Object) })
+        expect(shown.kept).toMatchObject({
+            removedAt: NOW,
+            how: 'thread',
+            byReddit: true,
+            lastSeen: NOW,
+            readAt: NOW - DAY,
+            html: '<p>What did they eat?</p>',
+            checkedAt: NOW - 2 * HOUR,
+        })
+        expect(shown.kept).not.toHaveProperty('goneAt')
+        expect(shown.kept).not.toHaveProperty('liveAt')
+        expect((await stored()).t3_a).toEqual(shown.kept)
+        // Edited no later than its text was read
+        expect(await showRedditPost('t3_b', title(NOW - DAY), NOW, 'thread')).toEqual({
+            kept: expect.objectContaining({ byReddit: true, html: '<p>What did they eat?</p>' }),
+        })
+        // Old reddit's box alone, edited before: Reddit's removal too
+        expect((await showRedditPost('t3_c', box(NOW - 2 * DAY), NOW, 'thread')).kept).toMatchObject({
+            removedAt: NOW,
+            how: 'thread',
+            byReddit: true,
+            html: '<p>What did they eat?</p>',
+        })
+        const kept = await stored()
+        expect(await archiveUsage()).toEqual({
+            comments: 0,
+            posts: 3,
+            bytes: kept.t3_a.bytes + kept.t3_b.bytes + kept.t3_c.bytes,
+        })
+    })
+
+    it.each([
+        ['edited since its text was read', NOW - HOUR, {}],
+        ['edited at a time not shown', EDITED_UNTIMED, {}],
+        ['on new reddit’s markup, which shows no edit, its copy marked watched', EDIT_UNSHOWN, { watched: true }],
+        [
+            'on new reddit’s markup, its copy kept only while watching',
+            EDIT_UNSHOWN,
+            { watched: true, profileOnly: 'watch' },
+        ],
+    ])(
+        'marks a post under Reddit’s title %s Reddit’s removal, never dropped, deleting its kept text',
+        async (_, edited, marks) => {
+            const link = 'https://example.com/story'
+            await keepPosts([post('t3_a', { link }), post('t3_b', { link })], 'thread')
+            await changePost('t3_a', marks)
+            await changePost('t3_b', marks)
+            // Its twin, marked as it is, not edited: its text stays
+            expect((await showRedditPost('t3_b', title(), NOW, 'thread')).kept.html).toBe('<p>What did they eat?</p>')
+            const shown = await showRedditPost('t3_a', title(edited), NOW, 'thread')
+            expect(shown).toEqual({ kept: expect.any(Object), textGone: true })
+            expect(shown.kept).toMatchObject({
+                removedAt: NOW,
+                how: 'thread',
+                byReddit: true,
+                html: '',
+                title: 'A question about the Romans',
+                link,
+                readAt: NOW - DAY,
+            })
+            const kept = await stored()
+            expect(kept.t3_a).toEqual(shown.kept)
+            expect(kept.t3_a.bytes).toBe(kept.t3_b.bytes - '<p>What did they eat?</p>'.length)
+            expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_a.bytes + kept.t3_b.bytes })
+        },
+    )
+
+    it('keeps the text of a copy not marked watched on new reddit’s markup, the words its reader last saw, and deletes none from a post with none', async () => {
+        await keepPosts([post('t3_a'), post('t3_b', { html: '' })], 'thread')
+        expect(await showRedditPost('t3_a', title(EDIT_UNSHOWN), NOW, 'thread')).toEqual({
+            kept: expect.objectContaining({ removedAt: NOW, byReddit: true, html: '<p>What did they eat?</p>' }),
+        })
+        expect(await showRedditPost('t3_b', title(NOW - HOUR), NOW, 'thread')).toEqual({
+            kept: expect.objectContaining({ removedAt: NOW, byReddit: true, html: '' }),
+        })
+    })
+
+    it('keeps a known removal Reddit then retitles as it was, its text and when and how it was found, past the edit rule too, taking Reddit’s label (low 165)', async () => {
+        await keepPosts([post('t3_a'), post('t3_b')], 'thread', { watched: new Set(['poster']), paused: new Set() })
+        await changePost('t3_a', { removedAt: NOW - 2 * HOUR, how: 'listing' })
+        await changePost('t3_b', { removedAt: NOW - 2 * HOUR, how: 'check' })
+        for (const [id, edited] of [
+            ['t3_a', NOW - HOUR],
+            ['t3_b', EDIT_UNSHOWN],
+        ]) {
+            expect(await showRedditPost(id, title(edited), NOW, 'thread')).toEqual({
+                kept: expect.objectContaining({
+                    removedAt: NOW - 2 * HOUR,
+                    byReddit: true,
+                    html: '<p>What did they eat?</p>',
+                    watched: true,
+                    lastSeen: NOW,
+                }),
+            })
+        }
+        const kept = await stored()
+        expect([kept.t3_a.how, kept.t3_b.how]).toEqual(['listing', 'check'])
+    })
+
+    it('takes old reddit’s box alone past the edit rule as its author’s erasure: the copy goes, unless it’s a known removal not marked watched, which stays as it was', async () => {
+        await keepPosts([post('t3_a'), post('t3_b'), post('t3_c'), post('t3_d')], 'thread')
+        await changePost('t3_b', { removedAt: NOW - 2 * HOUR, how: 'thread' })
+        await changePost('t3_c', { removedAt: NOW - 2 * HOUR, how: 'thread', watched: true })
+        expect(await showRedditPost('t3_a', box(NOW - HOUR), NOW, 'thread')).toEqual({ dropped: true })
+        const known = await showRedditPost('t3_b', box(EDITED_UNTIMED), NOW, 'thread')
+        expect(known).toEqual({ kept: expect.objectContaining({ removedAt: NOW - 2 * HOUR, how: 'thread' }) })
+        expect(known.kept.html).toBe('<p>What did they eat?</p>')
+        expect(known.kept).not.toHaveProperty('byReddit')
+        expect(await showRedditPost('t3_c', box(NOW - HOUR), NOW, 'thread')).toEqual({ dropped: true })
+        expect(await showRedditPost('t3_none', title(), NOW, 'thread')).toEqual({})
+        const kept = await stored()
+        expect(Object.keys(kept).sort()).toEqual(['t3_b', 't3_d'])
+        expect(await archiveUsage()).toEqual({ comments: 0, posts: 2, bytes: kept.t3_b.bytes + kept.t3_d.bytes })
     })
 
     it('prunes posts not seen for the days chosen, counted apart', async () => {
@@ -931,11 +1064,6 @@ describe('a thread page’s removed post', () => {
     })
 
     it.each([
-        [
-            'Reddit removed itself, which waits for its own part',
-            { postTitle: '[ Removed by Reddit ]', banner: BANNER, text: undefined },
-            '',
-        ],
         ['of the reader’s own', { author: 'Me', banner: BANNER }, ''],
         [
             'on a moderator’s view',
@@ -950,6 +1078,127 @@ describe('a thread page’s removed post', () => {
         expect(copyHost()).toBeNull()
         expect(note().style.display).not.toBe('none')
     })
+
+    // Reddit's own removal with its author kept ("Reddit's own removals"):
+    // asked for as a removal naming Reddit's mark, the edit the page shows of
+    // the post's text and whether Reddit's title marks it, which the
+    // background weighs, and drawn red, "Removed by Reddit", in the note's place
+    const EDITED_AT = '2026-11-28T10:00:00+00:00'
+    it.each([
+        [
+            'under Reddit’s title and its banner on new reddit, which shows no edit',
+            true,
+            () => newPost({ postTitle: '[ Removed by Reddit ]', banner: BANNER, text: undefined }),
+            { edited: EDIT_UNSHOWN, title: true },
+        ],
+        [
+            'under Reddit’s title and in its box on old reddit, its text edited at a time shown',
+            false,
+            () =>
+                oldPostThing({
+                    title: '[ Removed by Reddit ]',
+                    text: undefined,
+                    boxText: '<em>[removed]</em>',
+                    takedown: true,
+                    edited: EDITED_AT,
+                }),
+            { edited: Date.UTC(2026, 10, 28, 10), title: true },
+        ],
+        [
+            'under Reddit’s title over “[removed]” in a box not marked Reddit’s on old reddit, one read with both marks',
+            false,
+            () => oldPostThing({ title: '[ Removed by Reddit ]', text: undefined, boxText: '<em>[removed]</em>' }),
+            { edited: NOT_EDITED, title: true },
+        ],
+        [
+            'in Reddit’s box alone on old reddit, its text not edited',
+            false,
+            () => oldPostThing({ text: undefined, boxText: '<em>[removed]</em>', takedown: true }),
+            { edited: NOT_EDITED, title: false },
+        ],
+    ])(
+        'shows the copy of a post Reddit removed %s red, “Removed by Reddit”, asking once with its mark',
+        async (_, newReddit, post, reddit) => {
+            showing(keptCopy({ removedAt: LOADED, byReddit: true }))
+            await open(THREAD, newReddit ? post() + NOTE + commentTree([]) : oldPage(post()), { newReddit })
+            expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: true, reddit }])
+            expect(sentOf('archive-post-drop')).toEqual([])
+            expect(postsSent()).toEqual([])
+            expect(part('.label').textContent).toBe('Removed by Reddit')
+            expect(part('.copy').classList.contains('unsettled')).toBe(false)
+            expect(part('.title').textContent).toBe('Why did the Romans build roads?')
+            expect(part('.body').textContent).toBe('Read this source first.[image] and [image]')
+            expect(note().style.display).toBe('none')
+            if (!newReddit) expect(document.querySelector('.thing .usertext-body').style.display).toBe('none')
+            await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+            expect(asked()).toHaveLength(1)
+        },
+    )
+
+    it('draws nothing when the background answers that the copy went, its author’s erasure in Reddit’s box past the edit rule, and leaves the note', async () => {
+        answers['archive-post-show'] = { ok: true, dropped: 1 }
+        await open(
+            THREAD,
+            oldPage(oldPostThing({ text: undefined, boxText: '<em>[removed]</em>', takedown: true, edited: true })),
+            { newReddit: false },
+        )
+        expect(asked()).toEqual([
+            {
+                action: 'archive-post-show',
+                post: POST,
+                removed: true,
+                reddit: { edited: EDITED_UNTIMED, title: false },
+            },
+        ])
+        expect(copyHost()).toBeNull()
+        expect(note().style.display).not.toBe('none')
+        await vi.advanceTimersByTimeAsync(3 * SEND_EVERY_MS)
+        expect(asked()).toHaveLength(1)
+    })
+
+    it('shows a copy whose text the background deleted with its title and link alone, red', async () => {
+        showing(keptCopy({ removedAt: LOADED, byReddit: true, html: '' }))
+        await open(THREAD, newPost({ postTitle: '[ Removed by Reddit ]', text: undefined }) + NOTE + commentTree([]))
+        expect(part('.label').textContent).toBe('Removed by Reddit')
+        expect(part('.title').textContent).toBe('Why did the Romans build roads?')
+        expect(part('a.link').getAttribute('href')).toBe('https://example.com/story')
+        expect(part('.body').hidden).toBe(true)
+        expect(part('.body').textContent).toBe('')
+    })
+
+    // Review 38, finding 162, and low 171: a copy shown draws its title and
+    // link alone once the background deletes its text, keeping its state
+    it.each([
+        [
+            'red, under Reddit’s title',
+            () => keptCopy({ removedAt: LOADED, byReddit: true }),
+            () => newPost({ postTitle: '[ Removed by Reddit ]', text: undefined }),
+            'Removed by Reddit',
+        ],
+        [
+            'grey, under Reddit’s banner alone, as another tab’s check found Reddit’s title since',
+            () => keptCopy(),
+            () => newPost({ banner: BANNER }),
+            'Removed or held for review',
+        ],
+    ])(
+        'draws a copy shown %s with its title and link alone once its text is deleted, in its state',
+        async (_, copy, post, label) => {
+            showing(copy())
+            await open(THREAD, post() + NOTE + commentTree([]))
+            expect(part('.body').textContent).toBe('Read this source first.[image] and [image]')
+            tell({ action: ARCHIVE_TEXT_GONE, ids: ['t3_other'] })
+            expect(part('.body').hidden).toBe(false)
+            expect(part('.body').textContent).not.toBe('')
+            tell({ action: ARCHIVE_TEXT_GONE, ids: [POST] })
+            expect(part('.body').hidden).toBe(true)
+            expect(part('.body').textContent).toBe('')
+            expect(part('.label').textContent).toBe(label)
+            expect(part('.title').textContent).toBe('Why did the Romans build roads?')
+            expect(part('a.link').getAttribute('href')).toBe('https://example.com/story')
+            expect(note().style.display).toBe('none')
+        },
+    )
 
     it('shows a banner Reddit draws after the post read live, which stays kept as read', async () => {
         showing(keptCopy())
@@ -1312,12 +1561,12 @@ describe('what a thread page’s post shows', () => {
         [
             'Reddit’s title',
             { postTitle: '[ Removed by Reddit ]', banner: BANNER },
-            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN },
+            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN, titled: true },
         ],
         [
             'Reddit’s title, its author gone',
             { postTitle: '[ Removed by Reddit ]', author: '[deleted]' },
-            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN, authorGone: true },
+            { state: 'removed', byReddit: true, edited: EDIT_UNSHOWN, titled: true, authorGone: true },
         ],
         ['another stand-in', { postTitle: '[deleted by user]' }, undefined],
         ['a banner alone', { banner: BANNER }, { state: 'banner' }],
@@ -1356,7 +1605,23 @@ describe('what a thread page’s post shows', () => {
         [
             'Reddit’s title',
             { title: '[ Removed by Reddit ]', text: undefined },
-            { state: 'removed', byReddit: true, edited: NOT_EDITED },
+            { state: 'removed', byReddit: true, edited: NOT_EDITED, titled: true },
+        ],
+        [
+            'Reddit’s title over "[removed]" in a box not marked Reddit’s, one read with both marks',
+            { title: '[ Removed by Reddit ]', text: undefined, boxText: '<em>[removed]</em>' },
+            { state: 'removed', byReddit: true, edited: NOT_EDITED, titled: true },
+        ],
+        [
+            'Reddit’s title and its box, its text edited at a time shown',
+            {
+                title: '[ Removed by Reddit ]',
+                text: undefined,
+                boxText: '<em>[removed]</em>',
+                takedown: true,
+                edited: '2026-11-28T10:00:00+00:00',
+            },
+            { state: 'removed', byReddit: true, edited: Date.UTC(2026, 10, 28, 10), titled: true },
         ],
         [
             'Reddit’s box, its text edited at a time shown',

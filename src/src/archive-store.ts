@@ -31,11 +31,13 @@ import {
     MAX_GAPS,
     PageComment,
     PagePost,
+    pastPostEditRule,
     PostSource,
     PostsGap,
     ProfileGap,
     ProfileKind,
     ProfileOnly,
+    RedditPostMark,
     RemovalHow,
     RemovalsCommunity,
     RemovedCopy,
@@ -611,6 +613,52 @@ export const showPost = (
         return kept
     })
 
+// Reddit's own removal of a post, as its thread page shows it (how 'thread'),
+// weighed by the edit rule in the same turn, before anything is marked
+// ("Reddit's own removals", Review 30, finding 109; Review 37, finding 155).
+// Reddit's title marks the post whatever its edits: never dropped, it's
+// marked (removedAt and how where it had none, its going missing and a
+// check's live answer cleared) and takes Reddit's label, and past the rule
+// its kept text is deleted, unless it was a known removal already, which
+// keeps its text, removedAt and how (Review 38, low 165). Old reddit's
+// admin_takedown box alone, past the rule, is its author's erasure: the copy
+// goes as dropPost takes one, unless it's a known removal not marked watched,
+// which stays as it was; short of the rule it's marked as under the title.
+// Seen now, unless it went. Returns the record, where one is kept, whether it
+// went, and whether its text did.
+export const showRedditPost = (
+    post: string,
+    { edited, title }: RedditPostMark,
+    now: number,
+    how: RemovalHow,
+): Promise<{ kept?: KeptPost; dropped?: true; textGone?: true }> =>
+    inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
+        const kept: KeptPost | undefined = await request(store.get(post))
+        if (!kept) return {}
+        const was = kept.bytes
+        const past = pastPostEditRule(edited, kept)
+        if (!title && past && (!kept.removedAt || kept.watched)) {
+            store.delete(post)
+            await addToPostTotals(totals, -1, -was)
+            return { dropped: true }
+        }
+        kept.lastSeen = Math.max(kept.lastSeen, now)
+        const known = !!kept.removedAt
+        const textGone = title && past && !known && !!kept.html
+        if (title || !past) {
+            if (!known) Object.assign(kept, { removedAt: now, how })
+            kept.byReddit = true
+            delete kept.goneAt
+            delete kept.liveAt
+        }
+        if (textGone) kept.html = ''
+        kept.bytes = 0
+        kept.bytes = sizeOf(kept)
+        store.put(kept)
+        await addToPostTotals(totals, 0, kept.bytes - was)
+        return { kept, ...(textGone && { textGone: true as const }) }
+    })
+
 // A post its author deleted, as its thread page shows: its copy goes, deleted
 // outright, as nothing hangs under a post's record, unless it's a known
 // removal, which stays one (the user, 12-02, as for comments), but not one
@@ -772,27 +820,36 @@ const keptPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[]): Pr
 // soonest; its author's deletion, the copy deleted outright, unless it's a
 // known removal not marked watched, as dropPost; live, marked so, and what was found before
 // cleared, a removal too, as markLive; unknown, not read again on its own for
-// a day (dueForCheck). Returns the removals' records, for their copies, and
-// the ids of the copies deleted.
+// a day (dueForCheck). Reddit's own removal under its title (retitled, each
+// with the edit its page showed of the text) loses its kept text past the
+// edit rule in the same turn, unless it was a known removal already, as
+// showRedditPost's does (Review 37, finding 155). Returns the removals'
+// records, for their copies, the ids of the copies deleted, and those of the
+// copies whose text was.
+type PostChecksRecorded = { shown: KeptPost[]; dropped: string[]; textGone: string[] }
 export const recordPostChecks = (
     community: string,
     verdicts: Record<string, CheckVerdict>,
     now: number,
-): Promise<{ shown: KeptPost[]; dropped: string[] }> => recordPostChecksWhere(ofCommunity(community), verdicts, now)
+    retitled: Record<string, number> = {},
+): Promise<PostChecksRecorded> => recordPostChecksWhere(ofCommunity(community), verdicts, now, retitled)
 // And of a person's posts their profile's posts tab checked (Step 4)
 export const recordProfilePostChecks = (
     author: string,
     verdicts: Record<string, CheckVerdict>,
     now: number,
-): Promise<{ shown: KeptPost[]; dropped: string[] }> => recordPostChecksWhere(ofAuthor(author), verdicts, now)
+    retitled: Record<string, number> = {},
+): Promise<PostChecksRecorded> => recordPostChecksWhere(ofAuthor(author), verdicts, now, retitled)
 const recordPostChecksWhere = (
     inScope: (kept: KeptPost) => boolean,
     verdicts: Record<string, CheckVerdict>,
     now: number,
-): Promise<{ shown: KeptPost[]; dropped: string[] }> =>
+    retitled: Record<string, number>,
+): Promise<PostChecksRecorded> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         const shown: KeptPost[] = []
         const dropped: string[] = []
+        const textGone: string[] = []
         let count = 0
         let bytes = 0
         for (const [id, verdict] of Object.entries(verdicts)) {
@@ -821,6 +878,16 @@ const recordPostChecksWhere = (
             } else {
                 record.checkedAt = now
                 if (verdict === 'removed' || verdict === 'reddit') {
+                    if (
+                        verdict === 'reddit' &&
+                        id in retitled &&
+                        !record.removedAt &&
+                        record.html &&
+                        pastPostEditRule(retitled[id], record)
+                    ) {
+                        record.html = ''
+                        textGone.push(id)
+                    }
                     if (!record.removedAt) Object.assign(record, { removedAt: now, how: 'check' as const })
                     if (verdict === 'reddit') record.byReddit = true
                     else delete record.byReddit
@@ -839,7 +906,7 @@ const recordPostChecksWhere = (
             bytes += record.bytes - was
         }
         await addToPostTotals(totals, count, bytes)
-        return { shown, dropped }
+        return { shown, dropped, textGone }
     })
 
 // The copies kept under this post of the comments asked about, each now

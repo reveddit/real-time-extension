@@ -25,6 +25,7 @@ import {
     pruneArchiveDaily,
 } from '../../src/src/archive-background'
 import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies, showPost } from '../../src/src/archive-store'
+import { EDIT_UNSHOWN, EDITED_UNTIMED } from '../../src/src/archive-messages'
 
 const WWW = 'https://www.reddit.com'
 const NOW = Date.now()
@@ -550,9 +551,93 @@ describe('a watched person’s deletion, which wins', () => {
         ['watchedOnly as a number', { action: 'archive-post-drop', watchedOnly: 1 }],
         ['watchedOnly on an ask', { action: 'archive-post-show', removed: true, watchedOnly: true }],
         ['authorGone on a drop', { action: 'archive-post-drop', authorGone: true }],
+        [
+            'Reddit’s mark on a post not shown removed',
+            { action: 'archive-post-show', removed: false, reddit: { edited: 0, title: true } },
+        ],
+        [
+            'Reddit’s mark with its author gone',
+            { action: 'archive-post-show', removed: true, authorGone: true, reddit: { edited: 0, title: true } },
+        ],
+        ['Reddit’s mark on a drop', { action: 'archive-post-drop', removed: true, reddit: { edited: 0, title: true } }],
+        ['Reddit’s mark as a word', { action: 'archive-post-show', removed: true, reddit: 'title' }],
+        ['Reddit’s mark as null', { action: 'archive-post-show', removed: true, reddit: null }],
+        ['Reddit’s mark with no title', { action: 'archive-post-show', removed: true, reddit: { edited: 0 } }],
+        [
+            'Reddit’s mark’s title as a word',
+            { action: 'archive-post-show', removed: true, reddit: { edited: 0, title: 'yes' } },
+        ],
+        [
+            'Reddit’s mark’s edit as a word',
+            { action: 'archive-post-show', removed: true, reddit: { edited: 'yes', title: true } },
+        ],
+        [
+            'Reddit’s mark’s edit not a whole number',
+            { action: 'archive-post-show', removed: true, reddit: { edited: 1.5, title: true } },
+        ],
+        [
+            'Reddit’s mark’s edit below the marks',
+            { action: 'archive-post-show', removed: true, reddit: { edited: -3, title: true } },
+        ],
+        [
+            'an edit not shown under Reddit’s box alone',
+            { action: 'archive-post-show', removed: true, reddit: { edited: EDIT_UNSHOWN, title: false } },
+        ],
     ])('refuses a post’s ask or drop with %s, and drops nothing', async (_, request) => {
         await postFromThread(post(POST))
         expect(await background.send({ ...request, post: POST }, tabSender(THREAD))).toEqual(FORBIDDEN)
         expect(Object.keys(await stored('posts'))).toEqual([POST])
+    })
+})
+
+// A thread page's post under Reddit's own removal mark, its author kept,
+// asked for by the background, which weighs it by the edit rule before
+// anything is marked ("Reddit's own removals"; Review 37, findings 155 and
+// 157; Review 38, finding 162)
+describe('a thread page’s post Reddit removed', () => {
+    beforeEach(async () => {
+        expect(await watch('start', 'someone')).toEqual({ ok: true })
+        told = []
+    })
+    const postFromThread = p =>
+        background.send({ action: 'archive-save', comments: [], post: POST, posts: [p] }, tabSender(THREAD))
+    const postAsk = extra => background.send({ action: 'archive-post-show', post: POST, ...extra }, tabSender(THREAD))
+    const title = edited => ({ removed: true, reddit: { edited, title: true } })
+    const box = edited => ({ removed: true, reddit: { edited, title: false } })
+
+    it('marks their post under Reddit’s title, deleting its text on new reddit’s markup as its copy is marked watched, and tells every Reddit tab', async () => {
+        await postFromThread(post(POST))
+        expect(await postAsk(title(EDIT_UNSHOWN))).toEqual({
+            ok: true,
+            copy: expect.objectContaining({ id: POST, removedAt: expect.any(Number), byReddit: true, html: '' }),
+        })
+        await vi.waitFor(() => expect(told).toContainEqual({ action: 'archive-text-gone', ids: [POST] }))
+        expect((await stored('posts'))[POST]).toMatchObject({ how: 'thread', byReddit: true, html: '', watched: true })
+        // Asked again, nothing more goes
+        told = []
+        expect((await postAsk(title(EDIT_UNSHOWN))).copy).toMatchObject({ byReddit: true, html: '' })
+        expect(told).toEqual([])
+    })
+
+    it('keeps another’s text there, its copy not marked watched, and tells no tab', async () => {
+        await postFromThread(post(POST, { author: 'other' }))
+        expect(await postAsk(title(EDIT_UNSHOWN))).toEqual({
+            ok: true,
+            copy: expect.objectContaining({ id: POST, byReddit: true, html: '<p>Text</p>' }),
+        })
+        expect(told).toEqual([])
+    })
+
+    it('drops a post in Reddit’s box alone past the edit rule as its author’s erasure, telling Reddit tabs, and keeps another’s known removal as it was', async () => {
+        await postFromThread(post(POST))
+        expect(await postAsk(box(EDITED_UNTIMED))).toEqual({ ok: true, dropped: 1 })
+        await vi.waitFor(() => expect(told).toContainEqual({ action: 'archive-dropped', ids: [POST] }))
+        expect(await stored('posts')).toEqual({})
+        await postFromThread(post(POST, { author: 'other' }))
+        await showPost(POST, true, NOW)
+        const answer = await postAsk(box(EDITED_UNTIMED))
+        expect(answer.copy).toMatchObject({ removedAt: NOW, html: '<p>Text</p>' })
+        expect(answer.copy).not.toHaveProperty('byReddit')
+        expect((await stored('posts'))[POST]).toMatchObject({ removedAt: NOW, how: 'thread' })
     })
 })

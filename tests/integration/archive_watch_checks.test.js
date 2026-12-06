@@ -18,7 +18,7 @@ import { loadBackground } from '../mocks/background.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { blockPage, json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { commentPage, postElement } from '../reddit-markup.js'
+import { commentPage, oldPost, oldThread, postElement } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
@@ -29,6 +29,7 @@ import {
     keepPosts,
     markChecked,
     markLive,
+    markWatched,
     showProfileCopies,
 } from '../../src/src/archive-store'
 import { _checkPace, _resetArchiveCheck, CHECK_REST_VIEWER_KEY, readOwnPages } from '../../src/src/archive-check'
@@ -519,6 +520,65 @@ describe('a check’s verdict', () => {
         await watchRound()
         expect(reads()).toEqual(['t3_p1'])
         expect(await stored('posts', 't3_p1')).toMatchObject({ removedAt: expect.any(Number), how: 'check' })
+    })
+
+    // Reddit's own removal of their post, weighed by the edit rule (Review 37,
+    // findings 155 and 157; Review 38, finding 162)
+    const keepTheirPost = async () => {
+        signIn()
+        await keepPosts(
+            [
+                {
+                    id: 't3_p1',
+                    subreddit: 'pics',
+                    author: 'someone',
+                    created: Date.now() - 2 * HOUR - MINUTE,
+                    title: 'The title of t3_p1',
+                    html: '<p>Text of t3_p1</p>',
+                    seen: Date.now() - 2 * HOUR,
+                },
+            ],
+            'thread',
+        )
+        await markWatched('someone')
+        await watching([{ name: 'someone', since: SINCE }])
+        await watchRound()
+        expect((await queued()).someone.ids).toEqual(['t3_p1'])
+        requests = []
+    }
+
+    it('marks a post under Reddit’s title Reddit’s removal, deleting its text on new reddit’s markup as its copy is marked watched, and tells Reddit tabs', async () => {
+        await keepTheirPost()
+        pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })
+        await watchRound()
+        expect(reads()).toEqual(['t3_p1'])
+        expect(await stored('posts', 't3_p1')).toMatchObject({
+            removedAt: expect.any(Number),
+            how: 'check',
+            byReddit: true,
+            html: '',
+            title: 'The title of t3_p1',
+        })
+        expect(told).toContainEqual({ action: 'archive-text-gone', ids: ['t3_p1'] })
+        expect(await local(WATCH_CHECKS_KEY)).toBeUndefined()
+    })
+
+    it('takes old reddit’s box alone on a post edited since its copy was read as its author’s erasure', async () => {
+        await keepTheirPost()
+        pages.t3_p1 = oldThread([], {
+            post: 't3_p1',
+            postThing: oldPost('t3_p1', {
+                author: 'someone',
+                title: 'The title of t3_p1',
+                boxText: '[removed]',
+                takedown: true,
+                edited: true,
+            }),
+        })
+        await watchRound()
+        expect(reads()).toEqual(['t3_p1'])
+        expect(await stored('posts', 't3_p1')).toBeUndefined()
+        expect(told).toContainEqual(expect.objectContaining({ action: 'archive-dropped', ids: ['t3_p1'] }))
     })
 
     it('makes a removal found known, so a later read neither misses nor checks it', async () => {

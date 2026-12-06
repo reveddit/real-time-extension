@@ -36,10 +36,17 @@ import {
     postPageServed,
     readOwnComment,
     readOwnPost,
+    readOwnPostPage,
 } from '../../src/src/parse_html/new'
 import { setMarkupConfig } from '../../src/src/markup-config'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { EDITED_UNTIMED, MAX_ASKED, MAX_CHECKED_AT_ONCE, NOT_EDITED } from '../../src/src/archive-messages'
+import {
+    EDITED_UNTIMED,
+    EDIT_UNSHOWN,
+    MAX_ASKED,
+    MAX_CHECKED_AT_ONCE,
+    NOT_EDITED,
+} from '../../src/src/archive-messages'
 import { _resetArchiveBackground, ASKED_PER_MINUTE } from '../../src/src/archive-background'
 import {
     _resetArchiveCheck,
@@ -256,7 +263,16 @@ describe("a post's own page", () => {
         ['deleted: the banner, its author [deleted], its own title (low 175)', { author: '[deleted]', banner: BANNER }, 'deleted'],
         ['deleted: the banner, its author marked deleted', { authorDeleted: true, banner: BANNER }, 'deleted'],
         ['by an account deleted since: [deleted], no banner', { author: '[deleted]', authorDeleted: true }, 'live'],
-        ['under Reddit’s own title, which waits for its part of the plan', { postTitle: '[ Removed by Reddit ]' }, 'unknown'],
+        [
+            'under Reddit’s own title, its author kept: Reddit’s removal',
+            { postTitle: '[ Removed by Reddit ]' },
+            'reddit',
+        ],
+        [
+            'under Reddit’s own title and its banner, its author kept',
+            { postTitle: '[ Removed by Reddit ]', banner: BANNER },
+            'reddit',
+        ],
         ['by someone the reading account blocked', { author: '[unavailable]' }, 'unknown'],
         ['with no title to read', { postTitle: undefined }, 'unknown'],
     ])('reads new reddit’s post %s', (_, options, verdict) => {
@@ -295,8 +311,17 @@ describe("a post's own page", () => {
         ['removed and then deleted: class deleted, no fullname, the moderators’ title', { deleted: true, title: '[ Removed by moderator ]', boxText: '<em>[removed]</em>' }, 'removed'],
         ['holding “[deleted]”', { boxText: '[deleted]', author: '' }, 'deleted'],
         ['its author’s deletion of a link: class deleted, no words box (Review 40’s note)', { deleted: true }, 'deleted'],
-        ['Reddit’s own, its box marked admin_takedown, its author kept', { boxText: '[removed]', takedown: true }, 'unknown'],
-        ['under Reddit’s own title', { title: '[ Removed by Reddit ]' }, 'unknown'],
+        [
+            'Reddit’s own, its box marked admin_takedown, its author kept',
+            { boxText: '[removed]', takedown: true },
+            'reddit',
+        ],
+        ['under Reddit’s own title', { title: '[ Removed by Reddit ]' }, 'reddit'],
+        [
+            'under Reddit’s own title over “[removed]” in a box not marked Reddit’s: one read with both marks',
+            { title: '[ Removed by Reddit ]', boxText: '<em>[removed]</em>' },
+            'reddit',
+        ],
     ])('reads old reddit’s post %s, as www serves it to an account set to old reddit', (_, options, verdict) => {
         expect(readOwnPost(oldPage(options), POST)).toBe(verdict)
     })
@@ -316,6 +341,11 @@ describe("a post's own page", () => {
         ['live, with no mark', {}, 'unknown'],
         ['under the banner alone', { banner: BANNER }, 'unknown'],
         ['approved after a removal', { attributes: 'moderation-verdict="MOD_APPROVED"' }, 'unknown'],
+        [
+            'under Reddit’s own title, its author kept, as nothing more is built for moderators (K2)',
+            { postTitle: '[ Removed by Reddit ]' },
+            'unknown',
+        ],
     ])('reads a moderator’s view of a post %s', (_, options, verdict) => {
         const menu = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
         expect(readOwnPost(page(options) + menu, POST)).toBe(verdict)
@@ -333,7 +363,7 @@ describe("a post's own page", () => {
         ],
         ['under Reddit’s own title, its author gone', { postTitle: '[ Removed by Reddit ]', author: '[deleted]' }, 'unknown', 'deleted'],
         ['under the moderators’ title, its author kept', { postTitle: '[ Removed by moderator ]' }, 'removed', 'removed'],
-        ['under Reddit’s own title, its author kept', { postTitle: '[ Removed by Reddit ]' }, 'unknown', 'unknown'],
+        ['under Reddit’s own title, its author kept', { postTitle: '[ Removed by Reddit ]' }, 'reddit', 'reddit'],
         ['under Reddit’s banner alone, its author kept', { banner: BANNER }, 'held', 'held'],
         ['by an account deleted since: [deleted], no banner', { author: '[deleted]', authorDeleted: true }, 'live', 'live'],
     ])('reads new reddit’s post %s, the same for a copy marked watched or as its deletion', (_, options, verdict, watched) => {
@@ -353,7 +383,12 @@ describe("a post's own page", () => {
         ['Reddit’s box marked admin_takedown, its author gone', { author: '', boxText: '[removed]', takedown: true }, 'unknown', 'deleted'],
         ['Reddit’s box marked admin_takedown holding nothing, its author gone', { author: '', boxText: '', takedown: true }, 'unknown', 'deleted'],
         ['holding “[removed]”, its author kept', { boxText: '<em>[removed]</em>' }, 'removed', 'removed'],
-        ['Reddit’s box marked admin_takedown, its author kept', { boxText: '[removed]', takedown: true }, 'unknown', 'unknown'],
+        [
+            'Reddit’s box marked admin_takedown, its author kept',
+            { boxText: '[removed]', takedown: true },
+            'reddit',
+            'reddit',
+        ],
         ['live, by an account deleted since', { author: '', text: '<p>Words</p>' }, 'live', 'live'],
     ])('reads old reddit’s post %s, the same for a copy marked watched or as its deletion', (_, options, verdict, watched) => {
         expect(readOwnPost(oldPage(options), POST)).toBe(verdict)
@@ -368,6 +403,89 @@ describe("a post's own page", () => {
         const menu = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
         expect(readOwnPost(page(options) + menu, POST)).toBe(verdict)
         expect(readOwnPost(page(options) + menu, POST, true)).toBe(watched)
+    })
+
+    // Reddit's own removal with its author kept, as a check gives it to the
+    // background, which weighs it by the edit rule: the edit the page shows of
+    // the post's text, none on new reddit's markup (EDIT_UNSHOWN) and old
+    // reddit's tagline's last edited time, and whether Reddit's title marks
+    // it, which no edit undoes ("Reddit's own removals"); any other verdict
+    // gives nothing more
+    const MENU = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+    const EDITED_AT = '2026-11-28T10:00:00+00:00'
+    // Old reddit's tagline as Reddit draws it, with the time of posting
+    // before any edit's
+    const submittedAt = html =>
+        html.replace(
+            'submitted by',
+            'submitted <time title="Fri Nov 27 07:00:00 2026 UTC" datetime="2026-11-27T07:00:00+00:00" class="live-timestamp">3 days ago</time> by',
+        )
+    it.each([
+        [
+            'new reddit’s post under Reddit’s title and its banner',
+            () => page({ postTitle: '[ Removed by Reddit ]', banner: BANNER }),
+            { verdict: 'reddit', edited: EDIT_UNSHOWN, titled: true },
+        ],
+        [
+            'old reddit’s post under Reddit’s title, not edited',
+            () => oldPage({ title: '[ Removed by Reddit ]' }),
+            { verdict: 'reddit', edited: NOT_EDITED, titled: true },
+        ],
+        [
+            'old reddit’s post under Reddit’s title and in its box, its text edited at a time shown',
+            () => oldPage({ title: '[ Removed by Reddit ]', boxText: '[removed]', takedown: true, edited: EDITED_AT }),
+            { verdict: 'reddit', edited: Date.UTC(2026, 10, 28, 10), titled: true },
+        ],
+        [
+            'old reddit’s post under Reddit’s title, its text edited at a time not shown',
+            () => oldPage({ title: '[ Removed by Reddit ]', edited: true }),
+            { verdict: 'reddit', edited: EDITED_UNTIMED, titled: true },
+        ],
+        [
+            'old reddit’s post in Reddit’s box alone, its text edited at a time shown',
+            () => oldPage({ boxText: '[removed]', takedown: true, edited: EDITED_AT }),
+            { verdict: 'reddit', edited: Date.UTC(2026, 10, 28, 10), titled: false },
+        ],
+        [
+            'old reddit’s post under Reddit’s title, not edited, under a comment that was',
+            () =>
+                oldThread([oldComment('t1_a', { edited: EDITED_AT })], {
+                    postThing: oldPost(POST, { title: '[ Removed by Reddit ]' }),
+                }),
+            { verdict: 'reddit', edited: NOT_EDITED, titled: true },
+        ],
+        [
+            'old reddit’s post under Reddit’s title, its tagline’s time of posting before its edit',
+            () => submittedAt(oldPage({ title: '[ Removed by Reddit ]', edited: EDITED_AT })),
+            { verdict: 'reddit', edited: Date.UTC(2026, 10, 28, 10), titled: true },
+        ],
+        [
+            'old reddit’s post under Reddit’s title, its tagline’s time of posting and no edit',
+            () => submittedAt(oldPage({ title: '[ Removed by Reddit ]' })),
+            { verdict: 'reddit', edited: NOT_EDITED, titled: true },
+        ],
+        [
+            'a moderator’s view of Reddit’s title, which says nothing (K2)',
+            () => page({ postTitle: '[ Removed by Reddit ]' }) + MENU,
+            { verdict: 'unknown' },
+        ],
+        [
+            'the moderators’ title on a post edited',
+            () => oldPage({ title: '[ Removed by moderator ]', edited: true }),
+            { verdict: 'removed' },
+        ],
+        ['a live post edited', () => oldPage({ text: '<p>Words</p>', edited: EDITED_AT }), { verdict: 'live' }],
+    ])('gives a check %s', (_, html, read) => {
+        expect(readOwnPostPage(html(), POST)).toEqual(read)
+    })
+
+    it('gives a watched person’s post under Reddit’s title with its author gone as deleted, and nothing more', () => {
+        expect(readOwnPostPage(page({ postTitle: '[ Removed by Reddit ]', author: '[deleted]' }), POST, true)).toEqual({
+            verdict: 'deleted',
+        })
+        expect(readOwnPostPage(oldPage({ author: '', title: '[ Removed by Reddit ]' }), POST, true)).toEqual({
+            verdict: 'deleted',
+        })
     })
 
     it('reads its own www thread page, the form the site links to, and builds none for a bad name', () => {

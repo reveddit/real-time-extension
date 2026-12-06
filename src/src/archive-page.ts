@@ -29,7 +29,14 @@ import {
 import { getMarkupConfig } from './markup-config'
 import { observe } from './dom-helpers'
 import { wordsOf } from './archive-words'
-import { dropKeptCopies, fillTombstone, removeKeptCopies, restoreTombstones, KEPT_COPY } from './archive-fill'
+import {
+    dropKeptCopies,
+    dropKeptText,
+    fillTombstone,
+    removeKeptCopies,
+    restoreTombstones,
+    KEPT_COPY,
+} from './archive-fill'
 import { MissingComments, message, NOTE } from './archive-missing'
 import { CommentPage } from './archive-listing'
 import { INVITE, ThreadInvite } from './archive-invite'
@@ -46,6 +53,7 @@ import {
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
+    ARCHIVE_TEXT_GONE,
     MAX_SAVE_BATCH,
     MAX_ASKED,
     MAX_TITLE,
@@ -211,22 +219,23 @@ class Arrival {
     // when Reddit adds to the post later; a batch that finds it gone from the
     // page, as when new reddit's next page took its place, goes by its last
     // read. What it shows is acted on as a batch goes: read live, it's kept
-    // with the comments; shown removed, by the moderators' mark or by a
+    // with the comments; shown removed, by the moderators' mark, by Reddit's
+    // own with its author kept, the ask naming its mark and the edit the page
+    // shows, which the background weighs ("Reddit's own removals"), or by a
     // banner alone, its copy is asked for and drawn under it, an ask the
     // background puts off counting as not made, and under the moderators'
     // mark with its author gone the ask says so, as a watched person's copy
     // then goes instead (finding 174); deleted by its author, its copy goes.
     // Only after a live read does a later batch act again: once a removal, a
     // banner or a deletion is acted on, or a read made nothing of the post,
-    // later reads change nothing. Reddit's own removal of a post, with its
-    // author kept, waits for its part of the plan; with its author gone, only
-    // a watched person's copy goes, as their deletion.
+    // later reads change nothing. Reddit's own removal with its author gone
+    // drops only a watched person's copy, as their deletion.
     private postLooked = false
     private postEl?: Element
     private postSeen = 0
     private postRead?: PostOnPage
     private postDue = false
-    private postDone?: 'live' | 'removed' | 'banner' | 'deleted' | 'gone'
+    private postDone?: 'live' | 'removed' | 'reddit' | 'banner' | 'deleted' | 'gone'
     private postWatch?: MutationObserver
     private postToSave?: PagePost
     // Moderators' tombstones, and comments Reddit's mark is on, by id: to ask
@@ -335,13 +344,17 @@ class Arrival {
             this.postDone ??= 'live'
             return
         }
-        // Reddit's removal with its author kept waits for its part of the plan;
-        // with the author gone it's 'gone', which drops only a watched
-        // person's copy, and the moderators' with the author gone asks saying
-        // so, as a watched person's copy goes then (finding 174)
+        // Reddit's removal with its author kept asks as a removal, naming
+        // Reddit's mark; with the author gone it's 'gone', which drops only a
+        // watched person's copy, and the moderators' with the author gone asks
+        // saying so, as a watched person's copy goes then (finding 174)
         const gone = shown?.state === 'removed' && shown.authorGone === true
         const state =
-            shown?.state === 'removed' ? (shown.byReddit ? (gone ? 'gone' : undefined) : 'removed') : shown?.state
+            shown?.state === 'removed' ? (shown.byReddit ? (gone ? 'gone' : 'reddit') : 'removed') : shown?.state
+        const reddit =
+            shown?.state === 'removed' && state === 'reddit'
+                ? { edited: shown.edited, title: shown.titled === true }
+                : undefined
         if (!state || state === this.postDone) {
             this.postDue = false
             return
@@ -359,8 +372,9 @@ class Arrival {
         message({
             action: ARCHIVE_POST_SHOW,
             post: this.ctx.post,
-            removed: state === 'removed',
+            removed: state === 'removed' || state === 'reddit',
             ...(gone && { authorGone: true }),
+            ...(reddit && { reddit }),
         }).then(answer => this.postAnswered(answer, before))
     }
 
@@ -725,6 +739,13 @@ function listen(isNewReddit: boolean) {
             const ids = request.ids.map(String)
             removeKeptCopies(ids)
             current?.forgotten(ids)
+            return
+        }
+        // Posts' kept text deleted, in this tab or another: each copy shown
+        // keeps its state, its title and any link
+        if (request?.action === ARCHIVE_TEXT_GONE) {
+            if (!Array.isArray(request.ids)) return
+            dropKeptText(request.ids.map(String))
             return
         }
         if (request?.action !== ARCHIVE_CHANGED) return

@@ -24,9 +24,11 @@ import {
     OTHER_THREAD,
     comment,
     commentPage,
+    isoSecond,
     listed,
     oldPost,
     oldProfilePage,
+    oldThread,
     postElement,
     postsFeed,
     profileBatch,
@@ -1040,5 +1042,46 @@ describe('what the background takes from a profile tab', () => {
             `https://www.reddit.com${POSTS_TAB}${BY_NEW}`,
         )
         expect(posts.copies).toEqual([expect.objectContaining({ id: postIdOf(101), title: titleOf(101), profileOnly: 'visit' })])
+    })
+
+    // Reddit's own removal on a post's own page, weighed by the edit rule
+    // (Review 37, finding 155; Review 38, finding 162)
+    it('deletes the text of their post its check finds under Reddit’s title past the edit rule, drops one in Reddit’s box alone past it, and tells Reddit’s tabs', async () => {
+        await keepPosts([postRecord(101), postRecord(100)], 'profile')
+        const told = []
+        browserMock.tabs.sendMessage = async (_, message) => told.push(message)
+        const edited = isoSecond(NOW + HOUR)
+        pages = {
+            [postIdOf(101)]: oldThread([], {
+                post: postIdOf(101),
+                postThing: oldPost(postIdOf(101), {
+                    author: OWNER,
+                    title: '[ Removed by Reddit ]',
+                    text: '<p>Edited since</p>',
+                    edited,
+                }),
+            }),
+            [postIdOf(100)]: oldThread([], {
+                post: postIdOf(100),
+                postThing: oldPost(postIdOf(100), {
+                    author: OWNER,
+                    title: titleOf(100),
+                    boxText: '[removed]',
+                    takedown: true,
+                    edited,
+                }),
+            }),
+        }
+        const checked = await ask(
+            { action: 'archive-profile-check', owner: OWNER, kind: 'posts', ids: [postIdOf(101), postIdOf(100)] },
+            `https://www.reddit.com${POSTS_TAB}${BY_NEW}`,
+        )
+        expect(checked).toMatchObject({ ok: true, verdicts: { [postIdOf(101)]: 'reddit', [postIdOf(100)]: 'deleted' } })
+        const kept = await stored('posts')
+        expect(kept[postIdOf(101)]).toMatchObject({ html: '', title: titleOf(101), byReddit: true, how: 'check' })
+        expect(kept[postIdOf(100)]).toBeUndefined()
+        await flush()
+        expect(told).toContainEqual({ action: 'archive-text-gone', ids: [postIdOf(101)] })
+        expect(told).toContainEqual({ action: 'archive-dropped', ids: [postIdOf(100)] })
     })
 })

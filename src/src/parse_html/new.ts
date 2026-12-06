@@ -35,7 +35,7 @@ import {
     utcMs,
     VIEWER_BLOCKED,
 } from '../common'
-import { CheckVerdict, EDITED_UNTIMED, NOT_EDITED } from '../archive-messages'
+import { CheckVerdict, EDITED_UNTIMED, EDIT_UNSHOWN, NOT_EDITED } from '../archive-messages'
 import { isLoginWallMessage } from '../login-wall-config'
 
 interface PublicItem {
@@ -661,21 +661,31 @@ export const buildPostThreadUrl = (subreddit: string, postId: string): string | 
 //   deleted, which a link or title-only post its author deleted may carry
 //   with no words to say so (Review 40's note after its held lows): deleted;
 // - none of these, under its own title, by a real author or by [deleted] with
-//   no banner, as a deleted account's post reads (P2, 1xwjayr): live.
-// Reddit's own removal (its title stand-in, or old reddit's admin_takedown
-// box, with the author kept) waits for its part of the plan, and reads
-// unknown, as do any other stand-in, a post Reddit hides from the reading
-// account, and a page without the post. On a moderator's view
+//   no banner, as a deleted account's post reads (P2, 1xwjayr): live;
+// - Reddit's own removal, its author kept ("Reddit's own removals"): its title
+//   stand-in, over whatever else the page shows (titled), or old reddit's
+//   admin_takedown box under the post's own title, the background weighing
+//   either by the edit rule (archive-background.ts weighPostVerdicts), with
+//   the edit the page shows of its text: old reddit's tagline's
+//   edited-timestamp, and on new reddit's markup none (EDIT_UNSHOWN): reddit.
+// Any other stand-in, Reddit's mark with the author gone, a post Reddit hides
+// from the reading account, and a page without the post read unknown. On a
+// moderator's view
 // (isModeratorView), where Reddit shows a removed post whole under its own
 // title (save 15), a mark that means removed decides (removalMarks on the
 // post's element, removalClasses on old reddit's .thing, or the moderators'
 // stand-in), so does a deletion, and anything else is unknown, never live
-// (K2). For a copy marked watched, a removal's mark with the post's author
-// gone is its author's deletion, which wins: deleted (Step 4, finding 174).
-// A removed post whose account was deleted later reads the same, and goes
-// too, which fails closed.
+// (K2), Reddit's own included, as nothing more is built for moderators. For
+// a copy marked watched, a removal's mark with the post's author gone is its
+// author's deletion, which wins: deleted (Step 4, finding 174). A removed
+// post whose account was deleted later reads the same, and goes too, which
+// fails closed.
 interface OwnPostRead {
     verdict: CheckVerdict
+    // With 'reddit': the edit the page shows of the post's text, and whether
+    // Reddit's title marks it
+    edited: number
+    titled: boolean
     // A moderator's mark that means removed
     marked: boolean
     // A removal's mark with the post's author gone: the moderators' or
@@ -692,7 +702,7 @@ const classesOf = (tagAttrs: string) => decodeEntities(ownAttr(lowercaseAttrs(ta
 // is gone, and whether Reddit's banner is on it
 const newRedditPostVerdict = (title: string, author: string, authorGone: boolean, banner: boolean): CheckVerdict => {
     if (!title || author === VIEWER_BLOCKED) return 'unknown'
-    if (isRedditRemovalText(title)) return 'unknown'
+    if (isRedditRemovalText(title)) return authorGone ? 'unknown' : 'reddit'
     if (isModeratorTitleStandIn(title)) return 'removed'
     if (isTitleStandIn(title)) return 'unknown'
     if (banner) return authorGone ? 'deleted' : 'held'
@@ -717,6 +727,8 @@ const newRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
         const marked = hasRemovalMark(m[1], removalMarks)
         return {
             verdict: newRedditPostVerdict(title, author, authorGone, banner),
+            edited: EDIT_UNSHOWN,
+            titled: isRedditRemovalText(title),
             marked,
             goneMark: authorGone && (isRedditRemovalText(title) || isModeratorTitleStandIn(title) || marked),
         }
@@ -727,6 +739,14 @@ const newRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
 // post removed and then deleted has (P2, save 65), by the post in its address
 const DIV_OPEN_REGEX = /<div(?![\w-])([^>]*)>/gi
 const A_OPEN_REGEX = /<a(?![\w-])([^>]*)>/gi
+// The edit its tagline shows of its text: old reddit's "last edited" time
+// (time.edited-timestamp, save 05), none, or one whose time doesn't read
+const TIME_OPEN_REGEX = /<time(?![\w-])([^>]*)>/gi
+const oldRedditPostEdit = (own: string): number => {
+    const edit = [...own.matchAll(TIME_OPEN_REGEX)].find(tag => classesOf(tag[1]).includes('edited-timestamp'))
+    if (!edit) return NOT_EDITED
+    return utcMs(ownAttr(lowercaseAttrs(edit[1]), 'datetime')) || EDITED_UNTIMED
+}
 const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined => {
     const markup = getMarkupConfig()
     for (const m of html.matchAll(DIV_OPEN_REGEX)) {
@@ -749,7 +769,8 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
         const verdict = ((): CheckVerdict => {
             if (!title || author === VIEWER_BLOCKED) return 'unknown'
             // Reddit's own, with the author kept, over the "[removed]" its box holds
-            if (isRedditRemovalText(title) || (!authorGone && takedown)) return 'unknown'
+            if (!authorGone && (isRedditRemovalText(title) || takedown)) return 'reddit'
+            if (isRedditRemovalText(title)) return 'unknown'
             if (isModeratorTitleStandIn(title) || (boxWords === '[removed]' && !takedown)) return 'removed'
             if (boxWords === '[deleted]') return 'deleted'
             if (isTitleStandIn(title) || takedown || boxWords) return 'unknown'
@@ -764,21 +785,34 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
                 boxWords === '[removed]' ||
                 takedown ||
                 marked)
-        return { verdict, marked, goneMark }
+        return { verdict, edited: oldRedditPostEdit(own), titled: isRedditRemovalText(title), marked, goneMark }
     }
     return undefined
 }
 const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
 // Whether a page was served for the post: its own element is on it
 export const postPageServed = (html: string, postId: string): boolean => !!ownPostOf(html, postId)
-export const readOwnPost = (html: string, postId: string, watched = false): CheckVerdict => {
-    const read = ownPostOf(html, postId)
-    if (!read) return 'unknown'
-    if (watched && read.goneMark) return 'deleted'
-    if (!isModeratorView(html)) return read.verdict
-    if (read.marked) return 'removed'
-    return read.verdict === 'removed' || read.verdict === 'deleted' ? read.verdict : 'unknown'
+// The verdict, and with 'reddit' the edit the page shows of the post's text
+// and whether Reddit's title marks it (titled)
+export interface OwnPostPage {
+    verdict: CheckVerdict
+    edited?: number
+    titled?: boolean
 }
+export const readOwnPostPage = (html: string, postId: string, watched = false): OwnPostPage => {
+    const read = ownPostOf(html, postId)
+    if (!read) return { verdict: 'unknown' }
+    if (watched && read.goneMark) return { verdict: 'deleted' }
+    if (!isModeratorView(html)) {
+        return read.verdict === 'reddit'
+            ? { verdict: 'reddit', edited: read.edited, titled: read.titled }
+            : { verdict: read.verdict }
+    }
+    if (read.marked) return { verdict: 'removed' }
+    return { verdict: read.verdict === 'removed' || read.verdict === 'deleted' ? read.verdict : 'unknown' }
+}
+export const readOwnPost = (html: string, postId: string, watched = false): CheckVerdict =>
+    readOwnPostPage(html, postId, watched).verdict
 
 // The challenge is a string-doubling puzzle served instead of the real page:
 // solution string in await(async e=>e+e)("..."), token in a hidden input.

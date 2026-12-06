@@ -13,9 +13,25 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { parseHTML, DOMParser } from 'linkedom'
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
 import { res } from '../mocks/responses.js'
-import { POST, commentPage, oldPost, oldPostsPage, postElement, postsBatch, postsFeed } from '../reddit-markup.js'
+import {
+    POST,
+    commentPage,
+    isoSecond,
+    oldPost,
+    oldPostsPage,
+    oldThread,
+    postElement,
+    postsBatch,
+    postsFeed,
+} from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { LISTED_AFTER_MS, LISTING_CHECKS_PER_HOUR, MAX_GAPS, SEND_EVERY_MS } from '../../src/src/archive-messages'
+import {
+    EDIT_UNSHOWN,
+    LISTED_AFTER_MS,
+    LISTING_CHECKS_PER_HOUR,
+    MAX_GAPS,
+    SEND_EVERY_MS,
+} from '../../src/src/archive-messages'
 import { handleArchiveMessage, _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
@@ -213,10 +229,67 @@ describe('the copies a new posts page shows, and what its checks found (showList
     it('keeps a known removal its author deleted afterwards, and takes a later banner alone for nothing', async () => {
         await keepPosts([record(100)], 'new')
         await recordPostChecks('pics', { [idOf(100)]: 'removed' }, NOW)
-        expect(await recordPostChecks('pics', { [idOf(100)]: 'deleted' }, NOW + HOUR)).toEqual({ shown: [], dropped: [] })
+        expect(await recordPostChecks('pics', { [idOf(100)]: 'deleted' }, NOW + HOUR)).toEqual({
+            shown: [],
+            dropped: [],
+            textGone: [],
+        })
         await recordPostChecks('pics', { [idOf(100)]: 'held' }, NOW + HOUR)
         expect((await stored())[idOf(100)]).toMatchObject({ removedAt: NOW, how: 'check' })
         expect((await stored())[idOf(100)].goneAt).toBeUndefined()
+    })
+
+    // A check that read Reddit's title, with the edit its page showed
+    // (retitled): the kept text of a copy past the edit rule deleted as it's
+    // marked, unless it was a known removal (Review 37, findings 155 and 157)
+    it('deletes the kept text of a post its check found under Reddit’s title past the edit rule, unless it was a known removal', async () => {
+        await keepPosts(
+            [...range(100, 104).map(n => record(n)), record(105, { author: 'watched_one' }), record(99, { html: '' })],
+            'new',
+        )
+        await markWatched('watched_one')
+        await recordPostChecks('pics', { [idOf(104)]: 'removed' }, NOW)
+        const verdicts = Object.fromEntries(range(99, 105).map(n => [idOf(n), 'reddit']))
+        const retitled = {
+            [idOf(99)]: NOW - HOUR,
+            [idOf(105)]: EDIT_UNSHOWN,
+            [idOf(104)]: NOW - HOUR,
+            [idOf(103)]: NOW - HOUR,
+            [idOf(102)]: timeOf(102),
+            [idOf(101)]: EDIT_UNSHOWN,
+        }
+        const { shown, dropped, textGone } = await recordPostChecks('pics', verdicts, NOW + HOUR, retitled)
+        expect(shown.map(post => post.id).sort()).toEqual(range(99, 105).map(idOf).sort())
+        expect(dropped).toEqual([])
+        expect(textGone.sort()).toEqual([idOf(103), idOf(105)])
+        const kept = await stored()
+        for (const n of [105, 103]) {
+            expect(kept[idOf(n)]).toMatchObject({
+                html: '',
+                title: titleOf(n),
+                removedAt: NOW + HOUR,
+                how: 'check',
+                byReddit: true,
+            })
+        }
+        // Edited before it was read, not marked watched on new reddit's markup, or Reddit's box alone
+        for (const n of [102, 101, 100]) {
+            expect(kept[idOf(n)]).toMatchObject({ html: `<p>${wordsOf(n)}</p>`, removedAt: NOW + HOUR, byReddit: true })
+        }
+        expect(kept[idOf(104)]).toMatchObject({
+            html: `<p>${wordsOf(104)}</p>`,
+            removedAt: NOW,
+            how: 'check',
+            byReddit: true,
+        })
+        // A post kept with no text has none to delete
+        expect(kept[idOf(99)]).toMatchObject({ html: '', removedAt: NOW + HOUR, byReddit: true })
+        expect(kept[idOf(103)].bytes).toBeLessThan(kept[idOf(102)].bytes)
+        expect(await archiveUsage()).toEqual({
+            comments: 0,
+            posts: 7,
+            bytes: Object.values(kept).reduce((sum, post) => sum + post.bytes, 0),
+        })
     })
 })
 
@@ -503,6 +576,51 @@ describe('a community’s new posts on new reddit, read again', () => {
             asked: true,
         })
         expect(labelOf(102)).toBe('Removed by moderators')
+    })
+
+    // Review 38, finding 162, and low 171: a copy drawn grey with its text,
+    // whose check reads Reddit's title past the edit rule, shows red with its
+    // title alone; and one another tab's check took the text of keeps its
+    // state, losing its text
+    it('shows a copy its check finds under Reddit’s title past the edit rule red with its title alone, and one whose text another tab’s check took in its state', async () => {
+        await load(feed(range(100, 104)))
+        vi.setSystemTime(NOW + 2 * HOUR)
+        pages = {
+            // As www serves an account set to old reddit, its tagline showing the edit (held low 163)
+            [idOf(103)]: oldThread([], {
+                post: idOf(103),
+                postThing: oldPost(idOf(103), {
+                    author: 'poster',
+                    title: '[ Removed by Reddit ]',
+                    text: '<p>Edited since</p>',
+                    edited: isoSecond(NOW + HOUR),
+                }),
+            }),
+            [idOf(101)]: postPage(101, { author: '[unavailable]' }),
+        }
+        await load(feed([104, 102, 100]))
+        await run(2000)
+        expect(requests).toEqual([103, 101].map(idOf))
+        const text = n => rootOf(copyOf(n).host).querySelector('.body')
+        expect(labelOf(103)).toBe('Removed by Reddit')
+        expect(text(103).hidden).toBe(true)
+        expect(text(103).textContent).toBe('')
+        expect(copyOf(103).text).toContain(titleOf(103))
+        expect(rootOf(copyOf(103).host).querySelector('.fold')).toBeNull()
+        expect((await stored())[idOf(103)]).toMatchObject({ html: '', how: 'check', byReddit: true })
+        // Its check said nothing: grey, its text there, until another tab's check takes it
+        expect(labelOf(101)).toBe('Removed or deleted')
+        expect(text(101).textContent).toContain(wordsOf(101))
+        // Folded by its button, it opens as its text goes, with nothing left to fold
+        rootOf(copyOf(101).host).querySelector('.fold').click()
+        expect(rootOf(copyOf(101).host).querySelector('.copy').classList.contains('folded')).toBe(true)
+        tell({ action: 'archive-text-gone', ids: [idOf(101)] })
+        expect(rootOf(copyOf(101).host).querySelector('.copy').classList.contains('folded')).toBe(false)
+        expect(text(101).hidden).toBe(true)
+        expect(text(101).textContent).toBe('')
+        expect(rootOf(copyOf(101).host).querySelector('.fold')).toBeNull()
+        expect(labelOf(101)).toBe('Removed or deleted')
+        expect(copyOf(101).text).toContain(titleOf(101))
     })
 
     it('judges each batch Reddit adds as the person scrolls on its own, never the seam, with no checks past the load’s 3', async () => {

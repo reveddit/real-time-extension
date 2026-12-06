@@ -27,10 +27,10 @@ import {
     FetchHtml,
     isCaptchaPage,
     isSolvedChallengeUrl,
-    OwnCommentRead,
+    OwnPostPage,
     postPageServed,
     readOwnComment,
-    readOwnPost,
+    readOwnPostPage,
     solveChallenge,
 } from './parse_html/new'
 import {
@@ -108,7 +108,7 @@ export const inReadTurn = async <T>(read: () => Promise<T>): Promise<T | 'busy'>
 
 // One comment's own page, and what its element says; or a post's (Step 3),
 // named as its own post, its thread page, and what its element says there
-// (parse_html/new.ts readOwnPost), for a copy marked watched by its rule for
+// (parse_html/new.ts readOwnPostPage), for a copy marked watched by its rule for
 // a watched person's post (finding 174). A page served for another comment or
 // post, or none, moves the signed-out fetcher to its next route. The full
 // page, not page-verify's svc partial, which isn't measured to carry the
@@ -119,7 +119,7 @@ const readOwnPage = async (
     post: string,
     subreddit: string,
     watched: boolean,
-): Promise<OwnCommentRead> => {
+): Promise<OwnPostPage> => {
     const isPost = id === post
     const url = isPost
         ? buildPostThreadUrl(subreddit, post)
@@ -128,8 +128,8 @@ const readOwnPage = async (
     const servedFor = isPost
         ? (html: string) => postPageServed(html, id)
         : (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
-    const readPage = (html: string): OwnCommentRead =>
-        isPost ? { verdict: readOwnPost(html, id, watched) } : readOwnComment(html, id)
+    const readPage = (html: string): OwnPostPage =>
+        isPost ? readOwnPostPage(html, id, watched) : readOwnComment(html, id)
     const html = await fetchHtml(url, servedFor)
     const read = readPage(html)
     if (read.verdict !== 'unknown' || servedFor(html)) return read
@@ -368,11 +368,13 @@ const loginReader = async (): Promise<WatchReader | 'resting'> =>
 
 // The verdicts, and for each 'reddit' the edit its page showed, which the
 // background weighs before it answers (archive-background.ts checkThread),
-// with how many pages it read, which a listing's hourly cap counts
+// and the posts Reddit's title marked (retitled), which no edit undoes, with
+// how many pages it read, which a listing's hourly cap counts
 type OwnPagesRead =
     | {
           verdicts: Record<string, CheckVerdict>
           edits: Record<string, number>
+          retitled: string[]
           later: string[]
           reads: number
           stopped?: CheckStop
@@ -399,6 +401,7 @@ export const readOwnPages = async (
     checking = true
     const verdicts: Record<string, CheckVerdict> = {}
     const edits: Record<string, number> = {}
+    const retitled: string[] = []
     const posts = new Map(comments.map(c => [c.id, c.post]))
     let reads = 0
     try {
@@ -413,26 +416,33 @@ export const readOwnPages = async (
             const comment = queue[0]
             const { id, post, subreddit, watched } = comment
             await awaitReadGap()
-            if (!(await stillWanted())) return { verdicts, edits, later: left(), reads, stopped: 'off' }
+            if (!(await stillWanted())) return { verdicts, edits, retitled, later: left(), reads, stopped: 'off' }
             if (isCycleInFlight() || (await isViewerConnecting())) {
-                return { verdicts, edits, later: left(), reads, stopped: 'busy' }
+                return { verdicts, edits, retitled, later: left(), reads, stopped: 'busy' }
             }
-            if (await isRateLimitedNow()) return { verdicts, edits, later: left(), reads, stopped: 'resting' }
+            if (await isRateLimitedNow()) return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
             const reader = await readerFor(subreddit, signedOutFetch)
-            if (typeof reader === 'string') return { verdicts, edits, later: left(), reads, stopped: reader }
+            if (typeof reader === 'string') return { verdicts, edits, retitled, later: left(), reads, stopped: reader }
             noteRead()
             reads++
             try {
-                const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit, watched === true)
+                const { verdict, edited, titled } = await readOwnPage(
+                    reader.fetchHtml,
+                    id,
+                    post,
+                    subreddit,
+                    watched === true,
+                )
                 queue.shift()
                 verdicts[id] = verdict
                 if (edited !== undefined) edits[id] = edited
+                if (titled) retitled.push(id)
             } catch (err) {
                 // A 429 rests monitoring too
-                if (noteRateLimited(err)) return { verdicts, edits, later: left(), reads, stopped: 'resting' }
+                if (noteRateLimited(err)) return { verdicts, edits, retitled, later: left(), reads, stopped: 'resting' }
                 if (err instanceof SignedInRefusal && err.why === 'blocked') {
                     await rest(reader)
-                    return { verdicts, edits, later: left(), reads, stopped: 'failed' }
+                    return { verdicts, edits, retitled, later: left(), reads, stopped: 'failed' }
                 }
                 const refusal = pageRefusal(err)
                 if (refusal === 'gone') {
@@ -456,16 +466,17 @@ export const readOwnPages = async (
                     return {
                         verdicts,
                         edits,
+                        retitled,
                         later: unread.filter(other => posts.get(other) !== post),
                         reads,
                         gated: true,
                     }
                 }
                 // No page came back: the rest wait for another check
-                return { verdicts, edits, later: left(), reads, stopped: 'failed' }
+                return { verdicts, edits, retitled, later: left(), reads, stopped: 'failed' }
             }
         }
-        return { verdicts, edits, later, reads }
+        return { verdicts, edits, retitled, later, reads }
     } finally {
         checking = false
     }
