@@ -353,9 +353,13 @@ export const watchReader = async (): Promise<WatchReader | 'signed_out' | 'resti
             rest: () => rest({ as: 'viewer', viewer }),
         }
     }
-    if (isResting(await readRest(CHECK_REST_LOGIN_KEY))) return 'resting'
-    return { as: 'login', fetchJson: url => fetchJsonLoggedIn(url, WATCH_KIND), rest: () => rest({ as: 'login' }) }
+    return loginReader()
 }
+// The person's own login, unless it rests
+const loginReader = async (): Promise<WatchReader | 'resting'> =>
+    isResting(await readRest(CHECK_REST_LOGIN_KEY))
+        ? 'resting'
+        : { as: 'login', fetchJson: url => fetchJsonLoggedIn(url, WATCH_KIND), rest: () => rest({ as: 'login' }) }
 
 // The verdicts, and for each 'reddit' the edit its page showed, which the
 // background weighs before it answers (archive-background.ts checkThread),

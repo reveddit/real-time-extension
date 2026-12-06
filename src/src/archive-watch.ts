@@ -69,7 +69,7 @@ import {
     writeQueuedChecks,
     writeWatched,
 } from './archive-background'
-import { awaitReadGap, hasBrowserLogin, inReadTurn, noteRead, watchReader } from './archive-check'
+import { awaitReadGap, hasBrowserLogin, inReadTurn, noteRead, watchReader, WatchReader } from './archive-check'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // How far back a read reaches and judges (W-d)
@@ -656,12 +656,11 @@ const round = async () => {
     await inReadTurn(() => readDue(person, left, resetAt))
 }
 
-// A due person's read, in the checks' turn, and what follows from it
-const readDue = async (person: WatchedPerson, left: number, resetAt: number) => {
-    const stillWanted = wantedSince(resetAt)
-    const reader = await watchReader()
-    if (typeof reader === 'string') return
-    const paced: FetchJson = async url => {
+// A watch read's fetch as the account given: each page after the checks'
+// gap, the round's gates asked again first, and counted in the hour's reads
+const pacedAs =
+    (as: WatchReader, person: WatchedPerson, stillWanted: () => Promise<boolean>): FetchJson =>
+    async url => {
         await awaitReadGap()
         if (
             !(await stillWanted()) ||
@@ -673,37 +672,49 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
         }
         await takeRead()
         noteRead()
-        return reader.fetchJson(url)
+        return as.fetchJson(url)
     }
+
+// A watch read whose first page got no listing from the account given
+const noListing = async (
+    person: WatchedPerson,
+    as: WatchReader,
+    { status, error }: { status: number; error: string },
+    stillWanted: () => Promise<boolean>,
+) => {
+    const blocked = error === BLOCK_PAGE_ERROR
+    // Gone, or refused for the profile, as a suspended account's is: a 403
+    // that isn't the edge's block page
+    if (status === 404 || status === 410 || (status === 403 && !blocked)) {
+        await answered()
+        return pause(person, stillWanted, `its listing answered ${status}`)
+    }
+    // A 429 rests every read of Reddit's; the edge's block page in both
+    // cache modes, that account's checks and watch reads
+    if (status === 429) noteRateLimited(new Error('www.reddit.com request failed: 429'))
+    if (blocked) await as.rest()
+    const refused = await refuse(person)
+    dlog(
+        'feed',
+        `[reveddit] personal archive: a watch read ${as.as === 'viewer' ? 'as the second account' : 'with the login'} ` +
+            `got no listing (${error}); the next round waits ${waitAfter(refused) / MINUTE_MS} minutes`,
+    )
+}
+
+// A due person's read, in the checks' turn, and what follows from it
+const readDue = async (person: WatchedPerson, left: number, resetAt: number) => {
+    const stillWanted = wantedSince(resetAt)
+    const reader = await watchReader()
+    if (typeof reader === 'string') return
     const readAt = Date.now()
     let read: PersonRead
     try {
-        read = await readPerson(person.name, paced, readAt, left)
+        read = await readPerson(person.name, pacedAs(reader, person, stillWanted), readAt, left)
     } catch (err) {
         if (err instanceof RoundStop) return
         throw err
     }
-    if (read.failed) {
-        const { status, error } = read.failed
-        const blocked = error === BLOCK_PAGE_ERROR
-        // Gone, or refused for the profile, as a suspended account's is: a 403
-        // that isn't the edge's block page
-        if (status === 404 || status === 410 || (status === 403 && !blocked)) {
-            await answered()
-            return pause(person, stillWanted, `its listing answered ${status}`)
-        }
-        // A 429 rests every read of Reddit's; the edge's block page in both
-        // cache modes, that account's checks and watch reads
-        if (status === 429) noteRateLimited(new Error('www.reddit.com request failed: 429'))
-        if (blocked) await reader.rest()
-        const refused = await refuse(person)
-        dlog(
-            'feed',
-            `[reveddit] personal archive: a watch read ${reader.as === 'viewer' ? 'as the second account' : 'with the login'} ` +
-                `got no listing (${error}); the next round waits ${waitAfter(refused) / MINUTE_MS} minutes`,
-        )
-        return
-    }
+    if (read.failed) return noListing(person, reader, read.failed, stillWanted)
     await answered()
     if (read.off) return
     // Empty in both tabs, as a profile hidden whole answers (W3), at the
