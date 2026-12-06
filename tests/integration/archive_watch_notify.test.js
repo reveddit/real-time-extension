@@ -240,6 +240,39 @@ describe('a watch notification', () => {
         expect(notices).toHaveLength(1)
     })
 
+    it('tells what Reddit’s own stand-in in a read shows removed, a comment and a post in one, once', async () => {
+        signIn()
+        await keepComments(copies('someone', ['t1_c1']))
+        await keepTheirPosts('someone', ['t3_p1'])
+        await watching([{ name: 'someone', since: SINCE }])
+        const theirListings = () => {
+            const standIn = '[ Removed by Reddit ]'
+            pages['someone/comments'] = [
+                listing('t1', [
+                    jsonComment('someone', 't1_c1', {
+                        body: standIn,
+                        body_html: `<div class="md"><p>${standIn}</p>\n</div>`,
+                        edited: false,
+                    }),
+                ]),
+            ]
+            pages['someone/submitted'] = [listing('t3', [jsonPost('someone', 't3_p1', { title: standIn })])]
+        }
+        theirListings()
+        await watchRound()
+        const found = { removedAt: expect.any(Number), how: 'listing', byReddit: true }
+        expect(await stored('comments', 't1_c1')).toMatchObject(found)
+        expect(await stored('posts', 't3_p1')).toMatchObject(found)
+        expect(messages()).toEqual(['u/someone: 1 post and 1 comment removed'])
+        // Their next read shows them so still: told once
+        requests = []
+        await watching([{ name: 'someone', since: SINCE, readAt: Date.now() - 7 * HOUR }])
+        theirListings()
+        await watchRound()
+        expect(reads()).toEqual(['someone/comments', 'someone/submitted'])
+        expect(notices).toHaveLength(1)
+    })
+
     it('tells what a round’s checks of a person find removed, by moderators or by Reddit, in one', async () => {
         await readSomeone(['t1_c1', 't1_c2'])
         pages.t1_c1 = removedPage('t1_c1')

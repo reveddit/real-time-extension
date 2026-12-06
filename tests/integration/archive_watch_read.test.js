@@ -9,6 +9,9 @@
 // 0's saves 74 and 75 (a person's comments.json and submitted.json), with
 // made-up words.
 
+// Reddit's own stand-in, as a comment's words or a post's title or text, is
+// Reddit's removal of it, weighed by the edit rule ("Reddit's own removals").
+
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
@@ -17,6 +20,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { EDITED_UNTIMED, NOT_EDITED } from '../../src/src/archive-messages'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
     clearArchive,
@@ -264,11 +268,12 @@ describe('a comment of a watched person’s listing', () => {
         ['words its author erased', { body: '[deleted]' }, 'deleted'],
         ['words its author erased, as Reddit’s removal reads', { body: '[removed]' }, 'deleted'],
         ['words its author erased, in another case', { body: ' [Deleted] ' }, 'deleted'],
-        ['Reddit’s own stand-in, which waits for its part of the plan', { body: '[ Removed by Reddit ]' }, 'listed'],
+        ['Reddit’s own stand-in in someone else’s', { author: 'other', body: '[ Removed by Reddit ]' }, 'listed'],
+        ['a moderator’s view of Reddit’s own stand-in', { body: '[ Removed by Reddit ]', removed: true }, 'listed'],
         [
-            'Reddit’s own longer stand-in',
-            { body: '[ Removed by Reddit on account of violating the [content policy](/help/contentpolicy). ]' },
-            'listed',
+            'Reddit’s own stand-in across a block',
+            { author: '[unavailable]', body: '[ Removed by Reddit ]' },
+            'unavailable',
         ],
         ['no words', { body: '' }, 'listed'],
         ['words Reddit didn’t render', { body_html: null }, 'listed'],
@@ -286,6 +291,35 @@ describe('a comment of a watched person’s listing', () => {
     ])('is nothing to keep as %s', (_, changes, kind) => {
         expect(read(changes)).toEqual({ kind })
     })
+
+    it.each([
+        ['not edited', {}, NOT_EDITED],
+        [
+            'in its longer form',
+            { body: '[ Removed by Reddit on account of violating the [content policy](/help/contentpolicy). ]' },
+            NOT_EDITED,
+        ],
+        ['in another case, its spaces squashed', { body: ' [ removed  by reddit ] ' }, NOT_EDITED],
+        ['edited at a time', { edited: (NOW - MINUTE) / 1000 }, NOW - MINUTE],
+        ['edited, given no time', { edited: true }, EDITED_UNTIMED],
+        ['with no edit given', { edited: undefined }, EDITED_UNTIMED],
+        ['edited at no time', { edited: 0 }, EDITED_UNTIMED],
+        ['edited at a time given as words', { edited: String((NOW - MINUTE) / 1000) }, EDITED_UNTIMED],
+    ])(
+        'reads Reddit’s own stand-in for its words, %s, as Reddit’s removal with the edit given',
+        (_, changes, edited) => {
+            expect(
+                read({
+                    body: '[ Removed by Reddit ]',
+                    body_html: '<div class="md"><p>[ Removed by Reddit ]</p>\n</div>',
+                    ...changes,
+                }),
+            ).toEqual({
+                kind: 'reddit',
+                mark: edited,
+            })
+        },
+    )
 
     it('is nothing to keep where Reddit gives no item at all', () => {
         expect(commentOfJson(null, 'someone', NOW)).toEqual({ kind: 'listed' })
@@ -344,23 +378,12 @@ describe('a post of a watched person’s listing', () => {
         ['removed some other way', { removed_by_category: 'content_takedown' }, 'held'],
         ['removed by Reddit, its title kept', { removed_by_category: 'reddit' }, 'held'],
         [
-            'Reddit’s title in place of its own',
-            { title: '[ Removed by Reddit ]', removed_by_category: 'moderator' },
-            'listed',
-        ],
-        [
             'Reddit’s title, deleted since by its author',
             { title: '[ Removed by Reddit ]', removed_by_category: 'author' },
             'deleted',
         ],
-        [
-            'Reddit’s stand-in for its text',
-            {
-                selftext: '[ Removed by Reddit on account of violating the content policy. ]',
-                removed_by_category: 'moderator',
-            },
-            'listed',
-        ],
+        ['Reddit’s title, someone else’s', { author: 'other', title: '[ Removed by Reddit ]' }, 'listed'],
+        ['a moderator’s view of Reddit’s title', { title: '[ Removed by Reddit ]', removed: true }, 'listed'],
         ['a stand-in for its text, none set', { selftext: '[removed]' }, 'listed'],
         ['a stand-in for its text, deleted, none set', { selftext: '[deleted]' }, 'listed'],
         ['the moderators’ title, none set', { title: '[ Removed by moderator ]' }, 'listed'],
@@ -374,6 +397,40 @@ describe('a post of a watched person’s listing', () => {
         ['no time made', { created_utc: null }, 'listed'],
     ])('reads %s', (_, changes, kind) => {
         expect(read(changes)).toEqual({ kind })
+    })
+
+    it.each([
+        ['Reddit’s title in place of its own', { title: '[ Removed by Reddit ]' }, { edited: NOT_EDITED, title: true }],
+        [
+            'Reddit’s title, as moderators removed it first, its mark winning',
+            { title: '[ Removed by Reddit ]', removed_by_category: 'moderator', selftext: '[removed]' },
+            { edited: NOT_EDITED, title: true },
+        ],
+        [
+            'Reddit’s title, its text edited at a time',
+            { title: '[ Removed by Reddit ]', edited: (NOW - MINUTE) / 1000 },
+            { edited: NOW - MINUTE, title: true },
+        ],
+        [
+            'Reddit’s title, its text edited at no time given',
+            { title: '[ Removed by Reddit ]', edited: true },
+            { edited: EDITED_UNTIMED, title: true },
+        ],
+        [
+            'Reddit’s stand-in for its text',
+            {
+                selftext: '[ Removed by Reddit on account of violating the content policy. ]',
+                removed_by_category: 'moderator',
+            },
+            { edited: NOT_EDITED, title: false },
+        ],
+        [
+            'Reddit’s stand-in for its text, none set, edited at a time',
+            { selftext: '[ Removed by Reddit ]', edited: (NOW - MINUTE) / 1000 },
+            { edited: NOW - MINUTE, title: false },
+        ],
+    ])('reads %s as Reddit’s removal, with the edit given', (_, changes, mark) => {
+        expect(read(changes)).toEqual({ kind: 'reddit', mark })
     })
 })
 
@@ -939,4 +996,147 @@ describe('a read of a watched person', () => {
         changeAtRead(reads, STOPPED)
         expect(await readPerson('someone', fetchJson, NOW)).toMatchObject({ kept: 1, missing: [], off: true })
     })
+
+    // Reddit's own stand-in (Step 4's JSON): Reddit's removal of a copy, under
+    // the edit rule against when its words were last read (readAt, 2 hours
+    // before the read, as the copies here were)
+    const STAND_IN = '[ Removed by Reddit ]'
+    const redditComment = (id, changes = {}) =>
+        jsonComment(id, { body: STAND_IN, body_html: `<div class="md"><p>${STAND_IN}</p>\n</div>`, ...changes })
+    const secondsAt = at => at / 1000
+
+    it('marks a comment of theirs under Reddit’s stand-in Reddit’s removal, found by the listing, and drops one edited since its words were read, telling Reddit tabs', async () => {
+        await keepComments(
+            ['t1_r1', 't1_r2', 't1_r3', 't1_r4', 't1_r5', 't1_r7'].map(id => comment(id)),
+            new Map(),
+            'thread',
+            MARKS,
+        )
+        // Kept only while watching, never read on a page
+        await keepComments([comment('t1_r6')], new Map(), 'watch', MARKS)
+        // Known removals, by a moderator's tombstone a day ago
+        await showCopies('t3_post', ['t1_r5', 't1_r7'], NOW - DAY, 'thread')
+        const visited = (await stored('threads', 'post')).t3_post.lastVisit
+        const { fetchJson } = reading({
+            comments: [
+                page('t1', [
+                    redditComment('t1_r1'),
+                    // Edited before its words were read
+                    redditComment('t1_r2', { edited: secondsAt(NOW - 3 * HOUR) }),
+                    // Edited since, at a time and at none given
+                    redditComment('t1_r3', { edited: secondsAt(NOW - HOUR) }),
+                    redditComment('t1_r4', { edited: true }),
+                    redditComment('t1_r5'),
+                    redditComment('t1_r6'),
+                    // A watched person's known removal edited since: their erasure wins
+                    redditComment('t1_r7', { edited: secondsAt(NOW - HOUR) }),
+                    // Never kept: nothing is
+                    redditComment('t1_unkept'),
+                ]),
+            ],
+        })
+        const read = await readPerson('someone', fetchJson, NOW)
+        expect(read).toMatchObject({ listed: 8, kept: 0, dropped: 3, missing: [] })
+        expect([...read.removed].sort()).toEqual(['t1_r1', 't1_r2', 't1_r6'])
+        const comments = await stored('comments')
+        for (const id of ['t1_r1', 't1_r2', 't1_r6']) {
+            expect(comments[id]).toMatchObject({
+                removedAt: NOW,
+                how: 'listing',
+                byReddit: true,
+                html: `<p>Words of ${id}</p>`,
+                readAt: NOW - 2 * HOUR,
+            })
+        }
+        // A known removal keeps when and how, taking Reddit's label
+        expect(comments.t1_r5).toMatchObject({ removedAt: NOW - DAY, how: 'thread', byReddit: true })
+        expect(Object.keys(comments).sort()).toEqual(['t1_r1', 't1_r2', 't1_r5', 't1_r6'])
+        // As no page was read, its thread's last visit doesn't move
+        expect((await stored('threads', 'post')).t3_post.lastVisit).toBe(visited)
+        await vi.waitFor(() => expect(told).toEqual([{ action: 'archive-dropped', ids: ['t1_r3', 't1_r4', 't1_r7'] }]))
+        // Their next read shows it still: found already, so nothing new
+        const again = reading({ comments: [page('t1', [redditComment('t1_r1')])] })
+        expect(await readPerson('someone', again.fetchJson, NOW + HOUR)).toMatchObject({ removed: [], dropped: 0 })
+        expect((await stored('comments')).t1_r1).toMatchObject({ removedAt: NOW, how: 'listing', byReddit: true })
+    })
+
+    it('marks a post of theirs under Reddit’s title or text stand-in Reddit’s removal, deleting its text or its copy where the edit rule says, and tells Reddit tabs', async () => {
+        await keepPosts(
+            ['t3_r1', 't3_r2', 't3_r3', 't3_r4', 't3_r5'].map(id => post(id)),
+            'thread',
+            MARKS,
+        )
+        await showPost('t3_r5', true, NOW - DAY)
+        const since = secondsAt(NOW - HOUR)
+        const { fetchJson } = reading({
+            posts: [
+                page('t3', [
+                    // Reddit's title, as moderators removed it first: Reddit's mark wins
+                    jsonPost('t3_r1', { title: STAND_IN, removed_by_category: 'moderator', selftext: '[removed]' }),
+                    // Reddit's title, its text edited since it was read: its text goes, the post marked
+                    jsonPost('t3_r2', { title: STAND_IN, edited: since }),
+                    // Reddit's stand-in for its text alone, edited since: its author's erasure
+                    jsonPost('t3_r3', { selftext: STAND_IN, edited: since }),
+                    // The same, not edited: Reddit's removal
+                    jsonPost('t3_r4', { selftext: STAND_IN }),
+                    // A known removal under Reddit's title, edited since: as it was, taking Reddit's label
+                    jsonPost('t3_r5', { title: STAND_IN, edited: since }),
+                    jsonPost('t3_unkept', { title: STAND_IN }),
+                ]),
+            ],
+        })
+        expect(await readPerson('someone', fetchJson, NOW)).toMatchObject({
+            listed: 6,
+            kept: 0,
+            removed: ['t3_r1', 't3_r2', 't3_r4'],
+            dropped: 1,
+            missing: [],
+        })
+        const posts = await stored('posts')
+        const title = 'Why did the Romans build roads?'
+        expect(posts.t3_r1).toMatchObject({
+            removedAt: NOW,
+            how: 'listing',
+            byReddit: true,
+            title,
+            html: '<p>Text</p>',
+            readAt: NOW - 2 * HOUR,
+        })
+        expect(posts.t3_r2).toMatchObject({ removedAt: NOW, how: 'listing', byReddit: true, title, html: '' })
+        expect(posts.t3_r3).toBeUndefined()
+        expect(posts.t3_r4).toMatchObject({ removedAt: NOW, how: 'listing', byReddit: true, html: '<p>Text</p>' })
+        expect(posts.t3_r5).toMatchObject({ removedAt: NOW - DAY, how: 'thread', byReddit: true, html: '<p>Text</p>' })
+        expect(posts.t3_unkept).toBeUndefined()
+        await vi.waitFor(() =>
+            expect(told).toEqual([
+                { action: 'archive-dropped', ids: ['t3_r3'] },
+                { action: 'archive-text-gone', ids: ['t3_r2'] },
+            ]),
+        )
+    })
+
+    // Read before the walk, after it, then in the posts' turn and the comments'
+    it.each([
+        ['before its posts’ turn', 2, []],
+        ['between its posts’ turn and its comments’', 3, ['t3_r1']],
+    ])(
+        'marks and drops nothing more under Reddit’s stand-in once the person is stopped %s',
+        async (_, reads, removed) => {
+            await keepPosts([post('t3_r1')], 'thread', MARKS)
+            await keepComments([comment('t1_r1'), comment('t1_r3')], new Map(), 'thread', MARKS)
+            const { fetchJson } = reading({
+                comments: [
+                    page('t1', [redditComment('t1_r1'), redditComment('t1_r3', { edited: secondsAt(NOW - HOUR) })]),
+                ],
+                posts: [page('t3', [jsonPost('t3_r1', { title: STAND_IN })])],
+            })
+            changeAtRead(reads, STOPPED)
+            expect(await readPerson('someone', fetchJson, NOW)).toMatchObject({ removed, dropped: 0, off: true })
+            expect((await stored('posts')).t3_r1.byReddit).toBe(removed.length ? true : undefined)
+            const comments = await stored('comments')
+            expect(comments.t1_r1).not.toHaveProperty('removedAt')
+            expect(comments.t1_r3).toBeDefined()
+            expect(told).toEqual([])
+        },
+    )
 })

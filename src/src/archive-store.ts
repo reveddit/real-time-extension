@@ -678,27 +678,36 @@ const markRedditPost = (
 // person's profile page, any tab, of theirs. Each copy is weighed as
 // showRedditPost weighs a thread page's post, all in one turn, how 'thread'
 // as a page showed it. Returns the records kept, and the ids of the copies
-// that went and of those whose text did.
+// that went, of those whose text did, and of those it found removed, which
+// nothing had found before.
 export const showListedRedditPosts = (community: string, marks: Record<string, RedditPostMark>, now: number) =>
-    showRedditPostsWhere(ofCommunity(community), marks, now)
+    showRedditPostsWhere(ofCommunity(community), marks, now, 'thread')
 export const showProfileRedditPosts = (author: string, marks: Record<string, RedditPostMark>, now: number) =>
-    showRedditPostsWhere(ofAuthor(author), marks, now)
+    showRedditPostsWhere(ofAuthor(author), marks, now, 'thread')
+// And Reddit's stand-in, as a post's title or text, in a watched person's
+// posts listing (archive-watch.ts), each of theirs, how 'listing' as that
+// listing showed it
+export const showWatchRedditPosts = (author: string, marks: Record<string, RedditPostMark>, now: number) =>
+    showRedditPostsWhere(ofAuthor(author), marks, now, 'listing')
 const showRedditPostsWhere = (
     inScope: (kept: KeptPost) => boolean,
     marks: Record<string, RedditPostMark>,
     now: number,
-): Promise<{ shown: KeptPost[]; dropped: string[]; textGone: string[] }> =>
+    how: RemovalHow,
+): Promise<{ shown: KeptPost[]; dropped: string[]; textGone: string[]; found: string[] }> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         const shown: KeptPost[] = []
         const dropped: string[] = []
         const textGone: string[] = []
+        const found: string[] = []
         let count = 0
         let bytes = 0
         for (const [id, mark] of Object.entries(marks)) {
             const kept: KeptPost | undefined = await request(store.get(id))
             if (!kept || !inScope(kept)) continue
             const was = kept.bytes
-            const weighed = markRedditPost(kept, mark, now, 'thread')
+            const known = !!kept.removedAt
+            const weighed = markRedditPost(kept, mark, now, how)
             if (weighed === 'dropped') {
                 store.delete(id)
                 count--
@@ -710,9 +719,10 @@ const showRedditPostsWhere = (
             bytes += kept.bytes - was
             shown.push(kept)
             if (weighed === 'text gone') textGone.push(id)
+            if (!known && kept.removedAt) found.push(id)
         }
         await addToPostTotals(totals, count, bytes)
-        return { shown, dropped, textGone }
+        return { shown, dropped, textGone, found }
     })
 
 // A post its author deleted, as its thread page shows: its copy goes, deleted

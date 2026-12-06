@@ -15,8 +15,9 @@
 // (a block between the reading account and the person) is neither kept nor
 // judged; in a read by the person's own login it pauses the watch, and while
 // the second account reads, the login reads their comments' first page once
-// a day for that (readDue, Step 4's "Blocks"). Reddit's own stand-ins wait for
-// their part of the plan ("Reddit's own removals"). Its log lines name no one.
+// a day for that (readDue, Step 4's "Blocks"). Reddit's own stand-in, as a
+// comment's words or a post's title or text, is Reddit's removal of it, under
+// the edit rule ("Reddit's own removals"). Its log lines name no one.
 import browser from 'webextension-polyfill'
 import {
     createNotification,
@@ -37,15 +38,19 @@ import {
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
+    ARCHIVE_TEXT_GONE,
     dueForCheck,
+    EDITED_UNTIMED,
     isExternalLink,
     MAX_KEPT_HTML,
     MAX_WATCHED,
     MAX_KEPT_POST_HTML,
+    NOT_EDITED,
     PageComment,
     PagePost,
     ProfileKind,
     QueuedChecks,
+    RedditPostMark,
     WATCH_CHECKS_PER_TAB,
     WATCH_NOTICE,
     WatchedPerson,
@@ -60,6 +65,7 @@ import {
     keptPostsOf,
     knownRemovalsOf,
     showPost,
+    showWatchRedditPosts,
     watchGaps,
 } from './archive-store'
 import {
@@ -78,6 +84,7 @@ import {
     wantedSince,
     watchedNamed,
     watchMarks,
+    watchRedditMarks,
     writeQueuedChecks,
     writeWatched,
 } from './archive-background'
@@ -123,12 +130,14 @@ export const wordsOfJson = (html: unknown, source: unknown, cap: number): string
 // with its thread's title for a comment; a post's mark, removed by
 // moderators ("moderator") or otherwise gone ("held", as Reddit's banner
 // alone), or deleted by its author ("deleted" or "author"); a comment's words
-// their author's edit erased ("deleted"); "[unavailable]", a block between
-// the reading account and the person; or nothing to keep or change ('listed'):
-// a moderator's view (K2), Reddit's own stand-in, an item of anyone else, or
-// one that can't be read
-export type Shown<T> =
+// their author's edit erased ("deleted"); Reddit's own stand-in, its mark
+// ('reddit'): a comment's the edit the listing gives, a post's that and
+// whether its title is the stand-in; "[unavailable]", a block between the
+// reading account and the person; or nothing to keep or change ('listed'): a
+// moderator's view (K2), an item of anyone else, or one that can't be read
+export type Shown<T, Mark = never> =
     | { kind: 'live'; record: T; title?: string }
+    | { kind: 'reddit'; mark: Mark }
     | { kind: 'removed' | 'held' | 'deleted' | 'unavailable' | 'listed' }
 const LISTED = { kind: 'listed' } as const
 
@@ -145,17 +154,29 @@ const createdOf = (item: any) => {
 const scoreOf = (item: any) =>
     item.score_hidden !== true && Number.isSafeInteger(item.score) ? { score: item.score as number } : {}
 const squash = (text: unknown) => (typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '')
+// The edit Reddit's JSON gives of an item's words (edited): none (false), or
+// when, in seconds. Anything else, true included, is an edit given no time,
+// past the edit rule, so a shape not seen never shows words an author's edit
+// erased.
+export const editOfJson = (item: any) => {
+    if (item.edited === false) return NOT_EDITED
+    const at = Math.round(Number(item.edited) * 1000)
+    return typeof item.edited === 'number' && at > 0 && Number.isSafeInteger(at) ? at : EDITED_UNTIMED
+}
 
 // A comment of the person's comments listing. Its words reading Reddit's own
-// stand-in wait for their part of the plan; "[deleted]" or "[removed]" in
-// them is its author's erasure, as on a page (archive-words.ts isErased),
-// since a comment removed or deleted isn't listed to anyone else
-export const commentOfJson = (item: any, owner: string, seen: number): Shown<PageComment> => {
+// stand-in, its author kept, are Reddit's removal of it, under the edit rule,
+// which alone tells them from an author's edit here ("Reddit's mark", Step
+// 4's JSON), never words; "[deleted]" or "[removed]" in them is its author's
+// erasure, as on a page (archive-words.ts isErased), since a comment removed
+// by moderators or deleted isn't listed to anyone else
+export const commentOfJson = (item: any, owner: string, seen: number): Shown<PageComment, number> => {
     if (isRemovedInModView(item ?? {})) return LISTED
     if (shownBlocked(item)) return { kind: 'unavailable' }
     if (!theirs(item, owner)) return LISTED
     const body = squash(item.body)
-    if (!body || isRedditRemovalText(body)) return LISTED
+    if (!body) return LISTED
+    if (isRedditRemovalText(body)) return { kind: 'reddit', mark: editOfJson(item) }
     if (isErasedText(body)) return { kind: 'deleted' }
     const html = wordsOfJson(item.body_html, item.body, MAX_KEPT_HTML)
     if (html === undefined) return LISTED
@@ -177,12 +198,15 @@ export const commentOfJson = (item: any, owner: string, seen: number): Shown<Pag
 
 // A post of the person's posts listing. Its author's deletion
 // (removed_by_category "deleted" or "author") wins, whatever else it shows
-// (held low 125). Reddit's own stand-in, as its title or text, waits for its
-// part of the plan, whatever else removed_by_category says; otherwise
-// removed_by_category, set, says it isn't live. A stand-in for its text with
-// none set is a shape not seen, which says nothing: never words, and never a
-// live read, which would clear a removal (archive-store.ts keepPosts)
-export const postOfJson = (item: any, owner: string, seen: number): Shown<PagePost> => {
+// (held low 125). Reddit's own stand-in, its author kept, is Reddit's removal
+// of it, whatever else removed_by_category says, as Reddit's mark wins within
+// one read: as its title, whatever its edits, and as its text alone, under
+// the edit rule, the edit the listing gives deciding its kept text either
+// way ("Reddit's mark"). Otherwise removed_by_category, set, says it isn't
+// live. "[removed]" or "[deleted]" for its text with none set is a shape not
+// seen, which says nothing: never words, and never a live read, which would
+// clear a removal (archive-store.ts keepPosts)
+export const postOfJson = (item: any, owner: string, seen: number): Shown<PagePost, RedditPostMark> => {
     if (isRemovedInModView(item ?? {})) return LISTED
     if (shownBlocked(item)) return { kind: 'unavailable' }
     if (!theirs(item, owner)) return LISTED
@@ -190,7 +214,8 @@ export const postOfJson = (item: any, owner: string, seen: number): Shown<PagePo
     if (category === 'deleted' || category === 'author') return { kind: 'deleted' }
     const title = squash(item.title)
     const text = squash(item.selftext)
-    if (isRedditRemovalText(title) || isRedditRemovalText(text)) return LISTED
+    if (isRedditRemovalText(title)) return { kind: 'reddit', mark: { edited: editOfJson(item), title: true } }
+    if (isRedditRemovalText(text)) return { kind: 'reddit', mark: { edited: editOfJson(item), title: false } }
     if (category === 'moderator') return { kind: 'removed' }
     if (category) return { kind: 'held' }
     if (!isTitle(title) || isErasedText(text)) return LISTED
@@ -224,9 +249,11 @@ export interface PersonRead {
     // Whether anything listed could be judged: something not "[unavailable]"
     judged: boolean
     kept: number
-    // Posts this read found removed, which nothing found before
+    // Copies this read found removed, which nothing found before: posts by
+    // their mark, and posts and comments under Reddit's own stand-in
     removed: string[]
-    // How many copies its author's deletion took
+    // How many copies its author's deletion took, an erasure Reddit's
+    // stand-in past the edit rule shows included
     dropped: number
     // Kept items no longer listed within the read's stretch, each due a check
     // (dueForCheck), newest first in each tab: each one a check may find removed
@@ -314,7 +341,7 @@ export const readPerson = async (
     read.unavailable = all.filter(([, shown]) => shown.kind === 'unavailable').length
     read.judged = read.listed > read.unavailable
 
-    const live = <T>(shown: Shown<T>[]) =>
+    const live = <T, Mark>(shown: Shown<T, Mark>[]) =>
         shown.flatMap(one => (one.kind === 'live' ? [one as { record: T; title?: string }] : []))
     const liveComments = live(shownComments.map(([, shown]) => shown))
     const livePosts = live(shownPosts.map(([, shown]) => shown))
@@ -322,6 +349,11 @@ export const readPerson = async (
     const marked = new Map(shownPosts.flatMap(([id, { kind }]) => (isMarked(kind) ? [[id, kind]] : [])))
     const deletedPosts = shownPosts.filter(([, shown]) => shown.kind === 'deleted').map(([id]) => id)
     const erased = shownComments.filter(([, shown]) => shown.kind === 'deleted').map(([id]) => id)
+    // Reddit's own stand-in, each with the mark the listing gives
+    const redditComments: Record<string, number> = {}
+    for (const [id, shown] of shownComments) if (shown.kind === 'reddit') redditComments[id] = shown.mark
+    const redditPosts: Record<string, RedditPostMark> = {}
+    for (const [id, shown] of shownPosts) if (shown.kind === 'reddit') redditPosts[id] = shown.mark
 
     if (liveComments.length || livePosts.length) {
         read.kept = await inTurn(async () => {
@@ -363,6 +395,26 @@ export const readPerson = async (
             if (POST.test(post)) byPost.set(post, [...(byPost.get(post) || []), id])
         }
         if (byPost.size) read.dropped += await dropAndTell([...byPost], wanted)
+    }
+    // Reddit's own removals: its posts weighed as a page's cards are, its
+    // comments as a profile page's, how 'listing' as the listing showed them
+    if (Object.keys(redditPosts).length) {
+        const weighed = await inTurn(async () =>
+            (await wanted()) ? showWatchRedditPosts(name, redditPosts, readAt) : undefined,
+        )
+        if (weighed) {
+            read.removed.push(...weighed.found)
+            read.dropped += weighed.dropped.length
+            if (weighed.dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: weighed.dropped })
+            if (weighed.textGone.length) messageRedditTabs({ action: ARCHIVE_TEXT_GONE, ids: weighed.textGone })
+        }
+    }
+    if (Object.keys(redditComments).length) {
+        const weighed = await watchRedditMarks(name, redditComments, readAt, wanted)
+        if (weighed) {
+            read.removed.push(...weighed.found)
+            read.dropped += weighed.dropped
+        }
     }
 
     if (read.judged && (await wanted())) {

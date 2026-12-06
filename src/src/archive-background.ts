@@ -1232,18 +1232,41 @@ const listedRemovalsShown = (community: string, ids: string[], marks: Record<str
 // (show)
 const redditMarksShown = async (
     kept: (ids: string[]) => Promise<KeptComment[]>,
-    show: (
-        ids: string[],
-        now: number,
-        how: RemovalHow,
-        byReddit: Map<string, boolean>,
-    ) => Promise<{ shown: KeptComment[]; titles: Map<string, string> }>,
+    show: ShowMarked,
     ids: string[],
     marks: Record<string, number>,
     now: number,
 ) => {
-    const { dropped, shown, titles } = await inTurn(async () => {
+    const { shown, titles } = (await weighRedditMarks(kept, show, ids, marks, now, 'thread'))!
+    return shown.map(kept => asListed(kept, titles))
+}
+type ShowMarked = (
+    ids: string[],
+    now: number,
+    how: RemovalHow,
+    byReddit: Map<string, boolean>,
+) => Promise<{ shown: KeptComment[]; titles: Map<string, string> }>
+// Reddit's mark on the comments named, with the edit each read showed, in one
+// store turn: past the edit rule, its author's erasure, its copy dropped,
+// unless it's a known removal not marked watched, which stays as it was; the
+// rest marked Reddit's removals, how as the read showed them. Tabs hear of
+// the copies dropped. Returns the records shown, their threads' titles, the
+// ids of the copies that went, and of those it found removed, which nothing
+// had found before; or nothing, where wanted, asked in the turn, says the
+// read no longer counts (archive-watch.ts)
+const weighRedditMarks = async (
+    kept: (ids: string[]) => Promise<KeptComment[]>,
+    show: ShowMarked,
+    ids: string[],
+    marks: Record<string, number>,
+    now: number,
+    how: RemovalHow,
+    wanted?: () => Promise<boolean>,
+) => {
+    const weighed = await inTurn(async () => {
+        if (wanted && !(await wanted())) return undefined
         const records = await kept(ids)
+        const known = new Set(records.filter(kept => kept.removedAt).map(kept => kept.id))
         const past = records.filter(kept => pastEditRule(marks[kept.id], kept.readAt))
         const erased = past.filter(kept => !kept.removedAt || kept.watched)
         const stays = new Set(past.filter(kept => kept.removedAt && !kept.watched).map(kept => kept.id))
@@ -1258,10 +1281,35 @@ const redditMarksShown = async (
             : []
         const rest = ids.filter(id => !erased.some(kept => kept.id === id))
         const byReddit = new Map(rest.filter(id => !stays.has(id)).map(id => [id, true]))
-        return { dropped, ...(await show(rest, now, 'thread', byReddit)) }
+        const { shown, titles } = await show(rest, now, how, byReddit)
+        const found = shown.filter(kept => kept.removedAt && !known.has(kept.id)).map(kept => kept.id)
+        return { shown, titles, dropped, found }
     })
-    if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
-    return shown.map(kept => asListed(kept, titles))
+    if (weighed?.dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: weighed.dropped })
+    return weighed
+}
+// Reddit's stand-in as the words of a watched person's comments, in their
+// comments listing (archive-watch.ts), with the edit the listing gives each:
+// weighed as a profile page's are, how 'listing' as the listing showed them,
+// moving no thread's last visit. Returns the ids of the copies it found
+// removed and how many went, or nothing where wanted says the read no longer
+// counts.
+export const watchRedditMarks = async (
+    owner: string,
+    marks: Record<string, number>,
+    now: number,
+    wanted: () => Promise<boolean>,
+) => {
+    const weighed = await weighRedditMarks(
+        ids => keptOfAuthor(owner, ids),
+        (ids, at, how, byReddit) => showProfileCopies(owner, ids, at, how, byReddit, 'watch check'),
+        Object.keys(marks),
+        marks,
+        now,
+        'listing',
+        wanted,
+    )
+    return weighed && { found: weighed.found, dropped: weighed.dropped.length }
 }
 
 // A check of copies a page that lists comments no longer lists, as a thread's
