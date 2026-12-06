@@ -457,7 +457,7 @@ const makeRoomOnce = async (): Promise<boolean> => {
     await browser.storage.local.set({ [ROOM_MADE_KEY]: true }).catch(() => {})
     const { bytes } = await archiveUsage()
     const { days } = await currentSettings()
-    await pruneArchive(days, Math.floor(bytes * 0.8), Date.now())
+    await pruneArchive(days, Math.floor(bytes * 0.8), Date.now(), await watchedNames())
     return true
 }
 const roomFound = async () => {
@@ -473,7 +473,7 @@ export const keepUnderCap = async (now: number) => {
     if (isFresh(capCheckedAt, MINUTE_MS, now)) return
     capCheckedAt = now
     if ((await archiveUsage()).bytes > _archiveLimits.capBytes) {
-        await pruneArchive((await currentSettings()).days, _archiveLimits.capBytes, now)
+        await pruneArchive((await currentSettings()).days, _archiveLimits.capBytes, now, await watchedNames())
     }
 }
 
@@ -1282,6 +1282,9 @@ export const readWatched = async (): Promise<WatchedPerson[]> => {
 export const writeWatched = (people: WatchedPerson[]) => browser.storage.local.set({ [WATCHED_KEY]: people })
 export const watchedNamed = (people: WatchedPerson[], name: string) =>
     people.find(person => person.name.toLowerCase() === name.toLowerCase())
+// The names of the people watched, paused ones too, whose copies kept only
+// while watching the size pass drops first (pruneArchive)
+const watchedNames = async () => (await readWatched()).map(person => person.name)
 // Whose copies keeping marks, and whose it skips (archive-store.ts WatchMarks)
 export const watchMarks = async (): Promise<WatchMarks> => {
     const people = await readWatched()
@@ -1621,17 +1624,25 @@ const checkPosts = (community: string, ids: string[], asked: boolean) =>
 // author's erasure (weighVerdicts); a deletion dropping the copy, which is
 // marked watched (finding 46). A post's go in as recordProfilePostChecks takes
 // them, which keeps a known removal of an unmarked copy through a deletion
-// itself, as checkListedPosts' weighing does; those checked here were due, so
-// not known removed. recorded says whether they went in, and removed which
+// itself, as checkListedPosts' weighing does; a round's checks read none known
+// removed, and a weekly read's, marked watched as every copy of a watched
+// person is, a deletion drops. recorded says whether they went in, and removed which
 // removals they were the first to find: copies that had no removedAt in the
 // store turn that marked them, so a removal a page found first is never told
-// (Step 4's "Notifications"). Its log line holds counts only.
+// (Step 4's "Notifications"). Its log line holds counts only. And, weekly, a
+// watch's weekly read of known removals (Step 4's "The author's deletion
+// wins"), whose verdicts go in the same way, a 'removed' clearing byReddit as
+// a check's does, but whose removals still shown keep their last seen
+// (ShownFor), and whose first copy whose page failed is marked unknown, read
+// again a week later as one whose page answered nothing is, so a page Reddit
+// keeps failing takes no read every round, nor holds up the rest.
 export const checkWatched = async (
     owner: string,
     comments: KeptComment[],
     posts: KeptPost[],
     going: () => Promise<boolean>,
     resetAt: number,
+    weekly = false,
 ) => {
     const read = await readOwnPages(
         [
@@ -1647,6 +1658,7 @@ export const checkWatched = async (
     )
     if ('error' in read) return read
     if (!(await wantedSince(resetAt)())) return { ...read, recorded: false, removed: [] }
+    if (weekly && read.stopped === 'failed' && read.later.length) read.verdicts[read.later[0]] = 'unknown'
     const verdictsOf = (kept: { id: string }[]) =>
         Object.fromEntries(kept.flatMap(({ id }) => (id in read.verdicts ? [[id, read.verdicts[id]]] : [])))
     const ofComments: Record<string, CheckVerdict> = verdictsOf(comments)
@@ -1659,7 +1671,7 @@ export const checkWatched = async (
     await recordVerdicts(comments, ofComments, unknown, '', async (found, byReddit) => {
         await inTurn(async () => {
             firstFound(await keptOfAuthor(owner, found))
-            await showProfileCopies(owner, found, Date.now(), 'check', byReddit, false)
+            await showProfileCopies(owner, found, Date.now(), 'check', byReddit, weekly ? 'weekly read' : 'watch check')
         })
         return []
     })
@@ -1674,7 +1686,7 @@ export const checkWatched = async (
         verdict => idsOf(ofComments, verdict).length + idsOf(ofPosts, verdict).length,
     )
     logCheck(
-        "a watch read's check",
+        weekly ? "a watch's weekly read" : "a watch read's check",
         { removed, byReddit, deleted, live, held },
         unknown.length + idsOf(ofPosts, 'unknown').length,
         read.gated,
@@ -1767,7 +1779,9 @@ export const pruneArchiveDaily = async (now = Date.now()) => {
     if (isFresh(prunedAt, DAY_MS, now)) return
     await browser.storage.local.set({ [PRUNED_AT_KEY]: now })
     try {
-        const { byAge, bySize } = await inTurn(() => pruneArchive(days, _archiveLimits.capBytes, now))
+        const { byAge, bySize } = await inTurn(async () =>
+            pruneArchive(days, _archiveLimits.capBytes, now, await watchedNames()),
+        )
         const [{ comments, bytes }, seen] = await Promise.all([archiveUsage(), seenSince(prunedAt || now - DAY_MS)])
         dlog(
             'cycle',

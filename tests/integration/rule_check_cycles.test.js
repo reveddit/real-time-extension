@@ -26,7 +26,7 @@ import { isViewerConnecting, recoverViewerConnect, VIEWER_CONNECT_KEY } from '..
 import { createDevActionHandler } from '../../src/src/background-dev'
 import { ALARM_NAME } from '../../src/src/common'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { keepComments, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { keepComments, clearArchive, closeArchiveStore, showCopies } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
@@ -636,6 +636,32 @@ describe("the personal archive's clicked check, which reads pages on its own", (
         await endEveryCheck()
         await watchRound()
         expect(watchReads).toBeGreaterThan(0)
+        await expectTheRule()
+    })
+
+    // And, with no one due, the week's reads of known removals
+    it("leaves watching's weekly read reading nothing while a monitoring check runs, and reading once it's over", async () => {
+        stubFetch()
+        const listingFetch = globalThis.fetch
+        let watchReads = 0
+        vi.stubGlobal('fetch', async url => {
+            if (/\/comment\/|\/user\/someone\//.test(String(url))) watchReads++
+            return listingFetch(url)
+        })
+        const day = 24 * 60 * 60 * 1000
+        // Read a minute ago, so no one is due, and their comment found removed
+        // 8 days ago due its weekly read
+        await browserMock.storage.local.set({
+            archive_watched: [{ name: 'someone', since: Date.now() - day, readAt: Date.now() - 60 * 1000 }],
+        })
+        await showCopies('t3_abc123', ['t1_a'], Date.now() - 8 * day, 'thread')
+        await fireAlarm()
+        await until('a check is out', () => listings.length > 0)
+        await watchRound()
+        expect(watchReads).toBe(0)
+        await endEveryCheck()
+        await watchRound()
+        expect(watchReads).toBe(1)
         await expectTheRule()
     })
 

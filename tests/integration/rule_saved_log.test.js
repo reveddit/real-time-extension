@@ -27,7 +27,7 @@ import { ALARM_NAME } from '../../src/src/common'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { clearArchive, closeArchiveStore, keepComments } from '../../src/src/archive-store'
+import { clearArchive, closeArchiveStore, keepComments, showCopies } from '../../src/src/archive-store'
 import { _checkPace } from '../../src/src/archive-check'
 import { WATCH_ALARM, watchRound } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
@@ -933,6 +933,32 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
                 '[reveddit] personal archive: a watch notification, posts removed 0, comments removed 1',
             ].sort(),
         )
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        _checkPace.gapMs = 3000
+    })
+
+    it("a watch's weekly read is one line of counts, naming no one", async () => {
+        signedIn()
+        _checkPace.gapMs = 0
+        const now = Date.now()
+        const week = 7 * 24 * 60 * 60000
+        // Theirs, kept from a thread page that found it removed 8 days ago;
+        // their last read a minute ago, so no one is due
+        await background.send({ action: 'archive-save', comments: [read(1)] }, tab)
+        await showCopies('t3_abc123', [read(1).id], now - week - 24 * 60 * 60000, 'thread')
+        __getLocalStorage().archive_watched = [{ name: 'someauthor', since: now - 3000, readAt: now - 60000 }]
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () =>
+                res(200, commentPage(read(1).id, { post: 't3_abc123', kind: 'removed' }), 'text/html; charset=utf-8'),
+            ),
+        )
+        const before = (await savedLines()).length
+        await watchRound()
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            "[reveddit] personal archive: a watch's weekly read found 1 removed, 0 removed by Reddit, 0 deleted, 0 live, 0 under Reddit's banner alone, 0 unknown",
+        ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000
     })

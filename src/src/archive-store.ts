@@ -870,24 +870,31 @@ export const showListedCopies = (
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     showOnListing(kept => communityOf(kept) === community.toLowerCase(), ids, now, how, byReddit)
 // And for a person's profile tab (Step 4), each of theirs, of any community;
-// or, visited false, for a check watching started (archive-watch.ts), which no
-// one read a page for, so no thread's last visit moves, as a read moves none
+// or for watching (archive-watch.ts, ShownFor)
 export const showProfileCopies = (
     author: string,
     ids: string[],
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
-    visited = true,
+    shownFor: ShownFor = 'page',
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
-    showOnListing(ofAuthor(author), ids, now, how, byReddit, visited)
+    showOnListing(ofAuthor(author), ids, now, how, byReddit, shownFor)
+// What copies are shown for: a page read, whose threads' last visit moves; a
+// check watching started, which no one read a page for, so no thread's last
+// visit moves, as a read moves none; or a watch's weekly read of known
+// removals (Step 4's "The author's deletion wins"), which moves neither, nor
+// such a removal's last seen, so it goes once its person hasn't seen it for
+// the days they chose, as options says, however long Reddit still shows it
+// removed
+export type ShownFor = 'page' | 'watch check' | 'weekly read'
 const showOnListing = (
     inScope: (kept: KeptComment) => boolean,
     ids: string[],
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
-    visited = true,
+    shownFor: ShownFor = 'page',
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     inTransaction('readwrite', async (store, threads) => {
         const shown = await showWhere(
@@ -898,7 +905,7 @@ const showOnListing = (
             now,
             how,
             byReddit,
-            visited,
+            shownFor,
         )
         return { shown, titles: await titlesOf(threads, shown) }
     })
@@ -920,7 +927,7 @@ const showWhere = async (
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
-    visited = true,
+    shownFor: ShownFor = 'page',
 ): Promise<KeptComment[]> => {
     const shown: KeptComment[] = []
     for (const id of ids) {
@@ -929,7 +936,7 @@ const showWhere = async (
         // Nothing to fill a moderator's tombstone with
         if (how && kept.deletedAt) continue
         if (!how && kept.liveAt && !kept.removedAt) continue
-        kept.lastSeen = Math.max(kept.lastSeen, now)
+        if (shownFor !== 'weekly read' || !kept.removedAt) kept.lastSeen = Math.max(kept.lastSeen, now)
         if (how) {
             if (!kept.removedAt) Object.assign(kept, { removedAt: now, how })
             if (byReddit.get(id) === true) kept.byReddit = true
@@ -940,7 +947,7 @@ const showWhere = async (
         store.put(kept)
         shown.push(kept)
     }
-    if (!visited) return shown
+    if (shownFor !== 'page') return shown
     const changes = new Map<string, ThreadChange>()
     for (const kept of shown) addChange(changes, kept.post, { lastVisit: now })
     await applyChanges(threads, changes)
@@ -1407,6 +1414,25 @@ export const removedOf = (authors: string[]): Promise<Map<string, number>> =>
               return counts
           })
 
+// The known removals of these people, by their names in any case, comments
+// (never a bare record) and posts, for watching's weekly reads (Step 4's "The
+// author's deletion wins", archive-watch.ts). With no one named the store
+// isn't opened.
+export const knownRemovalsOf = (authors: string[]): Promise<{ comments: KeptComment[]; posts: KeptPost[] }> =>
+    !authors.length
+        ? Promise.resolve({ comments: [], posts: [] })
+        : inTransaction('readonly', async (store, _threads, _stretches, posts) => {
+              const wanted = new Set(authors.map(author => author.toLowerCase()))
+              const theirs = (kept: { authorKey?: string }) =>
+                  kept.authorKey !== undefined && wanted.has(kept.authorKey)
+              return {
+                  comments: ((await request(store.index(BY_REMOVED_AT).getAll())) as KeptComment[]).filter(
+                      kept => !kept.deletedAt && theirs(kept),
+                  ),
+                  posts: ((await request(posts.index(BY_REMOVED_AT).getAll())) as KeptPost[]).filter(theirs),
+              }
+          })
+
 // Forgets copies outright, at their person's ask on the removals page: no bare
 // record stays, unlike an author's deletion (dropCopies), so no page draws a
 // moderator's removal as "Deleted by its author". By id, or every comment kept
@@ -1503,13 +1529,18 @@ export const clearArchive = (): Promise<void> =>
     })
 
 // Comments and posts not seen for days go. Then, over capBytes: first the
-// posts only glimpsed on a community's hot, top or rising, never read on
-// their thread or its new posts and not known removed, the longest unseen
-// first, so they never push out a thread; then whole threads, by their last
-// visit, and the other posts, by when they were last seen, in one order, the
-// oldest first, until the rest fit. A community's comment-page stretches read
-// longer ago than the days go too. Counts comments and posts apart.
-export const pruneArchive = (days: number, capBytes: number, now: number) =>
+// copies kept only while watching their author, which no one here read, not
+// known removed, comments and posts in one order, the longest unseen first
+// (Step 4's store), read by the author index for the people watched, named in
+// any case, as stopping or pausing a watch forgets theirs, so with no one
+// watched it reads nothing; then the posts only glimpsed on a community's hot, top or
+// rising, never read on their thread or its new posts and not known removed,
+// the longest unseen first, so neither ever pushes out a thread; then whole
+// threads, by their last visit, and the other posts, by when they were last
+// seen, in one order, the oldest first, until the rest fit. A community's
+// comment-page stretches read longer ago than the days go too. Counts
+// comments and posts apart.
+export const pruneArchive = (days: number, capBytes: number, now: number, watched: string[] = []) =>
     inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         const since = now - days * DAY_MS
         await walk(stretches.openCursor(), cursor => {
@@ -1536,10 +1567,47 @@ export const pruneArchive = (days: number, capBytes: number, now: number) =>
             postsByAge++
         })
         await addToPostTotals(totals, -postsByAge, -postBytesGone)
-        const threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
+        let threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
         let bytes = threadsByVisit.reduce((sum, t) => sum + t.bytes, 0) + (await postTotals(totals)).bytes
         let postsBySize = 0
+        let bySize = 0
         postBytesGone = 0
+        if (bytes > capBytes && watched.length) {
+            // Only what's needed of each, to order them
+            const watchOnly: { id: string; post?: string; lastSeen: number; bytes: number }[] = []
+            for (const author of new Set(watched.map(name => name.toLowerCase()))) {
+                for (const kept of (await request(
+                    store.index(BY_AUTHOR_CREATED).getAll(authorRange(author)),
+                )) as KeptComment[]) {
+                    if (kept.profileOnly !== 'watch' || kept.removedAt || kept.deletedAt) continue
+                    watchOnly.push({ id: kept.id, post: kept.post, lastSeen: kept.lastSeen, bytes: kept.bytes })
+                }
+                for (const kept of (await request(
+                    posts.index(BY_AUTHOR_CREATED).getAll(authorRange(author)),
+                )) as KeptPost[]) {
+                    if (kept.profileOnly !== 'watch' || kept.removedAt) continue
+                    watchOnly.push({ id: kept.id, lastSeen: kept.lastSeen, bytes: kept.bytes })
+                }
+            }
+            const changes = new Map<string, ThreadChange>()
+            for (const kept of watchOnly.sort((a, b) => a.lastSeen - b.lastSeen)) {
+                if (bytes <= capBytes) break
+                bytes -= kept.bytes
+                if (kept.post === undefined) {
+                    posts.delete(kept.id)
+                    postsBySize++
+                    postBytesGone += kept.bytes
+                } else {
+                    store.delete(kept.id)
+                    addChange(changes, kept.post, { count: -1, bytes: -kept.bytes })
+                    bySize++
+                }
+            }
+            if (changes.size) {
+                await applyChanges(threads, changes)
+                threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
+            }
+        }
         const dropPost = (cursor: IDBCursorWithValue) => {
             const kept = cursor.value as KeptPost
             cursor.delete()
@@ -1573,7 +1641,6 @@ export const pruneArchive = (days: number, capBytes: number, now: number) =>
             threadsUntil(Infinity)
         }
         await addToPostTotals(totals, -postsBySize, -postBytesGone)
-        let bySize = 0
         for (const thread of over) {
             for (const id of await request(store.index(BY_POST).getAllKeys(thread.post))) store.delete(id)
             threads.delete(thread.post)

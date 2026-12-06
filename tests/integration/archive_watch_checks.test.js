@@ -550,6 +550,8 @@ describe('a check that stops', () => {
         await watchRound()
         expect(reads()).toEqual(['t1_c1'])
         expect((await queued()).someone.ids).toEqual(['t1_c2'])
+        // Not dated as checked, unlike a weekly read's
+        expect(await stored('comments', 't1_c1')).not.toHaveProperty('checkedAt')
         // Not a refused read: the next round waits no longer
         expect(await local(WATCH_BACKOFF_KEY)).toBeUndefined()
         requests = []

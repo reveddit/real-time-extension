@@ -18,7 +18,12 @@ import { loadBackground } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { POST, THREAD } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { _resetArchiveBackground } from '../../src/src/archive-background'
+import {
+    _archiveLimits,
+    _resetArchiveBackground,
+    keepUnderCap,
+    pruneArchiveDaily,
+} from '../../src/src/archive-background'
 import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies, showPost } from '../../src/src/archive-store'
 
 const WWW = 'https://www.reddit.com'
@@ -388,6 +393,28 @@ describe('stopping a watch', () => {
         await keptOnlyWatching('comments', ['t1_w'])
         expect(await watch('stop', 'someone')).toEqual({ ok: true, forgotten: 1 })
         expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
+    })
+})
+
+describe('the size pass', () => {
+    it.each([
+        ['between the daily prunes', now => keepUnderCap(now)],
+        ['at the daily prune', now => pruneArchiveDaily(now)],
+    ])('drops a watched person’s copies kept only while watching first, %s', async (_, prune) => {
+        const cap = _archiveLimits.capBytes
+        try {
+            // Watched under a name in another case than their copies'
+            await watch('start', 'Someone')
+            await fromThread([comment('t1_a'), comment('t1_w')])
+            await keptOnlyWatching('comments', ['t1_w'])
+            _archiveLimits.capBytes = (await archiveUsage()).bytes - 1
+            // A minute on, as the cap is checked once a minute at most
+            await prune(Date.now() + 61 * 1000)
+            // Not their whole thread, as the threads' pass would take
+            expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
+        } finally {
+            _archiveLimits.capBytes = cap
+        }
     })
 })
 

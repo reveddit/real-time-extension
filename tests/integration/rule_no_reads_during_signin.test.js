@@ -27,7 +27,7 @@ import { setCurrentStateForId } from '../../src/src/monitoring'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
 import { PAGE_WRITE, ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { keepComments } from '../../src/src/archive-store'
+import { keepComments, showCopies } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { WATCH_ALARM } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
@@ -323,6 +323,22 @@ const ROWS = [
             })
             _resetArchiveBackground()
             await keepComments([{ ...KEPT, seen: Date.now() }])
+            fire('onAlarm', { name: WATCH_ALARM })
+        },
+    },
+    {
+        name: "watching's round, at its alarm, with no one due and a removal of theirs due its weekly read",
+        drive: async () => {
+            // Read a minute ago, so the round reads no one, and their comment
+            // found removed 8 days ago is due its weekly read
+            const day = 24 * 60 * 60 * 1000
+            await browserMock.storage.local.set({
+                [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 },
+                archive_watched: [{ name: 'someone', since: Date.now() - day, readAt: Date.now() - 60 * 1000 }],
+            })
+            _resetArchiveBackground()
+            await keepComments([{ ...KEPT, seen: Date.now() - 9 * day }])
+            await showCopies(KEPT.post, [KEPT.id], Date.now() - 8 * day, 'thread')
             fire('onAlarm', { name: WATCH_ALARM })
         },
     },

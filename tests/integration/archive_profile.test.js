@@ -30,13 +30,15 @@ import {
     profilePost,
 } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { SEND_EVERY_MS } from '../../src/src/archive-messages'
+import { ARCHIVE_PROFILE_SAVE, SEND_EVERY_MS } from '../../src/src/archive-messages'
 import {
     archiveSettingsChanged,
     handleArchiveMessage,
     _resetArchiveBackground,
 } from '../../src/src/archive-background'
 import { keepComments, keepPosts, keptOfIds, dropCopies, showCopies, closeArchiveStore } from '../../src/src/archive-store'
+import { commentOfJson, postOfJson } from '../../src/src/archive-watch'
+import { setRedditHTML } from '../../src/src/dom-helpers'
 
 const { startArchive, _resetArchivePage } = await import('../../src/src/archive-page')
 
@@ -761,5 +763,244 @@ describe('what the background takes from a profile page', () => {
         expect(await save({ comments: [], titles: ['x'] })).toEqual({ ok: false, error: 'forbidden' })
         expect(await save({ owner: '../me', comments: [] })).toEqual({ ok: false, error: 'forbidden' })
         expect(await comments()).toEqual({})
+    })
+})
+
+// The plan's Step 4: a copy keeps the same fields whether a profile page kept
+// it or a watch's read of Reddit's JSON did (archive-watch.ts), its words drawn
+// through setRedditHTML either way. The same person's items in their JSON
+// listings (Phase 0, saves 74 and 75) and on their profile page, new reddit's
+// (76 and 77) and old reddit's (80 and 81), their structure only: names, ids,
+// words and addresses made up.
+describe('the profile saver’s records and the JSON reader’s, alike for the same items', () => {
+    beforeEach(() => setUp())
+    afterEach(tearDown)
+
+    const SEEN = NOW - HOUR
+    const amp = text => text.replace(/&/g, '&amp;')
+    // A picture in a comment (held low 177). Reddit's JSON gives a paragraph
+    // holding a link to it on preview.redd.it that reads its own address; old
+    // reddit draws that link reading "<image>"; new reddit draws a figure, the
+    // image in a link to cf.preview.redd.it under a name a slug starts, which
+    // keeping turns into a link reading "[image]". Each names the same file.
+    const FILE = 'a1b2c3d4e5f6g.png'
+    const LINKED = `https://preview.redd.it/${FILE}?width=640&format=png&auto=webp&s=0a1b2c3d4e5f`
+    const DRAWN = `https://cf.preview.redd.it/a-cat-at-night-v0-${FILE}?width=1080&format=png&auto=webp&s=9f8e7d6c5b4a`
+    const PICTURE =
+        /(?:<p>\s*)?<a href="https:\/\/(?:cf\.)?preview\.redd\.it\/(?:[\w-]*-v0-)?(\w+\.\w+)\?[^"]*"[^>]*>[^<]*<\/a>(?:\s*<\/p>)?/g
+    // A person's comments: their paragraphs, a picture last, a reply's parent,
+    // and a community that hides scores
+    const COMMENTS = [
+        { n: 1, paragraphs: ['Words of one.  Two spaces after a stop, as typed'] },
+        { n: 2, paragraphs: ['First of two', 'Second of two'], parent: 't1_p00zz' },
+        { n: 3, paragraphs: [], picture: true },
+        { n: 4, paragraphs: ['A picture of mine:'], picture: true, scoreHidden: true },
+    ]
+    // Their words as Reddit's JSON gives them, as old reddit draws them, and
+    // as new reddit draws them, pretty-printed
+    const jsonWords = ({ paragraphs, picture }) =>
+        [
+            ...paragraphs.map(words => `<p>${words}</p>`),
+            ...(picture ? [`<p><a href="${amp(LINKED)}">${amp(LINKED)}</a></p>`] : []),
+        ].join('\n\n') + '\n'
+    const oldWords = ({ paragraphs, picture }) =>
+        [
+            ...paragraphs.map(words => `<p>${words}</p>`),
+            ...(picture ? [`<p><a href="${LINKED}" target="_blank">&lt;image&gt;</a></p>`] : []),
+        ].join('\n\n') + '\n'
+    const prettyWords = ({ paragraphs, picture }) =>
+        paragraphs.map(words => `\n      <p>\n      ${words}\n    </p>`).join('') +
+        (picture
+            ? ` <figure class="rte-media">\n      <a href="${amp(DRAWN)}" rel="noopener ugc" target="_blank" class="m-0">\n` +
+              `      <img src="${amp(DRAWN)}" alt="" class="mb-0 max-w-full" width="640" height="auto" loading="lazy">\n` +
+              `    </a>\n      \n    </figure>`
+            : '') +
+        '\n    '
+    const jsonComment = ({ n, paragraphs, parent, scoreHidden }, words) => ({
+        name: idOf(n),
+        id: idOf(n).slice(3),
+        author: OWNER,
+        body: paragraphs.join('\n\n') || LINKED,
+        body_html: `<div class="md">${words}</div>`,
+        parent_id: parent ?? POST,
+        link_id: POST,
+        link_title: 'A thread of theirs',
+        subreddit: 'pics',
+        created_utc: timeOf(n) / SECOND,
+        score: n % 7,
+        score_hidden: !!scoreHidden,
+        edited: false,
+        banned_by: null,
+        approved_by: null,
+    })
+    // What a drawing shows of a copy's words: setRedditHTML's, each picture
+    // named by its file, with no whitespace beside tags, which new reddit's
+    // pretty-printing adds, the JSON leaves at a paragraph's end, and a
+    // drawing doesn't show
+    const shown = html => {
+        const box = document.createElement('div')
+        setRedditHTML(box, html)
+        return box.innerHTML
+            .replace(PICTURE, '[picture $1]')
+            .replace(/\s*(<[^>]+>)\s*/g, '$1')
+            .trim()
+    }
+    // A record's fields, its time to the second, and its words as drawn; never
+    // when it was read, which is each read's own
+    const alike = ({ html, created, seen: _, ...fields }) => ({
+        ...fields,
+        created: Math.floor(created / SECOND),
+        words: shown(html ?? ''),
+    })
+    const saved = kind => sentOf(ARCHIVE_PROFILE_SAVE).flatMap(message => message[kind] ?? [])
+    const savedTitles = () => Object.assign({}, ...sentOf(ARCHIVE_PROFILE_SAVE).map(message => message.titles ?? {}))
+
+    const expectAlike = (fromPage, fromJson) => {
+        const kept = Object.fromEntries(fromPage.map(comment => [comment.id, comment]))
+        expect(Object.keys(kept).sort()).toEqual(COMMENTS.map(({ n }) => idOf(n)).sort())
+        for (const comment of COMMENTS) {
+            const read = commentOfJson(fromJson(comment), OWNER, SEEN)
+            expect(read.kind).toBe('live')
+            const page = kept[idOf(comment.n)]
+            const { parent } = read.record
+            expect(alike({ ...page, parent })).toEqual(alike(read.record))
+            // A profile shows no parent: the JSON gives it, which the store keeps
+            expect(page.parent).toBe('')
+            expect(parent).toBe(comment.parent ?? POST)
+            expect(savedTitles()[POST]).toBe(read.title)
+            // Pictures alike only by their file
+            if (comment.picture) expect(page.html).not.toBe(read.record.html)
+        }
+    }
+
+    it('on new reddit, but for the time past the second, whitespace and how a picture is drawn', async () => {
+        await load(
+            profileFeed(
+                COMMENTS.map(comment =>
+                    card(comment.n, {
+                        html: prettyWords(comment),
+                        created: cardTime(timeOf(comment.n) + 242),
+                        scoreHidden: !!comment.scoreHidden,
+                    }),
+                ),
+            ),
+        )
+        const fromPage = saved('comments')
+        expectAlike(fromPage, comment => jsonComment(comment, jsonWords(comment)))
+        // The card's time to the millisecond, the JSON's to the second
+        expect(fromPage.find(({ id }) => id === idOf(1)).created).toBe(timeOf(1) + 242)
+        // The picture as kept: a link to it reading "[image]", and the JSON's own
+        const picture = fromPage.find(({ id }) => id === idOf(3)).html
+        const box = document.createElement('div')
+        box.innerHTML = picture
+        expect(box.querySelector('a').getAttribute('href')).toBe(DRAWN)
+        expect(box.textContent.trim()).toBe('[image]')
+        expect(box.querySelector('img')).toBeNull()
+        expect(commentOfJson(jsonComment(COMMENTS[2], jsonWords(COMMENTS[2])), OWNER, SEEN).record.html).toBe(
+            `<p><a href="${amp(LINKED)}">${amp(LINKED)}</a></p>`,
+        )
+    })
+
+    it('on old reddit, the same once drawn but for how a picture’s link reads, and to the millisecond', async () => {
+        await load(
+            oldProfilePage(
+                COMMENTS.map(comment =>
+                    listed(idOf(comment.n), timeOf(comment.n), {
+                        author: OWNER,
+                        html: oldWords(comment),
+                        title: 'A thread of theirs',
+                        score: comment.n % 7,
+                        scoreHidden: !!comment.scoreHidden,
+                    }),
+                ),
+            ),
+            { host: 'old.reddit.com' },
+        )
+        const fromPage = saved('comments')
+        expectAlike(fromPage, comment => jsonComment(comment, jsonWords(comment)))
+        for (const comment of COMMENTS.filter(({ picture }) => !picture)) {
+            const page = fromPage.find(({ id }) => id === idOf(comment.n))
+            const { record } = commentOfJson(jsonComment(comment, jsonWords(comment)), OWNER, SEEN)
+            expect(page.created).toBe(record.created)
+            // Old reddit's box ends with the JSON's line break, which the reader trims
+            expect(page.html).toBe(`${record.html}\n`)
+        }
+    })
+
+    // Its posts: one with text, one linking off Reddit, each card in view, as
+    // the posts tab draws them, showing the whole text
+    const POSTS = [
+        { id: POST_A, paragraphs: ['First of the text', 'A line<br/>\nand the next'], score: 5 },
+        { id: POST_B, paragraphs: [], link: 'https://example.com/an-article', score: 2 },
+    ]
+    const jsonPost = ({ id, paragraphs, link, score }, n) => ({
+        name: id,
+        id: id.slice(3),
+        author: OWNER,
+        subreddit: 'pics',
+        created_utc: timeOf(n) / SECOND,
+        score,
+        edited: false,
+        title: `The post ${id}`,
+        url: link ?? `https://www.reddit.com/r/pics/comments/${id.slice(3)}/the_post/`,
+        is_self: !link,
+        selftext: paragraphs.join('\n\n'),
+        selftext_html: paragraphs.length
+            ? `<!-- SC_OFF --><div class="md">${paragraphs.map(words => `<p>${words}</p>`).join('\n\n')}\n</div><!-- SC_ON -->`
+            : null,
+        removed_by_category: null,
+        banned_by: null,
+        approved_by: null,
+    })
+    const postsAlike = (fromPage, { text }) => {
+        const kept = Object.fromEntries(fromPage.map(post => [post.id, post]))
+        expect(Object.keys(kept).sort()).toEqual([POST_A, POST_B])
+        POSTS.forEach((post, i) => {
+            const read = postOfJson(jsonPost(post, 50 + i), OWNER, SEEN)
+            expect(read.kind).toBe('live')
+            const { html, ...json } = read.record
+            const page = kept[post.id]
+            if (text) expect(alike(page)).toEqual(alike(read.record))
+            else {
+                // Old reddit lists a post without its text (held low 168)
+                expect(page).not.toHaveProperty('html')
+                expect(alike(page)).toEqual(alike(json))
+            }
+            if (post.link) expect(page.link).toBe(post.link)
+            else expect(page).not.toHaveProperty('link')
+        })
+    }
+
+    it('posts on new reddit, but for the time past the second and whitespace', async () => {
+        await load(
+            profileFeed(
+                POSTS.map(({ id, paragraphs, link, score }, i) =>
+                    postCard(id, {
+                        text: paragraphs.length
+                            ? paragraphs
+                                  .map(words => `\n      <p>\n      ${words.replace('<br/>\n', '<br>')}\n    </p>`)
+                                  .join('') + '\n    '
+                            : undefined,
+                        link,
+                        score,
+                        created: cardTime(timeOf(50 + i) + 242),
+                    }),
+                ),
+            ),
+            { path: `/user/${OWNER}/submitted/` },
+        )
+        postsAlike(saved('posts'), { text: true })
+    })
+
+    it('posts on old reddit, which lists them without their text', async () => {
+        await load(
+            oldProfilePage(
+                POSTS.map(({ id, link, score }, i) =>
+                    oldPost(id, { author: OWNER, title: `The post ${id}`, created: timeOf(50 + i), url: link, score }),
+                ),
+            ),
+            { host: 'old.reddit.com', path: `/user/${OWNER}/submitted/` },
+        )
+        postsAlike(saved('posts'), { text: false })
     })
 })

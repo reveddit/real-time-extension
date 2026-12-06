@@ -58,6 +58,7 @@ import {
     keepPosts,
     keptOfAuthor,
     keptPostsOf,
+    knownRemovalsOf,
     showPost,
     watchGaps,
 } from './archive-store'
@@ -672,15 +673,73 @@ const checkStarted = async (resetAt: number): Promise<boolean> => {
     return true
 }
 
-// Whether a check still goes on before its next page: the archive on and not
-// cleared, watching's and the checks' remote switches on, the login there, and
-// the person still the same watch
+// Whether a check, or a weekly read, still goes on before its next page: the
+// archive on and not cleared, watching's and the checks' remote switches on,
+// the login there, and the person still the same watch
 const checkGoing = (watch: WatchedPerson, stillWanted: () => Promise<boolean>) => async () =>
     (await stillWanted()) &&
     !(await isOff()) &&
     !(await checksOff()) &&
     (await hasBrowserLogin()) &&
     isSameWatch(watch, await readWatched())
+
+// --- Weekly reads (Step 4's "The author's deletion wins" and "Budget") ---
+
+const WEEK_MS = 7 * DAY_MS
+// The hour's reads a weekly read leaves for a person's: their block read and
+// the first page of each tab
+const READ_ROOM = 3
+// When a known removal is due its weekly read: a week after the later of when
+// its own page was last read and when it was found, of those not dated ahead
+// of now, by a clock since put right; at once where neither is past, then a
+// week after that read, so never every round
+const rereadAt = (kept: { removedAt?: number; checkedAt?: number }, now: number) =>
+    Math.max(0, ...[kept.removedAt ?? 0, kept.checkedAt ?? 0].filter(at => at <= now)) + WEEK_MS
+
+// Last in the budget, in a round whose checks are done and with no one due to
+// be read: each known removal of a person watched and not paused, comments
+// and posts, read again on its own page a week after the last, as a check
+// reads it (checkWatched, weekly): their deletion drops it, an approval takes
+// it down, and a removal stays, Reddit's or the moderators' as it now shows.
+// The person whose removal waited longest first, and of theirs those that
+// waited longest, as many as the hour's reads have room for beyond a person's
+// read, taken before the first goes and those not read given back; one
+// person's a round. None while the checks' remote switch is off or with no
+// Reddit login in the browser, and each page gated as a check's is. A removal
+// is told only where a page saw its copy live meanwhile, so the weekly read
+// set it first.
+const rereadWeekly = async (people: WatchedPerson[], resetAt: number) => {
+    if ((await checksOff()) || !(await hasBrowserLogin())) return
+    const now = Date.now()
+    const room = WATCH_READS_PER_HOUR - READ_ROOM - (await readsThisHour(now)).length
+    if (room <= 0) return
+    const watching = people.filter(person => !person.paused)
+    const { comments, posts } = await knownRemovalsOf(watching.map(person => person.name))
+    const due = [...comments, ...posts]
+        .filter(kept => rereadAt(kept, now) <= now + EARLY_MS)
+        .sort((a, b) => rereadAt(a, now) - rereadAt(b, now))
+    const person = due.length ? watchedNamed(watching, due[0].authorKey!) : undefined
+    if (!person) return
+    const key = person.name.toLowerCase()
+    const reading = new Set(
+        due
+            .filter(kept => kept.authorKey === key)
+            .slice(0, room)
+            .map(kept => kept.id),
+    )
+    await takeReads(reading.size, now)
+    const stillWanted = wantedSince(resetAt)
+    const read = await checkWatched(
+        key,
+        comments.filter(kept => reading.has(kept.id)),
+        posts.filter(kept => reading.has(kept.id)),
+        checkGoing(person, stillWanted),
+        resetAt,
+        true,
+    )
+    await giveBackReads(reading.size - ('error' in read ? 0 : read.reads), now)
+    if (!('error' in read)) await tell(person, read.removed, stillWanted)
+}
 
 // Thrown by a read's fetch when the round must end before a page goes out:
 // nothing of that read is kept or judged, and the person stays due
@@ -693,7 +752,8 @@ let rounding = false
 // before those refused since a read last answered, within the hour's reads,
 // read by the checks' account order (archive-check.ts watchReader), starting
 // with the day's block read by the person's own login while the second
-// account reads (readDue), one page at a time with the checks, the same gap
+// account reads (readDue); with no one due, the week's reads of known
+// removals (rereadWeekly). One page at a time with the checks, the same gap
 // before each, in their turn: a check reading makes the round wait for the
 // next (held low 58). Nothing while a monitoring cycle runs, a second account
 // signs in or Reddit limits the extension, asked again before each page; nor
@@ -723,9 +783,10 @@ const round = async () => {
     if (!(await checkStarted(resetAt))) return
     // After the checks, whose reads are dated as they began
     const then = Date.now()
-    const person = waitingLongest(await readWatched(), then, refused?.who)
-    if (!person) return
+    const people = await readWatched()
+    const person = waitingLongest(people, then, refused?.who)
     if (await mustWait()) return
+    if (!person) return rereadWeekly(people, resetAt)
     // Room for a read's first page of each tab
     const left = WATCH_READS_PER_HOUR - (await readsThisHour(then)).length
     if (left < 2) return

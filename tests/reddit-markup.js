@@ -344,7 +344,8 @@ export const packedThread = (comments, { post = POST } = {}) =>
 // entity for its space (the moderator round's saves 06 and 09 of 12-04).
 // subreddit is its community, type the community's data-subreddit-type, and
 // title its thread's title in the line above it, as a community's comment
-// page lists it (oldListing).
+// page lists it (oldListing). html, where given, is a live comment's words
+// box as old reddit draws it, in place of text's paragraph.
 export const oldComment = (
     id,
     {
@@ -364,6 +365,7 @@ export const oldComment = (
         subreddit = SUBREDDIT,
         type,
         title,
+        html,
     } = {},
 ) => {
     const permalink = `/r/${subreddit}/comments/${post.slice(3)}/a_title/${id.slice(3)}/`
@@ -395,7 +397,7 @@ export const oldComment = (
             : '') +
         `</p>` +
         `<form class="usertext"><div class="usertext-body may-blank-within md-container${takedown ? ' admin_takedown' : ''} ">` +
-        `<div class="md"><p>${live ? words : kind === 'removed' ? '[removed]' : '[deleted]'}</p></div></div></form>` +
+        `<div class="md">${live && html !== undefined ? html : `<p>${live ? words : kind === 'removed' ? '[removed]' : '[deleted]'}</p>`}</div></div></form>` +
         `<ul class="flat-list buttons"></ul></div>` +
         `<div class="child">${replies ? `<div class="sitetable listing">${replies}</div>` : ''}</div></div>`
     )

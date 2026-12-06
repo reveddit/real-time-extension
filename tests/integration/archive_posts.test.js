@@ -35,6 +35,7 @@ import {
     keepComments,
     keepPosts,
     pruneArchive,
+    showCopies,
     showPost,
 } from '../../src/src/archive-store'
 
@@ -366,6 +367,63 @@ describe('the store’s posts', () => {
         expect(Object.keys(await stored())).toEqual(['t3_g0'])
         expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
     })
+
+    it('drops the copies kept only while watching first when over the cap, comments and posts in one order', async () => {
+        // A thread visited long ago, a glimpsed post, and copies kept only
+        // while watching their author, seen since, the oldest of each kind
+        // known removed
+        await keepComments([comment_('t1_a', { seen: NOW - 20 * DAY })])
+        await keepPosts([post('t3_g', { seen: NOW - 15 * DAY })], 'ranked')
+        const watched = (id, post, seen) => comment_(id, { post, parent: post, seen })
+        await keepPosts([post('t3_wr', { seen: NOW - 13 * DAY })], 'watch')
+        await showPost('t3_wr', true, NOW - 13 * DAY)
+        await keepComments([watched('t1_wr', 't3_r', NOW - 12 * DAY)], new Map(), 'watch')
+        await showCopies('t3_r', ['t1_wr'], NOW - 12 * DAY, 'thread')
+        await keepComments([watched('t1_w1', 't3_w', NOW - 10 * DAY)], new Map(), 'watch')
+        await keepPosts([post('t3_w2', { seen: NOW - 9 * DAY })], 'watch')
+        await keepComments([watched('t1_w3', 't3_w', NOW - 8 * DAY)], new Map(), 'watch')
+        const comments = await stored('comments')
+        const posts = await stored()
+        expect(comments.t1_w1.profileOnly).toBe('watch')
+        expect(posts.t3_w2.profileOnly).toBe('watch')
+        const cap =
+            comments.t1_a.bytes + posts.t3_g.bytes + posts.t3_wr.bytes + comments.t1_wr.bytes + comments.t1_w3.bytes
+        expect(await pruneArchive(30, cap, NOW, ['Someone', 'POSTER'])).toEqual({
+            byAge: 0,
+            bySize: 1,
+            postsByAge: 0,
+            postsBySize: 1,
+        })
+        expect(Object.keys(await stored()).sort()).toEqual(['t3_g', 't3_wr'])
+        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_a', 't1_w3', 't1_wr'])
+        expect(Object.keys(await stored('threads', 'post')).sort()).toEqual(['t3_r', 't3_thread', 't3_w'])
+        expect(await archiveUsage()).toEqual({ comments: 3, posts: 2, bytes: cap })
+    })
+
+    it.each([
+        [
+            'someone watched, named in another case: theirs goes, not an older one of another',
+            ['Someone'],
+            ['t1_o'],
+            ['t3_g'],
+        ],
+        ['no one watched: none is read, and the glimpsed post goes first', [], ['t1_o', 't1_w'], []],
+    ])(
+        'reads the copies kept only while watching of the people watched alone: %s',
+        async (_, watched, comments, posts) => {
+            await keepPosts([post('t3_g', { seen: NOW - 5 * DAY })], 'ranked')
+            const watchOnly = (id, author, seen) => comment_(id, { author, post: `t3_${id}`, parent: `t3_${id}`, seen })
+            await keepComments(
+                [watchOnly('t1_o', 'Other', NOW - 12 * DAY), watchOnly('t1_w', 'someone', NOW - 10 * DAY)],
+                new Map(),
+                'watch',
+            )
+            expect((await stored('comments')).t1_o.profileOnly).toBe('watch')
+            await pruneArchive(30, (await archiveUsage()).bytes - 1, NOW, watched)
+            expect(Object.keys(await stored('comments')).sort()).toEqual(comments)
+            expect(Object.keys(await stored()).sort()).toEqual(posts)
+        },
+    )
 
     it('drops threads and the other posts over the cap in one order, the longest unseen first', async () => {
         await keepComments([comment_('t1_old', { post: 't3_t1', seen: NOW - 9 * DAY })])
