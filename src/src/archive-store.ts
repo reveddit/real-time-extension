@@ -628,7 +628,7 @@ export const showPost = (
 // went, and whether its text did.
 export const showRedditPost = (
     post: string,
-    { edited, title }: RedditPostMark,
+    mark: RedditPostMark,
     now: number,
     how: RemovalHow,
 ): Promise<{ kept?: KeptPost; dropped?: true; textGone?: true }> =>
@@ -636,28 +636,42 @@ export const showRedditPost = (
         const kept: KeptPost | undefined = await request(store.get(post))
         if (!kept) return {}
         const was = kept.bytes
-        const past = pastPostEditRule(edited, kept)
-        if (!title && past && (!kept.removedAt || kept.watched)) {
+        const weighed = markRedditPost(kept, mark, now, how)
+        if (weighed === 'dropped') {
             store.delete(post)
             await addToPostTotals(totals, -1, -was)
             return { dropped: true }
         }
-        kept.lastSeen = Math.max(kept.lastSeen, now)
-        const known = !!kept.removedAt
-        const textGone = title && past && !known && !!kept.html
-        if (title || !past) {
-            if (!known) Object.assign(kept, { removedAt: now, how })
-            kept.byReddit = true
-            delete kept.goneAt
-            delete kept.liveAt
-        }
-        if (textGone) kept.html = ''
-        kept.bytes = 0
-        kept.bytes = sizeOf(kept)
         store.put(kept)
         await addToPostTotals(totals, 0, kept.bytes - was)
-        return { kept, ...(textGone && { textGone: true as const }) }
+        return { kept, ...(weighed === 'text gone' && { textGone: true as const }) }
     })
+// What Reddit's mark does to a kept post's record, as showRedditPost says:
+// 'dropped' when the copy goes, for its caller to delete; otherwise the
+// record changed in place, its size counted again, and 'text gone' where its
+// text went
+const markRedditPost = (
+    kept: KeptPost,
+    { edited, title }: RedditPostMark,
+    now: number,
+    how: RemovalHow,
+): 'dropped' | 'text gone' | 'marked' => {
+    const past = pastPostEditRule(edited, kept)
+    if (!title && past && (!kept.removedAt || kept.watched)) return 'dropped'
+    kept.lastSeen = Math.max(kept.lastSeen, now)
+    const known = !!kept.removedAt
+    const textGone = title && past && !known && !!kept.html
+    if (title || !past) {
+        if (!known) Object.assign(kept, { removedAt: now, how })
+        kept.byReddit = true
+        delete kept.goneAt
+        delete kept.liveAt
+    }
+    if (textGone) kept.html = ''
+    kept.bytes = 0
+    kept.bytes = sizeOf(kept)
+    return textGone ? 'text gone' : 'marked'
+}
 
 // A post its author deleted, as its thread page shows: its copy goes, deleted
 // outright, as nothing hangs under a post's record, unless it's a known

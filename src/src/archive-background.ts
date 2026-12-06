@@ -1214,9 +1214,31 @@ const listedShown = async (community: string, ids: string[], now: number): Promi
 // The comments it lists with Reddit's mark: the edit rule first, as on a
 // thread's page (removalsShown), a watched person's erasure winning there too,
 // then the rest marked Reddit's removals
-const listedRemovalsShown = async (community: string, ids: string[], marks: Record<string, number>, now: number) => {
+const listedRemovalsShown = (community: string, ids: string[], marks: Record<string, number>, now: number) =>
+    redditMarksShown(
+        wanted => keptInCommunity(community, wanted),
+        (wanted, at, how, byReddit) => showListedCopies(community, wanted, at, how, byReddit),
+        ids,
+        marks,
+        now,
+    )
+// The same for any page that lists comments without their threads, by the
+// records of the ids that are its own (kept) and its way of showing them
+// (show)
+const redditMarksShown = async (
+    kept: (ids: string[]) => Promise<KeptComment[]>,
+    show: (
+        ids: string[],
+        now: number,
+        how: RemovalHow,
+        byReddit: Map<string, boolean>,
+    ) => Promise<{ shown: KeptComment[]; titles: Map<string, string> }>,
+    ids: string[],
+    marks: Record<string, number>,
+    now: number,
+) => {
     const { dropped, shown, titles } = await inTurn(async () => {
-        const records = await keptInCommunity(community, ids)
+        const records = await kept(ids)
         const past = records.filter(kept => pastEditRule(marks[kept.id], kept.readAt))
         const erased = past.filter(kept => !kept.removedAt || kept.watched)
         const stays = new Set(past.filter(kept => kept.removedAt && !kept.watched).map(kept => kept.id))
@@ -1231,7 +1253,7 @@ const listedRemovalsShown = async (community: string, ids: string[], marks: Reco
             : []
         const rest = ids.filter(id => !erased.some(kept => kept.id === id))
         const byReddit = new Map(rest.filter(id => !stays.has(id)).map(id => [id, true]))
-        return { dropped, ...(await showListedCopies(community, rest, now, 'thread', byReddit)) }
+        return { dropped, ...(await show(rest, now, 'thread', byReddit)) }
     })
     if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
     return shown.map(kept => asListed(kept, titles))
