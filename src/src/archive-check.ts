@@ -60,6 +60,27 @@ let checking = false
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+// The last read's time, as session storage keeps it over a stopped worker
+const recallLastRead = async () => {
+    const stored: Record<string, any> | undefined = await workerSession()
+        ?.get(LAST_READ_KEY)
+        .catch(() => undefined)
+    lastReadAt = Math.max(lastReadAt, Number(stored?.[LAST_READ_KEY]) || 0)
+}
+// The gap since the last read, never longer than the gap, whatever the clock
+// did since
+const awaitReadGap = async () => {
+    const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
+    if (wait > 0) await sleep(wait)
+}
+// A read going out now
+const noteRead = () => {
+    lastReadAt = Date.now()
+    workerSession()
+        ?.set({ [LAST_READ_KEY]: lastReadAt })
+        .catch(() => {})
+}
+
 // One comment's own page, and what its element says; or a post's (Step 3),
 // named as its own post, its thread page, and what its element says there
 // (parse_html/new.ts readOwnPost), for a copy marked watched by its rule for
@@ -302,9 +323,7 @@ export const readOwnPages = async (
     const posts = new Map(comments.map(c => [c.id, c.post]))
     let reads = 0
     try {
-        const session = workerSession()
-        const stored: Record<string, any> | undefined = await session?.get(LAST_READ_KEY).catch(() => undefined)
-        lastReadAt = Math.max(lastReadAt, Number(stored?.[LAST_READ_KEY]) || 0)
+        await recallLastRead()
         // Still to read, the next first, and given back unread
         const queue = comments.slice()
         const later: string[] = []
@@ -314,9 +333,7 @@ export const readOwnPages = async (
         while (queue.length) {
             const comment = queue[0]
             const { id, post, subreddit, watched } = comment
-            // Never longer than the gap, whatever the clock did since
-            const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
-            if (wait > 0) await sleep(wait)
+            await awaitReadGap()
             if (!(await stillWanted())) return { verdicts, edits, later: left(), reads, stopped: 'off' }
             if (isCycleInFlight() || (await isViewerConnecting())) {
                 return { verdicts, edits, later: left(), reads, stopped: 'busy' }
@@ -324,9 +341,8 @@ export const readOwnPages = async (
             if (await isRateLimitedNow()) return { verdicts, edits, later: left(), reads, stopped: 'resting' }
             const reader = await readerFor(subreddit, signedOutFetch)
             if (typeof reader === 'string') return { verdicts, edits, later: left(), reads, stopped: reader }
-            lastReadAt = Date.now()
+            noteRead()
             reads++
-            session?.set({ [LAST_READ_KEY]: lastReadAt }).catch(() => {})
             try {
                 const { verdict, edited } = await readOwnPage(reader.fetchHtml, id, post, subreddit, watched === true)
                 queue.shift()
