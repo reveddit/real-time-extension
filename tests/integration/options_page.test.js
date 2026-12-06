@@ -116,6 +116,36 @@ describe("the personal archive's section", () => {
         await vi.waitFor(() => expect(profiles()).toBeUndefined())
     })
 
+    // Step 4: watching's notifications, on by default
+    it('offers the switch for watching’s notifications while it’s on, on by default, and follows a change made elsewhere', async () => {
+        const { document, control, storageChanged } = await openArchive({ personal_archive: { on: true } })
+        const LABEL = 'Tell me when someone I watch has a post or comment removed'
+        const notify = () => Array.from(document.querySelectorAll('label')).find(el => el.textContent === LABEL)
+        await vi.waitFor(() => expect(notify()).toBeTruthy())
+        expect(control(LABEL, 'input').checked).toBe(true)
+        storageChanged({ personal_archive: { newValue: { on: true, watchNotify: false } } }, 'local')
+        await vi.waitFor(() => expect(control(LABEL, 'input').checked).toBe(false))
+        storageChanged({ personal_archive: { newValue: { on: false } } }, 'local')
+        await vi.waitFor(() => expect(notify()).toBeUndefined())
+    })
+
+    it('turns watching’s notifications off with “turn off all notifications”, at once', async () => {
+        // With the person's own removals told by notifications, so the link shows
+        const { document, __getLocalStorage } = await openPage(
+            () => import('../../src/src/options.tsx'),
+            { options: { interval: 1, removal_status: { track: true, notify: true } } },
+            { personal_archive: { on: true } },
+        )
+        await vi.waitFor(() => expect(document.body.textContent).toContain('turn off all notifications'))
+        const turnOffAll = Array.from(document.querySelectorAll('a')).find(
+            a => a.textContent === 'turn off all notifications',
+        )
+        turnOffAll.click()
+        await vi.waitFor(() =>
+            expect(__getLocalStorage().personal_archive).toMatchObject({ on: true, watchNotify: false }),
+        )
+    })
+
     it('says what clearing history leaves', async () => {
         const { document } = await openArchive({ personal_archive: { on: true } })
         expect(document.body.textContent).toContain("Clearing the browser's history or site data doesn't remove them")

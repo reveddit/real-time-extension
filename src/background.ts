@@ -76,7 +76,7 @@ import {
     pruneArchiveDaily,
 } from './src/archive-background'
 import { syncWatchAlarm, watchRound, WATCH_ALARM } from './src/archive-watch'
-import { WATCHED_KEY } from './src/archive-messages'
+import { isRedditName, WATCH_NOTICE, WATCHED_KEY } from './src/archive-messages'
 
 // The background context is the diagnostic log's single writer — see diaglog.ts.
 initDiagPersistence()
@@ -770,6 +770,13 @@ async function subscribeToLoggedInUser_or_promptForUser() {
 const notificationClicked = (name: string) => {
     if (name === 'reveddit:backlog_summary') {
         createTab(chrome.runtime.getURL('src/history.html?filter=removed'))
+        return
+    }
+    // A watched person's removals (archive-watch.ts): their section of the
+    // removals page
+    if (name.startsWith(WATCH_NOTICE)) {
+        const person = name.slice(WATCH_NOTICE.length)
+        if (isRedditName(person)) createTab(chrome.runtime.getURL(`src/removals.html?u=${person}`))
         return
     }
     const isUser = name !== FOLLOWED_NOTIFICATION

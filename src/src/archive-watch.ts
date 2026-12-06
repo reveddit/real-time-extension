@@ -18,7 +18,14 @@
 // a day for that (readDue, Step 4's "Blocks"). Reddit's own stand-ins wait for
 // their part of the plan ("Reddit's own removals"). Its log lines name no one.
 import browser from 'webextension-polyfill'
-import { isErasedText, isRedditRemovalText, isRemovedInModView, isViewerBlockedItem, VIEWER_BLOCKED } from './common'
+import {
+    createNotification,
+    isErasedText,
+    isRedditRemovalText,
+    isRemovedInModView,
+    isViewerBlockedItem,
+    VIEWER_BLOCKED,
+} from './common'
 import { consoleOnly, dlog } from './diaglog'
 import { BLOCK_PAGE_ERROR, FetchJson, ViewerListing, walkListing } from './viewer-lookup'
 import { isViewerConnecting } from './viewer'
@@ -40,7 +47,9 @@ import {
     ProfileKind,
     QueuedChecks,
     WATCH_CHECKS_PER_TAB,
+    WATCH_NOTICE,
     WatchedPerson,
+    watchNoticeText,
 } from './archive-messages'
 import {
     dropPost,
@@ -526,6 +535,35 @@ const isSameWatch = (person: WatchedPerson, people: WatchedPerson[]) => {
     return !!now && now.since === person.since && !now.paused
 }
 
+// --- Telling (Step 4's "Notifications") ---
+
+// One notification of the removals a read, or a round's checks, of a person
+// were the first to find, by moderators or by Reddit alike: so each is told
+// once, and one a page found first never (held lows 152 and 158). By the name
+// as watched, under an id of its own, which the notification log, about the
+// person's own posts and comments, leaves out. None with the options' switch
+// off, nor once the watch was stopped, paused or started again, or the
+// archive turned off or cleared. Its log line names no one.
+const tell = async (person: WatchedPerson, removed: string[], stillWanted: () => Promise<boolean>) => {
+    const posts = removed.filter(id => POST.test(id)).length
+    const comments = removed.filter(id => ID.test(id)).length
+    if (!posts && !comments) return
+    if (!(await currentSettings()).watchNotify || !(await stillWanted())) return
+    const people = await readWatched()
+    const watch = watchedNamed(people, person.name)
+    if (!watch || !isSameWatch(person, people)) return
+    dlog(
+        'feed',
+        `[reveddit] personal archive: a watch notification, posts removed ${posts}, comments removed ${comments}`,
+    )
+    // Not waited for: the round goes on whatever the browser does with it
+    void createNotification({
+        notificationId: `${WATCH_NOTICE}${watch.name}`,
+        title: 'reveddit real-time',
+        message: watchNoticeText(watch.name, posts, comments),
+    })
+}
+
 // --- Checks a read started (Step 4's "Budget": checks a read started first) ---
 
 // A read's checks, in place of those the person's last read started: its
@@ -634,6 +672,7 @@ const checkStarted = async (resetAt: number): Promise<boolean> => {
         // The copy whose page didn't come back, the first of those left
         const failed = read.stopped === 'failed' ? read.later.slice(0, 1) : []
         await settle(key, entry, [...gone, ...(read.recorded ? Object.keys(read.verdicts) : []), ...failed])
+        await tell(watch, read.removed, stillWanted)
         if (read.stopped || reading.size < checkable.size) return false
     }
     return true
@@ -810,10 +849,10 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
     const unjudged = read.judged ? 0 : (person.unjudged ?? 0) + 1
     if (unjudged >= UNJUDGED_PAUSE)
         return pause(person, stillWanted, `${unjudged} reads in a row with nothing to judge`)
-    await inTurn(async () => {
-        if (!(await stillWanted())) return
+    const wrote = await inTurn(async () => {
+        if (!(await stillWanted())) return false
         const people = await readWatched()
-        if (!isSameWatch(person, people)) return
+        if (!isSameWatch(person, people)) return false
         const blockReadAt = login ? readAt : person.blockReadAt
         const done: WatchedPerson = {
             name: person.name,
@@ -824,7 +863,9 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
         }
         await writeWatched(people.map(other => (other.name === person.name ? done : other)))
         await queueChecks(person, read.missing, readAt, resetAt)
+        return true
     })
+    if (wrote) await tell(person, read.removed, stillWanted)
 }
 
 // A person Reddit no longer shows is paused: listed still, counted in the 10,

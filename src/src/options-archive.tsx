@@ -57,7 +57,7 @@ export function PersonalArchive() {
   }, [drawn])
 
   // Shown at once, then written: the write's storage event confirms it
-  const change = (changes: { on?: boolean; days?: number; profiles?: boolean }) => {
+  const change = (changes: { on?: boolean; days?: number; profiles?: boolean; watchNotify?: boolean }) => {
     setSettings(was => was && { ...was, ...changes })
     setArchiveSettings(changes)
   }
@@ -81,6 +81,13 @@ export function PersonalArchive() {
                 label="Keep posts and comments from every profile page I open"
                 checked={settings.profiles}
                 onChange={profiles => change({ profiles })}
+              />
+            )}
+            {settings.on && (
+              <CheckField
+                label="Tell me when someone I watch has a post or comment removed"
+                checked={settings.watchNotify}
+                onChange={watchNotify => change({ watchNotify })}
               />
             )}
             <Field>

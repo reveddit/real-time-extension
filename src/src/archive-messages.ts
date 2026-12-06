@@ -551,6 +551,16 @@ export const watchConfirmText = (name: string) =>
 export const watchPausedText = (name: string) =>
     `Reddit doesn't show u/${name}'s profile now. Everything of theirs kept in this browser was deleted, and ` +
     'nothing more is kept until you start again.'
+// The notification of removals a watch read or check found (archive-watch.ts,
+// Step 4's "Notifications"): its id, the person's name after this, which no
+// account's notification shares, as no Reddit name has a colon; and what it
+// says, of posts, comments, or both
+export const WATCH_NOTICE = 'reveddit:watch:'
+const howMany = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+export const watchNoticeText = (name: string, posts: number, comments: number) =>
+    posts && comments
+        ? `u/${name}: ${howMany(posts, 'post')} and ${howMany(comments, 'comment')} removed`
+        : `${posts || comments} of u/${name}'s ${posts ? 'posts' : 'comments'} ${(posts || comments) === 1 ? 'was' : 'were'} removed`
 
 // "Copy a note for u/AUTHOR" on a card of a moderator's removal: plain text
 // for the person to send its author themselves. The extension sends nothing.

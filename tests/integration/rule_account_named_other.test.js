@@ -442,6 +442,21 @@ const rows = [
             expect(unseenOf(__getSyncStorage())).toEqual({ account: [MINE, MINE2], followed: [] })
         },
     ],
+    [
+        "a click on a watch's notification of a person named other opens their removals, and marks nothing seen",
+        async () => {
+            const open = vi.spyOn(chrome.tabs, 'create')
+            background.clickNotification('reveddit:watch:other|1700000000000')
+            await vi.waitFor(() =>
+                expect(open).toHaveBeenCalledWith(
+                    expect.objectContaining({ url: chrome.runtime.getURL('src/removals.html?u=other') }),
+                ),
+            )
+            await ticks()
+            expect(pendingNames(__getLocalStorage())).toEqual([ACCOUNT, FOLLOWED_NOTIFICATION])
+            expect(unseenOf(__getSyncStorage())).toEqual({ account: [MINE, MINE2], followed: [FOLLOWED] })
+        },
+    ],
 
     // Where what's found is kept
     [

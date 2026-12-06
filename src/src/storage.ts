@@ -247,13 +247,17 @@ export interface ArchiveSettings {
     // Keep what every profile page opened lists (Step 4 of
     // SUBREDDIT-REMOVALS-PLAN-2026-12.md), off by default
     profiles: boolean
+    // Tell of the removals watching finds (Step 4's "Notifications"), on by
+    // default
+    watchNotify: boolean
 }
-const ARCHIVE_DEFAULTS: ArchiveSettings = { on: false, days: 30, resetAt: 0, profiles: false }
+const ARCHIVE_DEFAULTS: ArchiveSettings = { on: false, days: 30, resetAt: 0, profiles: false, watchNotify: true }
 export const archiveSettingsOf = (stored: any): ArchiveSettings => ({
     on: stored?.on === true,
     days: ARCHIVE_DAYS.includes(stored?.days) ? stored.days : ARCHIVE_DEFAULTS.days,
     resetAt: Number(stored?.resetAt) || 0,
     profiles: stored?.profiles === true,
+    watchNotify: stored?.watchNotify !== false,
 })
 export const getArchiveSettings = (): Promise<ArchiveSettings> =>
     readLocal(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, archiveSettingsOf)
@@ -261,6 +265,7 @@ export const setArchiveSettings = (changes: {
     on?: boolean
     days?: number
     profiles?: boolean
+    watchNotify?: boolean
     cleared?: boolean
 }): Promise<void> =>
     updateLocal<ArchiveSettings>(ARCHIVE_SETTINGS_KEY, ARCHIVE_DEFAULTS, stored => {
@@ -271,6 +276,7 @@ export const setArchiveSettings = (changes: {
             ...('on' in changes && { on: changes.on }),
             ...('days' in changes && { days: changes.days }),
             ...('profiles' in changes && { profiles: changes.profiles }),
+            ...('watchNotify' in changes && { watchNotify: changes.watchNotify }),
             ...(off && { resetAt: Date.now() }),
         })
     })

@@ -5,6 +5,7 @@ import {
   INTERVAL_DEFAULT,
   SEEN_COUNT_DEFAULT,
   saveOptions,
+  setArchiveSettings,
 } from './storage'
 import { DiagStatus, formatDiagStatus } from './diag-status'
 import { setAlarm } from './common'
@@ -275,6 +276,9 @@ function Options() {
               // tracking the user turned off.
               if (removedMode === 'notify') setRemovedMode('badge')
               if (lockedMode === 'notify') setLockedMode('badge')
+              // And watching's (options-archive.tsx), kept in this browser and
+              // written at once, as that section's controls are
+              setArchiveSettings({ watchNotify: false })
             }}
           >
             turn off all notifications

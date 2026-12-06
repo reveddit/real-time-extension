@@ -2009,7 +2009,7 @@ test.describe('watching a person', () => {
         await expect(page.getByText('Sign in to Reddit to watch')).toHaveCount(0)
     })
 
-    test('checks the copy a read found missing on its own page as the second account, and lists its removal under them', async ({
+    test('checks the copy a read found missing on its own page as the second account, tells its removal, and lists it under them', async ({
         context,
         worker,
         openPage,
@@ -2116,6 +2116,15 @@ test.describe('watching a person', () => {
             Date.now() - 7 * HOUR,
         )
         await roundsUntil(async () => (await queued())?.someone?.ids, [B])
+        // The notifications asked for from here on
+        await worker.evaluate(() => {
+            globalThis.__notices = []
+            const create = chrome.notifications.create.bind(chrome.notifications)
+            chrome.notifications.create = (id, options, callback) => {
+                globalThis.__notices.push({ id, title: options.title, message: options.message })
+                return create(id, options, callback)
+            }
+        })
         // B's record, with how its removal was found
         const howFound = () =>
             worker.evaluate(
@@ -2147,6 +2156,14 @@ test.describe('watching a person', () => {
             `/r/pics/comments/abc123/comment/${B.slice(3)}/ as the second account`,
         ])
         expect(await queued()).toBeUndefined()
+        // One notification, by the name as watched, opening their removals
+        expect(await worker.evaluate(() => globalThis.__notices)).toEqual([
+            {
+                id: expect.stringMatching(/^reveddit:watch:SomeOne\|\d+$/),
+                title: 'reveddit real-time',
+                message: "1 of u/SomeOne's comments was removed",
+            },
+        ])
         const page = await openPage('removals.html?u=SomeOne')
         await expect(page.getByText(`Words of ${B}`)).toBeVisible()
         await expect(

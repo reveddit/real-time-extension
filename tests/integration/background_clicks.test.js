@@ -54,6 +54,7 @@ describe('a notification click', () => {
         ["the note that a link couldn't be followed", 'reveddit:subscribe_failed|1700000000000'],
         ["the popup's test notification", 'reveddit:test|1700000000000'],
         ["any other of the extension's own", 'reveddit:anything_new|1700000000000'],
+        ["a watch's naming no one Reddit could name", 'reveddit:watch:not a name|1700000000000'],
     ])('on %s only closes it', async (_, id) => {
         background.clickNotification(id)
         await settle()
@@ -111,6 +112,17 @@ describe('a notification click', () => {
         expect(__getSyncStorage().removed_u_foo_backlog.t1_x.u).toBe(false)
         expect(Object.keys(__getSyncStorage().removed_other)).toEqual(['t1_z', 't1_new'])
         expect(__getSyncStorage().changes_other).toHaveLength(1)
+    })
+
+    // A watched person's removals (archive-watch.ts), whatever their name
+    it.each(['SomeOne', 'other', 'backlog_summary'])("on a watch's of u/%s opens their removals", async name => {
+        background.clickNotification(`reveddit:watch:${name}|1700000000000`)
+        await settle()
+        expect(chrome.notifications.clear).toHaveBeenCalledWith(`reveddit:watch:${name}|1700000000000`)
+        expect(chrome.tabs.create).toHaveBeenCalledWith(
+            expect.objectContaining({ url: chrome.runtime.getURL(`src/removals.html?u=${name}`) }),
+        )
+        expect(browserMock.storage.sync.set).not.toHaveBeenCalled()
     })
 
     it('on the digest of older removals opens history filtered to them', async () => {

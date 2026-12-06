@@ -881,7 +881,7 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
 
     // Step 4's "Checks": what a read found missing, read on its own page at
     // the next round
-    it("a watch read's check is one line of counts, naming no one", async () => {
+    it("a watch read's check is one line of counts, naming no one, and its notification another", async () => {
         signedIn()
         _checkPace.gapMs = 0
         const now = Date.now()
@@ -924,10 +924,15 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         await watchRound()
         await watchRound()
         const lines = (await savedLines()).slice(before)
-        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
-            '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 1 missing',
-            "[reveddit] personal archive: a watch read's check found 1 removed, 0 removed by Reddit, 0 deleted, 0 live, 0 under Reddit's banner alone, 0 unknown",
-        ])
+        // In any order: the log's two tiers keep no order between lines of
+        // the same millisecond
+        expect(lines.filter(line => line.includes('personal archive')).sort()).toEqual(
+            [
+                '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 1 missing',
+                "[reveddit] personal archive: a watch read's check found 1 removed, 0 removed by Reddit, 0 deleted, 0 live, 0 under Reddit's banner alone, 0 unknown",
+                '[reveddit] personal archive: a watch notification, posts removed 0, comments removed 1',
+            ].sort(),
+        )
         for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000
     })

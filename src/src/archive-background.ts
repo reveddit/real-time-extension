@@ -1622,8 +1622,10 @@ const checkPosts = (community: string, ids: string[], asked: boolean) =>
 // marked watched (finding 46). A post's go in as recordProfilePostChecks takes
 // them, which keeps a known removal of an unmarked copy through a deletion
 // itself, as checkListedPosts' weighing does; those checked here were due, so
-// not known removed. recorded says whether they went in. Its log line holds
-// counts only.
+// not known removed. recorded says whether they went in, and removed which
+// removals they were the first to find: copies that had no removedAt in the
+// store turn that marked them, so a removal a page found first is never told
+// (Step 4's "Notifications"). Its log line holds counts only.
 export const checkWatched = async (
     owner: string,
     comments: KeptComment[],
@@ -1644,19 +1646,28 @@ export const checkWatched = async (
         going,
     )
     if ('error' in read) return read
-    if (!(await wantedSince(resetAt)())) return { ...read, recorded: false }
+    if (!(await wantedSince(resetAt)())) return { ...read, recorded: false, removed: [] }
     const verdictsOf = (kept: { id: string }[]) =>
         Object.fromEntries(kept.flatMap(({ id }) => (id in read.verdicts ? [[id, read.verdicts[id]]] : [])))
     const ofComments: Record<string, CheckVerdict> = verdictsOf(comments)
     const ofPosts: Record<string, CheckVerdict> = verdictsOf(posts)
     weighVerdicts(comments, { verdicts: ofComments, edits: read.edits })
     const unknown = idsOf(ofComments, 'unknown')
+    const newly: string[] = []
+    const firstFound = (kept: { id: string; removedAt?: number }[]) =>
+        newly.push(...kept.filter(one => !one.removedAt).map(one => one.id))
     await recordVerdicts(comments, ofComments, unknown, '', async (found, byReddit) => {
-        await inTurn(() => showProfileCopies(owner, found, Date.now(), 'check', byReddit, false))
+        await inTurn(async () => {
+            firstFound(await keptOfAuthor(owner, found))
+            await showProfileCopies(owner, found, Date.now(), 'check', byReddit, false)
+        })
         return []
     })
     if (Object.keys(ofPosts).length) {
-        const { dropped } = await inTurn(() => recordProfilePostChecks(owner, ofPosts, Date.now()))
+        const { dropped } = await inTurn(async () => {
+            firstFound(await keptPostsOf(owner, [...idsOf(ofPosts, 'removed'), ...idsOf(ofPosts, 'reddit')]))
+            return recordProfilePostChecks(owner, ofPosts, Date.now())
+        })
         if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
     }
     const [removed, byReddit, deleted, live, held] = (['removed', 'reddit', 'deleted', 'live', 'held'] as const).map(
@@ -1669,7 +1680,7 @@ export const checkWatched = async (
         read.gated,
         read.stopped,
     )
-    return { ...read, recorded: true }
+    return { ...read, recorded: true, removed: newly }
 }
 
 // The removals page (removals.tsx), only in a tab of this browser's own

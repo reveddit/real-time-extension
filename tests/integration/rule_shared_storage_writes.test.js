@@ -555,7 +555,13 @@ const overlaps = [
         first: () => setArchiveSettings({ days: 7 }),
         second: ({ page }) => page.setArchiveSettings({ on: true }),
         expect: () =>
-            expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toEqual({ on: true, days: 7, resetAt: 0, profiles: false }),
+            expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toEqual({
+                on: true,
+                days: 7,
+                resetAt: 0,
+                profiles: false,
+                watchNotify: true,
+            }),
     },
     {
         name: "the archive's copies cleared from the options page while another options page picks the days",
