@@ -28,6 +28,7 @@ import {
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
+    dueForCheck,
     isExternalLink,
     MAX_KEPT_HTML,
     MAX_WATCHED,
@@ -35,24 +36,40 @@ import {
     PageComment,
     PagePost,
     ProfileKind,
+    QueuedChecks,
+    WATCH_CHECKS_PER_TAB,
     WatchedPerson,
 } from './archive-messages'
-import { dropPost, forgetCopies, keepComments, keepPosts, keptPostsOf, showPost, watchGaps } from './archive-store'
 import {
+    dropPost,
+    forgetCopies,
+    keepComments,
+    keepPosts,
+    keptOfAuthor,
+    keptPostsOf,
+    showPost,
+    watchGaps,
+} from './archive-store'
+import {
+    checksOff,
+    checkWatched,
     currentSettings,
     dropAndTell,
+    forgetQueuedChecks,
     inTurn,
     isPageComment,
     isPagePost,
     isTitle,
     keepUnderCap,
+    readQueuedChecks,
     readWatched,
     wantedSince,
     watchedNamed,
     watchMarks,
+    writeQueuedChecks,
     writeWatched,
 } from './archive-background'
-import { awaitReadGap, inReadTurn, noteRead, watchReader } from './archive-check'
+import { awaitReadGap, hasBrowserLogin, inReadTurn, noteRead, watchReader } from './archive-check'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // How far back a read reaches and judges (W-d)
@@ -187,8 +204,8 @@ export interface PersonRead {
     removed: string[]
     // How many copies its author's deletion took
     dropped: number
-    // Kept items no longer listed within the read's stretch, newest first in
-    // each tab: each one a check may find removed
+    // Kept items no longer listed within the read's stretch, each due a check
+    // (dueForCheck), newest first in each tab: each one a check may find removed
     missing: { id: string; post: string; subreddit: string }[]
     // An ask of the read's found the archive off, or turned off or cleared
     // since the read began, or the person not watched or paused, so that turn
@@ -400,6 +417,23 @@ const takeRead = async () => {
     const now = Date.now()
     await browser.storage.local.set({ [WATCH_READS_KEY]: [...(await readsThisHour(now)), now] }).catch(() => {})
 }
+// For checks, the reads they may make, taken at once before the first goes,
+// and those no page was read for given back after
+const takeReads = async (count: number, at: number) => {
+    if (count <= 0) return
+    const times = [...(await readsThisHour(at)), ...Array<number>(count).fill(at)]
+    await browser.storage.local.set({ [WATCH_READS_KEY]: times }).catch(() => {})
+}
+const giveBackReads = async (count: number, at: number) => {
+    if (count <= 0) return
+    const times = await readsThisHour(Date.now())
+    for (let given = 0; given < count; given++) {
+        const taken = times.lastIndexOf(at)
+        if (taken < 0) break
+        times.splice(taken, 1)
+    }
+    await browser.storage.local.set({ [WATCH_READS_KEY]: times }).catch(() => {})
+}
 
 // The refused reads in a row, and whose they were, by their names in lower
 // case, the one refused longest ago first; dated ahead of now, by a clock
@@ -461,21 +495,134 @@ const isSameWatch = (person: WatchedPerson, people: WatchedPerson[]) => {
     return !!now && now.since === person.since && !now.paused
 }
 
+// --- Checks a read started (Step 4's "Budget": checks a read started first) ---
+
+// A read's checks, in place of those the person's last read started: its
+// newest copies due one, at most WATCH_CHECKS_PER_TAB of each tab, as a
+// profile page's load starts 3 (Step 4's "Noticing removals on a profile
+// page"); none, when it found none. In the store turn that writes the read.
+const queueChecks = async (person: WatchedPerson, missing: PersonRead['missing'], at: number, resetAt: number) => {
+    const ids = [
+        ...missing.filter(gap => ID.test(gap.id)).slice(0, WATCH_CHECKS_PER_TAB),
+        ...missing.filter(gap => POST.test(gap.id)).slice(0, WATCH_CHECKS_PER_TAB),
+    ].map(gap => gap.id)
+    const queue = await readQueuedChecks()
+    const key = person.name.toLowerCase()
+    if (!ids.length && !(key in queue)) return
+    if (ids.length) queue[key] = { since: person.since, resetAt, at, ids }
+    else delete queue[key]
+    await writeQueuedChecks(queue)
+}
+
+// Takes ids out of a person's checks, in a store turn, unless a read has put
+// others in their place; all of them once the person isn't the same watch, or
+// the archive was turned off or cleared since their read
+const settle = (key: string, entry: QueuedChecks, ids: string[]) =>
+    inTurn(async () => {
+        const queue = await readQueuedChecks()
+        const stored = queue[key]
+        if (!stored || stored.at !== entry.at) return
+        const kept =
+            isSameWatch({ name: key, since: entry.since }, await readWatched()) &&
+            (await currentSettings()).resetAt === entry.resetAt
+        const left = kept ? stored.ids.filter(id => !ids.includes(id)) : []
+        if (left.length === stored.ids.length) return
+        if (left.length) queue[key] = { ...stored, ids: left }
+        else delete queue[key]
+        await writeQueuedChecks(queue)
+    })
+
+// The checks reads started, before anyone is read: the oldest read's first,
+// each copy still kept and due a check (dueForCheck) read on its own page
+// (archive-background.ts checkWatched), as many as the hour's reads have room
+// for, taken from them before the first goes; then the next read's. None
+// while the checks' remote switch is off, nor with no Reddit login in the
+// browser, whose reads wait as watching's do ("Sign in to Reddit to watch").
+// Before each page, the person still the same watch, the archive on and not
+// cleared, both remote switches on and the login there, or the check stops
+// and its copies wait for the next round. A copy with a verdict, or no longer
+// kept or due, leaves its person's checks, and so does one whose page didn't
+// come back, which the person's next read finds again while it's missing;
+// a person stopped, paused or started again since their read, or an archive
+// turned off or cleared since, leaves none. Says whether the round goes on to
+// read someone: not once a check stops, the hour has no room for one, or a
+// check of a page's is reading (held low 58).
+const checkStarted = async (resetAt: number): Promise<boolean> => {
+    if ((await checksOff()) || !(await hasBrowserLogin())) return true
+    const stillWanted = wantedSince(resetAt)
+    const entries = Object.entries(await readQueuedChecks()).sort(([, a], [, b]) => a.at - b.at)
+    for (const [key, entry] of entries) {
+        const watch = { name: key, since: entry.since }
+        if (entry.resetAt !== resetAt || !isSameWatch(watch, await readWatched())) {
+            await settle(key, entry, entry.ids)
+            continue
+        }
+        const now = Date.now()
+        const due = <T extends { id: string; checkedAt?: number; removedAt?: number; liveAt?: number }>(kept: T[]) =>
+            kept.filter(one => dueForCheck(one, now))
+        const comments = due(
+            await keptOfAuthor(
+                key,
+                entry.ids.filter(id => ID.test(id)),
+            ),
+        )
+        const posts = due(
+            await keptPostsOf(
+                key,
+                entry.ids.filter(id => POST.test(id)),
+            ),
+        )
+        const checkable = new Set([...comments, ...posts].map(kept => kept.id))
+        const gone = entry.ids.filter(id => !checkable.has(id))
+        const left = WATCH_READS_PER_HOUR - (await readsThisHour(now)).length
+        const reading = new Set(entry.ids.filter(id => checkable.has(id)).slice(0, Math.max(0, left)))
+        if (!reading.size) {
+            await settle(key, entry, gone)
+            if (checkable.size) return false
+            continue
+        }
+        await takeReads(reading.size, now)
+        const going = async () =>
+            (await stillWanted()) &&
+            !(await isOff()) &&
+            !(await checksOff()) &&
+            (await hasBrowserLogin()) &&
+            isSameWatch(watch, await readWatched())
+        const read = await checkWatched(
+            key,
+            comments.filter(kept => reading.has(kept.id)),
+            posts.filter(kept => reading.has(kept.id)),
+            going,
+            resetAt,
+        )
+        await giveBackReads(reading.size - ('error' in read ? 0 : read.reads), now)
+        if ('error' in read) {
+            await settle(key, entry, gone)
+            return false
+        }
+        // The copy whose page didn't come back, the first of those left
+        const failed = read.stopped === 'failed' ? read.later.slice(0, 1) : []
+        await settle(key, entry, [...gone, ...(read.recorded ? Object.keys(read.verdicts) : []), ...failed])
+        if (read.stopped || reading.size < checkable.size) return false
+    }
+    return true
+}
+
 // Thrown by a read's fetch when the round must end before a page goes out:
 // nothing of that read is kept or judged, and the person stays due
 class RoundStop extends Error {}
 
 let rounding = false
 
-// A round, at each tick of the alarm: the person waiting longest of those due,
-// anyone else before those refused since a read last answered, within the
-// hour's reads, read by the checks' account order (archive-check.ts
-// watchReader), one page at a time with the checks, the same gap before each,
-// in their turn: a check reading makes the round wait for the next (held low
-// 58). Nothing while a monitoring cycle runs, a second account signs in or
-// Reddit limits the extension, asked again before each page; nor with the
-// archive or the remote switch off, nor in the wait after a refused read. Its
-// log lines name no one.
+// A round, at each tick of the alarm: first the checks reads started
+// (checkStarted), then the person waiting longest of those due, anyone else
+// before those refused since a read last answered, within the hour's reads,
+// read by the checks' account order (archive-check.ts watchReader), one page
+// at a time with the checks, the same gap before each, in their turn: a check
+// reading makes the round wait for the next (held low 58). Nothing while a
+// monitoring cycle runs, a second account signs in or Reddit limits the
+// extension, asked again before each page; nor with the archive or the remote
+// switch off, nor in the wait after a refused read. Its log lines name no one.
 export const watchRound = async (): Promise<void> => {
     if (isIncognitoCopy() || rounding) return
     rounding = true
@@ -496,17 +643,22 @@ const round = async () => {
     if (!on || (await isOff())) return
     const refused = await refusedSoFar(now)
     if (refused && now < refused.t + waitAfter(refused.refused) - EARLY_MS) return
-    const person = waitingLongest(await readWatched(), now, refused?.who)
+    if (await mustWait()) return
+    if (!(await checkStarted(resetAt))) return
+    // After the checks, whose reads are dated as they began
+    const then = Date.now()
+    const person = waitingLongest(await readWatched(), then, refused?.who)
     if (!person) return
     if (await mustWait()) return
     // Room for a read's first page of each tab
-    const left = WATCH_READS_PER_HOUR - (await readsThisHour(now)).length
+    const left = WATCH_READS_PER_HOUR - (await readsThisHour(then)).length
     if (left < 2) return
-    await inReadTurn(() => readDue(person, left, wantedSince(resetAt)))
+    await inReadTurn(() => readDue(person, left, resetAt))
 }
 
 // A due person's read, in the checks' turn, and what follows from it
-const readDue = async (person: WatchedPerson, left: number, stillWanted: () => Promise<boolean>) => {
+const readDue = async (person: WatchedPerson, left: number, resetAt: number) => {
+    const stillWanted = wantedSince(resetAt)
     const reader = await watchReader()
     if (typeof reader === 'string') return
     const paced: FetchJson = async url => {
@@ -571,6 +723,7 @@ const readDue = async (person: WatchedPerson, left: number, stillWanted: () => P
             ...(unjudged > 0 && { unjudged }),
         }
         await writeWatched(people.map(other => (other.name === person.name ? done : other)))
+        await queueChecks(person, read.missing, readAt, resetAt)
     })
 }
 
@@ -589,6 +742,7 @@ const pause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>,
         if (!isSameWatch(person, people)) return undefined
         const paused: WatchedPerson = { name: person.name, since: person.since, paused: Date.now() }
         await writeWatched(people.map(other => (other.name === person.name ? paused : other)))
+        await forgetQueuedChecks(person.name)
         return forgetCopies({ author: person.name })
     })
     if (!forgotten) return

@@ -30,6 +30,8 @@ import { keepComments, clearArchive, closeArchiveStore } from '../../src/src/arc
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck, _checkPace } from '../../src/src/archive-check'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { watchRound } from '../../src/src/archive-watch'
+import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { commentPage } from '../reddit-markup.js'
 
 const { checks, nextCheck } = vi.hoisted(() => ({ checks: [], nextCheck: { arm: null } }))
@@ -607,6 +609,34 @@ describe("the personal archive's clicked check, which reads pages on its own", (
         pages.splice(0).forEach(answer => answer())
         expect(await answered(listing)).toMatchObject({ ok: true, verdicts: { t1_c: 'removed' } })
         expect(mostPages).toBe(1)
+    })
+
+    // Watching's rounds (archive-watch.ts) read pages and listings on their
+    // own: first the checks a person's read started, then someone due
+    it("leaves watching's round reading nothing while a monitoring check runs, and reading once it's over", async () => {
+        stubFetch()
+        const listingFetch = globalThis.fetch
+        let watchReads = 0
+        vi.stubGlobal('fetch', async url => {
+            if (/\/comment\/|\/user\/(someone|other)\//.test(String(url))) watchReads++
+            return listingFetch(url)
+        })
+        const since = Date.now() - 60 * 60 * 1000
+        await browserMock.storage.local.set({
+            archive_watched: [
+                { name: 'someone', since, readAt: Date.now() - 60 * 1000 },
+                { name: 'other', since },
+            ],
+            [WATCH_CHECKS_KEY]: { someone: { since, resetAt: 0, at: Date.now() - 60 * 1000, ids: ['t1_a'] } },
+        })
+        await fireAlarm()
+        await until('a check is out', () => listings.length > 0)
+        await watchRound()
+        expect(watchReads).toBe(0)
+        await endEveryCheck()
+        await watchRound()
+        expect(watchReads).toBeGreaterThan(0)
+        await expectTheRule()
     })
 
     it('leaves nothing marked running after a click whose read failed: the next click reads', async () => {

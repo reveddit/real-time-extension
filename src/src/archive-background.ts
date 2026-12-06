@@ -18,7 +18,7 @@ import browser from 'webextension-polyfill'
 import { getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
-import { isMechanismDisabled } from './request-gates'
+import { isMechanismDisabled, readLocal } from './request-gates'
 import {
     MECHANISM_ARCHIVE_FILL,
     MECHANISM_ARCHIVE_CHECK,
@@ -84,6 +84,9 @@ import {
     isRedditName,
     watchedOf,
     WatchedPerson,
+    WATCH_CHECKS_KEY,
+    QueuedChecks,
+    queuedChecksOf,
     dueForCheck,
     inListOrder,
     isEditSeen,
@@ -570,6 +573,8 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                     // setting is read afresh through currentSettings
                     settings = undefined
                     await clearArchive()
+                    // What watching's reads left to check was of copies gone
+                    await browser.storage.local.remove(WATCH_CHECKS_KEY).catch(() => {})
                 }
             })
             dlog('ui', '[reveddit] personal archive cleared from the options page')
@@ -890,7 +895,7 @@ export const dropAndTell = async (groups: [string, string[]][], wanted?: () => P
 // Checks stop with either remote switch: their own, and the one for all a
 // page's tombstones lead to, since a check reads the same markup names
 // (parse_html/new.ts ownCommentVerdict) and shows and drops copies too
-const checksOff = async () =>
+export const checksOff = async () =>
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_CHECK_KEY, MECHANISM_ARCHIVE_CHECK, false)) ||
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false))
 
@@ -1286,6 +1291,25 @@ export const watchMarks = async (): Promise<WatchMarks> => {
     }
 }
 
+// The checks watching's reads started (archive-watch.ts), read afresh each
+// time, and written in a store turn by whatever changes them: a read, a
+// round's checks, a pause, a stop, a clear
+export const readQueuedChecks = async (): Promise<Record<string, QueuedChecks>> =>
+    queuedChecksOf(await readLocal<unknown>(WATCH_CHECKS_KEY, {}))
+export const writeQueuedChecks = (queue: Record<string, QueuedChecks>) =>
+    (Object.keys(queue).length
+        ? browser.storage.local.set({ [WATCH_CHECKS_KEY]: queue })
+        : browser.storage.local.remove(WATCH_CHECKS_KEY)
+    ).catch(() => {})
+// A person's, at a stop or a pause, as they get no reads of any kind
+export const forgetQueuedChecks = async (name: string) => {
+    const queue = await readQueuedChecks()
+    const key = name.toLowerCase()
+    if (!(key in queue)) return
+    delete queue[key]
+    await writeQueuedChecks(queue)
+}
+
 // The removals page's people watched (removals.tsx), in a tab of this
 // browser's own identity, as its removals are, and only while the archive is
 // on, whose copies watching keeps; and whether the browser has a Reddit login,
@@ -1338,6 +1362,7 @@ const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         const people = await readWatched()
         const left = people.filter(person => person.name.toLowerCase() !== name.toLowerCase())
         if (left.length !== people.length) await writeWatched(left)
+        await forgetQueuedChecks(name)
         return forgetCopies({ author: name, watchOnly: true })
     })
     if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
@@ -1582,6 +1607,70 @@ const checkPosts = (community: string, ids: string[], asked: boolean) =>
         ids,
         asked,
     )
+
+// --- Checks watching's reads started (Step 4's "Checks", archive-watch.ts) ---
+
+// A check of a watched person's copies that their listing no longer lists,
+// each due one: read on its own page by the account order, as a profile
+// page's check reads them (checkListedComments, checkListedPosts), under
+// watching's budget, which the round keeps, and stopped before any read once
+// going says no, as a read's pages are. Its verdicts go into the store as a
+// profile page's check's go, unless the archive was turned off or cleared
+// since resetAt: a removal marked, with how 'check' and no thread's last visit
+// moved, as no one visited one; Reddit's mark past the edit rule taken as its
+// author's erasure (weighVerdicts); a deletion dropping the copy, which is
+// marked watched (finding 46). A post's go in as recordProfilePostChecks takes
+// them, which keeps a known removal of an unmarked copy through a deletion
+// itself, as checkListedPosts' weighing does; those checked here were due, so
+// not known removed. recorded says whether they went in. Its log line holds
+// counts only.
+export const checkWatched = async (
+    owner: string,
+    comments: KeptComment[],
+    posts: KeptPost[],
+    going: () => Promise<boolean>,
+    resetAt: number,
+) => {
+    const read = await readOwnPages(
+        [
+            ...comments.map(({ id, post, subreddit, watched }) => ({
+                id,
+                post,
+                subreddit,
+                ...(watched && { watched }),
+            })),
+            ...posts.map(({ id, subreddit, watched }) => ({ id, post: id, subreddit, ...(watched && { watched }) })),
+        ],
+        going,
+    )
+    if ('error' in read) return read
+    if (!(await wantedSince(resetAt)())) return { ...read, recorded: false }
+    const verdictsOf = (kept: { id: string }[]) =>
+        Object.fromEntries(kept.flatMap(({ id }) => (id in read.verdicts ? [[id, read.verdicts[id]]] : [])))
+    const ofComments: Record<string, CheckVerdict> = verdictsOf(comments)
+    const ofPosts: Record<string, CheckVerdict> = verdictsOf(posts)
+    weighVerdicts(comments, { verdicts: ofComments, edits: read.edits })
+    const unknown = idsOf(ofComments, 'unknown')
+    await recordVerdicts(comments, ofComments, unknown, '', async (found, byReddit) => {
+        await inTurn(() => showProfileCopies(owner, found, Date.now(), 'check', byReddit, false))
+        return []
+    })
+    if (Object.keys(ofPosts).length) {
+        const { dropped } = await inTurn(() => recordProfilePostChecks(owner, ofPosts, Date.now()))
+        if (dropped.length) messageRedditTabs({ action: ARCHIVE_DROPPED, ids: dropped })
+    }
+    const [removed, byReddit, deleted, live, held] = (['removed', 'reddit', 'deleted', 'live', 'held'] as const).map(
+        verdict => idsOf(ofComments, verdict).length + idsOf(ofPosts, verdict).length,
+    )
+    logCheck(
+        "a watch read's check",
+        { removed, byReddit, deleted, live, held },
+        unknown.length + idsOf(ofPosts, 'unknown').length,
+        read.gated,
+        read.stopped,
+    )
+    return { ...read, recorded: true }
+}
 
 // The removals page (removals.tsx), only in a tab of this browser's own
 // identity: a Firefox private window's or container's gets the private

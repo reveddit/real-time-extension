@@ -21,6 +21,7 @@ import {
     CheckVerdict,
     CommentSource,
     compareIds,
+    dueForCheck,
     KeptRef,
     LISTED_AFTER_MS,
     ListedComment,
@@ -868,24 +869,37 @@ export const showListedCopies = (
     byReddit = new Map<string, boolean>(),
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     showOnListing(kept => communityOf(kept) === community.toLowerCase(), ids, now, how, byReddit)
-// And for a person's profile tab (Step 4), each of theirs, of any community
+// And for a person's profile tab (Step 4), each of theirs, of any community;
+// or, visited false, for a check watching started (archive-watch.ts), which no
+// one read a page for, so no thread's last visit moves, as a read moves none
 export const showProfileCopies = (
     author: string,
     ids: string[],
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
+    visited = true,
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
-    showOnListing(ofAuthor(author), ids, now, how, byReddit)
+    showOnListing(ofAuthor(author), ids, now, how, byReddit, visited)
 const showOnListing = (
     inScope: (kept: KeptComment) => boolean,
     ids: string[],
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
+    visited = true,
 ): Promise<{ shown: KeptComment[]; titles: Map<string, string> }> =>
     inTransaction('readwrite', async (store, threads) => {
-        const shown = await showWhere(store, threads, kept => inScope(kept) && !kept.deletedAt, ids, now, how, byReddit)
+        const shown = await showWhere(
+            store,
+            threads,
+            kept => inScope(kept) && !kept.deletedAt,
+            ids,
+            now,
+            how,
+            byReddit,
+            visited,
+        )
         return { shown, titles: await titlesOf(threads, shown) }
     })
 
@@ -906,6 +920,7 @@ const showWhere = async (
     now: number,
     how?: RemovalHow,
     byReddit = new Map<string, boolean>(),
+    visited = true,
 ): Promise<KeptComment[]> => {
     const shown: KeptComment[] = []
     for (const id of ids) {
@@ -925,6 +940,7 @@ const showWhere = async (
         store.put(kept)
         shown.push(kept)
     }
+    if (!visited) return shown
     const changes = new Map<string, ThreadChange>()
     for (const kept of shown) addChange(changes, kept.post, { lastVisit: now })
     await applyChanges(threads, changes)
@@ -1176,8 +1192,9 @@ export const profileGaps = (
     })
 // A watched person's kept comments, or posts, that a background read of
 // their listing (archive-watch.ts) doesn't list, made from `from` until
-// LISTED_AFTER_MS before the read: each one a check may find removed, unless
-// it's known removed already or a check found it live (Step 4's "Judging a
+// LISTED_AFTER_MS before the read, each due a check: one a check may find
+// removed, unless it's known removed already, a check found it live, or one
+// found it neither way within the day (dueForCheck; Step 4's "Judging a
 // read"). Newest first, at most MAX_GAPS.
 export const watchGaps = (
     author: string,
@@ -1196,7 +1213,7 @@ export const watchGaps = (
             listed.map(id => ({ id })),
             readAt,
         )
-        return found.filter(kept => !kept.removedAt).slice(0, MAX_GAPS)
+        return found.filter(kept => dueForCheck(kept, readAt)).slice(0, MAX_GAPS)
     })
 // A person's kept comments, or posts, made within range (by the author
 // index) that a read listing them doesn't list and that weren't read at or

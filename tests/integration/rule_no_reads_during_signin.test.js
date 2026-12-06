@@ -30,6 +30,7 @@ import { PAGE_WRITE, ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { keepComments } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { WATCH_ALARM } from '../../src/src/archive-watch'
+import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -275,6 +276,23 @@ const ROWS = [
                 archive_watched: [{ name: 'someone', since: Date.now() }],
             })
             _resetArchiveBackground()
+            fire('onAlarm', { name: WATCH_ALARM })
+        },
+    },
+    {
+        name: "watching's round, at its alarm, with checks a read started",
+        drive: async () => {
+            // Read a minute ago, so the round reads no one, and what the read
+            // found missing waits for its check
+            const since = Date.now() - 60 * 60 * 1000
+            const at = Date.now() - 60 * 1000
+            await browserMock.storage.local.set({
+                [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 },
+                archive_watched: [{ name: 'someone', since, readAt: at }],
+                [WATCH_CHECKS_KEY]: { someone: { since, resetAt: 0, at, ids: [KEPT.id] } },
+            })
+            _resetArchiveBackground()
+            await keepComments([{ ...KEPT, seen: Date.now() }])
             fire('onAlarm', { name: WATCH_ALARM })
         },
     },

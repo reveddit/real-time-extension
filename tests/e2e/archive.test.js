@@ -2008,4 +2008,149 @@ test.describe('watching a person', () => {
         await expect(page.getByRole('button', { name: 'Start again' })).toBeVisible()
         await expect(page.getByText('Sign in to Reddit to watch')).toHaveCount(0)
     })
+
+    test('checks the copy a read found missing on its own page as the second account, and lists its removal under them', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        const HOUR = 60 * 60 * 1000
+        const TOKEN = 'ab'.repeat(16)
+        const login = (value, expires) => ({
+            name: 'reddit_session',
+            value,
+            domain: '.reddit.com',
+            path: '/',
+            secure: true,
+            httpOnly: true,
+            ...expires,
+        })
+        // The browser's Reddit login, without which no one is read, and a
+        // second account, which reads first
+        await context.addCookies([
+            { ...login('mine', { expires: Math.floor(Date.now() / 1000) + 86400 }), sameSite: 'None' },
+        ])
+        await worker.evaluate(
+            ({ second, token, since }) =>
+                chrome.storage.local.set({
+                    viewer_account: { name: 'second', token, cookies: [second], connectedAt: Date.now() },
+                    viewer_identity: { token, result: 'ok', t: Date.now() },
+                    archive_watched: [{ name: 'SomeOne', since }],
+                }),
+            {
+                second: { ...login('second', { expirationDate: Date.now() / 1000 + 86400 }), hostOnly: false },
+                token: TOKEN,
+                since: Date.now() - 24 * HOUR,
+            },
+        )
+        // Two comments of theirs, the second gone from their listing at its
+        // next read, and its own page showing the moderators' removal
+        const A = 't1_wa1'
+        const B = 't1_wb1'
+        const item = id => ({
+            name: id,
+            author: 'SomeOne',
+            body: `Words of ${id}`,
+            body_html: `<div class="md"><p>Words of ${id}</p>\n</div>`,
+            parent_id: POST,
+            link_id: POST,
+            link_title: 'A title',
+            subreddit: 'pics',
+            created_utc: (Date.now() - 2 * HOUR) / 1000,
+            score: 3,
+            banned_by: null,
+        })
+        let listed = [item(A), item(B)]
+        const asked = []
+        const askedAs = url =>
+            `${url.pathname}${url.searchParams.get('rv_viewer') === TOKEN ? ' as the second account' : ''}`
+        await context.route(/^https:\/\/www\.reddit\.com\/user\/SomeOne\/(comments|submitted)\.json/, route => {
+            const url = new URL(route.request().url())
+            asked.push(askedAs(url))
+            const children = url.pathname.endsWith('/comments.json') ? listed.map(data => ({ kind: 't1', data })) : []
+            return route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                    kind: 'Listing',
+                    data: { after: null, before: null, dist: children.length, children },
+                }),
+            })
+        })
+        await context.route(`https://www.reddit.com/r/pics/comments/abc123/comment/${B.slice(3)}/**`, route => {
+            asked.push(askedAs(new URL(route.request().url())))
+            return route.fulfill({ contentType: 'text/html', body: commentPage(B, { kind: 'removed' }) })
+        })
+        // Rounds now, as the alarm would run them, until one does what's
+        // asked: a monitoring cycle running makes a round wait for the next
+        const roundsUntil = (what, expected) =>
+            expect
+                .poll(
+                    async () => {
+                        await worker.evaluate(
+                            () =>
+                                new Promise(resolve => globalThis.__devAction({ action: 'dev-watch-round' }, resolve)),
+                        )
+                        return what()
+                    },
+                    { timeout: 15000 },
+                )
+                .toEqual(expected)
+        const queued = () =>
+            worker.evaluate(() =>
+                chrome.storage.local.get('archive_watch_checks').then(stored => stored.archive_watch_checks),
+            )
+        await roundsUntil(async () => Object.keys(await kept(worker)).sort(), [A, B])
+        expect(await queued()).toBeUndefined()
+        // Their next read, six hours on, lists the first alone
+        listed = [item(A)]
+        await worker.evaluate(
+            readAt =>
+                chrome.storage.local.get('archive_watched').then(({ archive_watched }) =>
+                    chrome.storage.local.set({
+                        archive_watched: archive_watched.map(person => ({ ...person, readAt })),
+                    }),
+                ),
+            Date.now() - 7 * HOUR,
+        )
+        await roundsUntil(async () => (await queued())?.someone?.ids, [B])
+        // B's record, with how its removal was found
+        const howFound = () =>
+            worker.evaluate(
+                id =>
+                    new Promise((resolve, reject) => {
+                        const r = indexedDB.open('personal-archive')
+                        r.onerror = () => reject(r.error)
+                        r.onsuccess = () => {
+                            const get = r.result.transaction('comments').objectStore('comments').get(id)
+                            get.onsuccess = () => {
+                                r.result.close()
+                                resolve(get.result?.removedAt ? get.result.how : undefined)
+                            }
+                        }
+                    }),
+                B,
+            )
+        await roundsUntil(howFound, 'check')
+        expect(asked).toEqual([
+            ...['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'].map(
+                path => `${path} as the second account`,
+            ),
+            ...['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'].map(
+                path => `${path} as the second account`,
+            ),
+            `/r/pics/comments/abc123/comment/${B.slice(3)}/ as the second account`,
+        ])
+        expect(await queued()).toBeUndefined()
+        const page = await openPage('removals.html?u=SomeOne')
+        await expect(page.getByText(`Words of ${B}`)).toBeVisible()
+        await expect(
+            page.getByText(
+                /kept in this browser while watching u\/SomeOne, .*Found removed .*, by its own page on Reddit\./,
+            ),
+        ).toBeVisible()
+        await expect(page.getByText(`Words of ${A}`)).toHaveCount(0)
+    })
 })

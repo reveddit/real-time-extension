@@ -27,9 +27,10 @@ import { ALARM_NAME } from '../../src/src/common'
 import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { clearArchive, closeArchiveStore, keepComments } from '../../src/src/archive-store'
 import { _checkPace } from '../../src/src/archive-check'
 import { WATCH_ALARM, watchRound } from '../../src/src/archive-watch'
+import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { commentPage } from '../reddit-markup.js'
 
 // The cycle, whose misses are the record
@@ -331,6 +332,42 @@ const repeating = [
                 return {
                     repeat: () => alarmRang(WATCH_ALARM),
                     // Asking the browser for the login cookie
+                    looked: () => cookiesApi.get.mock.calls.length - before,
+                }
+            },
+        },
+    ],
+    [
+        "watching's alarm, rung every minute with checks a read started, while nobody is signed in",
+        {
+            every: 60 * 1000,
+            start: () => {
+                // The archive on, someone watched and read a minute ago, and a
+                // copy of theirs that read found missing, kept
+                const now = Date.now()
+                const since = now - 60 * 60 * 1000
+                __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = { on: true, days: 30, resetAt: 0 }
+                __getLocalStorage().archive_watched = [{ name: 'someauthor', since, readAt: now - 60 * 1000 }]
+                __getLocalStorage()[WATCH_CHECKS_KEY] = {
+                    someauthor: { since, resetAt: 0, at: now - 60 * 1000, ids: ['t1_kept1'] },
+                }
+                _resetArchiveBackground()
+                vi.stubGlobal('fetch', vi.fn(refusing()))
+                const kept = keepComments([
+                    {
+                        id: 't1_kept1',
+                        post: 't3_abc123',
+                        parent: 't3_abc123',
+                        subreddit: 'secretsub',
+                        author: 'someauthor',
+                        created: now - 2 * 60 * 60 * 1000,
+                        html: '<p>Words someone read</p>',
+                        seen: now - 2 * 60 * 60 * 1000,
+                    },
+                ])
+                const before = cookiesApi.get.mock.calls.length
+                return {
+                    repeat: () => kept.then(() => alarmRang(WATCH_ALARM)),
                     looked: () => cookiesApi.get.mock.calls.length - before,
                 }
             },
@@ -761,6 +798,59 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         for (const line of lines) expect(line).not.toMatch(/otherauthor|thirdauthor/)
+        _checkPace.gapMs = 3000
+    })
+
+    // Step 4's "Checks": what a read found missing, read on its own page at
+    // the next round
+    it("a watch read's check is one line of counts, naming no one", async () => {
+        signedIn()
+        _checkPace.gapMs = 0
+        const now = Date.now()
+        // Theirs, kept from a thread page a minute after they wrote it ten
+        // minutes ago, which their listing no longer lists
+        const kept = { ...read(1), created: now - 10 * 60000, seen: now - 9 * 60000 }
+        await background.send({ action: 'archive-save', comments: [kept] }, tab)
+        __getLocalStorage().archive_watched = [{ name: 'someauthor', since: now - 3000 }]
+        const listing = (kind, items) =>
+            json(200, { kind: 'Listing', data: { after: null, children: items.map(data => ({ kind, data })) } })
+        const listed = {
+            name: 't1_listed1',
+            author: 'someauthor',
+            body: 'Words someone wrote',
+            body_html: '<div class="md"><p>Words someone wrote</p>\n</div>',
+            parent_id: 't3_abc123',
+            link_id: 't3_abc123',
+            link_title: 'A title someone read',
+            subreddit: 'secretsub',
+            created_utc: (now - 60000) / 1000,
+            score: 1,
+            banned_by: null,
+        }
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url => {
+                if (String(url).includes('/comment/')) {
+                    return res(
+                        200,
+                        commentPage(kept.id, { post: 't3_abc123', kind: 'removed' }),
+                        'text/html; charset=utf-8',
+                    )
+                }
+                if (String(url).includes('/comments.json')) return listing('t1', [listed])
+                return listing('t3', [])
+            }),
+        )
+        const before = (await savedLines()).length
+        // The read, then the check it started
+        await watchRound()
+        await watchRound()
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 1 missing',
+            "[reveddit] personal archive: a watch read's check found 1 removed, 0 removed by Reddit, 0 deleted, 0 live, 0 under Reddit's banner alone, 0 unknown",
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
         _checkPace.gapMs = 3000
     })
 

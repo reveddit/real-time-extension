@@ -492,6 +492,40 @@ export const watchedOf = (stored: unknown): WatchedPerson[] => {
     }
     return people
 }
+// The checks watching's reads started (archive-watch.ts, Step 4's "Budget":
+// checks a read started first), in local storage, so a stopped worker or
+// browser keeps them: by person, their name in lower case, each with the
+// watch they're of (its since), the archive's last clear or turn off before
+// the read (its resetAt), when the read was, and the ids of the copies to
+// check, a read's comments and then its posts, newest first, at most
+// WATCH_CHECKS_PER_TAB of each, as a profile page's load starts 3
+export const WATCH_CHECKS_KEY = 'archive_watch_checks'
+export const WATCH_CHECKS_PER_TAB = 3
+export interface QueuedChecks {
+    since: number
+    resetAt: number
+    at: number
+    ids: string[]
+}
+// The checks as stored: of people as names are kept, each at most once, the
+// first 10, each with the ids of its copies, and nothing else
+export const queuedChecksOf = (stored: unknown): Record<string, QueuedChecks> => {
+    const queue: Record<string, QueuedChecks> = {}
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return queue
+    for (const [key, entry] of Object.entries(stored)) {
+        if (Object.keys(queue).length >= MAX_WATCHED) break
+        const { since, resetAt, at, ids } = (entry || {}) as Partial<QueuedChecks>
+        if (!isRedditName(key) || key !== key.toLowerCase() || !isWhen(since) || !isWhen(at)) continue
+        if (typeof resetAt !== 'number' || !Number.isSafeInteger(resetAt) || resetAt < 0 || !Array.isArray(ids))
+            continue
+        const comments = ids.filter(id => typeof id === 'string' && /^t1_[a-z0-9]{1,20}$/.test(id))
+        const posts = ids.filter(id => typeof id === 'string' && /^t3_[a-z0-9]{1,20}$/.test(id))
+        const kept = [...new Set(comments)].slice(0, WATCH_CHECKS_PER_TAB)
+        kept.push(...[...new Set(posts)].slice(0, WATCH_CHECKS_PER_TAB))
+        if (kept.length) queue[key] = { since, resetAt, at, ids: kept }
+    }
+    return queue
+}
 // As the removals page lists them: with how many of their posts and comments
 // are known removed
 export interface WatchedShown extends WatchedPerson {
