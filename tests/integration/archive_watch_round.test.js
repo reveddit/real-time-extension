@@ -127,10 +127,10 @@ const viewerCookie = (expires = Date.now() / 1000 + 86400) => ({
     expirationDate: expires,
 })
 // Connected, and found signed in by its me.json within the half hour, unless
-// asked otherwise
-const connect = async ({ identity = 'ok' } = {}) => {
+// asked otherwise, its login cookie lasting a day unless given its end
+const connect = async ({ identity = 'ok', expires = undefined } = {}) => {
     await browserMock.storage.local.set({
-        [VIEWER_KEY]: { name: 'second', token: TOKEN, cookies: [viewerCookie()], connectedAt: 1 },
+        [VIEWER_KEY]: { name: 'second', token: TOKEN, cookies: [viewerCookie(expires)], connectedAt: 1 },
         ...(identity && { [VIEWER_IDENTITY_KEY]: { token: TOKEN, result: identity, t: Date.now() } }),
     })
 }
@@ -309,7 +309,8 @@ describe('a round', () => {
     it('reads as the second account when one is connected and working, none of the browser’s cookies sent', async () => {
         signIn()
         await connect()
-        await watching([{ name: 'someone', since: Date.now() - DAY }])
+        // The day's block read made (archive_watch_blocks.test.js)
+        await watching([{ name: 'someone', since: Date.now() - DAY, blockReadAt: Date.now() }])
         await watchRound()
         expect(reads()).toEqual([
             ['viewer', 'someone/comments'],
@@ -323,7 +324,7 @@ describe('a round', () => {
         await connect({ identity: null })
         fakeDate()
         const start = Date.now()
-        await watching(['one', 'two', 'three'].map(name => ({ name, since: start - DAY })))
+        await watching(['one', 'two', 'three'].map(name => ({ name, since: start - DAY, blockReadAt: start })))
         await watchRound()
         at(start + 30 * MINUTE - 1)
         await watchRound()
@@ -723,7 +724,7 @@ describe('a refused read', () => {
         await connect()
         fakeDate()
         const start = Date.now()
-        await watching([{ name: 'someone', since: start - DAY }])
+        await watching([{ name: 'someone', since: start - DAY, blockReadAt: start }])
         globalThis.fetch = vi.fn(async (url, init) => {
             if (!String(url).includes(`rv_viewer=${TOKEN}`)) return answer(url, init)
             requests.push({ url: String(url), credentials: init?.credentials })
@@ -843,8 +844,11 @@ describe('when Reddit stops showing them', () => {
         expect(person).toHaveProperty('readAt')
     })
 
+    // As the second account: a read by the login that lists an item reading
+    // "[unavailable]" pauses at once (archive_watch_blocks.test.js)
     it('pauses a person after 4 reads in a row with nothing to judge, a judged read starting the count again', async () => {
         signIn()
+        await connect({ expires: Date.now() / 1000 + 3 * 86400 })
         fakeDate()
         const start = Date.now()
         await watching([{ name: 'someone', since: start - DAY }])
@@ -859,14 +863,18 @@ describe('when Reddit stops showing them', () => {
         const judged = () =>
             listing('t1', [jsonComment('someone', 't1_live', { created_utc: (Date.now() - HOUR) / 1000 })])
         const order = [unavailable, unavailable, unavailable, judged, unavailable, unavailable, unavailable]
+        // Each with the day's block read made
+        const blockReadMade = async () => watching([{ ...(await watched())[0], blockReadAt: Date.now() }])
         for (const [i, page] of order.entries()) {
             at(start + i * 7 * HOUR)
+            await blockReadMade()
             pages['someone/comments'] = [page]
             await watchRound()
             expect((await watched())[0]).not.toHaveProperty('paused')
         }
         expect((await watched())[0].unjudged).toBe(3)
         at(start + 7 * 7 * HOUR)
+        await blockReadMade()
         pages['someone/comments'] = [unavailable]
         await watchRound()
         expect((await watched())[0]).toEqual({ name: 'someone', since: start - DAY, paused: expect.any(Number) })

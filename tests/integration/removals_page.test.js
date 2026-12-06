@@ -610,7 +610,9 @@ describe('the people watched', () => {
             'Watch u/AskAnswerer?' +
                 "Reveddit Real-Time will read u/AskAnswerer's newest posts and comments about 4 times a day, signed in " +
                 'to Reddit as your second account if you connected one, otherwise as you, and tell you when moderators ' +
-                'or Reddit remove one. Reddit limits how much an account reads, so these reads stay few: at most 6 pages ' +
+                "or Reddit remove one. With a second account, it also reads u/AskAnswerer's newest comments as you " +
+                'once a day, to check that Reddit still shows them to you. ' +
+                'Reddit limits how much an account reads, so these reads stay few: at most 6 pages ' +
                 'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
                 'only in this browser and shown only once moderators or Reddit remove them. Anything they delete ' +
                 "themselves is never kept. If Reddit stops showing u/AskAnswerer's profile, watching pauses, and " +

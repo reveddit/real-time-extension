@@ -355,6 +355,11 @@ export const watchReader = async (): Promise<WatchReader | 'signed_out' | 'resti
     }
     return loginReader()
 }
+// The person's own login for a watch's block read (archive-watch.ts, Step 4's
+// "Blocks"), or why it may not read: never with no Reddit login in the
+// browser, nor while it rests
+export const loginWatchReader = async (): Promise<WatchReader | 'signed_out' | 'resting'> =>
+    (await hasBrowserLogin()) ? loginReader() : 'signed_out'
 // The person's own login, unless it rests
 const loginReader = async (): Promise<WatchReader | 'resting'> =>
     isResting(await readRest(CHECK_REST_LOGIN_KEY))

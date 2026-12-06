@@ -455,15 +455,17 @@ export interface RemovedCopy {
 
 // The people watched, in local storage, never sync storage, where every
 // synced browser would read them too: each by the name first given, when the
-// watch started, and when they were last read and paused, where they were,
-// with how many reads in a row since the last judged one couldn't be judged
-// (archive-watch.ts)
+// watch started, when they were last read, when the person's own login last
+// read them while the second account reads them (the block read, Step 4's
+// "Blocks"), and when they were paused, where they were, with how many reads
+// in a row since the last judged one couldn't be judged (archive-watch.ts)
 export const WATCHED_KEY = 'archive_watched'
 export const MAX_WATCHED = 10
 export interface WatchedPerson {
     name: string
     since: number
     readAt?: number
+    blockReadAt?: number
     paused?: number
     unjudged?: number
 }
@@ -479,13 +481,14 @@ export const watchedOf = (stored: unknown): WatchedPerson[] => {
     const people: WatchedPerson[] = []
     for (const entry of stored) {
         if (people.length >= MAX_WATCHED) break
-        const { name, since, readAt, paused, unjudged } = (entry || {}) as Partial<WatchedPerson>
+        const { name, since, readAt, blockReadAt, paused, unjudged } = (entry || {}) as Partial<WatchedPerson>
         if (!isRedditName(name) || !isWhen(since)) continue
         if (people.some(person => person.name.toLowerCase() === name.toLowerCase())) continue
         people.push({
             name,
             since,
             ...(isWhen(readAt) && { readAt }),
+            ...(isWhen(blockReadAt) && { blockReadAt }),
             ...(isWhen(paused) && { paused }),
             ...(isWhen(unjudged) && { unjudged }),
         })
@@ -531,11 +534,15 @@ export const queuedChecksOf = (stored: unknown): Record<string, QueuedChecks> =>
 export interface WatchedShown extends WatchedPerson {
     removed: number
 }
-// What the confirmation says, once per person, before anything is read
+// What the confirmation says, once per person, before anything is read. With
+// a second account, the person's own login also reads at the watch's start and
+// about once a day (archive-watch.ts, Step 4's "Blocks"), which it says too.
 export const watchConfirmText = (name: string) =>
     `Reveddit Real-Time will read u/${name}'s newest posts and comments about 4 times a day, signed in to Reddit ` +
     'as your second account if you connected one, otherwise as you, and tell you when moderators or Reddit ' +
-    'remove one. Reddit limits how much an account reads, so these reads stay few: at most 6 pages an hour for ' +
+    `remove one. With a second account, it also reads u/${name}'s newest comments as you once a day, to check ` +
+    'that Reddit still shows them to you. ' +
+    'Reddit limits how much an account reads, so these reads stay few: at most 6 pages an hour for ' +
     'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
     'browser and shown only once moderators or Reddit remove them. Anything they delete themselves is never ' +
     `kept. If Reddit stops showing u/${name}'s profile, watching pauses, and everything of theirs kept in this ` +

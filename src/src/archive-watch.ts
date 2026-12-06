@@ -13,10 +13,12 @@
 // and words their author's edit erased. Nothing is drawn, nothing is kept from
 // a moderator's view of an item (K2), and an item that reads "[unavailable]"
 // (a block between the reading account and the person) is neither kept nor
-// judged. Reddit's own stand-ins wait for their part of the plan ("Reddit's
-// own removals"). Its log lines name no one.
+// judged; in a read by the person's own login it pauses the watch, and while
+// the second account reads, the login reads their comments' first page once
+// a day for that (readDue, Step 4's "Blocks"). Reddit's own stand-ins wait for
+// their part of the plan ("Reddit's own removals"). Its log lines name no one.
 import browser from 'webextension-polyfill'
-import { isErasedText, isRedditRemovalText, isRemovedInModView, isViewerBlockedItem } from './common'
+import { isErasedText, isRedditRemovalText, isRemovedInModView, isViewerBlockedItem, VIEWER_BLOCKED } from './common'
 import { consoleOnly, dlog } from './diaglog'
 import { BLOCK_PAGE_ERROR, FetchJson, ViewerListing, walkListing } from './viewer-lookup'
 import { isViewerConnecting } from './viewer'
@@ -69,7 +71,15 @@ import {
     writeQueuedChecks,
     writeWatched,
 } from './archive-background'
-import { awaitReadGap, hasBrowserLogin, inReadTurn, noteRead, watchReader, WatchReader } from './archive-check'
+import {
+    awaitReadGap,
+    hasBrowserLogin,
+    inReadTurn,
+    loginWatchReader,
+    noteRead,
+    watchReader,
+    WatchReader,
+} from './archive-check'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // How far back a read reaches and judges (W-d)
@@ -114,6 +124,10 @@ const LISTED = { kind: 'listed' } as const
 
 const theirs = (item: any, owner: string) =>
     typeof item?.author === 'string' && item.author.toLowerCase() === owner.toLowerCase()
+// An item as Reddit shows it across a block between the reader and its
+// author: "[unavailable]" in its author, words or title (Step 4's "Blocks";
+// common.ts isViewerBlockedItem, and a post's title)
+const shownBlocked = (item: any) => isViewerBlockedItem(item) || item?.title === VIEWER_BLOCKED
 const createdOf = (item: any) => {
     const created = Math.round(Number(item.created_utc) * 1000)
     return created > 0 && Number.isSafeInteger(created) ? created : 0
@@ -128,7 +142,7 @@ const squash = (text: unknown) => (typeof text === 'string' ? text.replace(/\s+/
 // since a comment removed or deleted isn't listed to anyone else
 export const commentOfJson = (item: any, owner: string, seen: number): Shown<PageComment> => {
     if (isRemovedInModView(item ?? {})) return LISTED
-    if (isViewerBlockedItem(item)) return { kind: 'unavailable' }
+    if (shownBlocked(item)) return { kind: 'unavailable' }
     if (!theirs(item, owner)) return LISTED
     const body = squash(item.body)
     if (!body || isRedditRemovalText(body)) return LISTED
@@ -160,7 +174,7 @@ export const commentOfJson = (item: any, owner: string, seen: number): Shown<Pag
 // live read, which would clear a removal (archive-store.ts keepPosts)
 export const postOfJson = (item: any, owner: string, seen: number): Shown<PagePost> => {
     if (isRemovedInModView(item ?? {})) return LISTED
-    if (isViewerBlockedItem(item)) return { kind: 'unavailable' }
+    if (shownBlocked(item)) return { kind: 'unavailable' }
     if (!theirs(item, owner)) return LISTED
     const category = item.removed_by_category
     if (category === 'deleted' || category === 'author') return { kind: 'deleted' }
@@ -213,6 +227,9 @@ export interface PersonRead {
     // and does its part if the answer is yes again (the person watched again,
     // say; held low S4e1-7).
     off?: true
+    // What the read listed says Reddit isn't showing them to the watcher, as
+    // its caller judges (Step 4's "Blocks"): nothing from it was kept or judged
+    blocked?: true
 }
 
 // Where a tab's stretch starts: 2 days before the read, or, where Reddit's
@@ -236,11 +253,14 @@ const stretchFrom = (walk: ViewerListing, readAt: number): number | undefined =>
 // each store turn, which does nothing while the archive is off or has been
 // cleared since the read began, or the person isn't watched or is paused, as
 // a stop deletes their copies kept only while watching in a turn of its own.
+// Where blockedBy says what the walk listed shows a block, nothing is kept or
+// judged (Step 4's "Blocks").
 export const readPerson = async (
     name: string,
     fetchJson: FetchJson,
     readAt = Date.now(),
     pagesLeft = Infinity,
+    blockedBy?: (walks: Record<ProfileKind, ViewerListing>) => boolean,
 ): Promise<PersonRead> => {
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const read: PersonRead = { listed: 0, unavailable: 0, judged: false, kept: 0, removed: [], dropped: 0, missing: [] }
@@ -274,6 +294,7 @@ export const readPerson = async (
         walks[kind] = walk
     }
     if (!(await wanted())) return read
+    if (blockedBy?.(walks)) return { ...read, blocked: true }
     const comments = [...walks.comments.items].filter(([id]) => ID.test(id))
     const posts = [...walks.posts.items].filter(([id]) => POST.test(id))
     const shownComments = comments.map(([id, item]) => [id, commentOfJson(item, name, readAt)] as const)
@@ -366,7 +387,7 @@ export const readPerson = async (
     return read
 }
 
-// --- Rounds (Step 4's "Reads", "Budget" and "When Reddit stops showing them") ---
+// --- Rounds (Step 4's "Reads", "Budget", "Blocks" and "When Reddit stops showing them") ---
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
@@ -488,6 +509,16 @@ const waitingLongest = (people: WatchedPerson[], now: number, refused: string[] 
         .filter(person => !person.paused && dueAt(person, now) <= now + EARLY_MS)
         .sort((a, b) => order(a) - order(b) || dueAt(a, now) - dueAt(b, now))[0] as WatchedPerson | undefined
 }
+// The day's block read (Step 4's "Blocks"): due with the first read 23 hours
+// or more after the last one, so with every fourth while reads go every 6
+// hours, and at a watch's start, or where the last is dated ahead of now, by
+// a clock since put right, or before the watch began
+const BLOCK_READ_EVERY_MS = DAY_MS - HOUR_MS
+const blockReadDue = (person: WatchedPerson, now: number) =>
+    !person.blockReadAt ||
+    person.blockReadAt < person.since ||
+    person.blockReadAt > now ||
+    now - person.blockReadAt >= BLOCK_READ_EVERY_MS
 // Whether the watch read is still the person's: not stopped, paused, or
 // stopped and started again meanwhile
 const isSameWatch = (person: WatchedPerson, people: WatchedPerson[]) => {
@@ -617,12 +648,14 @@ let rounding = false
 // A round, at each tick of the alarm: first the checks reads started
 // (checkStarted), then the person waiting longest of those due, anyone else
 // before those refused since a read last answered, within the hour's reads,
-// read by the checks' account order (archive-check.ts watchReader), one page
-// at a time with the checks, the same gap before each, in their turn: a check
-// reading makes the round wait for the next (held low 58). Nothing while a
-// monitoring cycle runs, a second account signs in or Reddit limits the
-// extension, asked again before each page; nor with the archive or the remote
-// switch off, nor in the wait after a refused read. Its log lines name no one.
+// read by the checks' account order (archive-check.ts watchReader), starting
+// with the day's block read by the person's own login while the second
+// account reads (readDue), one page at a time with the checks, the same gap
+// before each, in their turn: a check reading makes the round wait for the
+// next (held low 58). Nothing while a monitoring cycle runs, a second account
+// signs in or Reddit limits the extension, asked again before each page; nor
+// with the archive or the remote switch off, nor in the wait after a refused
+// read. Its log lines name no one.
 export const watchRound = async (): Promise<void> => {
     if (isIncognitoCopy() || rounding) return
     rounding = true
@@ -701,15 +734,68 @@ const noListing = async (
     )
 }
 
-// A due person's read, in the checks' turn, and what follows from it
+// A due person's read, in the checks' turn, and what follows from it. While
+// the second account reads, the read starts with the day's block read when
+// one is due (Step 4's "Blocks" and "Budget"): the person's own login reads
+// their comments listing's first page, which needs the login there and not
+// resting, and room in the hour for it and the read's two pages, or no one is
+// read. Reddit isn't showing them to the watcher where that page lists any
+// item that reads "[unavailable]", or lists nothing of theirs while the
+// second account's read of their comments, next, lists items; and where a
+// read by the login, every read with no second account, lists any item that
+// reads "[unavailable]". Nothing from the read is kept then, and the watch
+// pauses. A block read stopped, refused or followed by a refused read is
+// due again at the next.
 const readDue = async (person: WatchedPerson, left: number, resetAt: number) => {
     const stillWanted = wantedSince(resetAt)
     const reader = await watchReader()
     if (typeof reader === 'string') return
     const readAt = Date.now()
+    const login = reader.as === 'viewer' && blockReadDue(person, readAt) ? await loginWatchReader() : undefined
+    if (typeof login === 'string' || (login && left < 3)) return
+    let blockedBy: ((walks: Record<ProfileKind, ViewerListing>) => boolean) | undefined
+    let why = ''
+    if (reader.as === 'login') {
+        blockedBy = walks => Object.values(walks).some(walk => [...walk.items.values()].some(shownBlocked))
+        why = "the login's read lists [unavailable]"
+    }
+    if (login) {
+        let walk: ViewerListing
+        try {
+            walk = await walkListing(pacedAs(login, person, stillWanted), person.name, 'comments', () => false)
+        } catch (err) {
+            if (err instanceof RoundStop) return
+            throw err
+        }
+        if (walk.error !== undefined) {
+            return noListing(person, login, { status: walk.status ?? 0, error: walk.error }, stillWanted)
+        }
+        const items = [...walk.items.values()]
+        const unavailable = items.filter(shownBlocked).length
+        const mine = items.filter(item => theirs(item, person.name) && !shownBlocked(item)).length
+        dlog(
+            'feed',
+            `[reveddit] personal archive: a watch's block read with the login listed ${items.length} ` +
+                `(${unavailable} [unavailable]), ${mine} of theirs`,
+        )
+        if (unavailable) {
+            await answered()
+            return pause(person, stillWanted, "the login's block read lists [unavailable]")
+        }
+        if (!mine) {
+            blockedBy = walks => walks.comments.items.size > 0
+            why = "the login's block read lists nothing of theirs while the second account's lists comments"
+        }
+    }
     let read: PersonRead
     try {
-        read = await readPerson(person.name, pacedAs(reader, person, stillWanted), readAt, left)
+        read = await readPerson(
+            person.name,
+            pacedAs(reader, person, stillWanted),
+            readAt,
+            login ? left - 1 : left,
+            blockedBy,
+        )
     } catch (err) {
         if (err instanceof RoundStop) return
         throw err
@@ -717,6 +803,7 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
     if (read.failed) return noListing(person, reader, read.failed, stillWanted)
     await answered()
     if (read.off) return
+    if (read.blocked) return pause(person, stillWanted, why)
     // Empty in both tabs, as a profile hidden whole answers (W3), at the
     // watch's first read too
     if (read.listed === 0) return pause(person, stillWanted, 'both listings empty')
@@ -727,10 +814,12 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
         if (!(await stillWanted())) return
         const people = await readWatched()
         if (!isSameWatch(person, people)) return
+        const blockReadAt = login ? readAt : person.blockReadAt
         const done: WatchedPerson = {
             name: person.name,
             since: person.since,
             readAt,
+            ...(blockReadAt && { blockReadAt }),
             ...(unjudged > 0 && { unjudged }),
         }
         await writeWatched(people.map(other => (other.name === person.name ? done : other)))

@@ -25,7 +25,7 @@ import { clearDiagLog } from '../../src/src/diaglog'
 import { ALARM_NAME, REMOVED } from '../../src/src/common'
 import { setCurrentStateForId } from '../../src/src/monitoring'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
-import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
 import { PAGE_WRITE, ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { keepComments } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
@@ -274,6 +274,36 @@ const ROWS = [
             await browserMock.storage.local.set({
                 [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 },
                 archive_watched: [{ name: 'someone', since: Date.now() }],
+            })
+            _resetArchiveBackground()
+            fire('onAlarm', { name: WATCH_ALARM })
+        },
+    },
+    {
+        name: "watching's round, at its alarm, with a second account connected and the day's block read due",
+        drive: async () => {
+            const token = 'ab'.repeat(16)
+            await browserMock.storage.local.set({
+                [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 },
+                archive_watched: [{ name: 'someone', since: Date.now() }],
+                [VIEWER_KEY]: {
+                    name: SECOND_ACCOUNT,
+                    token,
+                    cookies: [
+                        {
+                            name: 'reddit_session',
+                            value: 'S2',
+                            domain: '.reddit.com',
+                            path: '/',
+                            secure: true,
+                            httpOnly: true,
+                            hostOnly: false,
+                            expirationDate: Date.now() / 1000 + 86400,
+                        },
+                    ],
+                    connectedAt: 1,
+                },
+                [VIEWER_IDENTITY_KEY]: { token, result: 'ok', t: Date.now() },
             })
             _resetArchiveBackground()
             fire('onAlarm', { name: WATCH_ALARM })

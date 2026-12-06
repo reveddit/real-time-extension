@@ -24,7 +24,7 @@ import { _resetLoggedInFetchState, WWW_FETCH_TIMEOUT_MS } from '../../src/src/lo
 import { LOGGED_IN_VIEW_UNAVAILABLE } from '../../src/src/reddit-auth'
 import { INTERVAL_DEFAULT } from '../../src/src/storage'
 import { ALARM_NAME } from '../../src/src/common'
-import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { clearArchive, closeArchiveStore, keepComments } from '../../src/src/archive-store'
@@ -798,6 +798,84 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         for (const line of lines) expect(line).not.toMatch(/otherauthor|thirdauthor/)
+        _checkPace.gapMs = 3000
+    })
+
+    // Step 4's "Blocks": while the second account reads, the person's own
+    // login reads their comments' first page first, once a day
+    it("a watch's block read is one line of counts, and a pause it makes one more, naming no one", async () => {
+        signedIn()
+        _checkPace.gapMs = 0
+        const now = Date.now()
+        __getLocalStorage().archive_watched = [
+            { name: 'someauthor', since: now - 3000 },
+            { name: 'otherauthor', since: now - 2000 },
+        ]
+        const token = 'ab'.repeat(16)
+        __getLocalStorage()[VIEWER_KEY] = {
+            name: 'helper',
+            token,
+            cookies: [
+                {
+                    name: 'reddit_session',
+                    value: 'S2',
+                    domain: '.reddit.com',
+                    path: '/',
+                    secure: true,
+                    httpOnly: true,
+                    hostOnly: false,
+                    expirationDate: now / 1000 + 86400,
+                },
+            ],
+            connectedAt: 1,
+        }
+        __getLocalStorage()[VIEWER_IDENTITY_KEY] = { token, result: 'ok', t: now }
+        const listing = (kind, items) =>
+            json(200, { kind: 'Listing', data: { after: null, children: items.map(data => ({ kind, data })) } })
+        const comment = (id, author, changes = {}) => ({
+            name: id,
+            author,
+            body: 'Words someone wrote',
+            body_html: '<div class="md"><p>Words someone wrote</p>\n</div>',
+            parent_id: 't3_abc123',
+            link_id: 't3_abc123',
+            link_title: 'A title someone read',
+            subreddit: 'secretsub',
+            created_utc: (now - 60000) / 1000,
+            score: 1,
+            banned_by: null,
+            ...changes,
+        })
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url => {
+                const asViewer = String(url).includes(`rv_viewer=${token}`)
+                // The login: one of theirs and one across a block, then nothing
+                // of the other's, whose comments the second account lists
+                if (String(url).includes('/user/someauthor/comments.json') && !asViewer) {
+                    return listing('t1', [
+                        comment('t1_watched1', 'someauthor'),
+                        comment('t1_watched2', '[unavailable]', { body: '[unavailable]' }),
+                    ])
+                }
+                if (String(url).includes('/user/otherauthor/comments.json') && asViewer) {
+                    return listing('t1', [comment('t1_watched3', 'otherauthor')])
+                }
+                return listing(String(url).includes('/comments.json') ? 't1' : 't3', [])
+            }),
+        )
+        const before = (await savedLines()).length
+        await watchRound()
+        await watchRound()
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            "[reveddit] personal archive: a watch's block read with the login listed 2 (1 [unavailable]), 1 of theirs",
+            "[reveddit] personal archive: a watch paused, the login's block read lists [unavailable]; 0 of theirs forgotten",
+            "[reveddit] personal archive: a watch's block read with the login listed 0 (0 [unavailable]), 0 of theirs",
+            "[reveddit] personal archive: a watch paused, the login's block read lists nothing of theirs while the second account's lists comments; 0 of theirs forgotten",
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        for (const line of lines) expect(line).not.toMatch(/otherauthor|helper/)
         _checkPace.gapMs = 3000
     })
 

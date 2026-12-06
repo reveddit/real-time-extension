@@ -2135,6 +2135,9 @@ test.describe('watching a person', () => {
             )
         await roundsUntil(howFound, 'check')
         expect(asked).toEqual([
+            // The day's block read, with the browser's login, before the
+            // second account's first read
+            '/user/SomeOne/comments.json',
             ...['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'].map(
                 path => `${path} as the second account`,
             ),
@@ -2152,5 +2155,87 @@ test.describe('watching a person', () => {
             ),
         ).toBeVisible()
         await expect(page.getByText(`Words of ${A}`)).toHaveCount(0)
+    })
+
+    test('pauses a person whose comments the login’s block read finds across a block, before the second account reads them', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        await turnOn(worker)
+        const TOKEN = 'ab'.repeat(16)
+        const login = (value, expires) => ({
+            name: 'reddit_session',
+            value,
+            domain: '.reddit.com',
+            path: '/',
+            secure: true,
+            httpOnly: true,
+            ...expires,
+        })
+        // The browser's Reddit login and a second account
+        await context.addCookies([
+            { ...login('mine', { expires: Math.floor(Date.now() / 1000) + 86400 }), sameSite: 'None' },
+        ])
+        await worker.evaluate(
+            ({ second, token, since }) =>
+                chrome.storage.local.set({
+                    viewer_account: { name: 'second', token, cookies: [second], connectedAt: Date.now() },
+                    viewer_identity: { token, result: 'ok', t: Date.now() },
+                    archive_watched: [{ name: 'SomeOne', since }],
+                }),
+            {
+                second: { ...login('second', { expirationDate: Date.now() / 1000 + 86400 }), hostOnly: false },
+                token: TOKEN,
+                since: Date.now(),
+            },
+        )
+        // Their comments as the login reads them across a block: one reads
+        // "[unavailable]"
+        const asked = []
+        await context.route(/^https:\/\/www\.reddit\.com\/user\/SomeOne\/(comments|submitted)\.json/, route => {
+            const url = new URL(route.request().url())
+            asked.push(`${url.pathname}${url.searchParams.get('rv_viewer') === TOKEN ? ' as the second account' : ''}`)
+            const children = [
+                {
+                    kind: 't1',
+                    data: {
+                        name: 't1_wc1',
+                        author: '[unavailable]',
+                        body: '[unavailable]',
+                        parent_id: POST,
+                        link_id: POST,
+                        subreddit: 'pics',
+                        created_utc: Date.now() / 1000 - 3600,
+                    },
+                },
+            ]
+            return route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ kind: 'Listing', data: { after: null, before: null, dist: 1, children } }),
+            })
+        })
+        // A round now, as its alarm would run one, until one reads: a
+        // monitoring cycle running makes a round wait for the next
+        await expect
+            .poll(
+                async () => {
+                    await worker.evaluate(
+                        () => new Promise(resolve => globalThis.__devAction({ action: 'dev-watch-round' }, resolve)),
+                    )
+                    return (await watched(worker))[0]
+                },
+                { timeout: 15000 },
+            )
+            .toEqual({ name: 'SomeOne', since: expect.any(Number), paused: expect.any(Number) })
+        expect(asked).toEqual(['/user/SomeOne/comments.json'])
+        const page = await openPage('removals.html')
+        await expect(
+            page.getByText(
+                "Reddit doesn't show u/SomeOne's profile now. Everything of theirs kept in this browser was deleted, " +
+                    'and nothing more is kept until you start again.',
+            ),
+        ).toBeVisible()
     })
 })
