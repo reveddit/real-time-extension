@@ -5,6 +5,10 @@ import {
     getRemoteMechanism,
     MECHANISM_PUBLIC_COOKIES,
     compareVersions,
+    WHATS_NEW_RELEASE,
+    linksWhatsNew,
+    NEW_BADGE_RELEASE,
+    bringsNewBadge,
     filterMessagesForVersion,
     shouldShowUpdateNotice,
     shouldShowFolderUpdateNotice,
@@ -57,6 +61,44 @@ describe('compareVersions', () => {
     it('treats missing segments as zero', () => {
         expect(compareVersions('1.0', '1.0.0')).toBe(0)
         expect(compareVersions('1', '1.0.0.1')).toBeLessThan(0)
+    })
+})
+
+// A version just past a release, in its own last number
+const nextAfter = release => {
+    const [major, minor, generation, patch = '0'] = release.split('.')
+    return `${major}.${minor}.${generation}.${Number(patch) + 1}`
+}
+// Older than any release announced or with a What's new page, which began with 0.0.6.0
+const BEFORE = '0.0.5.99'
+
+// NEW on the icon for a release chosen with the user, case by case, and no tab
+// on update (the user, 12-05)
+describe('the release NEW announces', () => {
+    const after = nextAfter(NEW_BADGE_RELEASE)
+
+    it('comes with an update from before it, to it or past it', () => {
+        expect(bringsNewBadge(BEFORE, NEW_BADGE_RELEASE)).toBe(true)
+        // An update that skipped it
+        expect(bringsNewBadge(BEFORE, after)).toBe(true)
+    })
+
+    it('comes once: not with a later update, a reload of the same version, or an install', () => {
+        expect(bringsNewBadge(NEW_BADGE_RELEASE, after)).toBe(false)
+        expect(bringsNewBadge(NEW_BADGE_RELEASE, NEW_BADGE_RELEASE)).toBe(false)
+        expect(bringsNewBadge(undefined, NEW_BADGE_RELEASE)).toBe(false)
+    })
+
+    it("doesn't come with a version older than it, as while it's set ahead of its release", () => {
+        expect(bringsNewBadge('0.0.5.90', BEFORE)).toBe(false)
+    })
+})
+
+describe("the What's new page's release", () => {
+    it("is linked from its release's card and later ones', not earlier ones'", () => {
+        expect(linksWhatsNew(WHATS_NEW_RELEASE)).toBe(true)
+        expect(linksWhatsNew(nextAfter(WHATS_NEW_RELEASE))).toBe(true)
+        expect(linksWhatsNew(BEFORE)).toBe(false)
     })
 })
 

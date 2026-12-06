@@ -142,12 +142,6 @@ export const getFullIDsFromURL = (
 const regex_pc = /^\/(v|r|user)\/([^/]+)\/comments\/([^/?&#.]+)(?:\/[^/]*(?:\/([^/?&#]+))?)?/
 const regex_user = /^\/(?:user|y|u)\/([^/?&#]+)\/?/
 
-// Updating opens the what's new page when the first 3 segments change (e.g.
-// "0.0.5"), so patch bumps like 0.0.5.0 → 0.0.5.1 don't show the same page again.
-const whatsNewGeneration = (version: string) => version.split('.').slice(0, 3).join('.')
-export const showsWhatsNew = (previous: string | undefined, current: string) =>
-    !!previous && whatsNewGeneration(previous) !== whatsNewGeneration(current)
-
 export const getFullIDsFromPath = (
     path: string,
 ): [string | undefined, string | undefined, string | undefined, string | undefined] => {

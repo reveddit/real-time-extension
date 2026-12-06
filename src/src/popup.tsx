@@ -13,6 +13,7 @@ import {
   unsubscribeId,
   markEverythingAsSeen,
   getTestNotificationMessage,
+  clearNewBadge,
 } from './storage'
 import { setCurrentStateForId } from './monitoring'
 import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessage, PendingUpdate } from './news'
@@ -376,6 +377,8 @@ function Popup() {
         setShowRelease(result?.dismissed_release_version !== __LATEST_RELEASE__!.version)
       })
     }
+    // The icon's NEW led here, to the release card
+    clearNewBadge()
   }, [])
 
   const handleToggleTheme = () => {

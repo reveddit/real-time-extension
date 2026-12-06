@@ -1,8 +1,8 @@
-// The page an update opens when its first three version numbers change
-// (background.ts). For 0.0.6.0 it's the personal archive's: what a person gets,
-// its one-click switch near the top, a picture of a kept copy in a thread, and
-// where its copies stay (the user, 12-03). Earlier versions' notes are on the
-// news page's version history, not here.
+// The page the popup's release card links to, about the release news.ts names
+// in WHATS_NEW_RELEASE (no tab opens on update). For 0.0.6.0 it's the personal
+// archive's: what a person gets, its one-click switch near the top, a picture
+// of a kept copy in a thread, and where its copies stay (the user, 12-03).
+// Earlier versions' notes are on the news page's version history, not here.
 import { useEffect, useRef } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
@@ -10,6 +10,7 @@ import { setArchiveSettings } from './storage'
 import { useArchiveOn } from './archive-on'
 import { inIncognitoContext } from './viewer'
 import { bylineApart, keptCopyHost } from './archive-fill'
+import { WHATS_NEW_RELEASE } from './news'
 import { Card, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
 
@@ -221,18 +222,11 @@ function KeptCopyPicture() {
 }
 
 function WhatsNew() {
-  const version = (() => {
-    try {
-      return chrome.runtime.getManifest().version
-    } catch {
-      return ''
-    }
-  })()
-
   return (
     <Page>
       <Hero>
-        {version && <Kicker>New in version {version}</Kicker>}
+        {/* The release the page tells of, which later releases' cards link here too */}
+        <Kicker>New in version {WHATS_NEW_RELEASE}</Kicker>
         <Title>See comments moderators removed after you read them</Title>
         <Lead>
           Turn this on, and the extension keeps a private copy of the comments you read on Reddit. If a moderator

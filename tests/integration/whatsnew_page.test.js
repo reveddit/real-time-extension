@@ -1,5 +1,5 @@
-// The what's-new page an update opens (background.ts) as a person sees it: the
-// real whatsnew.tsx over a fake DOM. For 0.0.6.0 it's the personal archive's
+// The what's-new page the popup's release card links to, as a person sees it:
+// the real whatsnew.tsx over a fake DOM. For 0.0.6.0 it's the personal archive's
 // (the user, 12-03): what a person gets, its switch near the top, a picture of
 // a kept copy in a thread, and the version history for the rest.
 
@@ -11,11 +11,11 @@ import { DOMParser } from 'linkedom'
 import { openPage } from '../mocks/extension-page.js'
 
 // roots: each closed shadow root as it's made, so the kept copy's words can be read
-const openWhatsNew = ({ local = {}, incognito = false } = {}) => {
+const openWhatsNew = ({ local = {}, incognito = false, version = '0.0.6.0' } = {}) => {
     const roots = new Map()
     const page = openPage(
         () => {
-            chrome.runtime.getManifest = () => ({ version: '0.0.6.0' })
+            chrome.runtime.getManifest = () => ({ version })
             chrome.extension = { ...chrome.extension, inIncognitoContext: incognito }
             // What the kept copy's words are read with, as a browser has it
             vi.stubGlobal('DOMParser', DOMParser)
@@ -53,6 +53,14 @@ describe("the what's-new page", () => {
         page.storageChanged({ personal_archive: { newValue: page.__getLocalStorage().personal_archive } }, 'local')
         await vi.waitFor(() => expect(page.document.body.textContent).toContain("It's on."))
         expect(buttonNamed(page.document, 'Turn it on')).toBeUndefined()
+    })
+
+    // Later releases' cards link here too
+    it('names the release it tells of, not a later one installed', async () => {
+        const page = await openWhatsNew({ version: '0.0.6.2' })
+        await vi.waitFor(() => expect(page.document.querySelector('h1')).toBeTruthy())
+        expect(page.document.body.textContent).toContain('New in version 0.0.6.0')
+        expect(page.document.body.textContent).not.toContain('0.0.6.2')
     })
 
     it('says it’s on when it is, as when it was turned on from the popup', async () => {

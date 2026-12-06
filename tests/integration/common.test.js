@@ -5,12 +5,11 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi } from 'vitest'
-import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import {
     getFullIDsFromPath,
     getFullIDsFromURL,
     goToOptions,
-    showsWhatsNew,
     reformatRedditText,
     isRemovedItem,
     isRemovedComment,
@@ -28,7 +27,13 @@ import {
     feedbackFormLink,
     FEEDBACK_FORM,
 } from '../../src/src/common.ts'
-import { getTestNotificationMessage, updateBadgeUnseenCount, getObjectNamesForThing } from '../../src/src/storage.ts'
+import {
+    getTestNotificationMessage,
+    updateBadgeUnseenCount,
+    getObjectNamesForThing,
+    NEW_BADGE,
+    clearNewBadge,
+} from '../../src/src/storage.ts'
 
 describe('getFullIDsFromPath', () => {
     it('extracts post ID from a subreddit post URL', () => {
@@ -424,18 +429,6 @@ describe('getTestNotificationMessage', () => {
     })
 })
 
-describe('showsWhatsNew', () => {
-    it('shows on an update from an older generation', () => {
-        expect(showsWhatsNew('0.0.4.9', '0.0.5.31')).toBe(true)
-    })
-    it("doesn't show within a generation", () => {
-        expect(showsWhatsNew('0.0.5.30', '0.0.5.31')).toBe(false)
-    })
-    it("doesn't show when there's no earlier version", () => {
-        expect(showsWhatsNew(undefined, '0.0.5.31')).toBe(false)
-    })
-})
-
 describe('updateBadgeUnseenCount', () => {
     it("asks the background from a content script on Firefox, where a promise-style chrome.runtime.sendMessage returns undefined", () => {
         vi.stubGlobal('location', { protocol: 'https:' })
@@ -460,6 +453,49 @@ describe('updateBadgeUnseenCount', () => {
         updateBadgeUnseenCount()
         await vi.waitFor(() => expect(badge).toHaveBeenCalled())
         expect(badge.mock.calls.at(-1)[0]).toEqual({ text: '2' })
+    })
+
+    // After an update into a release NEW announces (news.ts bringsNewBadge),
+    // until the popup next opens
+    describe('the NEW mark', () => {
+        const badgeWith = async (local, sync = {}) => {
+            __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {}, ...sync }, local)
+            vi.stubGlobal('location', { protocol: 'chrome-extension:' })
+            const text = vi.spyOn(chrome.action, 'setBadgeText')
+            const color = vi.spyOn(chrome.action, 'setBadgeBackgroundColor')
+            updateBadgeUnseenCount()
+            await vi.waitFor(() => expect(text).toHaveBeenCalled())
+            return { text: text.mock.calls.at(-1)[0].text, color: color.mock.calls.at(-1)?.[0].color }
+        }
+
+        it('shows NEW, in blue, while nothing else does', async () => {
+            expect(await badgeWith({ [NEW_BADGE]: true })).toEqual({ text: 'NEW', color: '#1c7ed6' })
+        })
+
+        it("gives way to a count of removals and to a warning's !", async () => {
+            const keys = getObjectNamesForThing('someuser', true)
+            const unseen = { user_subscriptions: { someuser: true }, [keys.removed]: { t1_a: { u: true } } }
+            expect(await badgeWith({ [NEW_BADGE]: true }, unseen)).toEqual({ text: '1', color: 'red' })
+            expect((await badgeWith({ [NEW_BADGE]: true, error_status: 'checks_failing' })).text).toBe('!')
+        })
+
+        it('comes off when the popup opens', async () => {
+            __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {} }, { [NEW_BADGE]: true })
+            vi.stubGlobal('location', { protocol: 'chrome-extension:' })
+            const text = vi.spyOn(chrome.action, 'setBadgeText')
+            await clearNewBadge()
+            expect(__getLocalStorage()).not.toHaveProperty(NEW_BADGE)
+            await vi.waitFor(() => expect(text).toHaveBeenCalledWith({ text: '' }))
+        })
+
+        it("leaves the badge alone when there's no NEW to take off", async () => {
+            __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {} }, {})
+            vi.stubGlobal('location', { protocol: 'chrome-extension:' })
+            const text = vi.spyOn(chrome.action, 'setBadgeText')
+            await clearNewBadge()
+            await new Promise(resolve => setTimeout(resolve, 20))
+            expect(text).not.toHaveBeenCalled()
+        })
     })
 })
 

@@ -651,6 +651,44 @@ describe("the personal archive's release card", () => {
     })
 })
 
+// The What's new page is reached from the release card alone, and opening the
+// popup takes the icon's NEW off: an update opens no tab (the user, 12-05)
+describe("the way to the What's new page", () => {
+    const whatsNewLink = document => [...document.querySelectorAll('a')].find(a => a.textContent.startsWith("See what's new"))
+    const cardsUp = async document => {
+        await vi.waitFor(() => expect(document.querySelector('h4')).toBeTruthy())
+        await new Promise(resolve => setTimeout(resolve, 50))
+    }
+
+    it("is a link on its release's card, which opens it in a tab", async () => {
+        const { WHATS_NEW_RELEASE } = await import('../../src/src/news')
+        const { document } = await openPopup({
+            release: { version: WHATS_NEW_RELEASE, description: 'Words of the release' },
+            // The plain card, not the archive's invite in its place
+            local: { dismissed_archive_invite: true },
+        })
+        await cardsUp(document)
+        expect(document.querySelector('h4').textContent).toBe(`v${WHATS_NEW_RELEASE} released`)
+        expect(whatsNewLink(document).getAttribute('href')).toBe(chrome.runtime.getURL('src/whatsnew.html'))
+        expect(whatsNewLink(document).getAttribute('target')).toBe('_blank')
+    })
+
+    it("is on a later release's card too, and not on an earlier one's", async () => {
+        const later = await openPopup({ release: { version: '99.0.0.0', description: 'Words' } })
+        await cardsUp(later.document)
+        expect(whatsNewLink(later.document)).toBeTruthy()
+        const earlier = await openPopup({ release: { version: '0.0.5.39', description: 'Words' } })
+        await cardsUp(earlier.document)
+        expect([...earlier.document.querySelectorAll('h4')].map(h => h.textContent)).toContain('v0.0.5.39 released')
+        expect(whatsNewLink(earlier.document)).toBeUndefined()
+    })
+
+    it("takes the icon's NEW off as it opens", async () => {
+        const page = await openPopup({ local: { new_badge: true } })
+        await vi.waitFor(() => expect(page.__getLocalStorage()).not.toHaveProperty('new_badge'))
+    })
+})
+
 // The update notice as the popup shows it, from a fresh fetch's cache, so the
 // popup fetches nothing. Its words are in update_notice.test.js.
 describe('the update notice', () => {

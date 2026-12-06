@@ -6,7 +6,6 @@ import {
     createTab,
     setWarningBadge,
     isOtherIdentity,
-    showsWhatsNew,
     BELLS_CHANGED,
     feedbackFormLink,
 } from './src/common'
@@ -28,6 +27,7 @@ import {
     setBacklogSummaryInstalledAt,
     markBacklogSummarySent,
     updateBadgeUnseenCount,
+    showNewBadge,
     PAGE_WRITE,
     subscribeIdHere,
     unsubscribeIdHere,
@@ -47,6 +47,7 @@ import {
     requestStoreUpdateIfBehind,
     getRemoteLoginCookies,
     compareVersions,
+    bringsNewBadge,
 } from './src/news'
 import {
     startViewerConnect,
@@ -584,13 +585,9 @@ chrome.runtime.onInstalled.addListener(function (details) {
     } else if (details.reason == 'update') {
         updateBadgeUnseenCount()
         markBacklogSummarySent()
-        try {
-            if (showsWhatsNew(details.previousVersion, chrome.runtime.getManifest().version)) {
-                createTab(chrome.runtime.getURL('src/whatsnew.html'))
-            }
-        } catch (e) {
-            console.log('whatsnew open failed:', e)
-        }
+        // NEW on the icon for a release the user chose to announce, which leads to
+        // the popup. No tab opens: 0.0.6.0's came up over what people were doing.
+        if (bringsNewBadge(details.previousVersion, chrome.runtime.getManifest().version)) showNewBadge()
         // Refresh the news feed cache on update.
         fetchNews({ force: true }).catch(() => {})
         applyRemoteConfig().catch(() => {})

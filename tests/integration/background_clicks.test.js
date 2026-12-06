@@ -273,4 +273,39 @@ describe('an update', () => {
         await settle()
         expect(Object.keys(__getLocalStorage().pending_notifications)).toEqual(['other', 'someuser'])
     })
+
+    // A release the user chose to announce comes as NEW on the icon, which leads
+    // to the popup. No tab opens (the user, 12-05): 0.0.6.0's came up over what
+    // people were doing, restoring minimized windows.
+    describe('into a release NEW announces', () => {
+        const updateTo = async (version, previousVersion) => {
+            // No unseen removals, whose count would show in NEW's place
+            for (const key of ['removed_u_foo_backlog', 'removed_u_other', 'removed_other']) delete __getSyncStorage()[key]
+            const create = vi.spyOn(chrome.tabs, 'create')
+            const badge = vi.spyOn(chrome.action, 'setBadgeText')
+            const manifest = chrome.runtime.getManifest
+            chrome.runtime.getManifest = () => ({ version })
+            try {
+                background.install({ reason: 'update', previousVersion })
+                await vi.waitFor(() => expect(badge).toHaveBeenCalled())
+                await settle()
+            } finally {
+                chrome.runtime.getManifest = manifest
+            }
+            return { tabs: create.mock.calls.length, badge: badge.mock.calls.at(-1)[0].text }
+        }
+
+        it('marks the icon NEW and opens no tab', async () => {
+            const { NEW_BADGE_RELEASE } = await import('../../src/src/news')
+            expect(await updateTo(NEW_BADGE_RELEASE, '0.0.5.39')).toEqual({ tabs: 0, badge: 'NEW' })
+            expect(__getLocalStorage().new_badge).toBe(true)
+        })
+
+        it('marks nothing on a later update, which came with it before', async () => {
+            const { NEW_BADGE_RELEASE } = await import('../../src/src/news')
+            const later = NEW_BADGE_RELEASE.replace(/\d+$/, n => String(Number(n) + 1))
+            expect(await updateTo(later, NEW_BADGE_RELEASE)).toEqual({ tabs: 0, badge: '' })
+            expect(__getLocalStorage()).not.toHaveProperty('new_badge')
+        })
+    })
 })

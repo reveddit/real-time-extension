@@ -197,6 +197,30 @@ export const compareVersions = (a: string, b: string): number => {
     return 0
 }
 
+// The release the What's new page (whatsnew.tsx) tells of. Set it to a
+// release's version when the page is rewritten for that release. The popup's
+// release cards link to the page from this version on.
+export const WHATS_NEW_RELEASE = '0.0.6.0'
+
+// Whether a release's card links to the What's new page: from that release on
+export const linksWhatsNew = (version: string): boolean => compareVersions(version, WHATS_NEW_RELEASE) >= 0
+
+// The last release announced by NEW on the toolbar icon, which stays until the
+// popup next opens. Chosen release by release, only with the user's yes
+// (12-05): for something a person can act on, like turning on 0.0.6.0's
+// archive, or an important fix to something that was broken, never for every
+// release. A release not announced leaves this as it is. No tab opens on update
+// (the user, 12-05): 0.0.6.0's came up over what people were doing, restoring
+// minimized windows, and read as spam.
+export const NEW_BADGE_RELEASE = '0.0.6.0'
+
+// An update from before the announced release to it or past it, so an update
+// that skips over it counts too
+export const bringsNewBadge = (previous: string | undefined, current: string): boolean =>
+    isValidVersion(previous) &&
+    compareVersions(previous, NEW_BADGE_RELEASE) < 0 &&
+    compareVersions(current, NEW_BADGE_RELEASE) >= 0
+
 // Pure, unit-tested: applies each message's min/max_version range.
 export const filterMessagesForVersion = (messages: NewsMessage[], ownVersion: string): NewsMessage[] =>
     messages.filter(m => {

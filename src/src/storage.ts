@@ -830,6 +830,23 @@ export const getTestNotificationMessage = (options: Record<string, any>): string
     return base
 }
 
+// NEW on the toolbar icon once an update brings a release announced by it
+// (news.ts bringsNewBadge), until the popup next opens. A count of removals or
+// a warning's ! shows in its place meanwhile.
+export const NEW_BADGE = 'new_badge'
+export const showNewBadge = () =>
+    browser.storage.local.set({ [NEW_BADGE]: true }).then(updateBadgeUnseenCount, () => {})
+// The popup calls it as it opens: that's the person seeing what NEW pointed to
+export const clearNewBadge = async () => {
+    try {
+        if (!(await browser.storage.local.get(NEW_BADGE))[NEW_BADGE]) return
+        await browser.storage.local.remove(NEW_BADGE)
+        updateBadgeUnseenCount()
+    } catch {
+        /* ignored */
+    }
+}
+
 export const updateBadgeUnseenCount = () => {
     if (inContentScript()) {
         browser.runtime
@@ -843,18 +860,19 @@ export const updateBadgeUnseenCount = () => {
             Object.values(usersUnseenIDs).forEach(ids => {
                 total += ids.length
             })
-            const setCount = (text: string) => {
-                actionApi().setBadgeBackgroundColor({ color: 'red' })
+            const setBadge = (text: string, color = 'red') => {
+                actionApi().setBadgeBackgroundColor({ color })
                 actionApi().setBadgeText({ text })
             }
             if (total > 0) {
-                setCount(total.toString())
+                setBadge(total.toString())
                 return
             }
             // A warning still standing keeps its mark: every check ends up here
-            chrome.storage.local.get(['error_status'], local => {
+            chrome.storage.local.get(['error_status', NEW_BADGE], local => {
                 if (local?.error_status) setWarningBadge()
-                else setCount('')
+                else if (local?.[NEW_BADGE]) setBadge('NEW', '#1c7ed6')
+                else setBadge('')
             })
         })
     }

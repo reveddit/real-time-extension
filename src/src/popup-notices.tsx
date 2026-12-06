@@ -7,7 +7,7 @@ import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
 import { LOGIN_WALL_INFO_URL, releaseUrl } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
-import { NewsMessage } from './news'
+import { NewsMessage, linksWhatsNew } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 
@@ -47,6 +47,9 @@ const NewsCard = styled(Card)`
   &.has-icon h4,
   &.has-icon .md-body {
     grid-column: 2;
+  }
+  & .whats-new {
+    margin-top: 4px;
   }
   & .dismiss {
     position: absolute;
@@ -222,7 +225,17 @@ export function ReleaseNotice({
         &times;
       </button>
       <h4>v{release.version} released</h4>
-      <div className="md-body">{release.description}</div>
+      <div className="md-body">
+        {release.description}
+        {/* The What's new page is reached from here alone: no tab opens on update */}
+        {linksWhatsNew(release.version) && (
+          <div className="whats-new">
+            <a href={chrome.runtime.getURL('src/whatsnew.html')} target="_blank" rel="noopener noreferrer">
+              See what&apos;s new →
+            </a>
+          </div>
+        )}
+      </div>
     </NewsCard>
   )
 }
