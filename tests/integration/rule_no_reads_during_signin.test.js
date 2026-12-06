@@ -29,6 +29,7 @@ import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 import { PAGE_WRITE, ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { keepComments } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { WATCH_ALARM } from '../../src/src/archive-watch'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -265,6 +266,17 @@ const ROWS = [
         // The comment waits for a later visit, and the hour keeps its room
         check: answer =>
             expect(answer).toMatchObject({ ok: true, verdicts: {}, later: ['t1_listed1'], stopped: 'busy' }),
+    },
+    {
+        name: "watching's round, at its alarm",
+        drive: async () => {
+            await browserMock.storage.local.set({
+                [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 },
+                archive_watched: [{ name: 'someone', since: Date.now() }],
+            })
+            _resetArchiveBackground()
+            fire('onAlarm', { name: WATCH_ALARM })
+        },
     },
     {
         name: 'the bridge, relayed from a reveddit.com tab',

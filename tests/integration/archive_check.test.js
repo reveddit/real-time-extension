@@ -13,7 +13,7 @@ import 'fake-indexeddb/auto'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import browserMock, { __resetStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
-import { res, blockPage } from '../mocks/responses.js'
+import { res, blockPage, json } from '../mocks/responses.js'
 import {
     POST,
     OTHER_POST,
@@ -931,9 +931,12 @@ describe('the background’s check', () => {
             hostOnly: false,
             expirationDate: expires,
         })
-        const connect = (changes = {}) =>
+        // Connected, and found signed in by Reddit's me.json within the half
+        // hour, so a check asks no more (held low 55), unless asked otherwise
+        const connect = (changes = {}, identity = 'ok') =>
             browserMock.storage.local.set({
                 [VIEWER_KEY]: { name: 'second', token: TOKEN, cookies: [viewerCookie()], connectedAt: 1, ...changes },
+                ...(identity && { [VIEWER_IDENTITY_KEY]: { token: TOKEN, result: identity, t: Date.now() } }),
             })
         const signIn = () => fill([cookie(LOGIN_COOKIE, 'mine')])
         const as = request =>
@@ -1023,6 +1026,65 @@ describe('the background’s check', () => {
             expect(reads()).toEqual([['login', 't1_a']])
         })
 
+        // Held low 55: as monitoring's lookup does, at most every half hour
+        describe('asking Reddit first who the second account is', () => {
+            const ME = /\/api\/me\.json/
+            const said = () => requests.map(r => [as(r), ME.test(r.url) ? 'me.json' : idOf(r.url)])
+            const meSays = me =>
+                answering({
+                    viewer: url =>
+                        ME.test(url)
+                            ? me()
+                            : res(200, commentPage(idOf(url), { kind: 'removed' }), 'text/html; charset=utf-8'),
+                })
+
+            it('reads as it once me.json names it, and asks no more within the half hour', async () => {
+                await keepComments([record('t1_a'), record('t1_b')])
+                await connect({}, null)
+                signIn()
+                meSays(() => json(200, { data: { name: 'Second' } }))
+                expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+                expect(await check(['t1_b'])).toMatchObject({ ok: true, verdicts: { t1_b: 'removed' } })
+                expect(said()).toEqual([
+                    ['viewer', 'me.json'],
+                    ['viewer', 't1_a'],
+                    ['viewer', 't1_b'],
+                ])
+                expect(await local(VIEWER_IDENTITY_KEY)).toEqual({ token: TOKEN, result: 'ok', t: expect.any(Number) })
+            })
+
+            it.each([
+                ['names no one', () => json(200, { data: {} })],
+                ['names someone else', () => json(200, { data: { name: 'someone_else' } })],
+            ])('passes it over to the person’s login when me.json %s', async (_, me) => {
+                await keepComments([record('t1_a')])
+                await connect({}, null)
+                signIn()
+                meSays(me)
+                expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+                expect(said()).toEqual([
+                    ['viewer', 'me.json'],
+                    ['login', 't1_a'],
+                ])
+                expect(await local(VIEWER_IDENTITY_KEY)).toMatchObject({ token: TOKEN, result: 'signed_out' })
+            })
+
+            it('stops the check on a 429 there, which rests every read of Reddit’s', async () => {
+                await keepComments([record('t1_a')])
+                await connect({}, null)
+                signIn()
+                meSays(() => res(429, 'too many'))
+                expect(await check(['t1_a'])).toMatchObject({
+                    ok: true,
+                    verdicts: {},
+                    later: ['t1_a'],
+                    stopped: 'resting',
+                })
+                expect(said()).toEqual([['viewer', 'me.json']])
+                await vi.waitFor(async () => expect(await local('rate_limit_until')).toBeGreaterThan(Date.now()))
+            })
+        })
+
         it('rests the second account’s checks half an hour after Reddit’s block page in both cache modes, and the person’s login takes over', async () => {
             await keepComments([record('t1_a'), record('t1_b')])
             await connect()
@@ -1043,6 +1105,9 @@ describe('the background’s check', () => {
             const realNow = Date.now
             try {
                 Date.now = () => realNow() + HALF_HOUR + 1000
+                // Found signed in again by then, as the half hour's me.json
+                // would be asked again first
+                await connect()
                 requests = []
                 answering({})
                 expect(await check(['t1_b'])).toMatchObject({ ok: true, verdicts: { t1_b: 'removed' } })

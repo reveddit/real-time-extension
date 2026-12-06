@@ -25,9 +25,18 @@ export const loadBackground = async () => {
     c.runtime.getManifest = () => ({ version: '0.0.5.30' })
     c.tabs.onUpdated = event(tabUpdates)
     for (const name of ['onRemoved', 'onActivated']) c.tabs[name] = event()
-    c.alarms.onAlarm = event()
-    c.alarms.get = (name, callback) => callback?.(null)
-    c.alarms.getAll = callback => callback?.([])
+    // The alarms set, by name, as the browser keeps them, and their listeners,
+    // so a test can ring one
+    const alarms = new Map()
+    const alarmListeners = []
+    c.alarms.onAlarm = event(alarmListeners)
+    c.alarms.create = (name, info) => void alarms.set(name, { name, ...info })
+    c.alarms.get = (name, callback) => callback?.(alarms.get(name) ?? null)
+    c.alarms.getAll = callback => callback?.([...alarms.values()])
+    c.alarms.clear = (name, callback) => {
+        const had = alarms.delete(name)
+        callback?.(had)
+    }
     c.cookies = {
         onChanged: event(cookieChanges),
         getAll: (query, callback) => callback([]),
@@ -69,6 +78,9 @@ export const loadBackground = async () => {
                 }
             }),
         clickNotification: id => clicks.forEach(listener => listener(id)),
+        // The alarms set, and one ringing
+        alarms,
+        alarm: name => alarmListeners.forEach(listener => listener({ name })),
         install: details => installs.forEach(listener => listener(details)),
         startUp: () => startups.forEach(listener => listener()),
         // What the browser reports: a cookie set or removed, a storage write and

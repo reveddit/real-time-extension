@@ -15,20 +15,29 @@
 // (a block between the reading account and the person) is neither kept nor
 // judged. Reddit's own stand-ins wait for their part of the plan ("Reddit's
 // own removals"). Its log lines name no one.
+import browser from 'webextension-polyfill'
 import { isErasedText, isRedditRemovalText, isRemovedInModView, isViewerBlockedItem } from './common'
-import { dlog } from './diaglog'
-import { FetchJson, ViewerListing, walkListing } from './viewer-lookup'
+import { consoleOnly, dlog } from './diaglog'
+import { BLOCK_PAGE_ERROR, FetchJson, ViewerListing, walkListing } from './viewer-lookup'
+import { isViewerConnecting } from './viewer'
+import { isCycleInFlight } from './monitoring'
+import { MECHANISM_ARCHIVE_WATCH } from './news'
+import { isFresh, isMechanismDisabled, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
 import { messageRedditTabs } from './www-fetcher'
 import {
+    ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
+    ARCHIVE_FORGOTTEN,
     isExternalLink,
     MAX_KEPT_HTML,
+    MAX_WATCHED,
     MAX_KEPT_POST_HTML,
     PageComment,
     PagePost,
     ProfileKind,
+    WatchedPerson,
 } from './archive-messages'
-import { dropPost, keepComments, keepPosts, keptPostsOf, showPost, watchGaps } from './archive-store'
+import { dropPost, forgetCopies, keepComments, keepPosts, keptPostsOf, showPost, watchGaps } from './archive-store'
 import {
     currentSettings,
     dropAndTell,
@@ -37,9 +46,13 @@ import {
     isPagePost,
     isTitle,
     keepUnderCap,
+    readWatched,
     wantedSince,
+    watchedNamed,
     watchMarks,
+    writeWatched,
 } from './archive-background'
+import { awaitReadGap, inReadTurn, noteRead, watchReader } from './archive-check'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 // How far back a read reaches and judges (W-d)
@@ -197,14 +210,21 @@ const stretchFrom = (walk: ViewerListing, readAt: number): number | undefined =>
 }
 
 // One read of a watched person, by the account the fetch reads as: their
-// comments, then their posts. A tab whose first page gets no listing ends it,
-// with nothing kept or judged. With the archive off, or the person not
-// watched or paused, it reads nothing. After the walk it asks again, and then
-// inside each store turn, which does nothing while the archive is off or has
-// been cleared since the read began, or the person isn't watched or is
-// paused, as a stop deletes their copies kept only while watching in a turn
-// of its own.
-export const readPerson = async (name: string, fetchJson: FetchJson, readAt = Date.now()): Promise<PersonRead> => {
+// comments, then their posts, within the pages the hour has left for
+// watching, each tab's first page always (a round starts one only with 2
+// left), a later page of their comments only while one is left for their
+// posts after it. A tab whose first page gets no listing ends it, with
+// nothing kept or judged. With the archive off, or the person not watched or
+// paused, it reads nothing. After the walk it asks again, and then inside
+// each store turn, which does nothing while the archive is off or has been
+// cleared since the read began, or the person isn't watched or is paused, as
+// a stop deletes their copies kept only while watching in a turn of its own.
+export const readPerson = async (
+    name: string,
+    fetchJson: FetchJson,
+    readAt = Date.now(),
+    pagesLeft = Infinity,
+): Promise<PersonRead> => {
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const read: PersonRead = { listed: 0, unavailable: 0, judged: false, kept: 0, removed: [], dropped: 0, missing: [] }
     const key = name.toLowerCase()
@@ -215,13 +235,21 @@ export const readPerson = async (name: string, fetchJson: FetchJson, readAt = Da
         return false
     }
     if (!(await wanted())) return read
-    const goOn = (walked: ViewerListing) => (walked.oldest ?? 0) > readAt - WATCH_BACK_MS
+    let pages = 0
+    const counted: FetchJson = url => {
+        pages++
+        return fetchJson(url)
+    }
+    // A later page after this one: the comments' only with another left for
+    // the posts' first
+    const goOn = (after: number) => (walked: ViewerListing) =>
+        (walked.oldest ?? 0) > readAt - WATCH_BACK_MS && pagesLeft - pages >= after
     const walks = {} as Record<ProfileKind, ViewerListing>
     for (const [kind, tab] of [
         ['comments', 'comments'],
         ['posts', 'submitted'],
     ] as const) {
-        const walk = await walkListing(fetchJson, name, tab, goOn)
+        const walk = await walkListing(counted, name, tab, goOn(kind === 'comments' ? 2 : 1))
         if (walk.error !== undefined) {
             dlog('feed', `[reveddit] personal archive: a watch read's ${tab} listing failed: ${walk.error}`)
             return { ...read, failed: { tab: kind, status: walk.status ?? 0, error: walk.error } }
@@ -319,4 +347,256 @@ export const readPerson = async (name: string, fetchJson: FetchJson, readAt = Da
             (read.off ? ', off: the archive off, or the person not watched or paused' : ''),
     )
     return read
+}
+
+// --- Rounds (Step 4's "Reads", "Budget" and "When Reddit stops showing them") ---
+
+const MINUTE_MS = 60 * 1000
+const HOUR_MS = 60 * MINUTE_MS
+// The round's alarm, every 15 minutes while someone is watched and not paused
+// with the archive on (background.ts)
+export const WATCH_ALARM = 'archive-watch'
+const ROUND_MINUTES = 15
+// Each person is due 6 hours after their last read
+export const WATCH_DUE_MS = 6 * HOUR_MS
+// At most 6 reads an hour for everyone watched (W-d), each read's time kept in
+// local storage, so a stopped worker or browser keeps the count (held low 53)
+export const WATCH_READS_PER_HOUR = 6
+export const WATCH_READS_KEY = 'archive_watch_reads'
+// The refused reads in a row, when the last came and whose they were, in
+// local storage too: the next round waits twice as long after each, from 15
+// minutes, 6 hours at most, and reads anyone else due before those people
+export const WATCH_BACKOFF_KEY = 'archive_watch_backoff'
+const MOST_REFUSED = 5
+const LONGEST_WAIT_MS = 6 * HOUR_MS
+// An alarm may ring a little early: a person due, or a wait over, within a
+// minute counts
+const EARLY_MS = MINUTE_MS
+// Reads in a row that can't be judged, which pause the person
+const UNJUDGED_PAUSE = 4
+const DEV_DISABLE_ARCHIVE_WATCH_KEY = 'dev_disable_archive_watch'
+
+// Chrome's incognito copy, whose storage is this one's: it sets no alarm and
+// reads no one
+const isIncognitoCopy = () => !!(globalThis as any).chrome?.extension?.inIncognitoContext
+
+// The round's alarm: set while the archive is on and someone is watched and
+// not paused, and cleared otherwise; one already set keeps its time
+export const syncWatchAlarm = async () => {
+    if (isIncognitoCopy()) return
+    const wanted = (await currentSettings()).on && (await readWatched()).some(person => !person.paused)
+    const alarm = await new Promise(resolve => chrome.alarms.get(WATCH_ALARM, resolve))
+    if (wanted && !alarm) chrome.alarms.create(WATCH_ALARM, { delayInMinutes: 1, periodInMinutes: ROUND_MINUTES })
+    if (!wanted && alarm) chrome.alarms.clear(WATCH_ALARM)
+}
+
+// Each read's time this past hour; one dated ahead of now, by a clock since
+// put right, counts for nothing
+const readsThisHour = async (now: number): Promise<number[]> => {
+    const stored = await readLocal<unknown>(WATCH_READS_KEY, [])
+    return (Array.isArray(stored) ? stored : []).map(Number).filter(t => isFresh(t, HOUR_MS, now))
+}
+const takeRead = async () => {
+    const now = Date.now()
+    await browser.storage.local.set({ [WATCH_READS_KEY]: [...(await readsThisHour(now)), now] }).catch(() => {})
+}
+
+// The refused reads in a row, and whose they were, by their names in lower
+// case, the one refused longest ago first; dated ahead of now, by a clock
+// since put right, they say nothing and are removed, as a check's rest is
+// (archive-check.ts)
+interface Refused {
+    refused: number
+    t: number
+    who: string[]
+}
+const refusedSoFar = async (now: number): Promise<Refused | undefined> => {
+    const stored: any = await readLocal(WATCH_BACKOFF_KEY, null)
+    const refused = Number(stored?.refused)
+    const t = Number(stored?.t)
+    if (t > now) {
+        await browser.storage.local.remove(WATCH_BACKOFF_KEY).catch(() => {})
+        return undefined
+    }
+    const who = Array.isArray(stored?.who) ? stored.who.filter((name: unknown) => typeof name === 'string') : []
+    return refused > 0 && t > 0 ? { refused, t, who } : undefined
+}
+const waitAfter = (refused: number) => Math.min(ROUND_MINUTES * MINUTE_MS * 2 ** refused, LONGEST_WAIT_MS)
+const refuse = async (person: WatchedPerson): Promise<number> => {
+    const now = Date.now()
+    const before = await refusedSoFar(now)
+    const refused = Math.min((before?.refused ?? 0) + 1, MOST_REFUSED)
+    const name = person.name.toLowerCase()
+    const who = [...(before?.who ?? []).filter(other => other !== name), name].slice(-MAX_WATCHED)
+    await browser.storage.local.set({ [WATCH_BACKOFF_KEY]: { refused, t: now, who } }).catch(() => {})
+    return refused
+}
+// Reddit answered: rounds go back to every 15 minutes
+const answered = async () => {
+    if (await readLocal(WATCH_BACKOFF_KEY, null)) await browser.storage.local.remove(WATCH_BACKOFF_KEY).catch(() => {})
+}
+
+// Never while a monitoring cycle runs, a second account signs in or Reddit
+// limits the extension
+const mustWait = async () => isCycleInFlight() || (await isViewerConnecting()) || (await isRateLimitedNow())
+
+// When a person is due: 6 hours after their last read, or, never read, or read
+// at a time ahead of now by a clock since put right, from the watch's start
+const dueAt = (person: WatchedPerson, now: number) =>
+    person.readAt !== undefined && person.readAt <= now ? person.readAt + WATCH_DUE_MS : person.since
+// The person waiting longest of those due and not paused: anyone else due
+// before those whose reads were refused since a read last answered, and of
+// them the one refused longest ago first, so profiles Reddit keeps refusing
+// don't keep the rest from being read
+const waitingLongest = (people: WatchedPerson[], now: number, refused: string[] = []) => {
+    const order = (person: WatchedPerson) => refused.indexOf(person.name.toLowerCase())
+    return people
+        .filter(person => !person.paused && dueAt(person, now) <= now + EARLY_MS)
+        .sort((a, b) => order(a) - order(b) || dueAt(a, now) - dueAt(b, now))[0] as WatchedPerson | undefined
+}
+// Whether the watch read is still the person's: not stopped, paused, or
+// stopped and started again meanwhile
+const isSameWatch = (person: WatchedPerson, people: WatchedPerson[]) => {
+    const now = watchedNamed(people, person.name)
+    return !!now && now.since === person.since && !now.paused
+}
+
+// Thrown by a read's fetch when the round must end before a page goes out:
+// nothing of that read is kept or judged, and the person stays due
+class RoundStop extends Error {}
+
+let rounding = false
+
+// A round, at each tick of the alarm: the person waiting longest of those due,
+// anyone else before those refused since a read last answered, within the
+// hour's reads, read by the checks' account order (archive-check.ts
+// watchReader), one page at a time with the checks, the same gap before each,
+// in their turn: a check reading makes the round wait for the next (held low
+// 58). Nothing while a monitoring cycle runs, a second account signs in or
+// Reddit limits the extension, asked again before each page; nor with the
+// archive or the remote switch off, nor in the wait after a refused read. Its
+// log lines name no one.
+export const watchRound = async (): Promise<void> => {
+    if (isIncognitoCopy() || rounding) return
+    rounding = true
+    try {
+        await round()
+    } catch (err) {
+        consoleOnly('feed', `[reveddit] personal archive: a watch round failed: ${(err as Error)?.message ?? err}`)
+    } finally {
+        rounding = false
+    }
+}
+
+const isOff = () => isMechanismDisabled(DEV_DISABLE_ARCHIVE_WATCH_KEY, MECHANISM_ARCHIVE_WATCH, false)
+
+const round = async () => {
+    const now = Date.now()
+    const { on, resetAt } = await currentSettings()
+    if (!on || (await isOff())) return
+    const refused = await refusedSoFar(now)
+    if (refused && now < refused.t + waitAfter(refused.refused) - EARLY_MS) return
+    const person = waitingLongest(await readWatched(), now, refused?.who)
+    if (!person) return
+    if (await mustWait()) return
+    // Room for a read's first page of each tab
+    const left = WATCH_READS_PER_HOUR - (await readsThisHour(now)).length
+    if (left < 2) return
+    await inReadTurn(() => readDue(person, left, wantedSince(resetAt)))
+}
+
+// A due person's read, in the checks' turn, and what follows from it
+const readDue = async (person: WatchedPerson, left: number, stillWanted: () => Promise<boolean>) => {
+    const reader = await watchReader()
+    if (typeof reader === 'string') return
+    const paced: FetchJson = async url => {
+        await awaitReadGap()
+        if (
+            !(await stillWanted()) ||
+            (await isOff()) ||
+            (await mustWait()) ||
+            !isSameWatch(person, await readWatched())
+        ) {
+            throw new RoundStop()
+        }
+        await takeRead()
+        noteRead()
+        return reader.fetchJson(url)
+    }
+    const readAt = Date.now()
+    let read: PersonRead
+    try {
+        read = await readPerson(person.name, paced, readAt, left)
+    } catch (err) {
+        if (err instanceof RoundStop) return
+        throw err
+    }
+    if (read.failed) {
+        const { status, error } = read.failed
+        const blocked = error === BLOCK_PAGE_ERROR
+        // Gone, or refused for the profile, as a suspended account's is: a 403
+        // that isn't the edge's block page
+        if (status === 404 || status === 410 || (status === 403 && !blocked)) {
+            await answered()
+            return pause(person, stillWanted, `its listing answered ${status}`)
+        }
+        // A 429 rests every read of Reddit's; the edge's block page in both
+        // cache modes, that account's checks and watch reads
+        if (status === 429) noteRateLimited(new Error('www.reddit.com request failed: 429'))
+        if (blocked) await reader.rest()
+        const refused = await refuse(person)
+        dlog(
+            'feed',
+            `[reveddit] personal archive: a watch read ${reader.as === 'viewer' ? 'as the second account' : 'with the login'} ` +
+                `got no listing (${error}); the next round waits ${waitAfter(refused) / MINUTE_MS} minutes`,
+        )
+        return
+    }
+    await answered()
+    if (read.off) return
+    // Empty in both tabs, as a profile hidden whole answers (W3), at the
+    // watch's first read too
+    if (read.listed === 0) return pause(person, stillWanted, 'both listings empty')
+    const unjudged = read.judged ? 0 : (person.unjudged ?? 0) + 1
+    if (unjudged >= UNJUDGED_PAUSE)
+        return pause(person, stillWanted, `${unjudged} reads in a row with nothing to judge`)
+    await inTurn(async () => {
+        if (!(await stillWanted())) return
+        const people = await readWatched()
+        if (!isSameWatch(person, people)) return
+        const done: WatchedPerson = {
+            name: person.name,
+            since: person.since,
+            readAt,
+            ...(unjudged > 0 && { unjudged }),
+        }
+        await writeWatched(people.map(other => (other.name === person.name ? done : other)))
+    })
+}
+
+// A person Reddit no longer shows is paused: listed still, counted in the 10,
+// with their state line, and read no more until started again. Everything of
+// theirs kept here goes at once, posts and comments, page copies too, as
+// "Forget their copies" deletes (ARCHIVE_FORGOTTEN, never ARCHIVE_DROPPED,
+// which says its author deleted it): what stayed would need reads a pause
+// forbids. Only the watch that was read, in the turn that pauses it, with the
+// archive still on; keeping skips a paused person's items from then on
+// (archive-store.ts WatchMarks).
+const pause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>, why: string) => {
+    const forgotten = await inTurn(async () => {
+        if (!(await stillWanted())) return undefined
+        const people = await readWatched()
+        if (!isSameWatch(person, people)) return undefined
+        const paused: WatchedPerson = { name: person.name, since: person.since, paused: Date.now() }
+        await writeWatched(people.map(other => (other.name === person.name ? paused : other)))
+        return forgetCopies({ author: person.name })
+    })
+    if (!forgotten) return
+    if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
+    messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: person.name })
+    dlog('feed', `[reveddit] personal archive: a watch paused, ${why}; ${forgotten.length} of theirs forgotten`)
+}
+
+export const _resetArchiveWatch = () => {
+    rounding = false
 }

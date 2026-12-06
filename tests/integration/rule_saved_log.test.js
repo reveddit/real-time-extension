@@ -29,6 +29,7 @@ import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 import { _checkPace } from '../../src/src/archive-check'
+import { WATCH_ALARM, watchRound } from '../../src/src/archive-watch'
 import { commentPage } from '../reddit-markup.js'
 
 // The cycle, whose misses are the record
@@ -313,6 +314,25 @@ const repeating = [
                 const fetch = vi.fn(async () => res(503, ''))
                 vi.stubGlobal('fetch', fetch)
                 return { repeat: () => alarmRang(ALARM_NAME), looked: () => fetch.mock.calls.length }
+            },
+        },
+    ],
+    [
+        "watching's alarm, rung every minute, while nobody is signed in",
+        {
+            every: 60 * 1000,
+            start: () => {
+                // The archive on, and someone watched and due
+                __getLocalStorage()[ARCHIVE_SETTINGS_KEY] = { on: true, days: 30, resetAt: 0 }
+                __getLocalStorage().archive_watched = [{ name: 'someauthor', since: Date.now() }]
+                _resetArchiveBackground()
+                vi.stubGlobal('fetch', vi.fn(refusing()))
+                const before = cookiesApi.get.mock.calls.length
+                return {
+                    repeat: () => alarmRang(WATCH_ALARM),
+                    // Asking the browser for the login cookie
+                    looked: () => cookiesApi.get.mock.calls.length - before,
+                }
             },
         },
     ],
@@ -692,6 +712,56 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
             '[reveddit] personal archive: 2 forgotten from the removals page',
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
+    })
+
+    // Step 4's "Reads" and "When Reddit stops showing them": at most 6 reads an
+    // hour, a refused one waiting twice as long as the last
+    it('a watch read is one line of counts, and a pause or a refused read one more, naming no one', async () => {
+        signedIn()
+        _checkPace.gapMs = 0
+        const now = Date.now()
+        __getLocalStorage().archive_watched = [
+            { name: 'someauthor', since: now - 3000 },
+            { name: 'otherauthor', since: now - 2000 },
+            { name: 'thirdauthor', since: now - 1000 },
+        ]
+        const listing = (kind, items) =>
+            json(200, { kind: 'Listing', data: { after: null, children: items.map(data => ({ kind, data })) } })
+        const theirs = {
+            name: 't1_watched1',
+            author: 'someauthor',
+            body: 'Words someone wrote',
+            body_html: '<div class="md"><p>Words someone wrote</p>\n</div>',
+            parent_id: 't3_abc123',
+            link_id: 't3_abc123',
+            link_title: 'A title someone read',
+            subreddit: 'secretsub',
+            created_utc: (now - 60000) / 1000,
+            score: 1,
+            banned_by: null,
+        }
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url => {
+                if (String(url).includes('/user/thirdauthor/')) return res(503, '')
+                if (String(url).includes('/user/someauthor/comments.json')) return listing('t1', [theirs])
+                return listing(String(url).includes('/comments.json') ? 't1' : 't3', [])
+            }),
+        )
+        const before = (await savedLines()).length
+        // Each round reads the one waiting longest: a read, a pause, a refusal
+        for (let round = 0; round < 3; round++) await watchRound()
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 0 missing',
+            '[reveddit] personal archive: a watch read listed 0 (0 [unavailable]), kept 0, found 0 removed and 0 deleted, 0 missing, nothing to judge',
+            '[reveddit] personal archive: a watch paused, both listings empty; 0 of theirs forgotten',
+            "[reveddit] personal archive: a watch read's comments listing failed: request failed: 503",
+            '[reveddit] personal archive: a watch read with the login got no listing (request failed: 503); the next round waits 30 minutes',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        for (const line of lines) expect(line).not.toMatch(/otherauthor|thirdauthor/)
+        _checkPace.gapMs = 3000
     })
 
     it('a Clear from the options page is one line, naming nothing', async () => {

@@ -1950,4 +1950,62 @@ test.describe('watching a person', () => {
         await expect(dialog.getByRole('button', { name: 'watch', exact: true })).toHaveCount(0)
         expect(await watched(worker)).toBeUndefined()
     })
+
+    test('pauses a person whose profile Reddit hides whole, at their first read, and says so', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        await turnOn(worker)
+        // The browser's Reddit login, without which no one is read
+        await context.addCookies([
+            {
+                name: 'reddit_session',
+                value: 'mine',
+                domain: '.reddit.com',
+                path: '/',
+                secure: true,
+                httpOnly: true,
+                sameSite: 'None',
+                expires: Math.floor(Date.now() / 1000) + 86400,
+            },
+        ])
+        await worker.evaluate(
+            since => chrome.storage.local.set({ archive_watched: [{ name: 'SomeOne', since }] }),
+            Date.now(),
+        )
+        // Both listings empty, as a profile hidden whole answers (W3)
+        const asked = []
+        await context.route(/^https:\/\/www\.reddit\.com\/user\/SomeOne\/(comments|submitted)\.json/, route => {
+            asked.push(new URL(route.request().url()).pathname)
+            return route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ kind: 'Listing', data: { after: null, before: null, dist: 0, children: [] } }),
+            })
+        })
+        // A round now, as its alarm would run one, until one reads: a
+        // monitoring cycle running makes a round wait for the next
+        await expect
+            .poll(
+                async () => {
+                    await worker.evaluate(
+                        () => new Promise(resolve => globalThis.__devAction({ action: 'dev-watch-round' }, resolve)),
+                    )
+                    return (await watched(worker))[0]
+                },
+                { timeout: 15000 },
+            )
+            .toEqual({ name: 'SomeOne', since: expect.any(Number), paused: expect.any(Number) })
+        expect(asked).toEqual(['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'])
+        const page = await openPage('removals.html')
+        await expect(
+            page.getByText(
+                "Reddit doesn't show u/SomeOne's profile now. Everything of theirs kept in this browser was deleted, " +
+                    'and nothing more is kept until you start again.',
+            ),
+        ).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Start again' })).toBeVisible()
+        await expect(page.getByText('Sign in to Reddit to watch')).toHaveCount(0)
+    })
 })

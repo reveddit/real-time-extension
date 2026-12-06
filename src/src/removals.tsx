@@ -77,9 +77,12 @@ interface Answer {
   communities?: RemovalsCommunity[]
   copies?: RemovedCopy[]
   total?: number
-  // The people watched, and the person signed in (archive-background.ts watchMessage)
+  // The people watched, the person signed in, and whether the browser has a
+  // Reddit login, without which no one is read (archive-background.ts
+  // watchMessage)
   people?: WatchedShown[]
   me?: string
+  signedIn?: boolean
 }
 const ask = (request: object): Promise<Answer | undefined> =>
   browser.runtime.sendMessage(request).then(
@@ -359,6 +362,7 @@ type Shown =
       total: number
       people: WatchedShown[]
       me: string
+      signedIn: boolean
     }
 
 // What's listed: one community's removals, one person's, or neither for all
@@ -438,6 +442,7 @@ function Removals() {
       total: answer.total || 0,
       people: (people?.ok && people.people) || [],
       me: (people?.ok && people.me) || '',
+      signedIn: !(people?.ok && people.signedIn === false),
     })
   }, [])
 
@@ -641,7 +646,7 @@ function Removals() {
     )
   }
 
-  const { communities, copies, total, people } = shown
+  const { communities, copies, total, people, signedIn } = shown
   const community =
     chosen.community && (communities.find(c => sameCommunity(c.name, chosen.community))?.name || chosen.community)
   const person = chosen.person && (people.find(p => samePerson(p.name, chosen.person))?.name || chosen.person)
@@ -668,13 +673,15 @@ function Removals() {
                 {p.removed.toLocaleString('en-US')} removed ·{' '}
                 {p.readAt ? <span title={fullTime(p.readAt)}>read {ago(p.readAt)}</span> : 'not read yet'}
               </Counts>
-              {p.paused && (
+              {p.paused ? (
                 <CardLine>
                   {watchPausedText(p.name)}{' '}
                   <Button variant="secondary" onClick={() => startWatching(p.name)}>
                     Start again
                   </Button>
                 </CardLine>
+              ) : (
+                !signedIn && <CardLine>Sign in to Reddit to watch</CardLine>
               )}
             </li>
           ))}

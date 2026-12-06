@@ -16,6 +16,7 @@ import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfil
 import { loadBackground } from '../mocks/background.js'
 import { ARCHIVE_ACTIONS } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
+import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { POST } from '../reddit-markup.js'
 
 // Every way into the store, watched
@@ -139,6 +140,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
     __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: true } })
+    // The settings as stored now, not as the background read them as it started
+    _resetArchiveBackground()
     for (const value of Object.values(store)) if (vi.isMockFunction(value)) value.mockClear()
 })
 

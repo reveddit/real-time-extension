@@ -63,7 +63,7 @@ import {
 } from './src/viewer'
 import { loginWallLanding } from './src/login-wall-config'
 import { initDiagPersistence, buildDiagReport, clearDiagLog, dlog, consoleOnly } from './src/diaglog'
-import { getRateLimitBackoffRemainingMs, getSyncUsageLine } from './src/storage'
+import { ARCHIVE_SETTINGS_KEY, getRateLimitBackoffRemainingMs, getSyncUsageLine } from './src/storage'
 import { installWebRequestHeaders, installDnrHeaderRules } from './src/header-rules'
 import { installPublicCookies } from './src/public-cookies'
 import { installDevLog, createDevActionHandler, installReplayInstall } from './src/background-dev'
@@ -75,6 +75,8 @@ import {
     forgetTab,
     pruneArchiveDaily,
 } from './src/archive-background'
+import { syncWatchAlarm, watchRound, WATCH_ALARM } from './src/archive-watch'
+import { WATCHED_KEY } from './src/archive-messages'
 
 // The background context is the diagnostic log's single writer — see diaglog.ts.
 initDiagPersistence()
@@ -213,6 +215,11 @@ chrome.cookies.onChanged.addListener(async changeInfo => {
 browser.storage.onChanged.addListener((changes, area) => {
     countStorageWrites(changes)
     if (area === 'local') archiveSettingsChanged(changes)
+    // Watching's alarm follows the people watched and the archive's switch
+    // (archive-watch.ts), once the switch's new value is the one read
+    if (area === 'local' && (WATCHED_KEY in changes || ARCHIVE_SETTINGS_KEY in changes)) {
+        syncWatchAlarm().catch(() => {})
+    }
     const changed = (key: string) =>
         key in changes && JSON.stringify(changes[key].oldValue) !== JSON.stringify(changes[key].newValue)
     const news = {
@@ -850,11 +857,16 @@ if (!chrome.extension.inIncognitoContext) {
     })()
     // ### END WORKAROUND for broken alarms
 
+    // Watching's rounds (archive-watch.ts), never in Chrome's incognito copy
+    syncWatchAlarm().catch(() => {})
     chrome.alarms.onAlarm.addListener(function (alarm) {
         // A second account's sign-in that ran too long ends on time, whatever
         // the monitoring interval (viewer.ts)
         if (alarm.name === VIEWER_CONNECT_ALARM) {
             recoverViewerConnect(whoAmI).catch(() => {})
+        }
+        if (alarm.name === WATCH_ALARM) {
+            watchRound().catch(() => {})
         }
         if (alarm.name == ALARM_NAME) {
             lastAlarm = Date.now() // part of WORKAROUND for broken alarms

@@ -478,6 +478,36 @@ describe('a read of a watched person', () => {
         expect(Object.keys(await stored('posts')).sort()).toEqual(['t3_p1', 't3_p2', 't3_p3'])
     })
 
+    // Three pages of a tab, each of one item made an hour before the read
+    const threePages = (kind, item, prefix) =>
+        [1, 2, 3].map(n => page(kind, [item(`${prefix}${n}`, { created_utc: (NOW - HOUR) / 1000 })], `${prefix}${n}`))
+    const paths = list => list.map(path => `/user/someone/${path.replace('.json', `.json${LISTING}`)}`)
+
+    it.each([
+        [2, ['comments.json', 'submitted.json']],
+        [3, ['comments.json', 'comments.json&after=t1_c1', 'submitted.json']],
+        [4, ['comments.json', 'comments.json&after=t1_c1', 'comments.json&after=t1_c2', 'submitted.json']],
+    ])(
+        'reads within the %i pages the hour has left, a later page of their comments only while one is left for their posts’ first',
+        async (left, expected) => {
+            const r = reading({
+                comments: threePages('t1', jsonComment, 't1_c'),
+                posts: threePages('t3', jsonPost, 't3_p'),
+            })
+            await readPerson('someone', r.fetchJson, NOW, left)
+            expect(r.asked).toEqual(paths(expected))
+        },
+    )
+
+    it('reads a later page of their posts while the hour has one left', async () => {
+        const r = reading({
+            comments: [page('t1', [jsonComment('t1_c1')])],
+            posts: threePages('t3', jsonPost, 't3_p'),
+        })
+        await readPerson('someone', r.fetchJson, NOW, 3)
+        expect(r.asked).toEqual(paths(['comments.json', 'submitted.json', 'submitted.json&after=t3_p1']))
+    })
+
     it('marks a post of theirs a listing shows removed by moderators red, found by the listing, and one otherwise gone grey, telling only a removal nothing found before', async () => {
         await keepPosts([post('t3_mod'), post('t3_held'), post('t3_known'), post('t3_later')], 'thread', MARKS)
         await showPost('t3_known', true, NOW - DAY)

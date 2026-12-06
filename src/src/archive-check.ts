@@ -34,25 +34,36 @@ import {
     solveChallenge,
 } from './parse_html/new'
 import {
+    checkViewerIdentity,
     fetchHtmlAsViewer,
+    fetchJsonAsViewer,
     getViewer,
     hasRedditLoginCookie,
+    installViewerHeaderRule,
     isExpired,
     isViewerConnecting,
     VIEWER_IDENTITY_KEY,
     ViewerAccount,
 } from './viewer'
-import { viewerRestUntil } from './viewer-lookup'
+import { FetchJson, viewerRestUntil } from './viewer-lookup'
 import { failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
-import { fetchLoggedIn, isBlockPageByWords, withDeadline, workerSession, WWW_FETCH_TIMEOUT_MS } from './logged-in-fetch'
+import {
+    fetchJsonLoggedIn,
+    fetchLoggedIn,
+    isBlockPageByWords,
+    withDeadline,
+    workerSession,
+    WWW_FETCH_TIMEOUT_MS,
+} from './logged-in-fetch'
 import { isCycleInFlight, LOGIN_SEEN_KEY } from './monitoring'
 import { isLoginWallMessage, isLoginWallPage, loginWallLanding } from './login-wall-config'
 import { getRemoteLoginCookies } from './news'
 import { dlog } from './diaglog'
 import { CheckVerdict } from './archive-messages'
 
-// Between two reads, whichever check asked. Kept in session storage too, as
-// Chrome's worker stops between checks; a test lowers it.
+// Between two reads, whichever check asked, or watching (archive-watch.ts).
+// Kept in session storage too, as Chrome's worker stops between checks; a
+// test lowers it.
 export const _checkPace = { gapMs: 3000 }
 const LAST_READ_KEY = 'personal_archive_check_read_at'
 let lastReadAt = 0
@@ -69,16 +80,30 @@ const recallLastRead = async () => {
 }
 // The gap since the last read, never longer than the gap, whatever the clock
 // did since
-const awaitReadGap = async () => {
+export const awaitReadGap = async () => {
     const wait = Math.min(_checkPace.gapMs, lastReadAt + _checkPace.gapMs - Date.now())
     if (wait > 0) await sleep(wait)
 }
 // A read going out now
-const noteRead = () => {
+export const noteRead = () => {
     lastReadAt = Date.now()
     workerSession()
         ?.set({ [LAST_READ_KEY]: lastReadAt })
         .catch(() => {})
+}
+// Watching's reads in the checks' turn, one read at a time whoever asked:
+// 'busy' while a check reads, and a check is busy while watching reads
+// (archive-watch.ts; a round that meets a check waits for the next, held
+// low 58)
+export const inReadTurn = async <T>(read: () => Promise<T>): Promise<T | 'busy'> => {
+    if (checking) return 'busy'
+    checking = true
+    try {
+        await recallLastRead()
+        return await read()
+    } finally {
+        checking = false
+    }
 }
 
 // One comment's own page, and what its element says; or a post's (Step 3),
@@ -179,9 +204,10 @@ const withLogin: FetchHtml = (url, accept) =>
         return pageOf(url, response.status, html, response.redirected ? response.url : undefined, accept)
     })
 
-// Half an hour without checks for a signed-in account after the edge refused
-// its read in both cache modes, so the next in the order takes over; its
-// other reads (monitoring's, restViewer's in viewer-lookup.ts) are untouched.
+// Half an hour without checks or watch reads (archive-watch.ts) for a
+// signed-in account after the edge refused its read in both cache modes, so
+// the next in the order takes over; its other reads (monitoring's,
+// restViewer's in viewer-lookup.ts) are untouched.
 // A community whose own gate the second account met is noted for a day, and
 // a check's read there starts with the person's login, since a member may
 // read it. Each kept as when it began, which must be in the past.
@@ -210,7 +236,8 @@ interface Reader {
     fetchHtml: FetchHtml
     viewer?: ViewerAccount
 }
-const rest = async (reader: Reader) => {
+// The rest of the account a check or a watch read (archive-watch.ts) read as
+const rest = async (reader: { as: Account; viewer?: ViewerAccount }) => {
     if (reader.as === 'signed_out') return
     const t = Date.now()
     await browser.storage.local
@@ -223,7 +250,7 @@ const rest = async (reader: Reader) => {
     dlog(
         'verify',
         `[reveddit] personal archive: Reddit's block page in both cache modes; ` +
-            `${reader.as === 'viewer' ? "the second account's" : "the login's"} checks rest half an hour`,
+            `${reader.as === 'viewer' ? "the second account's" : "the login's"} checks and watch reads rest half an hour`,
     )
 }
 
@@ -248,8 +275,13 @@ const noteGated = async (subreddit: string) => {
 
 // The second account, when one is connected and not known signed out (its
 // login cookie expired, or Reddit last said so), nor resting from checks or
-// from its own lookups
-const workingViewer = async (): Promise<ViewerAccount | null> => {
+// from its own lookups. As monitoring's lookup does (viewer-lookup.ts, held
+// low 55), its header rule is made again first, since a cookie may have
+// expired since the worker started, and Reddit is asked who it is, at most
+// every half hour (viewer.ts checkViewerIdentity), an answer naming no one or
+// someone else passing it over. 'limited' after a 429 there, which rests every
+// read of Reddit's, as any 429 does.
+const workingViewer = async (): Promise<ViewerAccount | null | 'limited'> => {
     const viewer = await getViewer()
     if (!viewer) return null
     const loginNames = await getRemoteLoginCookies()
@@ -258,14 +290,21 @@ const workingViewer = async (): Promise<ViewerAccount | null> => {
     if (identity?.token === viewer.token && identity?.result === 'signed_out') return null
     const resting = await readRest(CHECK_REST_VIEWER_KEY)
     if (resting?.token === viewer.token && isResting(resting)) return null
-    return (await viewerRestUntil(viewer)) > Date.now() ? null : viewer
+    if ((await viewerRestUntil(viewer)) > Date.now()) return null
+    await installViewerHeaderRule().catch(() => {})
+    try {
+        return (await checkViewerIdentity(viewer)) === 'signed_out' ? null : viewer
+    } catch (err) {
+        return noteRateLimited(err) ? 'limited' : null
+    }
 }
 
 // Whether the browser has a Reddit login: its login cookie, unless
-// monitoring's login check last found nobody signed in with it. A cookie the
-// check hasn't answered for yet counts, so a login check Reddit keeps refusing
-// doesn't hold checks up, and its reads go with the login all the same.
-const hasBrowserLogin = async (): Promise<boolean> => {
+// monitoring's login check last found nobody signed in with it (held low 54).
+// A cookie the check hasn't answered for yet counts, so a login check Reddit
+// keeps refusing doesn't hold checks up, and its reads go with the login all
+// the same.
+export const hasBrowserLogin = async (): Promise<boolean> => {
     if (!(await hasRedditLoginCookie())) return false
     const seen: any = await readLocal(LOGIN_SEEN_KEY, null)
     return seen?.signedIn !== false
@@ -279,12 +318,43 @@ const readerFor = async (subreddit: string, signedOut: () => Promise<FetchHtml>)
     const login = await hasBrowserLogin()
     if (!(login && (await isGated(subreddit)))) {
         const viewer = await workingViewer()
+        if (viewer === 'limited') return 'resting'
         if (viewer) return { as: 'viewer', fetchHtml: asViewer(viewer), viewer }
     }
     if (login) {
         return isResting(await readRest(CHECK_REST_LOGIN_KEY)) ? 'resting' : { as: 'login', fetchHtml: withLogin }
     }
     return { as: 'signed_out', fetchHtml: await signedOut() }
+}
+
+// Who reads a watched person's listings now (archive-watch.ts), by the
+// checks' order, or why no one may. Never signed out: with no Reddit login in
+// the browser, 'signed_out', second account or not, as blocks are checked
+// with the person's own login (Step 4's "Reads"). Then the second account
+// when it works, else the person's login unless it rests ('resting', as with
+// a 429 asking who the second account is). Each read is a kind of request of
+// its own, apart from monitoring's lookups of the user's own listings (held
+// low 52). rest: after Reddit's block page in both cache modes, that
+// account's checks and watch reads rest half an hour.
+export const WATCH_KIND = 'watch:'
+export interface WatchReader {
+    as: 'viewer' | 'login'
+    fetchJson: FetchJson
+    rest: () => Promise<void>
+}
+export const watchReader = async (): Promise<WatchReader | 'signed_out' | 'resting'> => {
+    if (!(await hasBrowserLogin())) return 'signed_out'
+    const viewer = await workingViewer()
+    if (viewer === 'limited') return 'resting'
+    if (viewer) {
+        return {
+            as: 'viewer',
+            fetchJson: url => fetchJsonAsViewer(url, viewer, WATCH_KIND),
+            rest: () => rest({ as: 'viewer', viewer }),
+        }
+    }
+    if (isResting(await readRest(CHECK_REST_LOGIN_KEY))) return 'resting'
+    return { as: 'login', fetchJson: url => fetchJsonLoggedIn(url, WATCH_KIND), rest: () => rest({ as: 'login' }) }
 }
 
 // The verdicts, and for each 'reddit' the edit its page showed, which the

@@ -78,6 +78,8 @@ export interface ViewerListing {
 // A JSON read of Reddit's: the second account's (fetchJsonAsViewer), or the
 // person's own login's (logged-in-fetch.ts fetchJsonLoggedIn)
 export type FetchJson = (url: string) => Promise<{ ok: boolean; status: number; blocked: boolean; json?: any }>
+// A walk's error for the edge's block page, which a fetch's blocked says
+export const BLOCK_PAGE_ERROR = 'block page'
 
 // A person's comments or posts listing, newest first, walked with the fetch
 // given: a page after the first only while goOn says the pages so far don't
@@ -103,7 +105,7 @@ export const walkListing = async (
         const children = r.json?.data?.children
         if (!r.ok || !Array.isArray(children)) {
             const error = r.blocked
-                ? 'block page'
+                ? BLOCK_PAGE_ERROR
                 : r.ok
                   ? 'unreadable answer'
                   : r.status === 200
@@ -395,7 +397,7 @@ export const lookupItemsByID_fromViewer = async (
         // cache modes, or a page in place of the JSON (a challenge)
         if (
             failed.length === walked.length &&
-            failed.every(listing => listing.error === 'block page' || listing.error === 'a page in place of JSON')
+            failed.every(listing => listing.error === BLOCK_PAGE_ERROR || listing.error === 'a page in place of JSON')
         ) {
             await restViewer(viewer)
         }

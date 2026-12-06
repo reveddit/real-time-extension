@@ -52,10 +52,11 @@ const post = (id, changes = {}) => ({
 })
 
 // What the background is like: on, off with copies kept or never on, a private
-// window's, or not answering; whom it watches, and who's signed in
+// window's, or not answering; whom it watches, who's signed in, and whether
+// the browser has a Reddit login
 let background, asked, copied
 beforeEach(async () => {
-    background = { on: true, people: [], me: '' }
+    background = { on: true, people: [], me: '', signedIn: true }
     asked = []
     copied = []
     await clearArchive()
@@ -93,6 +94,7 @@ const answer = async message => {
                 ok: true,
                 people: background.people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) })),
                 me: background.me,
+                signedIn: background.signedIn,
             }
         }
         if (message.op === 'start') {
@@ -727,6 +729,24 @@ describe('the people watched', () => {
         expect(dialog()).toBeUndefined()
         expect(asked).toContainEqual({ action: 'archive-watch', op: 'start', name: 'someone' })
     })
+
+    it.each([
+        [false, 1],
+        [true, 0],
+    ])(
+        'asks for a Reddit login under each person watched and not paused only while the browser has none (signed in: %s)',
+        async (signedIn, lines) => {
+            background.signedIn = signedIn
+            background.people = [
+                { name: 'someone', since: NOW - DAY },
+                { name: 'other', since: NOW - DAY, paused: NOW - HOUR },
+            ]
+            const { text, button } = await openRemovals()
+            await vi.waitFor(() => expect(button('Start again')).toBeDefined())
+            expect(text().split('Sign in to Reddit to watch')).toHaveLength(lines + 1)
+            expect(text()).toContain("Reddit doesn't show u/other's profile now.")
+        },
+    )
 })
 
 // Step 4's "Telling them": the person's own message, never sent for them

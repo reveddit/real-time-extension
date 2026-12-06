@@ -137,7 +137,7 @@ import {
     KeptPost,
     WatchMarks,
 } from './archive-store'
-import { readOwnPages } from './archive-check'
+import { hasBrowserLogin, readOwnPages } from './archive-check'
 
 const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -1266,15 +1266,16 @@ const profileKept = async (owner: string, settingsNow: ArchiveSettings) => {
 
 // --- Watching (Step 4's "Watching") ---
 
-// The people watched (archive-messages.ts watchedOf), read afresh each time
-const readWatched = async (): Promise<WatchedPerson[]> => {
+// The people watched (archive-messages.ts watchedOf), read afresh each time,
+// and written in a store turn (inTurn) by whatever changes them
+export const readWatched = async (): Promise<WatchedPerson[]> => {
     const stored: Record<string, unknown> = await browser.storage.local
         .get({ [WATCHED_KEY]: [] })
         .catch(() => ({ [WATCHED_KEY]: [] }))
     return watchedOf(stored[WATCHED_KEY])
 }
-const writeWatched = (people: WatchedPerson[]) => browser.storage.local.set({ [WATCHED_KEY]: people })
-const watchedNamed = (people: WatchedPerson[], name: string) =>
+export const writeWatched = (people: WatchedPerson[]) => browser.storage.local.set({ [WATCHED_KEY]: people })
+export const watchedNamed = (people: WatchedPerson[], name: string) =>
     people.find(person => person.name.toLowerCase() === name.toLowerCase())
 // Whose copies keeping marks, and whose it skips (archive-store.ts WatchMarks)
 export const watchMarks = async (): Promise<WatchMarks> => {
@@ -1287,7 +1288,9 @@ export const watchMarks = async (): Promise<WatchMarks> => {
 
 // The removals page's people watched (removals.tsx), in a tab of this
 // browser's own identity, as its removals are, and only while the archive is
-// on, whose copies watching keeps. A start names a person as Reddit names one,
+// on, whose copies watching keeps; and whether the browser has a Reddit login,
+// without which no one is read ("Sign in to Reddit to watch",
+// archive-check.ts watchReader). A start names a person as Reddit names one,
 // never the person signed in, at most 10 at once, and marks every copy of
 // theirs kept already; one of a paused person starts them again. A stop
 // deletes the copies kept only while watching them, outright, as forgetting
@@ -1311,6 +1314,7 @@ const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
             ok: true,
             people: people.map(person => ({ ...person, removed: removed.get(person.name.toLowerCase()) || 0 })),
             me: String(stored.last_logged_in_user || ''),
+            signedIn: await hasBrowserLogin(),
         }
     }
     if (op === 'start') {

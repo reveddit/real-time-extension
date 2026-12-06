@@ -3,6 +3,7 @@ import { checkForChanges } from './monitoring'
 import { lookupItemsByID_fromPublicProfile } from './requests'
 import { INTERVAL_DEFAULT, initStorage, updateBadgeUnseenCount } from './storage'
 import { setAlarm } from './common'
+import { watchRound } from './archive-watch'
 
 // Dev builds only: background.ts calls these behind `__DEV__`, so production
 // bundles drop them. Nothing here runs at import time.
@@ -57,6 +58,12 @@ export const createDevActionHandler =
                 break
             case 'dev-run-check':
                 Promise.resolve(checkForChanges())
+                    .then(() => sendResponse({ ok: true }))
+                    .catch(err => sendResponse({ error: String(err?.message || err) }))
+                break
+            // Watching's round now, as its alarm would run it (archive-watch.ts)
+            case 'dev-watch-round':
+                watchRound()
                     .then(() => sendResponse({ ok: true }))
                     .catch(err => sendResponse({ error: String(err?.message || err) }))
                 break

@@ -455,7 +455,9 @@ export interface RemovedCopy {
 
 // The people watched, in local storage, never sync storage, where every
 // synced browser would read them too: each by the name first given, when the
-// watch started, and when they were last read and paused, where they were
+// watch started, and when they were last read and paused, where they were,
+// with how many reads in a row since the last judged one couldn't be judged
+// (archive-watch.ts)
 export const WATCHED_KEY = 'archive_watched'
 export const MAX_WATCHED = 10
 export interface WatchedPerson {
@@ -463,6 +465,7 @@ export interface WatchedPerson {
     since: number
     readAt?: number
     paused?: number
+    unjudged?: number
 }
 // A name as Reddit gives one at sign-up: 3 to 20 letters, digits, - or _
 export const isRedditName = (name: unknown): name is string =>
@@ -476,10 +479,16 @@ export const watchedOf = (stored: unknown): WatchedPerson[] => {
     const people: WatchedPerson[] = []
     for (const entry of stored) {
         if (people.length >= MAX_WATCHED) break
-        const { name, since, readAt, paused } = (entry || {}) as Partial<WatchedPerson>
+        const { name, since, readAt, paused, unjudged } = (entry || {}) as Partial<WatchedPerson>
         if (!isRedditName(name) || !isWhen(since)) continue
         if (people.some(person => person.name.toLowerCase() === name.toLowerCase())) continue
-        people.push({ name, since, ...(isWhen(readAt) && { readAt }), ...(isWhen(paused) && { paused }) })
+        people.push({
+            name,
+            since,
+            ...(isWhen(readAt) && { readAt }),
+            ...(isWhen(paused) && { paused }),
+            ...(isWhen(unjudged) && { unjudged }),
+        })
     }
     return people
 }

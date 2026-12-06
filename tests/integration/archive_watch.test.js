@@ -15,6 +15,7 @@ import 'fake-indexeddb/auto'
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
+import { cookie, fill } from '../mocks/cookies.js'
 import { POST, THREAD } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
@@ -170,7 +171,21 @@ describe('the people watched', () => {
             ok: true,
             people: [{ name: 'SomeOne', since: expect.any(Number), removed: 1 }],
             me: 'Me_Myself',
+            signedIn: false,
         })
+    })
+
+    it('says whether the browser has a Reddit login, without which no one is read', async () => {
+        await watch('start', 'SomeOne')
+        fill([cookie('reddit_session', 'mine')])
+        try {
+            expect(await watch('list')).toMatchObject({ ok: true, signedIn: true })
+            // Unless monitoring's login check last found nobody signed in with it
+            await browserMock.storage.local.set({ reddit_login_seen: { signedIn: false, t: NOW } })
+            expect(await watch('list')).toMatchObject({ ok: true, signedIn: false })
+        } finally {
+            fill([])
+        }
     })
 
     it('refuses the person signed in, in any case, and an eleventh person, but starts a paused one again at ten', async () => {

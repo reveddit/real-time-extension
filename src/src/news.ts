@@ -126,6 +126,12 @@ export const MECHANISM_ARCHIVE_LISTING = 'archiveListing'
 // what they no longer list. On by default. Flip to 'off' if reddit changes
 // those pages: nothing more is kept or judged there. Thread pages go on.
 export const MECHANISM_ARCHIVE_PROFILES = 'archiveProfiles'
+// The personal archive's background reads of the people a person watches
+// (archive-watch.ts, Step 4's "Watching"): their JSON listings, each person
+// every 6 hours within 6 pages an hour. On by default. Flip to 'off' if reddit
+// refuses or misreads those reads: no one is read, and the people watched and
+// their copies stay as they are.
+export const MECHANISM_ARCHIVE_WATCH = 'archiveWatch'
 
 interface NewsFeed {
     messages: NewsMessage[]
