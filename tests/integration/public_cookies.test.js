@@ -3,7 +3,8 @@
 // jar's marker, started over (with a new marker) at the next lookup after
 // reddit refuses the profile's pages on every route, at most once in
 // START_OVER_MIN_MS, or at once when the profile's page has come back
-// unreadable for long enough, and dropped when the news feed turns them off.
+// unreadable for long enough or its pages land on reddit's login page, and
+// dropped when the news feed turns them off.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -29,8 +30,13 @@ import {
     notePublicViewUnreadable,
     UNREADABLE_KEY,
     UNREADABLE_START_OVER_AFTER_MS,
+    notePublicViewLoginWall,
+    endPublicViewLoginWall,
+    LOGIN_WALL_KEY,
 } from '../../src/src/public-cookies'
-import { getWwwHtmlFetcher, _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { getWwwHtmlFetcher, getLoginWallLine, _wwwRouteTiming, WWW_ROUTE_STATE_KEY } from '../../src/src/www-fetcher'
+import { LOGIN_WALL_MESSAGE } from '../../src/src/login-wall-config'
+import { LOGIN_REQUIRED } from '../../src/src/lookup-status'
 import { lookupItemsByID_fromPublicProfile } from '../../src/src/requests'
 import { NEWS_CACHE_KEY } from '../../src/src/news'
 
@@ -196,6 +202,7 @@ describe('the logged-out reads’ cookies', () => {
                 status = 200,
                 body = '<html><body>a page</body></html>',
                 setCookies = [],
+                redirectedTo = '',
             } = answer(url, sent.length)
             setTimeout(
                 () =>
@@ -206,7 +213,13 @@ describe('the logged-out reads’ cookies', () => {
                     }),
                 20,
             )
-            return res(status, body, 'text/html; charset=utf-8')
+            // A login page comes back after a round trip, as over a network:
+            // never in the millisecond the cookies it was shown began
+            if (redirectedTo) await new Promise(resolve => setTimeout(resolve, 5))
+            return {
+                ...res(status, body, 'text/html; charset=utf-8'),
+                ...(redirectedTo && { redirected: true, url: redirectedTo }),
+            }
         })
         return sent
     }
@@ -389,6 +402,192 @@ describe('the logged-out reads’ cookies', () => {
         })
     })
 
+    // 2026-12-07: reddit sent every read of one set to /login/?reason=tacfl
+    // while it showed the profile to a new visitor, and a set lasts for
+    // months, so the checks stopped until the cookies were cleared by hand
+    describe("a profile whose pages land on reddit's login page", () => {
+        const LOGIN = 'https://www.reddit.com/login/?dest=https%3A%2F%2Fwww.reddit.com%2Fuser%2Falice%2F&reason=tacfl'
+        const WHERE = 'redirected to /login/?reason=tacfl'
+        const COMMENTS = '<html><body><div thing-id="t1_a"></div></body></html>'
+        const POSTS = '<html><body><div thing-id="t3_x1"></div></body></html>'
+        const MINUTE = 60 * 1000
+        const HOUR = 60 * MINUTE
+        const record = () => __getLocalStorage()[LOGIN_WALL_KEY]
+        const startedOver = (ago, startOvers) => {
+            __getLocalStorage()[LOGIN_WALL_KEY] = { startOvers, startedOverAt: Date.now() - ago }
+        }
+        // Each kind's login page, seen at t, as the fetcher saves it
+        const walls = (t, kinds) => {
+            __getLocalStorage()[WWW_ROUTE_STATE_KEY] = Object.fromEntries(
+                kinds.map(kind => [kind, { routes: {}, login: { since: t, t, where: WHERE } }]),
+            )
+        }
+        const lookup = () => lookupItemsByID_fromPublicProfile(['t1_a'], 'alice', {})
+
+        it('starts the jar over at once, however young, and the next lookup reads with the new set before the hour is out', async () => {
+            keepJar([kept('token_v2', 'T1')], MINUTE)
+            let walled = true
+            const sent = reddit(url =>
+                walled ? { redirectedTo: LOGIN } : { body: url.includes('/submitted/') ? POSTS : COMMENTS },
+            )
+            await expect(lookup()).rejects.toThrow(LOGIN_WALL_MESSAGE)
+            // The posts tab waited out the hour: one request, with the old set
+            expect(sent).toEqual([{ url: expect.stringContaining(`rv_public=${TOKEN}`), cookie: 'token_v2=T1' }])
+            const fresh = stored()
+            expect(fresh.token).toMatch(/^[0-9a-f]{32}$/)
+            expect(fresh.token).not.toBe(TOKEN)
+            expect(fresh.cookies).toEqual([])
+            expect(record()).toEqual({ startOvers: 1, startedOverAt: expect.any(Number) })
+            expect(await log()).toMatch(
+                /start over with new cookies and a new marker: the profile's pages ask for a login$/m,
+            )
+
+            walled = false
+            await lookup()
+            expect(sent.length).toBeGreaterThan(1)
+            expect(sent.slice(1).every(s => s.url.includes(`rv_public=${fresh.token}`))).toBe(true)
+            expect(await getLoginWallLine()).toBe('login wall: none seen')
+            expect(__getLocalStorage().error_status).toBeUndefined()
+            // A login page soon after would wait its turn
+            expect(record()).toMatchObject({ startOvers: 1 })
+
+            // Lookups it doesn't stop end the count, once START_OVER_MIN_MS has passed
+            startedOver(START_OVER_MIN_MS + MINUTE, 1)
+            await lookup()
+            expect(record()).toBeUndefined()
+        })
+
+        it('shown to every set, it still raises login_required after five in a row, one request per set', async () => {
+            keepJar([kept('token_v2', 'T1')])
+            const sent = reddit(() => ({ redirectedTo: LOGIN }))
+            for (let i = 1; i <= 5; i++) {
+                await expect(lookup()).rejects.toThrow(LOGIN_WALL_MESSAGE)
+                expect(__getLocalStorage().error_status).toBe(i < 5 ? undefined : LOGIN_REQUIRED)
+            }
+            const fresh = stored().token
+            expect(sent.map(s => s.url.match(/rv_public=(\w+)/)[1])).toEqual([TOKEN, fresh])
+            expect(record()).toMatchObject({ startOvers: 1 })
+        })
+
+        it('a lookup the hour holds sends nothing and still starts the next set on time', async () => {
+            // The set the last start-over made, half an hour ago, was shown the
+            // login page at its first try, and the lookups since were held
+            keepJar([kept('token_v2', 'T1')], 31 * MINUTE)
+            walls(Date.now() - 30 * MINUTE, ['profile'])
+            startedOver(31 * MINUTE, 1)
+            const sent = reddit(() => ({ redirectedTo: LOGIN }))
+            await expect(lookup()).rejects.toThrow('next try after')
+            expect(sent).toEqual([])
+            const fresh = stored().token
+            expect(fresh).not.toBe(TOKEN)
+            expect(record()).toMatchObject({ startOvers: 2 })
+
+            // The new set tries at once; shown it too, the next waits an hour
+            await expect(lookup()).rejects.toThrow(LOGIN_WALL_MESSAGE)
+            expect(sent.map(s => s.url.match(/rv_public=(\w+)/)[1])).toEqual([fresh])
+            expect(stored().token).toBe(fresh)
+        })
+
+        it('a new set shown it too waits half an hour for the next, then twice as long each time, up to START_OVER_MIN_MS', async () => {
+            keepJar([kept('token_v2', 'T1')])
+            startedOver(29 * MINUTE, 1)
+            await notePublicViewLoginWall()
+            expect(stored().token).toBe(TOKEN)
+            startedOver(31 * MINUTE, 1)
+            await notePublicViewLoginWall()
+            const second = stored().token
+            expect(second).not.toBe(TOKEN)
+            expect(record()).toEqual({ startOvers: 2, startedOverAt: expect.any(Number) })
+            expect(record().startedOverAt).toBeGreaterThan(Date.now() - MINUTE)
+            expect(await log()).toMatch(/ask for a login \(the last start-over for one was \d{4}-/)
+
+            startedOver(59 * MINUTE, 2)
+            await notePublicViewLoginWall()
+            expect(stored().token).toBe(second)
+            startedOver(61 * MINUTE, 2)
+            await notePublicViewLoginWall()
+            const third = stored().token
+            expect(third).not.toBe(second)
+
+            startedOver(START_OVER_MIN_MS - MINUTE, 9)
+            await notePublicViewLoginWall()
+            expect(stored().token).toBe(third)
+            startedOver(START_OVER_MIN_MS + MINUTE, 9)
+            await notePublicViewLoginWall()
+            expect(stored().token).not.toBe(third)
+            expect(record().startOvers).toBe(10)
+        })
+
+        it('a time to come, from a clock set back, starts the count again; a lookup ends only an old count, or one that isn’t one', async () => {
+            keepJar([kept('token_v2', 'T1')])
+            startedOver(-24 * HOUR, 6)
+            await notePublicViewLoginWall()
+            expect(stored().token).not.toBe(TOKEN)
+            expect(record()).toEqual({ startOvers: 1, startedOverAt: expect.any(Number) })
+            expect(record().startedOverAt).toBeLessThanOrEqual(Date.now())
+
+            startedOver(START_OVER_MIN_MS - MINUTE, 3)
+            await endPublicViewLoginWall()
+            expect(record()).toMatchObject({ startOvers: 3 })
+            for (const ago of [START_OVER_MIN_MS + MINUTE, -HOUR]) {
+                startedOver(ago, 3)
+                await endPublicViewLoginWall()
+                expect(record()).toBeUndefined()
+            }
+            __getLocalStorage()[LOGIN_WALL_KEY] = 'junk'
+            await endPublicViewLoginWall()
+            expect(record()).toBeUndefined()
+        })
+
+        it("the profile's older pages landing there start it over too, and the next lookup tries them at once", async () => {
+            keepJar([kept('token_v2', 'T1')])
+            const NEWEST = 't1_zzzz'
+            const OLDER = 't1_aaaa'
+            const firstPage =
+                `<div thing-id="${NEWEST}" class="x"></div><shreddit-feed-load-more-observer ` +
+                `cursor="${Buffer.from(NEWEST).toString('base64')}"></shreddit-feed-load-more-observer>`
+            const sent = reddit(url =>
+                url.includes('/svc/')
+                    ? { redirectedTo: LOGIN }
+                    : { body: url.includes('/submitted/') ? POSTS : firstPage },
+            )
+            const partials = () => sent.filter(s => s.url.includes('/svc/shreddit/profiles/'))
+            await lookupItemsByID_fromPublicProfile([NEWEST, OLDER], 'alice', {})
+            expect(partials()).toHaveLength(1)
+            const fresh = stored().token
+            expect(fresh).not.toBe(TOKEN)
+            expect(record()).toMatchObject({ startOvers: 1 })
+
+            // The new set is shown it too: tried at once, and the next start-over waits
+            await lookupItemsByID_fromPublicProfile([NEWEST, OLDER], 'alice', {})
+            expect(partials()).toHaveLength(2)
+            expect(partials()[1].url).toContain(`rv_public=${fresh}`)
+            expect(stored().token).toBe(fresh)
+            expect(record()).toMatchObject({ startOvers: 1 })
+        })
+
+        it('holds for the hour when the set was shown it, or the news feed turned the sets off, and on an item page', async () => {
+            const sent = reddit(() => ({}))
+            keepJar([kept('token_v2', 'T1')], HOUR)
+            walls(Date.now() - MINUTE, ['profile'])
+            await expect((await getWwwHtmlFetcher()).fetchHtml(PAGE_URL)).rejects.toThrow('next try after')
+
+            __getLocalStorage()[NEWS_CACHE_KEY] = {
+                feed: { messages: [], options: { mechanisms: { publicViewCookies: 'off' } } },
+            }
+            await expect((await getWwwHtmlFetcher()).fetchHtml(PAGE_URL)).rejects.toThrow('next try after')
+            expect(sent).toEqual([])
+
+            // A set begun since: the profile's page goes out, an item page's doesn't
+            keepJar([kept('token_v2', 'T1')])
+            walls(Date.now() - MINUTE, ['profile', 'page'])
+            const fetcher = await getWwwHtmlFetcher()
+            await expect(fetcher.fetchHtml(ITEM_URL)).rejects.toThrow('next try after')
+            expect(await fetcher.fetchHtml(PAGE_URL)).toBe('<html><body>a page</body></html>')
+            expect(sent.map(s => s.url)).toEqual([expect.stringContaining('/user/alice/')])
+        })
+    })
+
     it('a network error among the refusals says nothing about the cookies, so they stay', async () => {
         _publicCookieTiming.settleMs = 0
         keepJar([kept('token_v2', 'T1')], OLD_ENOUGH)
@@ -566,6 +765,7 @@ describe('the logged-out reads’ cookies', () => {
         requestPublicCookiesStartOver('a test')
         __getLocalStorage()[UNREADABLE_KEY] = { since: Date.now() - START_OVER_MIN_MS }
         await notePublicViewUnreadable()
+        await notePublicViewLoginWall()
         await publicViewMarking()
         expect(stored()).toMatchObject({ token: TOKEN, cookies: [{ name: 'token_v2' }] })
     })

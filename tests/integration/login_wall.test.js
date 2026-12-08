@@ -1,8 +1,10 @@
 // Reddit's login wall (login-wall-config.ts): a public-view fetch that lands on
 // the login page ends there, since every route is logged out alike. The kind
-// of page then rests an hour at a time until one loads, and a streak raises
-// login_required instead of the generic public-view warning. Plus the popup's report-a-problem link to the issue
-// form (report.ts, .github/ISSUE_TEMPLATE).
+// of page then rests an hour at a time until one loads (the profile's own
+// pages also start the logged-out cookies over: public_cookies.test.js), and
+// a streak raises login_required instead of the generic public-view warning.
+// Plus the popup's report-a-problem link to the issue form (report.ts,
+// .github/ISSUE_TEMPLATE).
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'

@@ -22,7 +22,8 @@ import {
     VIEWER_THREAD_FAILURES_KEY,
 } from './lookup-status'
 import { getWwwHtmlFetcher } from './www-fetcher'
-import { notePublicViewUnreadable } from './public-cookies'
+import { notePublicViewUnreadable, notePublicViewLoginWall, endPublicViewLoginWall } from './public-cookies'
+import { isLoginWallMessage } from './login-wall-config'
 import { noteRateLimited, isRateLimitedNow, readLocal, isFresh } from './request-gates'
 import {
     verifyFeedPresentPosts,
@@ -97,6 +98,10 @@ export const lookupItemsByID_fromPublicProfile = async (
         })
         if (profile.unreadable) {
             await notePublicViewUnreadable()
+        }
+        // Reddit may ask only these cookies for a login: new ones may read
+        if (profile.loginWall) {
+            await notePublicViewLoginWall()
         }
         // A 429 enters the shared backoff. Refusals don't touch the status:
         // recordWwwDetectOutcome reports a persistent failure itself.
@@ -316,6 +321,12 @@ export const lookupItemsByID_fromPublicProfile = async (
     // Last, since a start-over changes the cookies the page checks above read with
     if (profile.unreadable) {
         await notePublicViewUnreadable()
+    }
+    // The profile's older pages asked for a login, or nothing did
+    if (isLoginWallMessage(profile.paginationStopped)) {
+        await notePublicViewLoginWall()
+    } else {
+        await endPublicViewLoginWall()
     }
     return results
 }

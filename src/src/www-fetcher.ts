@@ -13,7 +13,12 @@ import { isCaptchaPage, solveChallenge, isSolvedChallengeUrl, FetchHtml } from '
 import { getRemoteWwwRouteOrder } from './news'
 import { dlog } from './diaglog'
 import { WWW_FETCH_TIMEOUT_MS, withDeadline, isFresh } from './logged-in-fetch'
-import { publicViewMarking, publicCookiesSettled, requestPublicCookiesStartOver } from './public-cookies'
+import {
+    publicViewMarking,
+    publicJarSince,
+    publicCookiesSettled,
+    requestPublicCookiesStartOver,
+} from './public-cookies'
 import { oneAtATime } from './one-at-a-time'
 
 declare const content: { fetch?: typeof fetch } | undefined
@@ -241,10 +246,11 @@ export const _fetchViaExecuteScript = async (
 // Other failures (a 429, a 404) are about the client or the page, so they
 // never switch routes. Nor does a login page (login-wall-config.ts): every
 // route is logged out alike, so the fetch ends there, and that kind of page is
-// fetched once an hour until one loads. The personal archive's checks
-// (archive-check.ts) name their own kind, so a route refused to them never
-// rests monitoring's page reads, and a 403 on every route there is the page's
-// own, which rests no route.
+// fetched once an hour until one loads, or, for the monitored profile's own
+// pages, at once after the logged-out cookies start over. The personal
+// archive's checks (archive-check.ts) name their own kind, so a route refused
+// to them never rests monitoring's page reads, and a 403 on every route there
+// is the page's own, which rests no route.
 const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
 
 type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
@@ -312,7 +318,9 @@ const START_OVER_OUTCOMES: ReadonlySet<string> = new Set(['403', 'captcha', 're-
 // A kind of page landing on reddit's login page: since is when that began, t
 // the latest time, where what the log says about it. It holds until a page of
 // the kind is served after t, and while it holds, a fetch of the kind goes out
-// once an hour at most.
+// once an hour at most. The profile's own pages go out at once with cookies
+// newer than t: the jar started over for them (notePublicViewLoginWall), and a
+// login page shown to other cookies says nothing about these.
 interface LoginWallRecord {
     since: number
     t: number
@@ -502,6 +510,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     // reddit gets back the cookies it set (public-cookies.ts). A fault there
     // never stops a lookup: its requests then go out as they used to.
     const mark = unlinked ? (url: string) => url : await publicViewMarking().catch(() => (url: string) => url)
+    // When the jar those cookies come from began, or 0 for none
+    const jarSince = unlinked ? 0 : await publicJarSince()
     let dirty = false
     // One fetcher's save at a time: a check's fetcher and monitoring's can
     // save at once, and the later write would put back the other's stale copy
@@ -650,7 +660,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             dlog(
                 'feed',
                 `[reveddit] www ${kind} pages ask for a login (${route}: ${where}); no other route is tried, ` +
-                    `and ${kind} pages are fetched once an hour until one loads`,
+                    `and ${kind} pages are fetched once an hour until one loads` +
+                    (HELD_KINDS.has(kind) ? ', or at once after the logged-out cookies start over' : ''),
             )
         }
     }
@@ -660,7 +671,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         const routes = kindState(kind).routes
         const now = Date.now()
         const wall = loginWallOf(state[kind])
-        if (wall && now - wall.t < LOGIN_WALL_REST_MS) {
+        if (wall && now - wall.t < LOGIN_WALL_REST_MS && !(HELD_KINDS.has(kind) && jarSince >= wall.t)) {
             throw new RouteError(
                 `${LOGIN_WALL_MESSAGE}: ${wall.where}, since ${new Date(wall.since).toISOString()} ` +
                     `(next try after ${new Date(wall.t + LOGIN_WALL_REST_MS).toISOString()})`,
@@ -776,7 +787,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         // take: the logged-out cookies may be what it refuses, so the next
         // lookup may start them over (public-cookies.ts). Not a network error,
         // which says nothing about them; a page the parsers can't read has a
-        // slower start-over of its own (notePublicViewUnreadable).
+        // slower start-over of its own (notePublicViewUnreadable), and a login
+        // page a faster one (notePublicViewLoginWall).
         if (HELD_KINDS.has(kind) && outcomes.length && outcomes.every(o => START_OVER_OUTCOMES.has(o))) {
             await requestPublicCookiesStartOver(`${kind} pages refused (${refused.join(', ')})`)
         }

@@ -30,7 +30,8 @@
 // next lookup starts the jar over, with a new marker, at most once per
 // identity's START_OVER_MIN_MS; the ask is saved with the jar, so a worker
 // Chrome stops in between doesn't lose it. When the profile's page comes back unreadable
-// for long enough, the jar starts over too (notePublicViewUnreadable). The news
+// for long enough, the jar starts over too (notePublicViewUnreadable), and when
+// its pages land on reddit's login page (notePublicViewLoginWall). The news
 // feed's publicViewCookies switch turns it all off.
 //
 // The background holds the jar and is its only writer. The popup's lookups
@@ -77,6 +78,9 @@ export const UNREADABLE_KEY = 'public_view_unreadable_since'
 // one after waits twice as long as the last, up to START_OVER_MIN_MS, so a
 // cause the cookies don't decide can't start the jar over every half hour.
 export const UNREADABLE_START_OVER_AFTER_MS = 30 * 60 * 1000
+// The start-overs reddit's login page has led to, and when the latest was:
+// kept in storage like the unreadable page's (notePublicViewLoginWall)
+export const LOGIN_WALL_KEY = 'public_view_login_wall'
 
 // settleMs: how long a fetch waits for its answer's cookies to reach the jar
 // and the rule, so the next request carries them. A save waits for saveDelayMs
@@ -419,6 +423,81 @@ export const endPublicViewUnreadable = async () => {
         }
     } catch {
         /* ignored */
+    }
+}
+
+// A lookup of the monitored profile landed on reddit's login page. Reddit can
+// ask one set of logged-out cookies for a login while it still shows the
+// profile to a new visitor (2026-12-07, /login/?reason=tacfl), and a set is
+// kept until something starts it over, so the jar starts over, with a new
+// marker, and the next lookup tries the profile at once (www-fetcher.ts). The
+// first start-over comes at once, before the failures in a row raise the
+// warning. Each one after waits half an hour from the one before, then twice
+// as long each time, up to START_OVER_MIN_MS, since a login page reddit shows
+// every logged-out visitor would start a new set at every try.
+export const notePublicViewLoginWall = async () => {
+    if (!holder) {
+        return
+    }
+    try {
+        await load()
+        if (!jar) {
+            return
+        }
+        const now = Date.now()
+        const stored: any = await readLocal(LOGIN_WALL_KEY, null)
+        // A time to come, from a clock set back, starts the count again
+        const last = Number(stored?.startedOverAt)
+        const startOvers = last > 0 && last <= now ? Math.max(0, Math.floor(Number(stored?.startOvers) || 0)) : 0
+        if (
+            startOvers &&
+            now - last < Math.min(UNREADABLE_START_OVER_AFTER_MS * 2 ** (startOvers - 1), START_OVER_MIN_MS)
+        ) {
+            return
+        }
+        await setJar(newJar(), true)
+        await browser.storage.local.set({ [LOGIN_WALL_KEY]: { startOvers: startOvers + 1, startedOverAt: now } })
+        dlog(
+            'feed',
+            "[reveddit] logged-out reads start over with new cookies and a new marker: the profile's pages ask for a login" +
+                (startOvers ? ` (the last start-over for one was ${new Date(last).toISOString()})` : ''),
+        )
+    } catch {
+        /* ignored */
+    }
+}
+
+// A lookup the login page didn't stop. The count of start-overs ends only
+// once START_OVER_MIN_MS has passed since the latest, so a login page that
+// keeps coming back can't start a new set at once each time.
+export const endPublicViewLoginWall = async () => {
+    try {
+        const stored: any = await readLocal(LOGIN_WALL_KEY, null)
+        const last = Number(stored?.startedOverAt)
+        if (stored && !(last > 0 && last <= Date.now() && Date.now() - last < START_OVER_MIN_MS)) {
+            await browser.storage.local.remove(LOGIN_WALL_KEY)
+        }
+    } catch {
+        /* ignored */
+    }
+}
+
+// When the jar the public-view fetches mark their URLs with began, or 0 when
+// they carry none: the incognito copy, the news feed's switch off, no jar yet.
+// Asked after publicViewMarking, which in the background makes, drops or
+// starts over the jar. A login page that came before it was seen with other
+// cookies (www-fetcher.ts).
+export const publicJarSince = async (): Promise<number> => {
+    try {
+        const on = (await getRemoteMechanism(MECHANISM_PUBLIC_COOKIES).catch(() => 'auto')) !== 'off'
+        if (inIncognitoContext() || !on) {
+            return 0
+        }
+        const current = holder ? await load().then(() => jar) : readJar(await readLocal<any>(PUBLIC_COOKIES_KEY, null))
+        const since = current?.since || 0
+        return since <= Date.now() ? since : 0
+    } catch {
+        return 0
     }
 }
 
