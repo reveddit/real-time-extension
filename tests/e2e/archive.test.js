@@ -1612,7 +1612,7 @@ test.describe('the removals page', () => {
         await page.getByRole('button', { name: 'Forget all copies from r/AskHistorians' }).click()
         const dialog = page.getByRole('dialog', { name: 'Forget all copies from r/AskHistorians' })
         await expect(dialog).toBeVisible()
-        await expect(dialog).toContainText("not only the removed ones shown here. It can't be undone.")
+        await expect(dialog).toContainText("not only the ones shown here. It can't be undone.")
         await dialog.getByRole('button', { name: 'forget' }).click()
         await expect(
             page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),

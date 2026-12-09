@@ -3,8 +3,9 @@
 // browser's own identity: not a Firefox private window or container, which
 // share this background and its database, not reveddit.com, not another
 // Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
-// without a tab; the removals page's own messages, its removals, forgetting and
-// the people watched (Step 4), need its tab in this browser's own identity.
+// without a tab; the removals page's own messages, its removals, forgetting,
+// a grey copy's check and the people watched (Step 4), need its tab in this
+// browser's own identity.
 // The popup, which has no tab, names the one it opened over for a watch's
 // start and its count of new removals: that tab must be active and of this
 // browser's own identity.
@@ -469,8 +470,17 @@ describe('who may reach the personal archive', () => {
 
     it("refuses the extension pages' messages from a Reddit tab, and a tab's from the extension pages", async () => {
         await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
-        for (const action of ['archive-usage', 'archive-clear', 'archive-removals', 'archive-forget', 'archive-new-removals']) {
-            expect(await background.send({ action, ids: ['t1_a'], tabId: 5 }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        for (const action of [
+            'archive-usage',
+            'archive-clear',
+            'archive-removals',
+            'archive-forget',
+            'archive-new-removals',
+            'archive-removals-check',
+        ]) {
+            expect(await background.send({ action, ids: ['t1_a'], id: 't1_a', tabId: 5 }, tabSender(WWW + THREAD))).toEqual(
+                FORBIDDEN,
+            )
         }
         expect(
             await background.send(
@@ -636,6 +646,7 @@ describe('the removals page, and the link that opens it', () => {
             { action: 'archive-forget', ids: ['t1_a'] },
             { action: 'archive-forget', community: 'pics' },
             { action: 'archive-forget', author: 'someone' },
+            { action: 'archive-removals-check', id: 't1_a' },
             { action: 'archive-watch', op: 'list' },
             { action: 'archive-watch', op: 'start', name: 'someone' },
             { action: 'archive-watch', op: 'stop', name: 'someone' },
@@ -654,6 +665,7 @@ describe('the removals page, and the link that opens it', () => {
         })
         expect(await background.send({ action: 'archive-forget', community: 'pics' }, removalsTab())).toEqual(FORBIDDEN)
         for (const message of [
+            { action: 'archive-removals-check', id: 't1_a' },
             { action: 'archive-watch', op: 'list' },
             { action: 'archive-watch', op: 'start', name: 'someone' },
         ]) {
@@ -671,8 +683,23 @@ describe('the removals page, and the link that opens it', () => {
         expect(
             await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, { url: REMOVALS_PAGE }),
         ).toEqual(FORBIDDEN)
+        expect(await background.send({ action: 'archive-removals-check', id: 't1_a' }, { url: REMOVALS_PAGE })).toEqual(
+            FORBIDDEN,
+        )
         expect(await kept()).toBe(1)
         expect(__getLocalStorage().archive_watched).toBeUndefined()
+    })
+
+    // A grey copy's check reads Reddit: never while the archive is off
+    it('checks nothing while the archive is off, and says whether checks are on', async () => {
+        await removed()
+        expect(await background.send({ action: 'archive-removals' }, removalsTab())).toMatchObject({ ok: true, checks: true })
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: NOW - 60 * 60 * 1000 } })
+        _resetArchiveBackground()
+        expect(await background.send({ action: 'archive-removals-check', id: 't1_a' }, removalsTab())).toMatchObject({
+            ok: false,
+            error: 'off',
+        })
     })
 
     it.each([

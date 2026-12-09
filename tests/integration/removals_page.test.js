@@ -22,6 +22,7 @@ import {
     showPost,
     recordPostChecks,
     removedOf,
+    markChecked,
 } from '../../src/src/archive-store'
 
 const PAGE = 'chrome-extension://fakeid/src/removals.html'
@@ -53,10 +54,12 @@ const post = (id, changes = {}) => ({
 
 // What the background is like: on, off with copies kept or never on, a private
 // window's, or not answering; whom it watches, who's signed in, and whether
-// the browser has a Reddit login
+// the browser has a Reddit login; whether checks are on, and what a grey
+// copy's checks answer, in turn (archive_check.test.js holds the background's
+// own check)
 let background, asked, copied
 beforeEach(async () => {
-    background = { on: true, people: [], me: '', signedIn: true }
+    background = { on: true, people: [], me: '', signedIn: true, checks: true, checkAnswers: [] }
     asked = []
     copied = []
     await clearArchive()
@@ -77,8 +80,10 @@ const answer = async message => {
         return {
             ok: true,
             ...(await keptRemovals(message.community ?? '', message.offset ?? 0, 50, message.author ?? '')),
+            checks: background.checks,
         }
     }
+    if (message.action === 'archive-removals-check') return background.checkAnswers.shift()
     if (message.action === 'archive-forget') {
         const forgotten = await forgetCopies(
             message.ids ? { ids: message.ids } : message.author ? { author: message.author } : { community: message.community },
@@ -202,19 +207,21 @@ describe('the removals page', () => {
         await showCopies('t3_post', ['t1_c'], NOW)
         await showCopies('t3_u', ['t1_d'], NOW)
         const { text, words, cards, document } = await openRemovals()
-        await vi.waitFor(() => expect(cards()).toBe(2))
+        await vi.waitFor(() => expect(cards()).toBe(4))
         expect(document.querySelector('h1').textContent).toBe('Removed posts and comments you read')
         expect(text()).toContain(
-            "Other people's posts and comments that moderators or Reddit removed after you read them. Your copies are kept only in this browser.",
+            "Other people's posts and comments that moderators or Reddit removed after you read them, and, grey, the " +
+                "ones Reddit's pages stopped showing, until a check says which. Your copies are kept only in this browser.",
         )
         expect(text()).toContain('Your own posts and comments are on History ↗')
         const communities = Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
         expect(communities).toEqual([
-            'r/pics 1 removed · 1 not confirmed',
+            'r/pics 1 removed · 1 possibly removed',
             'r/AskHistorians 1 removed',
-            'u/someone 0 removed · 1 not confirmed',
+            'u/someone 0 removed · 1 possibly removed',
         ])
-        expect(words()).toEqual(['Words of t1_a', 'Words of t1_b'])
+        // The missing ones, found last, grey (the user's call, 12-09)
+        expect(words()).toEqual(['Words of t1_d', 'Words of t1_c', 'Words of t1_a', 'Words of t1_b'])
         expect(text()).toContain('Removed by moderators')
         expect(text()).toContain('comment by u/someone in r/pics')
         expect(text()).toContain('12 points')
@@ -224,6 +231,8 @@ describe('the removals page', () => {
         expect(text()).toMatch(/Found removed 2 hours ago, by its own page on Reddit\./)
         const links = Array.from(document.querySelectorAll('a')).filter(a => a.textContent === 'Open on Reddit ↗')
         expect(links.map(a => a.getAttribute('href'))).toEqual([
+            'https://www.reddit.com/comments/u/-/d?context=3',
+            'https://www.reddit.com/comments/post/-/c?context=3',
             'https://www.reddit.com/comments/post/-/a?context=3',
             'https://www.reddit.com/comments/ask/-/b?context=3',
         ])
@@ -376,7 +385,7 @@ describe('the removals page', () => {
         button('Forget all copies from r/pics').click()
         await vi.waitFor(() => expect(document.querySelector('dialog').open).toBe(true))
         expect(text()).toContain(
-            "This deletes every post and comment you read in r/pics that's kept in this browser, not only the removed ones shown here. It can't be undone.",
+            "This deletes every post and comment you read in r/pics that's kept in this browser, not only the ones shown here. It can't be undone.",
         )
         button('cancel').click()
         await vi.waitFor(() => expect(document.querySelector('dialog').open).toBe(false))
@@ -407,19 +416,23 @@ describe('the removals page', () => {
         await recordPostChecks('pics', { t3_q: 'removed' }, NOW - 3 * 60 * 60 * 1000)
         await showPost('t3_held', false, NOW)
         const { text, words, cards, document } = await openRemovals()
-        await vi.waitFor(() => expect(cards()).toBe(3))
+        await vi.waitFor(() => expect(cards()).toBe(4))
         const communities = Array.from(document.querySelectorAll('li')).map(li => li.textContent.replace(/\s+/g, ' ').trim())
-        expect(communities).toEqual(['r/pics 3 removed · 1 not confirmed'])
+        expect(communities).toEqual(['r/pics 3 removed · 1 possibly removed'])
         const unconfirmed = Array.from(document.querySelectorAll('li span[title]')).map(span => span.getAttribute('title'))
         expect(unconfirmed).toEqual([
             "Posts and comments you read there that Reddit's pages no longer show, or show under its notice alone: " +
                 'removed by moderators or by Reddit, deleted by their authors, or held for review, not yet known which',
         ])
-        // Newest found first; the link alone has no words to show
-        expect(words()).toEqual(['Words of t3_p', 'Words of t1_a'])
+        // Newest found first, the one under Reddit's banner alone grey; the
+        // link alone has no words to show
+        expect(words()).toEqual(['Words of t3_held', 'Words of t3_p', 'Words of t1_a'])
         const cardTexts = Array.from(document.querySelectorAll('button'))
             .filter(b => b.textContent === 'Forget this copy')
             .map(b => b.closest('div').parentElement.textContent)
+        expect(cardTexts.shift()).toMatch(
+            /^Removed or held for review.*post by u\/op in r\/pics.*Found under Reddit's notice \d+ seconds ago\./,
+        )
         expect(cardTexts[0]).toContain('post by u/op in r/pics')
         expect(cardTexts[0]).toContain('posted 3 days ago')
         expect(cardTexts[0]).toContain('7 points')
@@ -447,11 +460,15 @@ describe('the removals page', () => {
         }
         const links = Array.from(document.querySelectorAll('a')).filter(a => a.textContent === 'Open on Reddit ↗')
         expect(links.map(a => a.getAttribute('href'))).toEqual([
+            'https://www.reddit.com/comments/held',
             'https://www.reddit.com/comments/p',
             'https://www.reddit.com/comments/post/-/a?context=3',
             'https://www.reddit.com/comments/q',
         ])
-        expect(text()).not.toContain('Words of t3_held')
+        const held = Array.from(document.querySelectorAll('span')).find(span => span.textContent === 'Removed or held for review')
+        expect(held.getAttribute('title')).toBe(
+            'Reddit shows its notice on a post both when it was removed and while it waits for review',
+        )
         expect(text()).not.toMatch(/monitor|track|alert|archive/i)
     })
 
@@ -527,6 +544,162 @@ describe('the removals page', () => {
         await vi.waitFor(() => expect(text()).toMatch(/Turn it on in options|Private windows keep no copies|couldn't read/))
         await new Promise(resolve => setTimeout(resolve, 20))
         expect(__getLocalStorage().archive_removals_seen).toBeUndefined()
+    })
+})
+
+// The user, 12-09: what Reddit's pages stopped showing is listed as those
+// pages show it, grey until a check says which, and the rule against it "is
+// inconsistent"; each with its own check, one read a click
+describe('the copies Reddit’s pages stopped showing', () => {
+    const HOUR = 60 * 60 * 1000
+    const grey = async () => {
+        await keepComments([comment('t1_gone'), comment('t1_asked'), comment('t1_mod')], new Map([['t3_post', 'A cat']]))
+        await showCopies('t3_post', ['t1_mod'], NOW - 3 * HOUR, 'thread')
+        await showCopies('t3_post', ['t1_gone', 't1_asked'], NOW - HOUR)
+        await markChecked('t3_post', ['t1_asked'], NOW - HOUR / 2)
+    }
+    const checksAsked = () => asked.filter(m => m.action === 'archive-removals-check')
+    const reads = () => asked.filter(m => m.action === 'archive-removals').length
+    // A label: Reddit's own removal's is a button (BadgeButton)
+    const labelled = (document, label) =>
+        Array.from(document.querySelectorAll('span, button')).filter(s => s.textContent === label)
+
+    it('lists them grey among the removals, saying when they went and what a check found, with a check and no note for their author', async () => {
+        await grey()
+        const { text, cards, buttons, words, items, document } = await openRemovals()
+        await vi.waitFor(() => expect(cards()).toBe(3))
+        expect(items()).toEqual(['r/pics 1 removed · 2 possibly removed'])
+        expect(words()).toEqual(['Words of t1_gone', 'Words of t1_asked', 'Words of t1_mod'])
+        const greyLabels = labelled(document, 'Removed or deleted')
+        expect(greyLabels).toHaveLength(2)
+        expect(greyLabels[0].getAttribute('title')).toBe(
+            'Not shown on Reddit now: removed by moderators or by Reddit, or deleted by its author. A check tells which.',
+        )
+        expect(text()).toContain(
+            "Your copy, kept in this browser when you read it 2 days ago. Found missing from Reddit's pages 1 hour ago.Open",
+        )
+        expect(text()).toContain(
+            "Found missing from Reddit's pages 1 hour ago. Checked 30 minutes ago: Reddit's page didn't say which.",
+        )
+        expect(buttons('Check which')).toHaveLength(1)
+        expect(buttons('Check again')).toHaveLength(1)
+        expect(buttons('Copy a note for u/someone')).toHaveLength(1)
+        expect(labelled(document, 'Removed by moderators')).toHaveLength(1)
+    })
+
+    it('offers no check while checks are off', async () => {
+        background.checks = false
+        await grey()
+        const { cards, buttons } = await openRemovals()
+        await vi.waitFor(() => expect(cards()).toBe(3))
+        expect(buttons('Check which')).toHaveLength(0)
+        expect(buttons('Check again')).toHaveLength(0)
+    })
+
+    it.each([
+        ['moderators', 'removed', 'Removed by moderators', 2],
+        ['Reddit', 'reddit', 'Removed by Reddit', 1],
+    ])('draws a removal by %s its check found where the copy is, red, with its note for its author', async (_, verdict, label, notes) => {
+        await grey()
+        background.checkAnswers.push({ ok: true, verdicts: { t1_gone: verdict }, copies: [], later: [] })
+        const { text, button, buttons, words, document } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        button('Check which').click()
+        await vi.waitFor(() => expect(labelled(document, 'Removed or deleted')).toHaveLength(1))
+        expect(checksAsked()).toEqual([{ action: 'archive-removals-check', id: 't1_gone' }])
+        expect(labelled(document, label).length).toBeGreaterThan(0)
+        expect(text()).toMatch(/Found removed \d+ seconds ago, by its own page on Reddit\./)
+        // Where it was, until the page reads again
+        expect(words()).toEqual(['Words of t1_gone', 'Words of t1_asked', 'Words of t1_mod'])
+        expect(buttons('Copy a note for u/someone')).toHaveLength(notes)
+    })
+
+    it.each([
+        ['its author deleted it', 'deleted', "A comment in r/pics: its own page on Reddit says its author deleted it, so its copy is gone from this browser."],
+        ['Reddit still shows it', 'live', "A comment in r/pics: its own page on Reddit still shows it, so it's off this list."],
+    ])('says where the copy was that %s, its words gone', async (_, verdict, line) => {
+        await grey()
+        background.checkAnswers.push({ ok: true, verdicts: { t1_gone: verdict }, copies: [], later: [] })
+        const { text, button, buttons, words } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        button('Check which').click()
+        await vi.waitFor(() => expect(text()).toContain(line))
+        expect(words()).toEqual(['Words of t1_asked', 'Words of t1_mod'])
+    })
+
+    it('says a check that couldn’t tell, as a thread closed to the reading account does too, and offers it again', async () => {
+        await grey()
+        background.checkAnswers.push(
+            { ok: true, verdicts: { t1_gone: 'unknown' }, copies: [], later: [] },
+            { ok: true, verdicts: {}, copies: [], later: [], gated: true },
+        )
+        const { text, button, buttons } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        button('Check which').click()
+        await vi.waitFor(() => expect(buttons('Check again')).toHaveLength(2))
+        expect(text()).toMatch(/Found missing from Reddit's pages 1 hour ago\. Checked \d+ seconds ago: Reddit's page didn't say which\./)
+        buttons('Check again')[0].click()
+        await vi.waitFor(() => expect(checksAsked()).toHaveLength(2))
+        await vi.waitFor(() => expect(buttons('Check again')).toHaveLength(2))
+    })
+
+    it.each([
+        ['Reddit asked the extension to slow down', { ok: true, verdicts: {}, copies: [], later: ['t1_gone'], stopped: 'resting' }, 'Reddit asked the extension to slow down. Try again later.'],
+        ['Reddit didn’t answer', { ok: true, verdicts: {}, copies: [], later: ['t1_gone'], stopped: 'failed' }, "Reddit didn't answer. Try again."],
+        ['the background didn’t answer', undefined, "Reddit didn't answer. Try again."],
+    ])('says when %s, and offers the check again', async (_, answer, said) => {
+        await grey()
+        background.checkAnswers.push(answer)
+        const { text, button, buttons, document } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        button('Check which').click()
+        await vi.waitFor(() => expect(text()).toContain(said))
+        expect(buttons('Check which')).toHaveLength(1)
+        expect(button('Check which').disabled).toBe(false)
+        expect(labelled(document, 'Removed or deleted')).toHaveLength(2)
+    })
+
+    // As Reddit's pages ask again (archive-missing.ts): a person's ask is
+    // never dropped
+    it('asks again in a minute while another check runs', async () => {
+        await grey()
+        background.checkAnswers.push(
+            { ok: false, error: 'busy' },
+            { ok: true, verdicts: {}, copies: [], later: ['t1_gone'], stopped: 'busy' },
+            { ok: true, verdicts: { t1_gone: 'removed' }, copies: [], later: [] },
+        )
+        const { text, button, buttons } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        const timers = vi.spyOn(globalThis, 'setTimeout')
+        try {
+            button('Check which').click()
+            await vi.waitFor(() =>
+                expect(text()).toContain("Reddit is being read for something else just now, so it's checked in a minute."),
+            )
+            expect(button('Checking…').disabled).toBe(true)
+            for (const turn of [2, 3]) {
+                const minute = timers.mock.calls.filter(([, ms]) => ms === 60 * 1000).at(-1)
+                expect(minute).toBeDefined()
+                minute[0]()
+                await vi.waitFor(() => expect(checksAsked()).toHaveLength(turn))
+            }
+        } finally {
+            timers.mockRestore()
+        }
+        await vi.waitFor(() => expect(text()).toMatch(/Found removed \d+ seconds ago, by its own page on Reddit\./))
+    })
+
+    it('reads the page again when checks were turned off, or the copy changed meanwhile', async () => {
+        await grey()
+        background.checkAnswers.push({ ok: false, error: 'gone' }, { ok: false, error: 'off' })
+        const { button, buttons } = await openRemovals()
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        const before = reads()
+        button('Check which').click()
+        await vi.waitFor(() => expect(reads()).toBe(before + 1))
+        await vi.waitFor(() => expect(buttons('Check which')).toHaveLength(1))
+        button('Check which').click()
+        await vi.waitFor(() => expect(reads()).toBe(before + 2))
     })
 })
 
@@ -743,8 +916,8 @@ describe('the people watched', () => {
         await vi.waitFor(() => expect(dialog()).toBeDefined())
         expect(dialog().textContent).toBe(
             "Forget all copies of u/someone's posts and comments" +
-                "This deletes every post and comment by u/someone that's kept in this browser, not only the removed " +
-                "ones shown here. It can't be undone." +
+                "This deletes every post and comment by u/someone that's kept in this browser, not only the ones " +
+                "shown here. It can't be undone." +
                 'cancelforget',
         )
         answerDialog('forget')

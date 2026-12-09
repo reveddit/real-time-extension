@@ -111,7 +111,7 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     // again for a day. A later live read drops it.
     checkedAt?: number
     // When a page first showed its copy where the thread no longer shows it,
-    // before anything said why: counted on the removals page, never listed.
+    // before anything said why: listed grey on the removals page (isListedGone).
     // A live read, a removal found or a check that finds it live clears it.
     goneAt?: number
     // When a check found it live (K1): its absence isn't shown, counted or
@@ -1444,17 +1444,39 @@ export const seenSince = (since: number): Promise<number> =>
         request(store.index(BY_LAST_SEEN).count(IDBKeyRange.lowerBound(since))),
     )
 
+// A copy the removals page lists grey (the user's call, 12-09): one the person
+// read, which Reddit's pages stopped showing, or show under Reddit's banner
+// alone (a post), and that no check found removed, deleted by its author or
+// live. Never a bare record, nor one kept only while watching its author, which
+// shows only once known removed (Step 4's "Watched people").
+const isListedGone = (kept: KeptComment | KeptPost) =>
+    !!kept.goneAt &&
+    !kept.removedAt &&
+    !kept.liveAt &&
+    kept.profileOnly !== 'watch' &&
+    !('deletedAt' in kept && kept.deletedAt)
+
+// One copy the removals page lists grey, by its id, for a check its person
+// asks for there; none for any other copy, or none kept
+export const listedGoneCopy = (id: string): Promise<KeptComment | KeptPost | undefined> =>
+    inTransaction('readonly', async (comments, _threads, _stretches, posts) => {
+        const kept: KeptComment | KeptPost | undefined = await request(
+            (id.startsWith('t3_') ? posts : comments).get(id),
+        )
+        return kept && isListedGone(kept) ? kept : undefined
+    })
+
 // The removals page's read: each community with a kept comment or post found
 // removed or missing, the newest removal's first, with how many of each; and
-// one community's removals, named in any case, or all of them, or one
-// person's (author, Step 4), newest found first, comments and posts together
-// (Step 3), a page at a time, a comment with its thread's title and a post
-// with its own and its link. A community shows by the name its newest record
-// gives it. A bare record is no removal, and a post under Reddit's banner
-// alone is only counted, as a missing comment is. A copy kept only while
-// watching its author, which the person never read, shows only under that
-// person, never under its community or among all of them (Step 4's "On the
-// removals page").
+// one community's copies, named in any case, or all of them, or one person's
+// (author, Step 4), newest found first, comments and posts together (Step 3),
+// a page at a time, a comment with its thread's title and a post with its own
+// and its link: the removals, and the copies missing and not known why
+// (isListedGone), by when each was found removed or found missing. A
+// community shows by the name its newest record gives it. A bare record is no
+// removal. A copy kept only while watching its author, which the person never
+// read, shows only under that person, never under its community or among all
+// of them, and only once known removed (Step 4's "On the removals page").
 export const keptRemovals = (
     community: string,
     offset: number,
@@ -1474,12 +1496,8 @@ export const keptRemovals = (
         const read = (kept: KeptComment | KeptPost) => kept.profileOnly !== 'watch'
         const removals = allRemovals.filter(read)
         const missing = [
-            ...((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[])
-                .filter(kept => !kept.removedAt && !kept.deletedAt && !kept.liveAt && read(kept))
-                .reverse(),
-            ...((await request(posts.index(BY_GONE_AT).getAll())) as KeptPost[])
-                .filter(kept => !kept.removedAt && !kept.liveAt && read(kept))
-                .reverse(),
+            ...((await request(store.index(BY_GONE_AT).getAll())) as KeptComment[]).filter(isListedGone).reverse(),
+            ...((await request(posts.index(BY_GONE_AT).getAll())) as KeptPost[]).filter(isListedGone).reverse(),
         ].sort((a, b) => b.goneAt! - a.goneAt!)
         type Counted = RemovalsCommunity & { newest: number; lastGone: number }
         const counts = new Map<string, Counted>()
@@ -1504,11 +1522,14 @@ export const keptRemovals = (
             .map(({ name, removed, unconfirmed }) => ({ name, removed, unconfirmed }))
         const wanted = community.toLowerCase()
         const person = author.toLowerCase()
-        const matching = person
-            ? allRemovals.filter(kept => kept.authorKey === person)
-            : wanted
-              ? removals.filter(kept => kept.subreddit.toLowerCase() === wanted)
-              : removals
+        const foundAt = (kept: KeptComment | KeptPost) => kept.removedAt ?? kept.goneAt!
+        const matching = (
+            person
+                ? [...allRemovals, ...missing].filter(kept => kept.authorKey === person)
+                : wanted
+                  ? [...removals, ...missing].filter(kept => kept.subreddit.toLowerCase() === wanted)
+                  : [...removals, ...missing]
+        ).sort((a, b) => foundAt(b) - foundAt(a))
         const page = matching.slice(offset, offset + limit)
         const titles = new Map<string, string>()
         for (const kept of page) {
@@ -1526,9 +1547,15 @@ export const keptRemovals = (
                 ...(score !== undefined && { score }),
                 html,
                 readAt,
-                removedAt: removedAt!,
-                ...(how && { how }),
-                ...(byReddit && { byReddit }),
+                ...(removedAt
+                    ? { removedAt, ...(how && { how }), ...(byReddit && { byReddit }) }
+                    : {
+                          goneAt: kept.goneAt!,
+                          ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+                          // A post under Reddit's banner alone, which it shows
+                          // for a removal and while it's held for review
+                          ...(!('post' in kept) && how && { held: true as const }),
+                      }),
                 ...(kept.profileOnly === 'watch' && { watchOnly: true as const }),
             }
             // A post is its own thread: its title is its own, and its link
@@ -1562,14 +1589,19 @@ export const removedOf = (authors: string[]): Promise<Map<string, number>> =>
           })
 
 // How many removals were found after a time, comments (never a bare record)
-// and posts, a watched person's too: the popup's count of the removals found
-// since the removals page last showed them
+// and posts, a watched person's too, and how many copies were found missing
+// after it that the removals page lists grey (isListedGone): the popup's
+// count of what was found since the removals page last showed it
 export const removalsSince = (since: number): Promise<number> =>
     inTransaction('readonly', async (store, _threads, _stretches, posts) => {
         const after = IDBKeyRange.lowerBound(since, true)
         const comments = (await request(store.index(BY_REMOVED_AT).getAll(after))) as KeptComment[]
         const postCount = await request(posts.index(BY_REMOVED_AT).count(after))
-        return comments.filter(kept => !kept.deletedAt).length + postCount
+        const gone = [
+            ...((await request(store.index(BY_GONE_AT).getAll(after))) as KeptComment[]),
+            ...((await request(posts.index(BY_GONE_AT).getAll(after))) as KeptPost[]),
+        ]
+        return comments.filter(kept => !kept.deletedAt).length + postCount + gone.filter(isListedGone).length
     })
 
 // The known removals of these people, by their names in any case, comments

@@ -736,7 +736,7 @@ describe('a community’s comment page, read again', () => {
         expect(requests).toHaveLength(LISTING_CHECKS_PER_HOUR)
         expect(requests.slice(3, 9)).toEqual(range(103, 108).map(idOf))
         expect(noteText()).toContain(
-            "Communities' comment pages and new posts, and profile pages, share at most 10 checks an hour, so the rest wait for a later visit.",
+            "Communities' comment pages and new posts, and profile pages, share at most 10 checks an hour, so further checks wait for a later visit.",
         )
     })
 
@@ -756,7 +756,7 @@ describe('a community’s comment page, read again', () => {
         await load(listing([112, 100]))
         expect(requests).toEqual(range(107, 111).map(idOf))
         expect(noteText()).toContain(
-            "Reddit asked the extension to slow down, so communities' comment pages and new posts, and profile pages, share at most 5 checks an hour for now, and the rest wait for a later visit.",
+            "Reddit asked the extension to slow down, so communities' comment pages and new posts, and profile pages, share at most 5 checks an hour for now, and further checks wait for a later visit.",
         )
     })
 

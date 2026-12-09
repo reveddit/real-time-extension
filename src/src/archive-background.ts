@@ -49,6 +49,7 @@ import {
     ARCHIVE_FORGET,
     ARCHIVE_WATCH,
     ARCHIVE_NEW_REMOVALS,
+    ARCHIVE_REMOVALS_CHECK,
     REMOVALS_SEEN_KEY,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
@@ -142,6 +143,7 @@ import {
     markChecked,
     markLive,
     keptRemovals,
+    listedGoneCopy,
     forgetCopies,
     markWatched,
     removedOf,
@@ -590,7 +592,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         return FORBIDDEN
     }
     if ('extensionPage' in sender) {
-        if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET) return removalsPage(request, sender.tab)
+        if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET || action === ARCHIVE_REMOVALS_CHECK) {
+            return removalsPage(request, sender.tab)
+        }
         if (action === ARCHIVE_WATCH) return watchMessage(request, await pageTab(sender, request.tabId), !sender.tab)
         if (action === ARCHIVE_NEW_REMOVALS) return newRemovals(await pageTab(sender, request.tabId))
         if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
@@ -1984,7 +1988,23 @@ const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         }
         // A person's (Step 4), apart from any community
         if (author !== '' && (!isRedditName(author) || community !== '')) return FORBIDDEN
-        return { ok: true, ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE, author)) }
+        // And whether checks are on, so no grey copy offers one that's off
+        return {
+            ok: true,
+            ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE, author)),
+            checks: !(await checksOff()),
+        }
+    }
+    // A grey copy's check, at its person's click (the user's call, 12-09):
+    // one read, as its button on Reddit's pages makes (checkThread,
+    // checkPosts), never under the hour's cap, nor waiting after a 429 longer
+    // than the backoff. Only a copy the page lists grey (listedGoneCopy).
+    if (request.action === ARCHIVE_REMOVALS_CHECK) {
+        const { id } = request
+        if (typeof id !== 'string' || !ITEM.test(id)) return FORBIDDEN
+        const kept = await listedGoneCopy(id)
+        if (!kept) return { ok: false, error: 'gone' }
+        return 'post' in kept ? checkThread(kept.post, [id], true) : checkPosts(kept.subreddit, [id], true)
     }
     const { ids, community, author } = request
     const named = [ids, community, author].filter(value => value !== undefined).length

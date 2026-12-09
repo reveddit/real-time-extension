@@ -583,7 +583,8 @@ describe('the removals row', () => {
         await vi.waitFor(() => expect(pill(document)?.textContent).toBe('3'))
         expect(sent.filter(m => m.action === 'archive-new-removals')).toEqual([{ action: 'archive-new-removals', tabId: 7 }])
         expect(row(document).getAttribute('title')).toBe(
-            'Posts and comments that moderators or Reddit removed, of people you watch and that you read',
+            'Posts and comments that moderators or Reddit removed, of people you watch and that you read, ' +
+                "and ones you read that Reddit's pages stopped showing",
         )
         const labels = Array.from(document.querySelectorAll('a')).map(a => a.firstElementChild?.textContent)
         expect(labels.indexOf(LABEL)).toBe(labels.indexOf('other') + 1)

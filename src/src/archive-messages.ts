@@ -93,6 +93,8 @@ export const ARCHIVE_WATCH = 'archive-watch'
 // the toolbar's icon. The popup has no tab of its own: it names the one it
 // opened over (tabId), here and in a watch's start.
 export const ARCHIVE_NEW_REMOVALS = 'archive-new-removals'
+// And a person's check of a copy the removals page lists grey, by its id
+export const ARCHIVE_REMOVALS_CHECK = 'archive-removals-check'
 export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
@@ -127,6 +129,7 @@ export const ARCHIVE_ACTIONS = [
     ARCHIVE_FORGET,
     ARCHIVE_WATCH,
     ARCHIVE_NEW_REMOVALS,
+    ARCHIVE_REMOVALS_CHECK,
 ]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
@@ -471,9 +474,13 @@ export const ARCHIVE_HOSTS = ['www.reddit.com', 'old.reddit.com', 'sh.reddit.com
 
 // What the removals page gets: each community with a kept comment or post
 // found removed, or missing and not known why, as a number; and a page of
-// removals, newest found first: a comment with its thread's title where kept,
-// a post (a t3_ id, its own post) with its own title and its link where it
-// has one (isExternalLink)
+// copies, newest found first, the removals and, grey, the copies missing and
+// not known why (goneAt, with checkedAt once a check couldn't tell; held, a
+// post under Reddit's banner alone), as Reddit's pages show them: a removal
+// can't be told from its author's deletion before a check, and the user's
+// rule is to show it then (12-09: the rule against it "is inconsistent"). A
+// comment with its thread's title where kept, a post (a t3_ id, its own post)
+// with its own title and its link where it has one (isExternalLink).
 export interface RemovalsCommunity {
     name: string
     removed: number
@@ -488,9 +495,12 @@ export interface RemovedCopy {
     score?: number
     html: string
     readAt: number
-    removedAt: number
+    removedAt?: number
     how?: RemovalHow
     byReddit?: true
+    goneAt?: number
+    checkedAt?: number
+    held?: true
     // Kept only while watching its author (profileOnly 'watch'): no one here
     // read it
     watchOnly?: true

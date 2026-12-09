@@ -1,7 +1,9 @@
 // "Removed posts and comments you read" (SUBREDDIT-REMOVALS-PLAN-2026-12.md,
 // Steps 1 and 3): other people's posts and comments that moderators or Reddit
 // removed after the person read them, by community, from the copies the
-// personal archive keeps. Built only from what the archive found on Reddit's
+// personal archive keeps; and, grey, the ones Reddit's pages stopped showing,
+// as those pages show them, until a check says which, each with its own check
+// (the user's call, 12-09). Built only from what the archive found on Reddit's
 // pages as the person read them, and by its checks: it reads nothing of
 // Reddit's itself. It looks like History, which is the person's own posts and
 // comments, but stays apart from it, and its words avoid "monitor", "track",
@@ -46,6 +48,7 @@ import {
   ARCHIVE_FORGET,
   ARCHIVE_INVITE_TEXT,
   ARCHIVE_REMOVALS,
+  ARCHIVE_REMOVALS_CHECK,
   ARCHIVE_WATCH,
   MAX_WATCHED,
   REDDIT_REMOVAL_WARNING,
@@ -89,6 +92,12 @@ interface Answer {
   signedIn?: boolean
   wait?: boolean
   halved?: boolean
+  // Whether checks are on; and a check's answer (archive-background.ts
+  // checkThread, checkPosts): its verdict by id, or why it stopped
+  checks?: boolean
+  verdicts?: Record<string, string>
+  stopped?: string
+  gated?: boolean
 }
 const ask = (request: object): Promise<Answer | undefined> =>
   browser.runtime.sendMessage(request).then(
@@ -105,23 +114,28 @@ const sameCommunity = (a: string, b: string) => a.toLowerCase() === b.toLowerCas
 
 // Where and how the copy was kept, and how its removal was found. A removal
 // found before the archive noted how says only when. A copy kept only while
-// watching its author was read by no one here (Step 4).
-const keptLine = ({ author, readAt, removedAt, how, byReddit, watchOnly }: RemovedCopy) =>
+// watching its author was read by no one here (Step 4). A grey one says when
+// Reddit's pages stopped showing it, or showed Reddit's banner alone on a
+// post, and what a check that couldn't tell found.
+const keptLine = ({ author, readAt, removedAt, goneAt, checkedAt, held, how, byReddit, watchOnly }: RemovedCopy) =>
   (watchOnly
     ? `Your copy, kept in this browser while watching ${authorName(author)}, ${ago(readAt)}.`
     : `Your copy, kept in this browser when you read it ${ago(readAt)}.`) +
-  ` Found removed ${ago(removedAt)}` +
-  (how === 'thread'
-    ? byReddit
-      ? ", where Reddit's page showed its own removal."
-      : ", where the thread showed a moderator's removal."
-    : how === 'check'
-      ? ', by its own page on Reddit.'
-      : how === 'listing'
+  (removedAt === undefined
+    ? (held ? ` Found under Reddit's notice ${ago(goneAt!)}.` : ` Found missing from Reddit's pages ${ago(goneAt!)}.`) +
+      (checkedAt ? ` Checked ${ago(checkedAt)}: Reddit's page didn't say which.` : '')
+    : ` Found removed ${ago(removedAt)}` +
+      (how === 'thread'
         ? byReddit
-          ? ", where Reddit's listing showed its own removal."
-          : ", where Reddit's listing showed a moderator's removal."
-        : '.')
+          ? ", where Reddit's page showed its own removal."
+          : ", where the thread showed a moderator's removal."
+        : how === 'check'
+          ? ', by its own page on Reddit.'
+          : how === 'listing'
+            ? byReddit
+              ? ", where Reddit's listing showed its own removal."
+              : ", where Reddit's listing showed a moderator's removal."
+            : '.'))
 
 // The words as the copies on Reddit's pages mark them: a red line down their
 // left and a faint red tint (content.css), here with values of their own,
@@ -272,20 +286,123 @@ function CopyNote({ copy }: { copy: RemovedCopy }) {
   )
 }
 
-// A removal's card. A post's names its own title, and its link by the link's
-// domain, opened in a new tab with no referrer and only over http or https off
-// Reddit's hosts, as it was kept; its words show when any were kept, which a
-// link or title-only post, or one only seen on old reddit's pages of posts,
-// hasn't. A comment's names its thread.
-function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: string) => void }) {
+// What a grey copy's check that read nothing says, as the notes on Reddit's
+// pages say it (archive-missing.ts WHY_STOPPED), but to a click here: try
+// again, rather than wait for a visit
+const CHECK_STOPPED: Record<string, string> = {
+  busy: "Reddit is being read for something else just now, so it's checked in a minute.",
+  resting: 'Reddit asked the extension to slow down. Try again later.',
+  failed: "Reddit didn't answer. Try again.",
+}
+// A minute, as Reddit's pages wait before asking again (archive-missing.ts)
+const AGAIN_MS = 60 * 1000
+
+// A copy as the page shows it: after a check that took it off the list, the
+// line that says why stands where it was until the page reads again, as a
+// copy's tombstone does on Reddit's pages (archive-fill.ts bury)
+type ShownRemoval = RemovedCopy & { after?: 'deleted' | 'live' }
+
+// A check's verdict, drawn on its copy where it is: red once found removed,
+// first in the list at the page's next read as the newest found
+const afterCheck = (copy: ShownRemoval, verdict: string | undefined, now: number): ShownRemoval => {
+  if (verdict === 'deleted' || verdict === 'live') return { ...copy, after: verdict }
+  if (verdict === 'removed' || verdict === 'reddit') {
+    const removal: ShownRemoval = { ...copy, removedAt: now, how: 'check' }
+    delete removal.goneAt
+    delete removal.checkedAt
+    delete removal.held
+    if (verdict === 'reddit') removal.byReddit = true
+    return removal
+  }
+  return { ...copy, checkedAt: now, ...(verdict === 'held' && { held: true as const }) }
+}
+
+// "Check which" (the user's call, 12-09): a grey copy's own read, one a
+// click, as its button on Reddit's pages reads it. Another check running, it
+// asks again in a minute, as those pages do.
+function CheckWhich({ copy, onChecked }: { copy: RemovedCopy; onChecked: (verdict?: string) => void }) {
+  const [checking, setChecking] = useState(false)
+  const [told, setTold] = useState('')
+  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(again.current), [])
+  const check = async () => {
+    clearTimeout(again.current)
+    setChecking(true)
+    setTold('')
+    const answer = await ask({ action: ARCHIVE_REMOVALS_CHECK, id: copy.id })
+    const verdict = answer?.ok ? answer.verdicts?.[copy.id] : undefined
+    const stopped = answer?.ok ? answer.stopped : answer?.error
+    if (!verdict && stopped === 'busy') {
+      setTold(CHECK_STOPPED.busy)
+      again.current = setTimeout(check, AGAIN_MS)
+      return
+    }
+    setChecking(false)
+    // A thread closed to the reading account leaves it unknown
+    if (verdict || (answer?.ok && answer.gated)) onChecked(verdict ?? 'unknown')
+    // Checks turned off, or the copy changed meanwhile: the page reads again
+    else if (answer?.error === 'off' || answer?.error === 'gone') onChecked()
+    else setTold(CHECK_STOPPED[stopped ?? ''] || CHECK_STOPPED.failed)
+  }
+  return (
+    <>
+      <Button variant="secondary" disabled={checking} onClick={check}>
+        {checking ? 'Checking…' : copy.checkedAt ? 'Check again' : 'Check which'}
+      </Button>
+      {told && <Counts role="status">{told}</Counts>}
+    </>
+  )
+}
+
+// A removal's card, or a grey copy's. A post's names its own title, and its
+// link by the link's domain, opened in a new tab with no referrer and only
+// over http or https off Reddit's hosts, as it was kept; its words show when
+// any were kept, which a link or title-only post, or one only seen on old
+// reddit's pages of posts, hasn't. A comment's names its thread. A grey
+// copy's words look like a removal's, as on Reddit's pages, its label alone
+// grey (the user, 12-03).
+function RemovalCard({
+  copy,
+  checks,
+  onForget,
+  onChecked,
+}: {
+  copy: ShownRemoval
+  checks: boolean
+  onForget: (id: string) => void
+  onChecked: (id: string, verdict?: string) => void
+}) {
   const isPost = POST_ID.test(copy.id)
   const link = isPost ? redditItemUrl(copy.id) : redditItemUrl(copy.id, copy.post)
   const away = isPost && isExternalLink(copy.link) ? copy.link : undefined
   const [warned, setWarned] = useState(false)
+  const grey = copy.removedAt === undefined
+  if (copy.after) {
+    return (
+      <Card>
+        <CardLine role="status">
+          {isPost ? 'A post' : 'A comment'} in {communityLabel(copy.subreddit)}:{' '}
+          {copy.after === 'deleted'
+            ? "its own page on Reddit says its author deleted it, so its copy is gone from this browser."
+            : "its own page on Reddit still shows it, so it's off this list."}
+        </CardLine>
+      </Card>
+    )
+  }
   return (
     <Card>
       <CardHeader>
-        {copy.byReddit ? (
+        {grey ? (
+          <Badge
+            title={
+              copy.held
+                ? 'Reddit shows its notice on a post both when it was removed and while it waits for review'
+                : 'Not shown on Reddit now: removed by moderators or by Reddit, or deleted by its author. A check tells which.'
+            }
+          >
+            {copy.held ? 'Removed or held for review' : 'Removed or deleted'}
+          </Badge>
+        ) : copy.byReddit ? (
           <BadgeButton
             type="button"
             variant="removed"
@@ -335,17 +452,25 @@ function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: str
           </BlueLink>
         </CardLine>
       )}
-      <CardLine title={`Read ${fullTime(copy.readAt)}, found removed ${fullTime(copy.removedAt)}`}>
+      <CardLine
+        title={
+          `Read ${fullTime(copy.readAt)}, ` +
+          (grey
+            ? `found ${copy.held ? "under Reddit's notice" : 'missing'} ${fullTime(copy.goneAt!)}`
+            : `found removed ${fullTime(copy.removedAt!)}`)
+        }
+      >
         {keptLine(copy)}
       </CardLine>
       <Actions>
         <BlueLink href={link} target="_blank" rel="noreferrer">
           Open on Reddit ↗
         </BlueLink>
+        {grey && checks && <CheckWhich copy={copy} onChecked={verdict => onChecked(copy.id, verdict)} />}
         <Button variant="secondary" onClick={() => onForget(copy.id)}>
           Forget this copy
         </Button>
-        {!copy.byReddit && copy.author && copy.author !== DELETED_AUTHOR && <CopyNote copy={copy} />}
+        {!grey && !copy.byReddit && copy.author && copy.author !== DELETED_AUTHOR && <CopyNote copy={copy} />}
       </Actions>
     </Card>
   )
@@ -359,7 +484,7 @@ type Shown =
   | {
       state: 'ready'
       communities: RemovalsCommunity[]
-      copies: RemovedCopy[]
+      copies: ShownRemoval[]
       total: number
       people: WatchedShown[]
       me: string
@@ -369,6 +494,7 @@ type Shown =
       // it, read half as much (request-gates.ts extraReadsWait, extrasHalved)
       wait: boolean
       halved: boolean
+      checks: boolean
     }
 
 // What's listed: one community's removals, one person's, or neither for all
@@ -465,6 +591,7 @@ function Removals() {
       signedIn: !(people?.ok && people.signedIn === false),
       wait: !!(people?.ok && people.wait),
       halved: !!(people?.ok && people.halved),
+      checks: answer.checks !== false,
     })
   }, [])
 
@@ -508,6 +635,22 @@ function Removals() {
   const showMore = () => {
     wanted.current += REMOVALS_PAGE_SIZE
     readAgain()
+  }
+
+  // A grey copy's check: its verdict drawn where the copy is, or, when the
+  // check couldn't say (turned off, or the copy changed meanwhile), the page
+  // read again
+  const checked = (id: string, verdict?: string) => {
+    if (!verdict) {
+      readAgain()
+      return
+    }
+    const now = Date.now()
+    setShown(was =>
+      was.state !== 'ready'
+        ? was
+        : { ...was, copies: was.copies.map(copy => (copy.id === id ? afterCheck(copy, verdict, now) : copy)) },
+    )
   }
 
   const forget = async (request: { ids: string[] } | { community: string } | { author: string }) => {
@@ -623,8 +766,8 @@ function Removals() {
         </h1>
       </TitleBar>
       <Lead>
-        Other people&apos;s posts and comments that moderators or Reddit removed after you read them. Your copies are
-        kept only in this browser.
+        Other people&apos;s posts and comments that moderators or Reddit removed after you read them, and, grey, the
+        ones Reddit&apos;s pages stopped showing, until a check says which. Your copies are kept only in this browser.
       </Lead>
       <Lead>
         Your own posts and comments are on{' '}
@@ -670,7 +813,7 @@ function Removals() {
     )
   }
 
-  const { communities, copies, total, people, signedIn, wait, halved } = shown
+  const { communities, copies, total, people, signedIn, wait, halved, checks } = shown
   const community =
     chosen.community && (communities.find(c => sameCommunity(c.name, chosen.community))?.name || chosen.community)
   const person = chosen.person && (people.find(p => samePerson(p.name, chosen.person))?.name || chosen.person)
@@ -777,7 +920,7 @@ function Removals() {
                       }
                     >
                       {' '}
-                      · {c.unconfirmed.toLocaleString('en-US')} not confirmed
+                      · {c.unconfirmed.toLocaleString('en-US')} possibly removed
                     </span>
                   )}
                 </Counts>
@@ -810,7 +953,15 @@ function Removals() {
             : 'None yet. When moderators or Reddit remove a post or comment you read, it shows here.'}
         </Lead>
       ) : (
-        copies.map(copy => <RemovalCard key={copy.id} copy={copy} onForget={id => forget({ ids: [id] })} />)
+        copies.map(copy => (
+          <RemovalCard
+            key={copy.id}
+            copy={copy}
+            checks={checks}
+            onForget={id => forget({ ids: [id] })}
+            onChecked={checked}
+          />
+        ))
       )}
       {copies.length < total && (
         <Row>
@@ -825,7 +976,7 @@ function Removals() {
           title={`Forget all copies from ${communityLabel(community)}`}
           text={
             `This deletes every post and comment you read in ${communityLabel(community)} that's kept in this browser, ` +
-            "not only the removed ones shown here. It can't be undone."
+            "not only the ones shown here. It can't be undone."
           }
           confirmLabel="forget"
           onConfirm={() => {
@@ -840,8 +991,8 @@ function Removals() {
           anchor={forgetFrom}
           title={`Forget all copies of u/${person}'s posts and comments`}
           text={
-            `This deletes every post and comment by u/${person} that's kept in this browser, not only the removed ` +
-            "ones shown here. It can't be undone."
+            `This deletes every post and comment by u/${person} that's kept in this browser, not only the ones ` +
+            "shown here. It can't be undone."
           }
           confirmLabel="forget"
           onConfirm={() => {

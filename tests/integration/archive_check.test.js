@@ -55,7 +55,15 @@ import {
     CHECK_REST_LOGIN_KEY,
     CHECK_REST_VIEWER_KEY,
 } from '../../src/src/archive-check'
-import { keepComments, keptOfPost, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import {
+    keepComments,
+    keepPosts,
+    keptOfPost,
+    keptRemovals,
+    showPost,
+    clearArchive,
+    closeArchiveStore,
+} from '../../src/src/archive-store'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY, _viewerFetchState } from '../../src/src/viewer'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
@@ -601,6 +609,71 @@ describe('the background’s check', () => {
             { id: 't1_rem', parent: POST, checkedAt: expect.any(Number), removedAt: expect.any(Number) },
             { id: 't1_unk', parent: POST, checkedAt: expect.any(Number) },
         ])
+    })
+
+    // The removals page's grey copies (the user's call, 12-09): its person's
+    // check, named by the copy's id alone, read as a thread page's button
+    // reads it, and only of a copy the page lists grey
+    it('checks a grey copy the removals page names by its id, a comment or a post, and no copy that isn’t grey', async () => {
+        const fromRemovals = {
+            tab: { id: 8, url: 'chrome-extension://fakeid/src/removals.html', incognito: false, cookieStoreId: 'firefox-default' },
+            url: 'chrome-extension://fakeid/src/removals.html',
+        }
+        const checkHere = id => background.send({ action: 'archive-removals-check', id }, fromRemovals)
+        await keepComments([record('t1_gone'), record('t1_del'), record('t1_known'), record('t1_listed')])
+        await keepPosts(
+            [{ id: POST, subreddit: 'pics', author: 'op', created: Date.now() - DAY, title: 'A title', html: '', seen: Date.now() - 1000 }],
+            'thread',
+        )
+        // Missing from its thread; one known removed by its tombstone; a post
+        // under Reddit's banner alone
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_gone', 't1_del'], unsettled: true }, fromThread)
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_known'] }, fromThread)
+        await showPost(POST, false, Date.now())
+        const listed = await keptRemovals('', 0, 50)
+        expect(Object.fromEntries(listed.copies.map(copy => [copy.id, !!copy.removedAt]))).toEqual({
+            [POST]: false,
+            t1_del: false,
+            t1_gone: false,
+            t1_known: true,
+        })
+        pages = {
+            t1_gone: commentPage('t1_gone', { kind: 'removed' }),
+            t1_del: commentPage('t1_del', { kind: 'deleted' }),
+            t1_known: commentPage('t1_known', { kind: 'removed' }),
+            t1_listed: commentPage('t1_listed', { kind: 'removed' }),
+        }
+        const postPage = postElement(POST, { author: 'op', postTitle: '[ Removed by moderator ]' })
+        const comments = globalThis.fetch
+        globalThis.fetch = vi.fn(async (url, init) =>
+            /\/comment\//.test(String(url))
+                ? comments(url, init)
+                : (requests.push({ url: String(url) }), res(200, postPage, 'text/html; charset=utf-8')),
+        )
+        expect(await checkHere('t1_gone')).toMatchObject({ ok: true, verdicts: { t1_gone: 'removed' } })
+        expect(await checkHere('t1_del')).toMatchObject({ ok: true, verdicts: { t1_del: 'deleted' } })
+        expect(await checkHere(POST)).toMatchObject({ ok: true, verdicts: { [POST]: 'removed' } })
+        // Known removed, never missing, gone since, or never kept: nothing read
+        const read = requests.length
+        for (const id of ['t1_known', 't1_listed', 't1_del', 't1_gone', POST, 't1_never', 't3_never']) {
+            expect(await checkHere(id)).toEqual({ ok: false, error: 'gone' })
+        }
+        expect(requests).toHaveLength(read)
+        expect(requests.map(r => r.url.replace(/\?.*$/, ''))).toEqual([
+            `${WWW}/r/pics/comments/abc123/comment/gone/`,
+            `${WWW}/r/pics/comments/abc123/comment/del/`,
+            expect.stringContaining(`${WWW}/r/pics/comments/abc123/`),
+        ])
+        const after = await keptRemovals('', 0, 50)
+        expect(Object.fromEntries(after.copies.map(copy => [copy.id, copy.how]))).toEqual({
+            [POST]: 'check',
+            t1_gone: 'check',
+            t1_known: 'thread',
+        })
+        // Named wrongly: refused
+        for (const id of [undefined, ['t1_gone'], 't2_someone', 'T1_GONE']) {
+            expect(await checkHere(id)).toEqual({ ok: false, error: 'forbidden' })
+        }
     })
 
     it('never reads a comment known removed again on its own, found by a check or its tombstone, but does when its person asks', async () => {

@@ -313,20 +313,20 @@ ${FROM_STYLES}
 export const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
 export const posts = (n: number) => `${n} ${n === 1 ? 'post' : 'posts'}`
 export const WHY_STOPPED: Record<string, string> = {
-    busy: 'Reddit is being read for something else just now, so the rest are checked in a minute.',
-    resting: 'Reddit asked the extension to slow down, so the rest wait for your next visit.',
-    failed: "Reddit didn't answer, so the rest wait for your next visit.",
+    busy: 'Reddit is being read for something else just now, so checks go on in a minute.',
+    resting: 'Reddit asked the extension to slow down, so checks wait for your next visit.',
+    failed: "Reddit didn't answer, so checks wait for your next visit.",
     // Only on communities' comment pages and new posts and people's profile
     // pages, whose checks share the hour (archive-background.ts
     // checkListedComments, checkListedPosts)
     hourly:
         `Communities' comment pages and new posts, and profile pages, share at most ${LISTING_CHECKS_PER_HOUR} ` +
-        'checks an hour, so the rest wait for a later visit.',
+        'checks an hour, so further checks wait for a later visit.',
     // The same while that hour's cap is halved, for a day after a check or a
     // watch read met a 429 (request-gates.ts extrasHalved)
     halved:
         "Reddit asked the extension to slow down, so communities' comment pages and new posts, and profile pages, " +
-        `share at most ${LISTING_CHECKS_PER_HOUR / 2} checks an hour for now, and the rest wait for a later visit.`,
+        `share at most ${LISTING_CHECKS_PER_HOUR / 2} checks an hour for now, and further checks wait for a later visit.`,
 }
 export const STATE_WORDS: Record<CopyState, string> = {
     removed: 'removed by moderators',

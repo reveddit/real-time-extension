@@ -29,6 +29,8 @@ import {
     listingGaps,
     postsGaps,
     removedOf,
+    listedGoneCopy,
+    removalsSince,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -542,8 +544,8 @@ describe('the removals page’s read', () => {
     })
 
     // Step 3: posts with the comments, newest found first, a post with its own
-    // title and link; one under Reddit's banner alone only counted
-    it('lists removed posts with the comments, newest found first, and counts one under Reddit’s banner alone', async () => {
+    // title and link; one under Reddit's banner alone grey, held (12-09)
+    it('lists removed posts with the comments, newest found first, and one under Reddit’s banner alone as held', async () => {
         const post = (id, changes = {}) => ({
             id,
             subreddit: 'pics',
@@ -579,9 +581,21 @@ describe('the removals page’s read', () => {
             { name: 'pics', removed: 2, unconfirmed: 1 },
             { name: 'News', removed: 2, unconfirmed: 0 },
         ])
-        expect(all.total).toBe(4)
-        expect(all.copies.map(c => c.id)).toEqual(['t3_p', 't1_a', 't3_q', 't1_b'])
+        expect(all.total).toBe(5)
+        expect(all.copies.map(c => c.id)).toEqual(['t3_held', 't3_p', 't1_a', 't3_q', 't1_b'])
         expect(all.copies[0]).toEqual({
+            id: 't3_held',
+            post: 't3_held',
+            subreddit: 'pics',
+            author: 'op',
+            created: NOW - 2 * DAY,
+            html: '<p>Post words</p>',
+            readAt: NOW - DAY,
+            goneAt: NOW,
+            held: true,
+            title: 'Title of t3_held',
+        })
+        expect(all.copies[1]).toEqual({
             id: 't3_p',
             post: 't3_p',
             subreddit: 'pics',
@@ -595,15 +609,17 @@ describe('the removals page’s read', () => {
             title: 'Title of t3_p',
             link: 'https://example.com/story',
         })
-        expect(all.copies[2]).toMatchObject({ id: 't3_q', post: 't3_q', how: 'check', title: 'Title of t3_q' })
-        expect(all.copies[2]).not.toHaveProperty('link')
+        expect(all.copies[3]).toMatchObject({ id: 't3_q', post: 't3_q', how: 'check', title: 'Title of t3_q' })
+        expect(all.copies[3]).not.toHaveProperty('link')
         // A page at a time across both kinds, and one community's alone
-        expect((await keptRemovals('', 1, 2)).copies.map(c => c.id)).toEqual(['t1_a', 't3_q'])
+        expect((await keptRemovals('', 2, 2)).copies.map(c => c.id)).toEqual(['t1_a', 't3_q'])
         expect(await keptRemovals('NEWS', 0, 50)).toMatchObject({ total: 2 })
         expect((await keptRemovals('NEWS', 0, 50)).copies.map(c => c.id)).toEqual(['t3_q', 't1_b'])
     })
 
-    it('counts comments missing and not known why, as a number, and lists none of them', async () => {
+    // The user, 12-09: a removal can't be told from its author's deletion
+    // before a check, and the rule that left these out "is inconsistent"
+    it('lists comments missing and not known why, grey among the removals by when each was found, and counts them', async () => {
         await keepComments([
             comment('t1_a'),
             comment('t1_b'),
@@ -613,14 +629,136 @@ describe('the removals page’s read', () => {
         await showCopies('t3_post', ['t1_a', 't1_b'], NOW)
         await showCopies('t3_n', ['t1_d'], NOW + 1000)
         await found('t3_post', ['t1_c'], NOW - DAY)
-        expect(await keptRemovals('', 0, 50)).toEqual({
-            communities: [
-                { name: 'pics', removed: 1, unconfirmed: 2 },
-                { name: 'news', removed: 0, unconfirmed: 1 },
-            ],
-            copies: [expect.objectContaining({ id: 't1_c' })],
-            total: 1,
+        const all = await keptRemovals('', 0, 50)
+        expect(all.communities).toEqual([
+            { name: 'pics', removed: 1, unconfirmed: 2 },
+            { name: 'news', removed: 0, unconfirmed: 1 },
+        ])
+        expect(all.total).toBe(4)
+        expect(all.copies.map(c => c.id)).toEqual(['t1_d', 't1_b', 't1_a', 't1_c'])
+        expect(all.copies[0]).toEqual({
+            id: 't1_d',
+            post: 't3_n',
+            subreddit: 'news',
+            author: 'someone',
+            created: NOW - 2 * DAY,
+            html: '<p>Words</p>',
+            readAt: NOW - DAY,
+            goneAt: NOW + 1000,
         })
+        expect(all.copies[3]).toMatchObject({ id: 't1_c', removedAt: NOW - DAY, how: 'thread' })
+        expect(all.copies[3]).not.toHaveProperty('goneAt')
+        // One community's, and one person's, with their removals
+        expect((await keptRemovals('PICS', 0, 50)).copies.map(c => c.id)).toEqual(['t1_b', 't1_a', 't1_c'])
+        expect((await keptRemovals('', 0, 50, 'Someone')).total).toBe(4)
+        // A check that couldn't tell says so, and is no removal
+        await markChecked('t3_post', ['t1_a'], NOW + DAY)
+        expect((await keptRemovals('pics', 0, 50)).copies[1]).toMatchObject({
+            id: 't1_a',
+            goneAt: NOW,
+            checkedAt: NOW + DAY,
+        })
+        expect((await keptRemovals('pics', 0, 50)).copies[1]).not.toHaveProperty('removedAt')
+        // Found live, or removed, it's grey no more
+        await markLive('t3_post', ['t1_b'], NOW + DAY)
+        await found('t3_n', ['t1_d'], NOW + 2 * DAY, 'check')
+        const after = await keptRemovals('', 0, 50)
+        expect(after.copies.map(c => c.id)).toEqual(['t1_d', 't1_a', 't1_c'])
+        expect(after.copies[0]).toMatchObject({ removedAt: NOW + 2 * DAY, how: 'check' })
+        expect(after.copies[0]).not.toHaveProperty('goneAt')
+        expect(after.communities).toEqual([
+            { name: 'news', removed: 1, unconfirmed: 0 },
+            { name: 'pics', removed: 1, unconfirmed: 1 },
+        ])
+    })
+
+    // Step 4: what the person never read shows only once known removed
+    it('lists no grey copy kept only while watching, under its person or anywhere', async () => {
+        await keepComments([comment('t1_w')], new Map(), 'watch')
+        await keepPosts(
+            [
+                {
+                    id: 't3_w',
+                    subreddit: 'pics',
+                    author: 'someone',
+                    created: NOW - 2 * DAY,
+                    title: 'A title',
+                    html: '<p>Text</p>',
+                    seen: NOW - DAY,
+                },
+            ],
+            'watch',
+        )
+        // A watched person's listing's word for a post under the banner alone
+        await showPost('t3_w', false, NOW, 'listing')
+        expect((await stored('posts')).t3_w).toMatchObject({ goneAt: NOW })
+        expect(await keptRemovals('', 0, 50)).toEqual({ communities: [], copies: [], total: 0 })
+        expect(await keptRemovals('', 0, 50, 'someone')).toEqual({ communities: [], copies: [], total: 0 })
+        expect(await removalsSince(0)).toBe(0)
+        expect(await listedGoneCopy('t3_w')).toBeUndefined()
+    })
+
+    it('finds a grey copy by its id for its check, and no copy that isn’t one', async () => {
+        await keepComments([
+            comment('t1_gone'),
+            comment('t1_removed'),
+            comment('t1_live'),
+            comment('t1_listed'),
+            comment('t1_bare'),
+            comment('t1_under', { parent: 't1_bare' }),
+        ])
+        await keepPosts(
+            [
+                {
+                    id: 't3_gone',
+                    subreddit: 'pics',
+                    author: 'op',
+                    created: NOW - 2 * DAY,
+                    title: 'A title',
+                    html: '',
+                    seen: NOW - DAY,
+                },
+            ],
+            'new',
+        )
+        await showCopies('t3_post', ['t1_gone', 't1_live', 't1_bare'], NOW)
+        await found('t3_post', ['t1_removed'], NOW)
+        await markLive('t3_post', ['t1_live'], NOW + 1000)
+        await dropCopies('t3_post', ['t1_bare'], NOW + 1000)
+        await showListedPosts('pics', ['t3_gone'], NOW)
+        expect(await listedGoneCopy('t1_gone')).toMatchObject({ id: 't1_gone', post: 't3_post', goneAt: NOW })
+        expect(await listedGoneCopy('t3_gone')).toMatchObject({ id: 't3_gone', subreddit: 'pics', goneAt: NOW })
+        for (const id of ['t1_removed', 't1_live', 't1_listed', 't1_bare', 't1_nothing', 't3_nothing']) {
+            expect(await listedGoneCopy(id)).toBeUndefined()
+        }
+    })
+
+    // The popup's row: what the removals page shows that's new since it last
+    // showed it
+    it('counts the removals and the grey copies found after a time, each once', async () => {
+        await keepComments([
+            comment('t1_a'),
+            comment('t1_b'),
+            comment('t1_c'),
+            comment('t1_d', { parent: 't1_c' }),
+            comment('t1_e'),
+        ])
+        await showCopies('t3_post', ['t1_a'], NOW - DAY)
+        await showCopies('t3_post', ['t1_b', 't1_c'], NOW)
+        await found('t3_post', ['t1_e'], NOW)
+        expect(await removalsSince(NOW - 2 * DAY)).toBe(4)
+        expect(await removalsSince(NOW - 1000)).toBe(3)
+        expect(await removalsSince(NOW)).toBe(0)
+        // Found removed later: news again, counted once
+        await found('t3_post', ['t1_a'], NOW + DAY, 'check')
+        expect(await removalsSince(NOW - 1000)).toBe(4)
+        expect(await removalsSince(NOW + 1000)).toBe(1)
+        // Found live, or deleted by its author, which leaves a bare record
+        // while a reply's copy holds it up: gone from the count
+        await markLive('t3_post', ['t1_b'], NOW + DAY)
+        await dropCopies('t3_post', ['t1_c'], NOW + DAY)
+        expect((await stored()).t1_c).toMatchObject({ deletedAt: NOW + DAY })
+        expect(await removalsSince(NOW - 1000)).toBe(2)
     })
 
     it('notes when a copy went missing, until a live read, a removal or a check’s live answer', async () => {

@@ -193,9 +193,10 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
 }
 
 // The removals page's row (the user's ask, 12-09): the one place for the
-// removals of people watched and of what was read, its count the ones found
-// since the page last showed them, never on the toolbar's icon. Opening the
-// page sees them.
+// removals of people watched and of what was read, and the copies read that
+// Reddit's pages stopped showing, which it lists grey; its count the ones
+// found since the page last showed them, never on the toolbar's icon. Opening
+// the page sees them.
 export function RemovalsRow({ count, onOpen, url }: { count: number; onOpen: () => void; url: string }) {
   return (
     <ListRow
@@ -203,7 +204,10 @@ export function RemovalsRow({ count, onOpen, url }: { count: number; onOpen: () 
       pill={count}
       active={count > 0}
       url={url}
-      title="Posts and comments that moderators or Reddit removed, of people you watch and that you read"
+      title={
+        'Posts and comments that moderators or Reddit removed, of people you watch and that you read, ' +
+        "and ones you read that Reddit's pages stopped showing"
+      }
       onOpen={onOpen}
     />
   )
