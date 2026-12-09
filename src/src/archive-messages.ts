@@ -88,6 +88,11 @@ export const ARCHIVE_FORGET = 'archive-forget'
 // watch started, or started again once paused ('start'), or stopped ('stop'),
 // each of a person named as Reddit names one
 export const ARCHIVE_WATCH = 'archive-watch'
+// And the popup's count of the removals found since the removals page last
+// showed them (REMOVALS_SEEN_KEY), for the list's row that opens it, never
+// the toolbar's icon. The popup has no tab of its own: it names the one it
+// opened over (tabId), here and in a watch's start.
+export const ARCHIVE_NEW_REMOVALS = 'archive-new-removals'
 export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
@@ -121,6 +126,7 @@ export const ARCHIVE_ACTIONS = [
     ARCHIVE_REMOVALS,
     ARCHIVE_FORGET,
     ARCHIVE_WATCH,
+    ARCHIVE_NEW_REMOVALS,
 ]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
@@ -145,6 +151,9 @@ export const REDDIT_REMOVAL_WARNING =
     'Reddit removed this itself. Your copy stays in this browser. Reposting it could put your account at risk.'
 // Set when a person closes a thread's invite by its ×: no thread offers it again
 export const THREAD_INVITE_CLOSED = 'archive_thread_invite_closed'
+// When the removals page last showed its removals, or the popup's "mark all as
+// seen" was pressed: the popup's row counts the removals found since
+export const REMOVALS_SEEN_KEY = 'archive_removals_seen'
 
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
@@ -582,9 +591,15 @@ export const watchConfirmText = (name: string) =>
     'that Reddit still shows them to you. ' +
     'Reddit limits how much an account reads, so these reads stay few: at most 6 pages an hour for ' +
     'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
-    'browser and shown only once moderators or Reddit remove them. Anything they delete themselves is never ' +
-    `kept. If Reddit stops showing u/${name}'s profile, watching pauses: the removals found so far stay, and ` +
+    'browser and shown only once moderators or Reddit remove them. One they delete themselves is deleted from ' +
+    'this browser too, once Reveddit Real-Time finds out. ' +
+    `If Reddit stops showing u/${name}'s profile, watching pauses: the removals found so far stay, and ` +
     'everything else of theirs kept in this browser is deleted, with nothing more kept until you start again.'
+// The popup's own confirmation, in short (the user's ask, 12-09), the whole
+// of it a link away on the removals page, which the link menu still opens
+export const WATCH_CONFIRM_SHORT_TEXT =
+    'Reads their newest posts and comments about 4 times a day, signed in as you or your second account. ' +
+    'Kept only in this browser.'
 // A paused person's state line, which says what it can't know: no read
 // follows the removals that stay (archive-watch.ts pause)
 export const watchPausedText = (name: string) =>

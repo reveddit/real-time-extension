@@ -14,7 +14,7 @@ import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
-import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { cookie, fill, jar, cookiesApi } from '../mocks/cookies.js'
 import { json, refusing, res, untilAborted } from '../mocks/responses.js'
@@ -742,11 +742,21 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         await background.send({ action: 'archive-watch', op: 'list' }, removalsPage)
         await background.send({ action: 'archive-watch', op: 'stop', name: 'someauthor' }, removalsPage)
         await background.send({ action: 'archive-forget', author: 'someauthor' }, removalsPage)
+        // And from the popup, over the profile it opened over, whose count logs nothing
+        const popup = { url: 'chrome-extension://fakeid/src/popup.html' }
+        browserMock.tabs.get = async id => ({ id, active: true, url: 'https://www.reddit.com/user/someauthor/' })
+        try {
+            await background.send({ action: 'archive-watch', op: 'start', name: 'someauthor', tabId: 3 }, popup)
+            await background.send({ action: 'archive-new-removals', tabId: 3 }, popup)
+        } finally {
+            delete browserMock.tabs.get
+        }
         const lines = (await savedLines()).slice(before)
         expect(lines.filter(line => line.includes('personal archive'))).toEqual([
             '[reveddit] personal archive: a watch started from the removals page',
             '[reveddit] personal archive: a watch stopped from the removals page, 0 kept only while watching forgotten',
             '[reveddit] personal archive: 2 forgotten from the removals page',
+            '[reveddit] personal archive: a watch started from the popup',
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
     })

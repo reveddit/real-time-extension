@@ -48,6 +48,8 @@ import {
     ARCHIVE_REMOVALS,
     ARCHIVE_FORGET,
     ARCHIVE_WATCH,
+    ARCHIVE_NEW_REMOVALS,
+    REMOVALS_SEEN_KEY,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
     ARCHIVE_FORGOTTEN,
@@ -143,6 +145,7 @@ import {
     forgetCopies,
     markWatched,
     removedOf,
+    removalsSince,
     KeptComment,
     KeptPost,
     WatchMarks,
@@ -200,6 +203,21 @@ const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | un
     const pageFrame = sender?.frameId === 0 || (frameType === 'outermost_frame' && documentLifecycle !== 'prerender')
     if (tab?.id === undefined || !pageFrame || !isArchivePage(url) || isOtherIdentity(tab)) return undefined
     return { tab: tab as chrome.tabs.Tab & { id: number }, url }
+}
+
+// An extension page's tab, or for the popup, which has none, the tab it names
+// for a watch's start and for its count (ARCHIVE_NEW_REMOVALS): the one it
+// opened over, whose window is its own, while that's active, as it is while
+// the popup shows
+const pageTab = async (sender: { tab?: chrome.tabs.Tab }, tabId: unknown) => {
+    if (sender.tab) return sender.tab
+    if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId)) return undefined
+    try {
+        const tab = (await browser.tabs.get(tabId)) as chrome.tabs.Tab
+        return tab?.active ? tab : undefined
+    } catch {
+        return undefined
+    }
 }
 
 // --- The tabs' threads ---
@@ -573,7 +591,8 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
     }
     if ('extensionPage' in sender) {
         if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET) return removalsPage(request, sender.tab)
-        if (action === ARCHIVE_WATCH) return watchMessage(request, sender.tab)
+        if (action === ARCHIVE_WATCH) return watchMessage(request, await pageTab(sender, request.tabId), !sender.tab)
+        if (action === ARCHIVE_NEW_REMOVALS) return newRemovals(await pageTab(sender, request.tabId))
         if (action === ARCHIVE_USAGE) return { ok: true, ...(await archiveUsage()) }
         if (action === ARCHIVE_CLEAR) {
             await inTurn(async () => {
@@ -1456,8 +1475,9 @@ export const forgetQueuedChecks = async (name: string) => {
 // of theirs kept already; one of a paused person starts them again. A stop
 // deletes the copies kept only while watching them, outright, as forgetting
 // does, and tells Reddit tabs so. Their profile tabs hear of either, as of the
-// profiles switch. Its log lines name no one.
-const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
+// profiles switch. The popup starts a watch too, over the tab it opened over
+// (pageTab). Its log lines name no one.
+const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined, fromPopup = false) => {
     if (tab?.id === undefined) return FORBIDDEN
     if (isOtherIdentity(tab)) return { ok: false, private: true }
     const { op, name } = request
@@ -1494,7 +1514,7 @@ const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         })
         if (!answer.started) return answer
         messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: name })
-        dlog('ui', '[reveddit] personal archive: a watch started from the removals page')
+        dlog('ui', `[reveddit] personal archive: a watch started from the ${fromPopup ? 'popup' : 'removals page'}`)
         return { ok: true }
     }
     const forgotten = await inTurn(async () => {
@@ -1511,6 +1531,26 @@ const watchMessage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
         `[reveddit] personal archive: a watch stopped from the removals page, ${forgotten.length} kept only while watching forgotten`,
     )
     return { ok: true, forgotten: forgotten.length }
+}
+
+// The popup's count of the removals found since the removals page last showed
+// them, or "mark all as seen" was pressed (REMOVALS_SEEN_KEY), a watched
+// person's too, for the list's row that opens the page, never the toolbar's
+// icon: over a tab of this browser's own identity, as the page's removals are,
+// and only while the archive is on. Asked the first time, it counts from then,
+// so an update shows no pile of the removals found before.
+const newRemovals = async (tab: chrome.tabs.Tab | undefined) => {
+    if (tab?.id === undefined) return FORBIDDEN
+    if (isOtherIdentity(tab)) return { ok: false, private: true }
+    if (!(await currentSettings()).on) return { ok: false, error: 'off' }
+    const stored = await browser.storage.local.get(REMOVALS_SEEN_KEY).catch(() => undefined)
+    if (!stored) return { ok: false, error: 'failed' }
+    const seenAt = stored[REMOVALS_SEEN_KEY]
+    if (typeof seenAt !== 'number' || !Number.isFinite(seenAt)) {
+        await browser.storage.local.set({ [REMOVALS_SEEN_KEY]: Date.now() }).catch(() => {})
+        return { ok: true, count: 0 }
+    }
+    return { ok: true, count: await removalsSince(seenAt) }
 }
 
 // Each message is bound to the person whose profile page the tab shows, or one

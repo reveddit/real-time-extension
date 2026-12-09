@@ -1871,10 +1871,11 @@ test.describe('the removals page', () => {
     })
 })
 
-// Watching a person (Step 4's "Watching"): the popup over their profile opens
-// the removals page's confirmation, whose answer lists them. A user link's
-// "reveddit subscribe" opens the same page, which a test can't right-click
-// (context_menu.test.js).
+// Watching a person (Step 4's "Watching"): the popup over their profile asks
+// itself while the archive is on (the user's ask, 12-09), and links to the
+// removals page's whole confirmation, which a person named in its address gets.
+// A user link's "reveddit subscribe" opens that page, which a test can't
+// right-click (context_menu.test.js).
 test.describe('watching a person', () => {
     const PROFILE_URL = 'https://www.reddit.com/user/SomeOne/'
     // The popup as it opens over a tab showing an address: its tab query
@@ -1895,7 +1896,7 @@ test.describe('watching a person', () => {
     const watched = worker =>
         worker.evaluate(() => chrome.storage.local.get('archive_watched').then(stored => stored.archive_watched))
 
-    test("offers to watch a profile's person from the popup, whose confirmation lists them, and stops", async ({
+    test("watches a profile's person after the popup's own confirmation, and the removals page lists them and stops", async ({
         context,
         worker,
         extensionId,
@@ -1906,8 +1907,63 @@ test.describe('watching a person', () => {
         const removalsAt = `chrome-extension://${extensionId}/src/removals.html`
         const popup = await popupOver(context, extensionId, PROFILE_URL)
         await popup.getByRole('button', { name: 'Watch u/SomeOne' }).click()
-        await expect.poll(() => popup.evaluate(() => window.__opened)).toEqual([`${removalsAt}?watch=SomeOne`])
+        const asked = popup.getByRole('group', { name: 'Watch u/SomeOne?' })
+        await expect(asked).toContainText(
+            'Reads their newest posts and comments about 4 times a day, signed in as you or your second account. ' +
+                'Kept only in this browser.',
+        )
+        await expect(asked.getByRole('link', { name: 'More about watching ↗' })).toHaveAttribute(
+            'href',
+            `${removalsAt}?watch=SomeOne`,
+        )
+        await asked.getByRole('button', { name: 'Watch', exact: true }).click()
+        await expect(popup.getByRole('button', { name: 'You watch u/SomeOne · see their removals' })).toBeVisible()
+        expect(await popup.evaluate(() => window.__opened)).toEqual([])
+        expect(await watched(worker)).toEqual([{ name: 'SomeOne', since: expect.any(Number) }])
         await popup.close()
+        const page = await openPage('removals.html')
+        await expect(page.getByText('0 removed · not read yet')).toBeVisible()
+        // The popup over their profile says so, and opens their removals
+        const again = await popupOver(context, extensionId, PROFILE_URL)
+        await again.getByRole('button', { name: 'You watch u/SomeOne · see their removals' }).click()
+        await expect.poll(() => again.evaluate(() => window.__opened)).toEqual([`${removalsAt}?u=SomeOne`])
+        await again.close()
+        await page.getByRole('button', { name: 'u/SomeOne', exact: true }).click()
+        await page.getByRole('button', { name: 'Stop watching u/SomeOne' }).click()
+        await page
+            .getByRole('dialog', { name: 'Stop watching u/SomeOne?' })
+            .getByRole('button', { name: 'stop watching' })
+            .click()
+        await expect(page.getByText('No one yet.')).toBeVisible()
+        expect(await watched(worker)).toEqual([])
+    })
+
+    // The one place for the removals of people watched and of what was read,
+    // counted from the popup's first look while the archive is on
+    test("lists the removals page in the popup's list, with the removals found since it last showed", async ({
+        context,
+        worker,
+        extensionId,
+    }) => {
+        await turnOn(worker)
+        const popup = await popupOver(context, extensionId, 'https://www.reddit.com/r/pics/')
+        const row = popup.getByRole('link', { name: /^removed: watched & read/ })
+        await expect(row).toHaveText('removed: watched & read0›')
+        const seen = await worker.evaluate(() =>
+            chrome.storage.local.get('archive_removals_seen').then(stored => stored.archive_removals_seen),
+        )
+        expect(seen).toEqual(expect.any(Number))
+        await row.click()
+        await expect
+            .poll(() => popup.evaluate(() => window.__opened))
+            .toEqual([`chrome-extension://${extensionId}/src/removals.html`])
+    })
+
+    test('asks about the person its address names in the whole confirmation, and lists them on its yes', async ({
+        worker,
+        openPage,
+    }) => {
+        await turnOn(worker)
         const page = await openPage('removals.html?watch=SomeOne')
         const dialog = page.getByRole('dialog', { name: 'Watch u/SomeOne?' })
         await expect(dialog).toContainText(
@@ -1920,18 +1976,6 @@ test.describe('watching a person', () => {
         await expect(page.getByText('0 removed · not read yet')).toBeVisible()
         expect(new URL(page.url()).searchParams.get('u')).toBe('SomeOne')
         expect(await watched(worker)).toEqual([{ name: 'SomeOne', since: expect.any(Number) }])
-        // The popup over their profile says so, and opens their removals
-        const again = await popupOver(context, extensionId, PROFILE_URL)
-        await again.getByRole('button', { name: 'You watch u/SomeOne · see their removals' }).click()
-        await expect.poll(() => again.evaluate(() => window.__opened)).toEqual([`${removalsAt}?u=SomeOne`])
-        await again.close()
-        await page.getByRole('button', { name: 'Stop watching u/SomeOne' }).click()
-        await page
-            .getByRole('dialog', { name: 'Stop watching u/SomeOne?' })
-            .getByRole('button', { name: 'stop watching' })
-            .click()
-        await expect(page.getByText('No one yet.')).toBeVisible()
-        expect(await watched(worker)).toEqual([])
     })
 
     test('says the archive must be on first when the address names a person while it’s off', async ({

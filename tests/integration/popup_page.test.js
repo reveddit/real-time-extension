@@ -16,19 +16,31 @@ const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
 // over the extension's APIs before the popup loads.
 const openPopup = ({ sync = {}, local = {}, tabs = [], active, release = null, fakes = () => {} } = {}) =>
     openPage(
-        () => {
+        async () => {
             vi.stubGlobal('__LATEST_RELEASE__', release)
             vi.stubGlobal('fetch', () => new Promise(() => {}))
             chrome.tabs.query = (query, callback) =>
-                query.active ? callback(active ? [{ url: active }] : []) : Promise.resolve(tabs).then(callback)
+                query.active ? callback(active ? [{ id: 7, url: active }] : []) : Promise.resolve(tabs).then(callback)
             chrome.tabs.create = vi.fn()
             chrome.runtime.openOptionsPage = vi.fn()
-            fakes()
+            await fakes()
             return import('../../src/src/popup.tsx')
         },
         { user_subscriptions: {}, other_subscriptions: {}, ...sync },
         local,
     )
+
+// The archive's answers to the popup (archive-background.ts), by action, each
+// message kept in sent: a fake to pass openPopup
+const archiveAnswering =
+    (answers, sent = []) =>
+    async () => {
+        const { default: browser } = await import('../mocks/webextension-polyfill.js')
+        browser.runtime.sendMessage = async message => {
+            sent.push(message)
+            return answers[message?.action]?.(message)
+        }
+    }
 
 // Each kind of button has its own styles, so its own class
 const buttonKinds = async () => {
@@ -359,7 +371,7 @@ describe('the header', () => {
         expect(window.close).toHaveBeenCalledTimes(2)
     })
 
-    // No count or badge: nothing there should pull people back
+    // No count on the icon: the list's row has it (the user, 12-09)
     it('opens the removals page from its own icon while the archive is on, and shows none while it’s off', async () => {
         const NAME = 'Removed posts and comments you read'
         const { document, window, storageChanged } = await openPopup({ local: { personal_archive: { on: true, days: 30 } } })
@@ -398,10 +410,11 @@ describe('the header', () => {
     })
 })
 
-// The person whose profile page the popup opened over, watched from the
-// removals page's confirmation, which the popup opens (Step 4's "Watching"):
-// never the person signed in, and never over a private window, a container tab
-// or Chrome's incognito copy, whose pages keep nothing
+// The person whose profile page the popup opened over, watched after the
+// popup's own confirmation while the archive is on (the user's ask, 12-09),
+// and the removals page's while it's off (Step 4's "Watching"): never the
+// person signed in, and never over a private window, a container tab or
+// Chrome's incognito copy, whose pages keep nothing
 describe('watching the person whose profile is open', () => {
     const PROFILE_URL = 'https://old.reddit.com/user/SomeOne/comments/'
     const watchButton = document =>
@@ -416,7 +429,7 @@ describe('watching the person whose profile is open', () => {
     })
 
     it.each([PROFILE_URL, 'https://www.reddit.com/user/SomeOne/', 'https://sh.reddit.com/u/SomeOne/submitted/'])(
-        'offers to watch them on %s, which opens the confirmation and closes the popup',
+        'offers to watch them on %s, and while the archive is off opens the removals page, which says it must be on, and closes',
         async active => {
             const { document, window } = await openPopup({ active, local: { last_logged_in_user: 'Me_Myself' } })
             await vi.waitFor(() => expect(watchButton(document)?.textContent).toBe('Watch u/SomeOne'))
@@ -425,6 +438,91 @@ describe('watching the person whose profile is open', () => {
             expect(window.close).toHaveBeenCalledTimes(1)
         },
     )
+
+    // While the archive is on, known once the removals icon shows
+    const ON = { last_logged_in_user: 'Me_Myself', personal_archive: { on: true, days: 30 } }
+    const archiveKnownOn = document => document.querySelector('button[aria-label="Removed posts and comments you read"]')
+    const confirmation = document => document.querySelector('[role="group"][aria-label="Watch u/SomeOne?"]')
+    const buttonIn = (element, label) => Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)
+    const askToWatch = async fakes => {
+        const opened = await openPopup({ active: PROFILE_URL, local: ON, fakes })
+        const { document } = opened
+        await vi.waitFor(() => expect(archiveKnownOn(document) && watchButton(document)).toBeTruthy())
+        watchButton(document).click()
+        await vi.waitFor(() => expect(confirmation(document)).toBeTruthy())
+        return opened
+    }
+
+    it('asks in the popup while the archive is on, in short, and watches them on its yes, for its tab', async () => {
+        const sent = []
+        const { document, window } = await askToWatch(archiveAnswering({ 'archive-watch': () => ({ ok: true }) }, sent))
+        expect(confirmation(document).textContent).toBe(
+            'Watch u/SomeOne?' +
+                'Reads their newest posts and comments about 4 times a day, signed in as you or your second account. ' +
+                'Kept only in this browser. More about watching ↗' +
+                'WatchCancel',
+        )
+        buttonIn(confirmation(document), 'Cancel').click()
+        await vi.waitFor(() => expect(confirmation(document)).toBeNull())
+        expect(watchButton(document).textContent).toBe('Watch u/SomeOne')
+        expect(sent.filter(m => m.action === 'archive-watch')).toEqual([])
+        watchButton(document).click()
+        await vi.waitFor(() => expect(confirmation(document)).toBeTruthy())
+        buttonIn(confirmation(document), 'Watch').click()
+        await vi.waitFor(() =>
+            expect(watchButton(document)?.textContent).toBe('You watch u/SomeOne · see their removals'),
+        )
+        expect(sent.filter(m => m.action === 'archive-watch')).toEqual([
+            { action: 'archive-watch', op: 'start', name: 'SomeOne', tabId: 7 },
+        ])
+        // The popup stays, and opens nothing
+        expect(chrome.tabs.create).not.toHaveBeenCalled()
+        expect(window.close).not.toHaveBeenCalled()
+    })
+
+    it('opens the whole confirmation on the removals page from its link, and closes', async () => {
+        const { document, window } = await askToWatch()
+        const link = Array.from(confirmation(document).querySelectorAll('a')).find(
+            a => a.textContent === 'More about watching ↗',
+        )
+        expect(link.getAttribute('href')).toBe(removalsWith('watch=SomeOne').url)
+        link.click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith(removalsWith('watch=SomeOne'))
+        expect(window.close).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        ['they watch the most already', { ok: false, error: 'full' }, 'You watch 10 people, the most at once. Stop watching someone first ↗'],
+        ['they’re the person signed in', { ok: false, error: 'me' }, "That's you. Your own posts and comments are on History."],
+        ['the background doesn’t answer', undefined, "Watching didn't start. Try again."],
+    ])('says why when %s, and offers the watch again', async (_, answer, why) => {
+        const { document } = await askToWatch(archiveAnswering({ 'archive-watch': () => answer }))
+        buttonIn(confirmation(document), 'Watch').click()
+        await vi.waitFor(() => expect(document.body.textContent).toContain(why))
+        expect(confirmation(document)).toBeNull()
+        expect(watchButton(document).textContent).toBe('Watch u/SomeOne')
+        expect(chrome.tabs.create).not.toHaveBeenCalled()
+        // Asked again, the reason goes
+        watchButton(document).click()
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(why))
+    })
+
+    it('opens the removals page, where they stop watching someone, from the reason ten is the most', async () => {
+        const { document, window } = await askToWatch(archiveAnswering({ 'archive-watch': () => ({ ok: false, error: 'full' }) }))
+        buttonIn(confirmation(document), 'Watch').click()
+        const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Stop watching someone first ↗')
+        await vi.waitFor(() => expect(link()).toBeDefined())
+        link().click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL('src/removals.html') })
+        expect(window.close).toHaveBeenCalledTimes(1)
+    })
+
+    it('opens the removals page’s confirmation when the archive was turned off since the popup opened', async () => {
+        const { document, window } = await askToWatch(archiveAnswering({ 'archive-watch': () => ({ ok: false, error: 'off' }) }))
+        buttonIn(confirmation(document), 'Watch').click()
+        await vi.waitFor(() => expect(chrome.tabs.create).toHaveBeenCalledWith(removalsWith('watch=SomeOne')))
+        expect(window.close).toHaveBeenCalledTimes(1)
+    })
 
     it('says they’re watched, in any case, and opens their removals', async () => {
         const { document, window } = await openPopup({
@@ -464,6 +562,82 @@ describe('watching the person whose profile is open', () => {
         await new Promise(resolve => setTimeout(resolve, 20))
         expect(watchButton(document)).toBeUndefined()
         expect(document.body.textContent).not.toMatch(/Watch u\/|You watch/)
+    })
+})
+
+// The removals page's row (the user's ask, 12-09): the removals found since
+// the page last showed them, from the archive, which answers only over a tab
+// of this browser's own identity while it's on (rule_archive_identity.test.js)
+describe('the removals row', () => {
+    const ON = { personal_archive: { on: true, days: 30 } }
+    const LABEL = 'removed: watched & read'
+    const rowNamed = (document, label) =>
+        Array.from(document.querySelectorAll('a')).find(a => a.firstElementChild?.textContent === label)
+    const row = document => rowNamed(document, LABEL)
+    const pill = document => row(document)?.children[1]
+    const counting = (answer, sent) => archiveAnswering({ 'archive-new-removals': () => answer }, sent)
+
+    it('shows the count the archive gives for the tab the popup opened over, under "other", and opens the page', async () => {
+        const sent = []
+        const { document, window } = await openPopup({ active: POST_URL, local: ON, fakes: counting({ ok: true, count: 3 }, sent) })
+        await vi.waitFor(() => expect(pill(document)?.textContent).toBe('3'))
+        expect(sent.filter(m => m.action === 'archive-new-removals')).toEqual([{ action: 'archive-new-removals', tabId: 7 }])
+        expect(row(document).getAttribute('title')).toBe(
+            'Posts and comments that moderators or Reddit removed, of people you watch and that you read',
+        )
+        const labels = Array.from(document.querySelectorAll('a')).map(a => a.firstElementChild?.textContent)
+        expect(labels.indexOf(LABEL)).toBe(labels.indexOf('other') + 1)
+        row(document).click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL('src/removals.html') })
+        expect(window.close).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        [0, true],
+        [2, false],
+    ])('draws a count of %s as a row with nothing unseen: %s', async (count, same) => {
+        const { document } = await openPopup({ active: POST_URL, local: ON, fakes: counting({ ok: true, count }) })
+        await vi.waitFor(() => expect(pill(document)?.textContent).toBe(String(count)))
+        const otherPill = rowNamed(document, 'other').children[1]
+        expect(otherPill.textContent).toBe('0 / 0')
+        expect(pill(document).className === otherPill.className).toBe(same)
+    })
+
+    it.each([
+        ['while the archive is off', {}, { ok: true, count: 1 }, false],
+        ['over a window the archive doesn’t answer, as a private one', ON, { ok: false, private: true }, true],
+        ['when the background doesn’t answer', ON, undefined, true],
+    ])('shows none %s', async (_, local, answer, asks) => {
+        const sent = []
+        const { document } = await openPopup({ active: POST_URL, local, fakes: counting(answer, sent) })
+        await vi.waitFor(() => expect(rowNamed(document, 'other')).toBeDefined())
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(row(document)).toBeUndefined()
+        expect(sent.some(m => m.action === 'archive-new-removals')).toBe(asks)
+    })
+
+    it('shows once the archive is turned on while the popup shows', async () => {
+        const { document, storageChanged } = await openPopup({ active: POST_URL, fakes: counting({ ok: true, count: 0 }) })
+        await vi.waitFor(() => expect(rowNamed(document, 'other')).toBeDefined())
+        expect(row(document)).toBeUndefined()
+        storageChanged({ personal_archive: { newValue: { on: true, days: 30 } } }, 'local')
+        await vi.waitFor(() => expect(pill(document)?.textContent).toBe('0'))
+    })
+
+    it('counts toward "mark all as seen", which sees them too', async () => {
+        const { document, __getLocalStorage } = await openPopup({
+            active: POST_URL,
+            local: ON,
+            fakes: counting({ ok: true, count: 2 }),
+        })
+        await vi.waitFor(() => expect(pill(document)?.textContent).toBe('2'))
+        const markSeen = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'mark all as seen')
+        expect(markSeen().getAttribute('aria-disabled')).toBe('false')
+        const before = Date.now()
+        markSeen().click()
+        await vi.waitFor(() => expect(pill(document)?.textContent).toBe('0'))
+        expect(__getLocalStorage().archive_removals_seen).toBeGreaterThanOrEqual(before)
+        await vi.waitFor(() => expect(markSeen().getAttribute('aria-disabled')).toBe('true'))
     })
 })
 

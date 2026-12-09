@@ -5,6 +5,9 @@
 // Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
 // without a tab; the removals page's own messages, its removals, forgetting and
 // the people watched (Step 4), need its tab in this browser's own identity.
+// The popup, which has no tab, names the one it opened over for a watch's
+// start and its count of new removals: that tab must be active and of this
+// browser's own identity.
 // Chrome's incognito copy, whose database is its own and empty,
 // answers nothing. A tab's comments are kept only under the thread it shows,
 // or the one it just left, and never move a kept comment to another post. Its
@@ -466,11 +469,14 @@ describe('who may reach the personal archive', () => {
 
     it("refuses the extension pages' messages from a Reddit tab, and a tab's from the extension pages", async () => {
         await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
-        for (const action of ['archive-usage', 'archive-clear', 'archive-removals', 'archive-forget']) {
-            expect(await background.send({ action, ids: ['t1_a'] }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
+        for (const action of ['archive-usage', 'archive-clear', 'archive-removals', 'archive-forget', 'archive-new-removals']) {
+            expect(await background.send({ action, ids: ['t1_a'], tabId: 5 }, tabSender(WWW + THREAD))).toEqual(FORBIDDEN)
         }
         expect(
-            await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, tabSender(WWW + THREAD)),
+            await background.send(
+                { action: 'archive-watch', op: 'start', name: 'someone', tabId: 5 },
+                tabSender(WWW + THREAD),
+            ),
         ).toEqual(FORBIDDEN)
         expect(__getLocalStorage().archive_watched).toBeUndefined()
         for (const action of ARCHIVE_PAGE_ACTIONS) {
@@ -715,6 +721,91 @@ describe('the removals page, and the link that opens it', () => {
             ).toEqual(FORBIDDEN)
         }
         expect(opened).toHaveLength(3)
+    })
+})
+
+// The popup has no tab of its own (the user's ask, 12-09): it names the one
+// it opened over, which answers for it while active and in this browser's own
+// identity, for a watch's start and for the count of the removals found since
+// the removals page last showed them
+describe('the popup, which names the tab it opened over', () => {
+    const POPUP = { url: 'chrome-extension://fakeid/src/popup.html' }
+    const PROFILE_TAB = { url: WWW + PROFILE, incognito: false, cookieStoreId: 'firefox-default' }
+    // The tabs as tabs.get finds them
+    const TABS = {
+        3: { id: 3, active: true, ...PROFILE_TAB },
+        4: { id: 4, active: false, ...PROFILE_TAB },
+        5: { id: 5, active: true, ...PROFILE_TAB, incognito: true },
+        6: { id: 6, active: true, ...PROFILE_TAB, cookieStoreId: 'firefox-container-1' },
+    }
+    beforeEach(() => {
+        browserMock.tabs.get = async id => {
+            if (!(id in TABS)) throw new Error(`No tab with id: ${id}.`)
+            return TABS[id]
+        }
+    })
+    afterEach(() => {
+        delete browserMock.tabs.get
+    })
+    const start = tabId => background.send({ action: 'archive-watch', op: 'start', name: 'someone', tabId }, POPUP)
+    const count = tabId => background.send({ action: 'archive-new-removals', tabId }, POPUP)
+    const seenAt = () => __getLocalStorage().archive_removals_seen
+    // A comment removed, as a thread showed it, and a post
+    const removedNow = async () => {
+        await background.send(MESSAGES['archive-save'], tabSender(WWW + THREAD))
+        await background.send({ action: 'archive-show', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
+        await background.send({ action: 'archive-post-show', post: POST, removed: true }, tabSender(WWW + THREAD))
+    }
+
+    it('starts a watch over the active tab of its own identity', async () => {
+        expect(await start(3)).toEqual({ ok: true })
+        expect(__getLocalStorage().archive_watched).toEqual([{ name: 'someone', since: expect.any(Number) }])
+    })
+
+    it.each([
+        ['no tab', undefined, FORBIDDEN],
+        ['a tab named in words', '3', FORBIDDEN],
+        ['a tab not active, which it didn’t open over', 4, FORBIDDEN],
+        ['a tab that isn’t there', 9, FORBIDDEN],
+        ['a Firefox private window’s tab', 5, { ok: false, private: true }],
+        ['a Firefox container’s tab', 6, { ok: false, private: true }],
+    ])('watches no one and counts nothing over %s', async (_, tabId, refused) => {
+        await removedNow()
+        expect(await start(tabId)).toEqual(refused)
+        expect(await count(tabId)).toEqual(refused)
+        expect(__getLocalStorage().archive_watched).toBeUndefined()
+        expect(seenAt()).toBeUndefined()
+    })
+
+    it('counts nothing while the archive is off', async () => {
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: 0, profiles: true } })
+        expect(await count(3)).toEqual({ ok: false, error: 'off' })
+        expect(seenAt()).toBeUndefined()
+    })
+
+    it('counts from its first ask, so none found before is new, then the removals found since', async () => {
+        await removedNow()
+        const before = Date.now()
+        expect(await count(3)).toEqual({ ok: true, count: 0 })
+        expect(seenAt()).toBeGreaterThanOrEqual(before)
+        // As though the removals page last showed them before these were found
+        __getLocalStorage().archive_removals_seen = before - 60000
+        expect(await count(3)).toEqual({ ok: true, count: 2 })
+        // And after
+        __getLocalStorage().archive_removals_seen = Date.now() + 1
+        expect(await count(3)).toEqual({ ok: true, count: 0 })
+    })
+
+    it('counts no copy its author deleted, nor one forgotten', async () => {
+        await removedNow()
+        // Watched, whose author's deletion wins over a removal (Step 4)
+        expect(await start(3)).toEqual({ ok: true })
+        __getLocalStorage().archive_removals_seen = Date.now() - 60000
+        expect(await count(3)).toEqual({ ok: true, count: 2 })
+        await background.send({ action: 'archive-drop', post: POST, ids: ['t1_a'] }, tabSender(WWW + THREAD))
+        expect(await count(3)).toEqual({ ok: true, count: 1 })
+        await background.send({ action: 'archive-forget', ids: [POST] }, removalsTab())
+        expect(await count(3)).toEqual({ ok: true, count: 0 })
     })
 })
 

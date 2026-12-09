@@ -8,13 +8,15 @@
 // "alert" and "archive". Not web-accessible: a thread's note opens it through
 // the background (OPEN_REMOVALS). Everything it shows comes from the
 // background, which answers only a tab of this browser's own identity, and it
-// reads again whenever it's shown again. It logs nothing.
+// reads again whenever it's shown again. It notes when it showed the removals,
+// which the popup's row counts from, and logs nothing.
 //
 // Above the communities, the people the person watches (Step 4's "On the
 // removals page"): each with their removals, which only they list of the
 // copies kept only while watching; a watch started here after its
-// confirmation, typed or from the popup and the link menu (watch in the
-// address), and stopped; and their copies forgotten. Every card of a
+// confirmation, typed, or named in the address by the link menu and by the
+// popup, whose own confirmation links here; and stopped; and their copies
+// forgotten. Every card of a
 // moderator's removal offers a note for its author, which the person sends
 // themselves.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -48,6 +50,7 @@ import {
   MAX_WATCHED,
   REDDIT_REMOVAL_WARNING,
   REMOVALS_PAGE_SIZE,
+  REMOVALS_SEEN_KEY,
   communityLabel,
   isExternalLink,
   isRedditName,
@@ -219,18 +222,11 @@ const CardLine = styled.p`
   font-size: 0.9em;
   line-height: 1.45;
 `
-const ForgetButton = styled.button`
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  font-size: 0.9em;
-  cursor: pointer;
-  color: var(--text-secondary);
-  &:hover {
-    color: var(--text-primary);
-    text-decoration: underline;
-  }
+// A card's link and its actions, which are buttons, as "watch" and "Start
+// again" are: grey words that underline only on hover don't look clickable
+const Actions = styled(CardActions)`
+  align-items: center;
+  flex-wrap: wrap;
 `
 // Reddit's own removal's pill, a button, since a touch screen has no hover: a
 // click, a tap or Enter shows its warning on a line of its own, as the copies
@@ -268,7 +264,7 @@ function CopyNote({ copy }: { copy: RemovedCopy }) {
   }
   return (
     <>
-      <ForgetButton onClick={copyNote}>Copy a note for u/{copy.author}</ForgetButton>
+      <Button variant="secondary" onClick={copyNote}>Copy a note for u/{copy.author}</Button>
       {copied !== undefined && (
         <Counts role="status">{copied ? 'Copied. Paste it in a message to them.' : "Couldn't copy it."}</Counts>
       )}
@@ -342,13 +338,15 @@ function RemovalCard({ copy, onForget }: { copy: RemovedCopy; onForget: (id: str
       <CardLine title={`Read ${fullTime(copy.readAt)}, found removed ${fullTime(copy.removedAt)}`}>
         {keptLine(copy)}
       </CardLine>
-      <CardActions>
+      <Actions>
         <BlueLink href={link} target="_blank" rel="noreferrer">
           Open on Reddit ↗
         </BlueLink>
-        <ForgetButton onClick={() => onForget(copy.id)}>Forget this copy</ForgetButton>
+        <Button variant="secondary" onClick={() => onForget(copy.id)}>
+          Forget this copy
+        </Button>
         {!copy.byReddit && copy.author && copy.author !== DELETED_AUTHOR && <CopyNote copy={copy} />}
-      </CardActions>
+      </Actions>
     </Card>
   )
 }
@@ -426,6 +424,7 @@ function Removals() {
 
   const read = useCallback(async ({ community, person }: Chosen, count: number) => {
     const number = ++reads.current
+    const askedAt = Date.now()
     const copies: RemovedCopy[] = []
     const watching = ask({ action: ARCHIVE_WATCH, op: 'list' })
     let answer: Answer | undefined
@@ -442,6 +441,19 @@ function Removals() {
       if (answer?.error === 'off') setShown({ state: 'off', kept: answer.kept === true })
       else setShown({ state: answer?.private ? 'private' : 'failed' })
       return
+    }
+    // Shown, so the popup's row counts the removals found from now on. A read
+    // in a hidden tab shows no one anything. Never back to before a later
+    // read's, or "mark all as seen"'s, which a slow read may end after.
+    if (document.visibilityState !== 'hidden') {
+      browser.storage.local
+        .get(REMOVALS_SEEN_KEY)
+        .then(stored => {
+          if (!(Number(stored?.[REMOVALS_SEEN_KEY]) >= askedAt)) {
+            return browser.storage.local.set({ [REMOVALS_SEEN_KEY]: askedAt })
+          }
+        })
+        .catch(() => {})
     }
     setShown({
       state: 'ready',
@@ -688,8 +700,16 @@ function Removals() {
                 u/{p.name}
               </CommunityButton>{' '}
               <Counts>
-                {p.removed.toLocaleString('en-US')} removed ·{' '}
-                {p.readAt ? <span title={fullTime(p.readAt)}>read {ago(p.readAt)}</span> : 'not read yet'}
+                {p.removed.toLocaleString('en-US')} removed
+                {p.readAt ? (
+                  <>
+                    {' '}
+                    · <span title={fullTime(p.readAt)}>read {ago(p.readAt)}</span>
+                  </>
+                ) : (
+                  // A pause says why under it: no read is coming
+                  !p.paused && ' · not read yet'
+                )}
               </Counts>
               {p.paused ? (
                 <CardLine>
@@ -771,15 +791,15 @@ function Removals() {
       </SectionHeader>
       {community && (
         <Row>
-          <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>
+          <Button variant="secondary" onClick={e => setForgetFrom(e.currentTarget)}>
             Forget all copies from {communityLabel(community)}
-          </ForgetButton>
+          </Button>
         </Row>
       )}
       {person && (
         <Row>
-          {watched && <ForgetButton onClick={e => setStopFrom(e.currentTarget)}>Stop watching u/{person}</ForgetButton>}
-          <ForgetButton onClick={e => setForgetFrom(e.currentTarget)}>Forget their copies</ForgetButton>
+          {watched && <Button variant="secondary" onClick={e => setStopFrom(e.currentTarget)}>Stop watching u/{person}</Button>}
+          <Button variant="secondary" onClick={e => setForgetFrom(e.currentTarget)}>Forget their copies</Button>
         </Row>
       )}
       {forgetFailed && <Lead>Forgetting didn&apos;t finish. Try again.</Lead>}

@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback, ReactNode } from 'react'
 import styled from '@emotion/styled'
 import { css } from '@emotion/react'
+import browser from 'webextension-polyfill'
 import { goToOptions, getFullIDsFromURL, createNotification, isOtherIdentity } from './common'
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
-import { MessageBanner, Card, SecondaryActionBtn } from './ui/components'
+import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
 import { DiagStatus, formatDiagStatus } from './diag-status'
 import { tokens } from './ui/tokens'
 import {
@@ -20,7 +21,7 @@ import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessa
 import { VIEWER_KEY } from './viewer'
 import { WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
-import { UnseenRow, ToggleSwitch, CurrentUserSection } from './popup-rows'
+import { UnseenRow, ToggleSwitch, CurrentUserSection, RemovalsRow } from './popup-rows'
 import {
   NewsBanner,
   UpdateNotice,
@@ -32,7 +33,18 @@ import {
 } from './popup-notices'
 import { reportProblem } from './popup-report'
 import { useArchiveOn } from './archive-on'
-import { ARCHIVE_HOSTS, WATCHED_KEY, isRedditName, profilePageOf, watchedOf } from './archive-messages'
+import {
+  ARCHIVE_HOSTS,
+  ARCHIVE_NEW_REMOVALS,
+  ARCHIVE_WATCH,
+  MAX_WATCHED,
+  REMOVALS_SEEN_KEY,
+  WATCHED_KEY,
+  WATCH_CONFIRM_SHORT_TEXT,
+  isRedditName,
+  profilePageOf,
+  watchedOf,
+} from './archive-messages'
 
 declare const __LATEST_RELEASE__: { version: string; description: string } | null
 
@@ -41,7 +53,8 @@ const runtimeAny = chrome.runtime as any
 
 // The person whose profile page the popup opened over, on www, old or sh
 // reddit, in this browser's own identity: "Watch u/NAME" (Step 4's
-// "Watching"), whose confirmation is the removals page's
+// "Watching"), confirmed in the popup, the whole confirmation a link away on
+// the removals page, which also asks while the archive is off
 const profileOwnerOf = (tab?: chrome.tabs.Tab) => {
   if (!tab?.url || chrome.extension?.inIncognitoContext || isOtherIdentity(tab)) return undefined
   try {
@@ -52,6 +65,27 @@ const profileOwnerOf = (tab?: chrome.tabs.Tab) => {
     return undefined
   }
 }
+
+// The archive's answer to the popup (archive-background.ts), or none when the
+// background couldn't give one
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const askArchive = (request: object): Promise<any> => browser.runtime.sendMessage(request).catch(() => undefined)
+
+// A watch's confirmation in the popup (the user's ask, 12-09)
+const WatchTitle = styled.div`
+  font-weight: 600;
+  color: var(--text-primary);
+`
+const WatchText = styled.p`
+  margin: ${tokens.space.xs} 0;
+  font-size: 0.88em;
+  line-height: 1.4;
+  color: var(--text-secondary);
+`
+const WatchChoices = styled.div`
+  display: flex;
+  gap: ${tokens.space.sm};
+`
 
 const PopupContainer = styled.div`
   width: 320px;
@@ -224,6 +258,14 @@ function Popup() {
   const [activeTab, setActiveTab] = useState<{ url: string; postID?: string; commentID?: string } | null>(null)
   // The profile's person, and whether they're watched already
   const [watchRow, setWatchRow] = useState<{ name: string; watched: boolean } | null>(null)
+  // Their watch's confirmation, asked or being started, and what went wrong
+  const [watchStep, setWatchStep] = useState<'ask' | 'starting' | null>(null)
+  const [watchError, setWatchError] = useState<ReactNode>(null)
+  // The tab the popup opened over, which the archive's answers are for, and
+  // the removals found since the removals page last showed them: null while
+  // the archive is off or doesn't answer this window
+  const [overTabId, setOverTabId] = useState<number | undefined>()
+  const [newRemovals, setNewRemovals] = useState<number | null>(null)
   const [reconnecting, setReconnecting] = useState(false)
   const [reconnectSuccess, setReconnectSuccess] = useState<boolean | null>(null)
   const [connecting, setConnecting] = useState(false)
@@ -262,6 +304,8 @@ function Popup() {
     setSyncStorage(null)
     setActiveTab(null)
     setWatchRow(null)
+    setWatchStep(null)
+    setWatchError(null)
     setReconnecting(false)
     setReconnectSuccess(null)
     setConnecting(false)
@@ -270,6 +314,7 @@ function Popup() {
 
     // The tab the popup opened over, beside the sync read: the follow switches wait for both
     chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+      setOverTabId(tabs[0]?.id)
       const url = tabs[0]?.url
       if (url) {
         const [postID, commentID] = getFullIDsFromURL(url)
@@ -398,14 +443,34 @@ function Popup() {
   }
 
   const [invite, setInvite] = useArchiveInvite()
-  // The removals page's icon shows only while the archive is on, with no
-  // count or badge: nothing there should pull people back
+  // The removals page's icon shows only while the archive is on, as does the
+  // list's row for it, whose count of the removals found since the page last
+  // showed them is the popup's alone, never on the toolbar's icon (the user,
+  // 12-09)
   const archiveOn = useArchiveOn()
+  useEffect(() => {
+    setNewRemovals(null)
+    if (!archiveOn || overTabId === undefined) return
+    let current = true
+    askArchive({ action: ARCHIVE_NEW_REMOVALS, tabId: overTabId }).then(answer => {
+      if (current && answer?.ok && Number.isSafeInteger(answer.count)) setNewRemovals(answer.count)
+    })
+    return () => {
+      current = false
+    }
+  }, [archiveOn, overTabId])
   // The archive's own release, whose card is the invite while it shows
   const archiveRelease =
     showRelease && __LATEST_RELEASE__?.version === ARCHIVE_RELEASE ? __LATEST_RELEASE__.version : undefined
 
   const handleClearNotifications = () => {
+    // The removals row's too: those found from now on are new
+    if (newRemovals) {
+      browser.storage.local.set({ [REMOVALS_SEEN_KEY]: Date.now() }).then(
+        () => setNewRemovals(0),
+        () => {},
+      )
+    }
     markEverythingAsSeen().then(() => loadData())
   }
 
@@ -504,7 +569,9 @@ function Popup() {
   }
 
   const hasAnyUnseen =
-    (userData?.otherUnseen.length ?? 0) > 0 || Object.values(userData?.users ?? {}).some(u => u.unseen.length > 0)
+    (userData?.otherUnseen.length ?? 0) > 0 ||
+    Object.values(userData?.users ?? {}).some(u => u.unseen.length > 0) ||
+    !!newRemovals
 
   const historyUrl = chrome.runtime.getURL('src/history.html')
   const removalsUrl = chrome.runtime.getURL('src/removals.html')
@@ -516,6 +583,51 @@ function Popup() {
   const openRemovalsFor = (param: 'watch' | 'u', name: string) => {
     chrome.tabs.create({ url: `${removalsUrl}?${param}=${encodeURIComponent(name)}` })
     window.close()
+  }
+  const openRemovals = () => {
+    chrome.tabs.create({ url: removalsUrl })
+    window.close()
+  }
+  // Asked here while the archive is on. While it's off, or not yet known, the
+  // removals page asks, and says it must be on first.
+  const askToWatch = (name: string) => {
+    setWatchError(null)
+    if (archiveOn) setWatchStep('ask')
+    else openRemovalsFor('watch', name)
+  }
+  const startWatching = async (name: string) => {
+    setWatchStep('starting')
+    const answer = await askArchive({ action: ARCHIVE_WATCH, op: 'start', name, tabId: overTabId })
+    setWatchStep(null)
+    if (answer?.ok) {
+      setWatchRow({ name, watched: true })
+      return
+    }
+    // Turned off since the popup opened: the page says what to do
+    if (answer?.error === 'off') {
+      openRemovalsFor('watch', name)
+      return
+    }
+    setWatchError(
+      answer?.error === 'full' ? (
+        <>
+          You watch {MAX_WATCHED} people, the most at once.{' '}
+          <BlueLink
+            href={removalsUrl}
+            onClick={e => {
+              e.preventDefault()
+              openRemovals()
+            }}
+          >
+            Stop watching someone first ↗
+          </BlueLink>
+        </>
+      ) : answer?.error === 'me' ? (
+        "That's you. Your own posts and comments are on History."
+      ) : (
+        "Watching didn't start. Try again."
+      ),
+    )
   }
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
 
@@ -642,11 +754,40 @@ function Popup() {
             <SecondaryActionBtn style={{ marginTop: 0 }} onClick={() => openRemovalsFor('u', watchable.name)}>
               You watch u/{watchable.name} · see their removals
             </SecondaryActionBtn>
+          ) : watchStep ? (
+            <div role="group" aria-label={`Watch u/${watchable.name}?`}>
+              <WatchTitle>Watch u/{watchable.name}?</WatchTitle>
+              <WatchText>
+                {WATCH_CONFIRM_SHORT_TEXT}{' '}
+                <BlueLink
+                  href={`${removalsUrl}?watch=${encodeURIComponent(watchable.name)}`}
+                  onClick={e => {
+                    e.preventDefault()
+                    openRemovalsFor('watch', watchable.name)
+                  }}
+                >
+                  More about watching ↗
+                </BlueLink>
+              </WatchText>
+              <WatchChoices>
+                <ActionBtn
+                  autoFocus
+                  disabled={watchStep === 'starting'}
+                  onClick={() => startWatching(watchable.name)}
+                >
+                  Watch
+                </ActionBtn>
+                <SecondaryActionBtn disabled={watchStep === 'starting'} onClick={() => setWatchStep(null)}>
+                  Cancel
+                </SecondaryActionBtn>
+              </WatchChoices>
+            </div>
           ) : (
-            <SecondaryActionBtn style={{ marginTop: 0 }} onClick={() => openRemovalsFor('watch', watchable.name)}>
+            <SecondaryActionBtn style={{ marginTop: 0 }} onClick={() => askToWatch(watchable.name)}>
               Watch u/{watchable.name}
             </SecondaryActionBtn>
           )}
+          {watchError && <WatchText role="status">{watchError}</WatchText>}
         </Card>
       )}
 
@@ -675,6 +816,7 @@ function Popup() {
             url={otherUrl}
           />
         )}
+        {newRemovals !== null && <RemovalsRow count={newRemovals} onOpen={openRemovals} url={removalsUrl} />}
         <SubsCardFooter>
           <MarkSeenLink
             href="#"

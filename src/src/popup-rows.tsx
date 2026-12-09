@@ -145,6 +145,34 @@ export function ToggleSwitch({ type, checked, onToggle }: {
   )
 }
 
+// A row of the list: what it's of, its pill, red while something there is
+// unseen, and where it goes, opened in a tab of its own
+function ListRow({ label, pill, active, url, title, onOpen }: {
+  label: string
+  pill: React.ReactNode
+  active: boolean
+  url: string
+  title?: string
+  onOpen: () => void
+}) {
+  const Pill = active ? UnseenPillActive : UnseenPill
+  return (
+    <SubRow
+      href={url}
+      target="_blank"
+      title={title}
+      onClick={e => {
+        e.preventDefault()
+        onOpen()
+      }}
+    >
+      <SubRowText>{label}</SubRowText>
+      <Pill>{pill}</Pill>
+      <SubRowChev className="sub-chev" aria-hidden="true">›</SubRowChev>
+    </SubRow>
+  )
+}
+
 export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
   thing: string
   isUser: boolean
@@ -152,8 +180,7 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
   totalStr?: string
   url: string
 }) {
-  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    e.preventDefault()
+  const open = () => {
     clearPendingNotification(notificationName(thing, isUser)).catch(() => {})
     markThingSeen(thing, isUser)
       .then(updateBadgeUnseenCount, () => {})
@@ -162,15 +189,23 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
         window.close()
       })
   }
+  return <ListRow label={thing} pill={totalStr ?? unseenCount} active={unseenCount > 0} url={url} onOpen={open} />
+}
 
-  const Pill = unseenCount > 0 ? UnseenPillActive : UnseenPill
-
+// The removals page's row (the user's ask, 12-09): the one place for the
+// removals of people watched and of what was read, its count the ones found
+// since the page last showed them, never on the toolbar's icon. Opening the
+// page sees them.
+export function RemovalsRow({ count, onOpen, url }: { count: number; onOpen: () => void; url: string }) {
   return (
-    <SubRow href={url} target="_blank" onClick={handleClick}>
-      <SubRowText>{thing}</SubRowText>
-      <Pill>{totalStr ?? unseenCount}</Pill>
-      <SubRowChev className="sub-chev" aria-hidden="true">›</SubRowChev>
-    </SubRow>
+    <ListRow
+      label="removed: watched & read"
+      pill={count}
+      active={count > 0}
+      url={url}
+      title="Posts and comments that moderators or Reddit removed, of people you watch and that you read"
+      onOpen={onOpen}
+    />
   )
 }
 

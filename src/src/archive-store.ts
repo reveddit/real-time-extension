@@ -1561,6 +1561,17 @@ export const removedOf = (authors: string[]): Promise<Map<string, number>> =>
               return counts
           })
 
+// How many removals were found after a time, comments (never a bare record)
+// and posts, a watched person's too: the popup's count of the removals found
+// since the removals page last showed them
+export const removalsSince = (since: number): Promise<number> =>
+    inTransaction('readonly', async (store, _threads, _stretches, posts) => {
+        const after = IDBKeyRange.lowerBound(since, true)
+        const comments = (await request(store.index(BY_REMOVED_AT).getAll(after))) as KeptComment[]
+        const postCount = await request(posts.index(BY_REMOVED_AT).count(after))
+        return comments.filter(kept => !kept.deletedAt).length + postCount
+    })
+
 // The known removals of these people, by their names in any case, comments
 // (never a bare record) and posts, for watching's weekly reads (Step 4's "The
 // author's deletion wins", archive-watch.ts). With no one named the store

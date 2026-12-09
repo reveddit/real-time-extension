@@ -496,6 +496,38 @@ describe('the removals page', () => {
         const { text } = await openRemovals()
         await vi.waitFor(() => expect(text()).toContain("This page couldn't read the copies just now."))
     })
+
+    // The popup's row counts the removals found since (the user's ask, 12-09)
+    it('notes when it showed the removals, from before it asked, and not while hidden', async () => {
+        await keepComments([comment('t1_a')])
+        await showCopies('t3_post', ['t1_a'], NOW, 'thread')
+        const before = Date.now()
+        const { words, document, storageChanged, __getLocalStorage } = await openRemovals()
+        await vi.waitFor(() => expect(words()).toHaveLength(1))
+        const seen = __getLocalStorage().archive_removals_seen
+        expect(seen).toBeGreaterThanOrEqual(before)
+        expect(seen).toBeLessThanOrEqual(Date.now())
+        // Read again in a hidden tab, as when Reddit limits reads: shown to no one
+        delete __getLocalStorage().archive_removals_seen
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        const reads = asked.filter(m => m.action === 'archive-removals').length
+        storageChanged({ rate_limit_last_hit: { newValue: Date.now() } }, 'local')
+        await vi.waitFor(() => expect(asked.filter(m => m.action === 'archive-removals')).toHaveLength(reads + 1))
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(__getLocalStorage().archive_removals_seen).toBeUndefined()
+    })
+
+    it.each([
+        ['off', { on: false }],
+        ['in a private window', { private: true }],
+        ['when the background doesn’t answer', { silent: true }],
+    ])('notes nothing %s', async (_, state) => {
+        Object.assign(background, state)
+        const { text, __getLocalStorage } = await openRemovals()
+        await vi.waitFor(() => expect(text()).toMatch(/Turn it on in options|Private windows keep no copies|couldn't read/))
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(__getLocalStorage().archive_removals_seen).toBeUndefined()
+    })
 })
 
 // Step 4's watching: the people watched, above the communities
@@ -616,8 +648,9 @@ describe('the people watched', () => {
                 'once a day, to check that Reddit still shows them to you. ' +
                 'Reddit limits how much an account reads, so these reads stay few: at most 6 pages ' +
                 'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
-                'only in this browser and shown only once moderators or Reddit remove them. Anything they delete ' +
-                "themselves is never kept. If Reddit stops showing u/AskAnswerer's profile, watching pauses: the " +
+                'only in this browser and shown only once moderators or Reddit remove them. One they delete ' +
+                'themselves is deleted from this browser too, once Reveddit Real-Time finds out. ' +
+                "If Reddit stops showing u/AskAnswerer's profile, watching pauses: the " +
                 'removals found so far stay, and everything else of theirs kept in this browser is deleted, with ' +
                 'nothing more kept until you start again.' +
                 'cancelwatch',
@@ -722,7 +755,7 @@ describe('the people watched', () => {
 
     it('shows a paused person’s state line, and starts them again with no confirmation', async () => {
         background.people = [{ name: 'someone', since: NOW - DAY, paused: NOW - HOUR }]
-        const { text, button, dialog } = await openRemovals()
+        const { text, button, dialog, items } = await openRemovals()
         await vi.waitFor(() =>
             expect(text()).toContain(
                 "Reddit doesn't show u/someone's profile now. The removals found before stay, though one they " +
@@ -730,10 +763,26 @@ describe('the people watched', () => {
                     'nothing more is kept until you start again.',
             ),
         )
+        // No read is coming, so not "not read yet"
+        expect(items()[0]).toMatch(/^u\/someone 0 removedReddit doesn't show/)
         button('Start again').click()
         await vi.waitFor(() => expect(button('Start again')).toBeUndefined())
         expect(dialog()).toBeUndefined()
         expect(asked).toContainEqual({ action: 'archive-watch', op: 'start', name: 'someone' })
+        await vi.waitFor(() => expect(items()).toEqual(['u/someone 0 removed · not read yet', 'all communities']))
+    })
+
+    it('says when a paused person was last read, as for anyone', async () => {
+        background.people = [
+            { name: 'someone', since: NOW - DAY, paused: NOW - HOUR },
+            { name: 'other', since: NOW - DAY, readAt: NOW - 2 * HOUR, paused: NOW - HOUR },
+        ]
+        const { items } = await openRemovals()
+        await vi.waitFor(() => expect(items()).toHaveLength(2))
+        expect(items().map(item => item.split("Reddit doesn't")[0])).toEqual([
+            'u/someone 0 removed',
+            'u/other 0 removed · read 2 hours ago',
+        ])
     })
 
     it.each([
