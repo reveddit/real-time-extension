@@ -827,7 +827,7 @@ describe('a thread page’s post', () => {
         ).toEqual(['t1_a'])
     })
 
-    it('reads a post the page draws after it loads, at its next save', async () => {
+    it('reads a post the page draws after it loads as the slice of reading it came with ends, and keeps it with the next save', async () => {
         await open(THREAD, commentTree([]))
         expect(postsSent()).toEqual([])
         const box = document.createElement('div')
@@ -839,8 +839,8 @@ describe('a thread page’s post', () => {
         tree.append(...more.childNodes)
         await vi.advanceTimersByTimeAsync(50)
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
-        // Read at the save the late comment started: one wait after the arrival's own
-        expect(postsSent()).toEqual([{ ...expected, seen: LOADED + 60 + 2 * SEND_EVERY_MS }])
+        // Found as the late comment's slice ended, sent with the save it started
+        expect(postsSent()).toEqual([{ ...expected, seen: LOADED + 60 + SEND_EVERY_MS }])
     })
 })
 
@@ -1216,20 +1216,39 @@ describe('a thread page’s removed post', () => {
         expect(postsSent()).toHaveLength(1)
     })
 
-    it('goes by the banner Reddit drew on the post before new reddit’s next page took its place: nothing kept, nothing asked as it’s left', async () => {
+    // The banner's copy asked for as Reddit draws it (the user, 12-09)
+    it('goes by the banner Reddit drew on the post before new reddit’s next page took its place: asked at once, nothing kept, nothing more asked as it’s left', async () => {
         showing(keptCopy())
         await open(THREAD, newPost() + commentTree([comment('t1_a')]), { firstSave: false })
+        expect(asked()).toEqual([])
         const banner = document.createElement('div')
         banner.setAttribute('slot', 'post-removed-banner')
         banner.textContent = BANNER
         document.querySelector('shreddit-post').append(banner)
         await vi.advanceTimersByTimeAsync(0)
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
+        expect(part('.label').textContent).toBe('Removed or held for review')
         await nextNewRedditPage()
         expect(sentOf('archive-save')).toEqual([
             expect.objectContaining({ comments: [expect.objectContaining({ id: 't1_a' })] }),
         ])
         expect(postsSent()).toEqual([])
-        expect(asked()).toEqual([])
+        expect(asked()).toHaveLength(1)
+    })
+
+    // Its copy comes with the page, never with the first save (the user, 12-09)
+    it.each([
+        ['under the moderators’ title, red', () => newPost({ postTitle: STAND_IN, text: undefined }), true, 'Removed by moderators'],
+        ['under Reddit’s banner alone, grey', () => newPost({ banner: BANNER }), false, 'Removed or held for review'],
+    ])('asks for the copy of a post %s at once, before the first save of what the page read', async (_, post, removed, label) => {
+        showing(keptCopy(removed ? { removedAt: LOADED } : {}))
+        await open(THREAD, post() + commentTree([comment('t1_a')]), { firstSave: false })
+        expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed }])
+        expect(part('.label').textContent).toBe(label)
+        expect(sentOf('archive-save')).toEqual([])
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+        expect(sentOf('archive-save').flatMap(m => m.comments.map(c => c.id))).toEqual(['t1_a'])
+        expect(asked()).toHaveLength(1)
     })
 
     it('asks again in a minute when the background has answered enough of the tab’s asks, and only then', async () => {

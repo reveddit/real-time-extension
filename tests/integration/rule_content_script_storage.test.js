@@ -121,15 +121,17 @@ describe("the archive's page code", () => {
         const { startArchive, SEND_EVERY_MS } = await import('../../src/src/archive-page')
         await startArchive(true)
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 100)
-        // It asks what's kept for the thread at once, and again once its reading
-        // settles (Phase 2): messages too
+        // It asks what's kept for the thread at once, about the tombstone as
+        // the slice that read it ends (12-09), what's kept again once its
+        // reading settles (Phase 2), and saves and drops with its first send:
+        // messages too
         expect(sent).toEqual([
             'archive-state',
             'archive-kept',
+            'archive-show',
             'archive-kept',
             'archive-save',
             'archive-drop',
-            'archive-show',
         ])
         for (const write of writes) expect(write).not.toHaveBeenCalled()
         expect(indexedDB.open).not.toHaveBeenCalled()

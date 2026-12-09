@@ -2,8 +2,9 @@
 // archive shows on a Reddit page from its own store comes with the page's
 // arrival, or as soon as Reddit draws what it goes with, never after a wait
 // for a minute's asks or for a check of Reddit's pages. A moderator's
-// tombstone is asked about with the page's first send of what it read
-// (archive-page.ts SEND_EVERY_MS), so its copy comes then.
+// tombstone, Reddit's mark and a thread's post are asked about as soon as the
+// page reads them, never with its first save of what it read (archive-page.ts
+// SEND_EVERY_MS; the user, 12-09).
 //
 // Each row is one way a copy comes to show, on the real page code
 // (archive-page.ts) wired to the real background (archive-background.ts) and
@@ -22,8 +23,11 @@ import {
     THREAD,
     CREATED_MS,
     comment,
+    commentTree,
+    postElement,
     thread,
     oldComment,
+    oldPost,
     oldThread,
     listed,
     oldListing,
@@ -31,7 +35,7 @@ import {
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { ASKED_PER_MINUTE, handleArchiveMessage, _resetArchiveBackground } from '../../src/src/archive-background'
 import { _resetArchiveCheck } from '../../src/src/archive-check'
-import { keepComments, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import { keepComments, keepPosts, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
 
 const { startArchive, _resetArchivePage, SEND_EVERY_MS } = await import('../../src/src/archive-page')
 const { KEPT_COPY } = await import('../../src/src/archive-fill')
@@ -47,6 +51,17 @@ const record = (id, parent = POST) => ({
     html: `<p>Words of ${id}</p>`,
     seen: CREATED_MS + 1000,
 })
+// The thread's post, kept from an earlier visit
+const POST_RECORD = {
+    id: POST,
+    subreddit: 'pics',
+    author: 'op',
+    created: CREATED_MS - 60 * 1000,
+    title: 'Why did the Romans build roads?',
+    html: '<p>Words of the post</p>',
+    seen: CREATED_MS + 1000,
+}
+const postCopy = () => document.querySelector(`[data-rev-post="${POST}"]`)
 const missing = n => Array.from({ length: n }, (_, i) => record(`t1_m${i.toString(36)}`))
 // A community's comment page (archive-listing.ts), and a comment read there
 // minutes before CREATED_MS, with no parent, as the listing gives none
@@ -86,15 +101,69 @@ const ROWS = [
         shown: () => !!document.querySelector(`.thing.comment > .entry .${KEPT_COPY}`),
     },
     {
-        way: 'a moderator’s tombstone, with the first send, on a thread missing more comments than a minute’s asks',
+        way: 'a moderator’s tombstone, at the page’s arrival',
+        kept: [record('t1_tomb')],
+        page: () => thread([comment('t1_live'), comment('t1_tomb', { kind: 'removed' })]),
+        within: 100,
+        shown: () => !!document.querySelector(`shreddit-comment[thingid="t1_tomb"] .${KEPT_COPY}`),
+    },
+    {
+        way: 'a moderator’s tombstone, at the page’s arrival, on a thread missing more comments than a minute’s asks',
         kept: [...missing(ASKED_PER_MINUTE + 1), record('t1_tomb')],
         page: () =>
             thread([
                 comment('t1_live'),
                 comment('t1_tomb', { kind: 'removed', replies: comment('t1_reply', { parent: 't1_tomb' }) }),
             ]),
-        within: SEND_EVERY_MS + 500,
+        // The background shows the missing copies first, in the store's turn,
+        // which fake time here steps through slowly: still far under the
+        // first save's wait
+        within: 500,
         shown: () => !!document.querySelector(`shreddit-comment[thingid="t1_tomb"] .${KEPT_COPY}`),
+    },
+    {
+        way: 'Reddit’s mark on a thread’s comment, at the page’s arrival',
+        kept: [record('t1_red')],
+        page: () => thread([comment('t1_red', { kind: 'reddit' }), comment('t1_live')]),
+        within: 100,
+        shown: () => !!document.querySelector(`shreddit-comment[thingid="t1_red"] .${KEPT_COPY}`),
+    },
+    {
+        way: 'a thread’s post under the moderators’ title, at the page’s arrival',
+        kept: [record('t1_live')],
+        posts: [POST_RECORD],
+        page: () =>
+            postElement(POST, { author: 'op', postTitle: '[ Removed by moderator ]' }) + commentTree([comment('t1_live')]),
+        within: 100,
+        shown: () => !!postCopy(),
+    },
+    {
+        way: 'old reddit’s post holding "[removed]", at the page’s arrival',
+        old: true,
+        kept: [record('t1_live')],
+        posts: [POST_RECORD],
+        page: () =>
+            oldThread([oldComment('t1_live')], {
+                postThing: oldPost(POST, { title: 'Why did the Romans build roads?', boxText: '<em>[removed]</em>' }),
+            }),
+        within: 100,
+        shown: () => !!postCopy(),
+    },
+    {
+        way: 'a thread’s post under Reddit’s banner alone, as Reddit draws it after the post read live',
+        kept: [record('t1_live')],
+        posts: [POST_RECORD],
+        page: () => thread([comment('t1_live')]),
+        before: async () => {
+            await run(SEND_EVERY_MS + 500)
+            expect(postCopy()).toBeNull()
+            const banner = document.createElement('div')
+            banner.setAttribute('slot', 'post-removed-banner')
+            banner.textContent = 'Sorry, this post has been removed by the moderators of r/pics.'
+            document.querySelector('shreddit-post').append(banner)
+        },
+        within: 100,
+        shown: () => !!postCopy(),
     },
     {
         way: 'a comment the thread no longer shows, again when Reddit draws the tree anew while its check runs',
@@ -165,8 +234,9 @@ describe('a kept copy shows at once', () => {
 
     it.each(ROWS.map(row => [row.way, row]))(
         '%s',
-        async (_, { old, path = THREAD, kept, page, before, within, shown }) => {
+        async (_, { old, path = THREAD, kept, posts, page, before, within, shown }) => {
             await keepComments(kept)
+            if (posts) await keepPosts(posts, 'thread')
             const url = `https://${old ? 'old' : 'www'}.reddit.com${path}`
             const sender = { tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url }
             browserMock.runtime.sendMessage = async message => {

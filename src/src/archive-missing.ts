@@ -787,6 +787,21 @@ export class MissingComments {
         if (!this.stopped) this.render()
     }
 
+    // A comment shown missing that Reddit drew after all as a tombstone, which
+    // the page fills with its copy at once (archive-page.ts): its placed copy
+    // comes down first, as the next count would take it, so the comment never
+    // shows twice
+    drawn(id: string) {
+        const entry = this.shown.get(id)
+        if (!entry || (entry.at === entry.host && !entry.inNote)) return
+        removeKeptCopies([id])
+        this.shown.delete(id)
+        this.told = ''
+        this.deletedFound = 0
+        this.liveFound = 0
+        if (!this.stopped) this.render()
+    }
+
     // Copies of comments a check found live: down with no line, their replies
     // left where they were (removeKeptCopies), and off the note's list. Not
     // shown again while the record says live (missingCandidates).

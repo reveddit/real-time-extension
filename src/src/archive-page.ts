@@ -203,7 +203,11 @@ let met = new WeakSet<Element>()
 
 // One page arrival's watch: comments are read in idle slices as they reach the
 // page, and what's read goes to the background every few seconds, and at once
-// when the tab is hidden or the next arrival starts.
+// when the tab is hidden or the next arrival starts. What it finds removed is
+// asked about at once, so its copy comes with the page (the user, 12-09; the
+// rule of 12-02 that kept copies show at once): a moderator's tombstone or
+// Reddit's mark as the slice that reads it ends, and the post as soon as it
+// shows removed, under a banner alone or deleted.
 class Arrival {
     readonly path = window.location.pathname
     stopped = false
@@ -218,15 +222,17 @@ class Arrival {
     // banner Reddit draws just after the post counts, and on new reddit again
     // when Reddit adds to the post later; a batch that finds it gone from the
     // page, as when new reddit's next page took its place, goes by its last
-    // read. What it shows is acted on as a batch goes: read live, it's kept
-    // with the comments; shown removed, by the moderators' mark, by Reddit's
-    // own with its author kept, the ask naming its mark and the edit the page
-    // shows, which the background weighs ("Reddit's own removals"), or by a
-    // banner alone, its copy is asked for and drawn under it, an ask the
-    // background puts off counting as not made, and under the moderators'
-    // mark with its author gone the ask says so, as a watched person's copy
-    // then goes instead (finding 174); deleted by its author, its copy goes.
-    // Only after a live read does a later batch act again: once a removal, a
+    // read. Read live, it's kept with the comments as a batch goes, read
+    // again then; anything else is acted on at once, as it's found or Reddit
+    // adds to it, and again as each batch goes while it waits: shown removed,
+    // by the moderators' mark, by Reddit's own with its author kept, the ask
+    // naming its mark and the edit the page shows, which the background
+    // weighs ("Reddit's own removals"), or by a banner alone, its copy is
+    // asked for and drawn under it, an ask the background puts off counting
+    // as not made, and under the moderators' mark with its author gone the
+    // ask says so, as a watched person's copy then goes instead (finding
+    // 174); deleted by its author, its copy goes.
+    // Only after a live read does a later read act again: once a removal, a
     // banner or a deletion is acted on, or a read made nothing of the post,
     // later reads change nothing. Reddit's own removal with its author gone
     // drops only a watched person's copy, as their deletion.
@@ -310,18 +316,31 @@ class Arrival {
         this.readPost()
         this.postDue = true
         // Reddit adding to the post, as a banner, on new reddit: read again,
-        // and acted on once it read live
+        // and acted on before anything was, or once it read live
         if (this.isNewReddit) {
             this.postWatch = new MutationObserver(() => {
                 if (this.stopped) return
                 this.readPost()
-                if (this.postDone !== 'live') return
-                this.postDue = true
+                if (this.postDone === 'live') this.postDue = true
+                else if (this.postDone) return
+                this.askPost()
                 this.sendSoon()
             })
             this.postWatch.observe(el, { childList: true })
         }
+        this.askPost()
         this.sendSoon()
+    }
+
+    // The post acted on at once unless it reads live (postNow): its copy
+    // asked for, or dropped as its author's deletion. Read live, it waits for
+    // the batch, which reads it again, so a banner Reddit draws just after it
+    // counts.
+    private askPost() {
+        if (this.stopped || !this.postDue || !this.postEl) return
+        this.readPost()
+        const state = this.postRead?.state
+        if (state && state !== 'live') this.postNow(true)
     }
 
     // The post's read, only while it's on the page
@@ -415,9 +434,13 @@ class Arrival {
                 if (el.isConnected) this.look(el, seen)
                 if (performance.now() >= until) break
             }
+            this.askTombstones()
             this.sendSoon()
             this.readSoon()
-            if (!this.queue.size) this.missing.soon()
+            if (!this.queue.size) {
+                this.lookAtPost(Date.now())
+                this.missing.soon()
+            }
         })
     }
 
@@ -509,21 +532,25 @@ class Arrival {
             ids.forEach(id => this.toDrop.delete(id))
             message({ action: ARCHIVE_DROP, post: this.ctx.post, ids })
         }
-        if (ask && this.toAsk.size && Date.now() >= this.askAfter) {
-            const ids = [...this.toAsk.keys()].slice(0, MAX_ASKED)
-            for (const id of ids) {
-                this.asking.set(id, this.toAsk.get(id)!)
-                this.toAsk.delete(id)
-            }
-            const marked = ids.filter(id => this.marks.has(id))
-            const reddit = marked.length
-                ? { reddit: Object.fromEntries(marked.map(id => [id, this.marks.get(id)])) }
-                : {}
-            message({ action: ARCHIVE_SHOW, post: this.ctx.post, ids, ...reddit }).then(answer =>
-                this.answered(ids, answer),
-            )
-        }
+        if (ask) this.askTombstones()
         this.sendSoon()
+    }
+
+    // The copies of the tombstones and Reddit's marks read, asked for at once
+    // (readSoon), and with each send while some wait for the background's
+    // turn
+    private askTombstones() {
+        if (this.stopped || !this.toAsk.size || Date.now() < this.askAfter) return
+        const ids = [...this.toAsk.keys()].slice(0, MAX_ASKED)
+        for (const id of ids) {
+            this.asking.set(id, this.toAsk.get(id)!)
+            this.toAsk.delete(id)
+        }
+        const marked = ids.filter(id => this.marks.has(id))
+        const reddit = marked.length ? { reddit: Object.fromEntries(marked.map(id => [id, this.marks.get(id)])) } : {}
+        message({ action: ARCHIVE_SHOW, post: this.ctx.post, ids, ...reddit }).then(answer =>
+            this.answered(ids, answer),
+        )
     }
 
     private answered(ids: string[], answer: { copies?: ShownCopy[]; later?: string[] } | undefined) {
@@ -557,6 +584,7 @@ class Arrival {
         ) {
             return
         }
+        this.missing.drawn(copy.id)
         fillTombstone(tombstone as HTMLElement, copy)
     }
 

@@ -475,6 +475,42 @@ describe('tombstones on new reddit', () => {
         expect(tombstone('t1_removed').querySelector('details').hasAttribute('open')).toBe(true)
     })
 
+    // Its copy comes with the page, never with the first save of what the
+    // page read (the user, 12-09; the rule of 12-02, rule_copies_at_once)
+    it('asks about a moderator’s tombstone and Reddit’s mark as the slice that read them ends, before the first save', async () => {
+        answers['archive-show'] = ({ ids }) => ({
+            ok: true,
+            copies: ids.map(id => ({ ...copy, id })),
+            later: [],
+        })
+        await open(
+            THREAD,
+            thread([comment('t1_removed', { kind: 'removed' }), comment('t1_red', { kind: 'reddit' }), comment('t1_live')]),
+            { wait: false },
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        expect(sentOf('archive-show')).toEqual([
+            { action: 'archive-show', post: POST, ids: ['t1_removed', 't1_red'], reddit: { t1_red: NOT_EDITED } },
+        ])
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+        expect(keptCopyOf('t1_red')).toBeTruthy()
+        expect(sentOf('archive-save')).toEqual([])
+        await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
+        expect(savedIds()).toEqual(['t1_live'])
+        expect(sentOf('archive-show')).toHaveLength(1)
+    })
+
+    // A tombstone Reddit adds later, as its "more replies" brings it
+    it('asks about a tombstone Reddit adds later as the slice that reads it ends', async () => {
+        withCopy()
+        await open(THREAD, thread([comment('t1_a')]))
+        expect(sentOf('archive-show')).toEqual([])
+        addToTree(comment('t1_removed', { kind: 'removed', parent: 't1_a' }))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(sentOf('archive-show')).toEqual([{ action: 'archive-show', post: POST, ids: ['t1_removed'] }])
+        expect(keptCopyOf('t1_removed')).toBeTruthy()
+    })
+
     // Reddit's own removal ("Reddit's own removals" in
     // SUBREDDIT-REMOVALS-PLAN-2026-12.md): asked about as a removal is, naming
     // the edit each one's row shows, for the background's edit rule
@@ -1455,6 +1491,24 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
     const unsettledShows = shown =>
         (answers['archive-show'] = ({ ids, unsettled }) =>
             unsettled ? shown(ids) : { ok: true, copies: [], later: [] })
+
+    // Its tombstone filled at once (12-09), before the next count could take
+    // the placed copy down: the comment never shows twice
+    it('takes down the copy of a comment shown missing as Reddit draws its tombstone, which takes the copy at once', async () => {
+        keptHere({ id: 't1_gone', parent: POST }, { id: 't1_a', parent: POST })
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(copyOf), later: [] })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(hostOf('t1_gone')).toBeTruthy()
+        addToTree(comment('t1_gone', { kind: 'removed' }))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(placed('t1_gone')).toBeNull()
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(1)
+        expect(keptCopyOf('t1_gone')).toBeTruthy()
+        await settled()
+        expect(document.querySelectorAll(`.${KEPT_COPY}`)).toHaveLength(1)
+        expect(keptCopyOf('t1_gone')).toBeTruthy()
+    })
 
     it('shows the copy of a comment the thread no longer shows at once, in its place, and checks it on its own', async () => {
         keptHere({ id: 't1_gone', parent: 't1_a' }, { id: 't1_a', parent: POST })

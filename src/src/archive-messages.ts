@@ -161,7 +161,8 @@ export const REMOVALS_SEEN_KEY = 'archive_removals_seen'
 // Most comments in one save, and most tombstones in one question
 export const MAX_SAVE_BATCH = 100
 // How often a page sends what it read: every few seconds while it reads, and
-// at once when its tab is hidden or it's left
+// at once when its tab is hidden or it's left. A thread page's asks for the
+// copies of what it finds removed go at once (archive-page.ts).
 export const SEND_EVERY_MS = 3000
 export const MAX_ASKED = 50
 // Removals the removals page shows at a time
