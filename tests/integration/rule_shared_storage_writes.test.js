@@ -164,6 +164,14 @@ const turns = async (n = 20) => {
     for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve))
 }
 
+// The promise, but no longer than ms of real time
+const within = (promise, ms = 2000) => {
+    let timer
+    return Promise.race([promise, new Promise(resolve => (timer = setTimeout(resolve, ms)))]).finally(() =>
+        clearTimeout(timer),
+    )
+}
+
 // The read a row holds: the nth read, once the row starts, that takes in one
 // of its keys. It's answered with what was stored when it was made, once
 // until() is done.
@@ -177,6 +185,7 @@ const holdingReads = area => {
         if (held && !held.reached && (!names || names.some(name => held.keys.includes(name)))) {
             if (++held.seen === held.nth) {
                 held.reached = true
+                held.reach()
                 const stored = get.call(area, keys)
                 return held
                     .until()
@@ -194,22 +203,30 @@ const holdingReads = area => {
 // first runs to its nth read of the object, then second runs while that read
 // waits, so both start before either writes. A second that waits its turn
 // behind first doesn't finish meanwhile, and the read goes on after a while.
+// The waits for the read and for both writers go by those events, under a cap
+// in real time, not by a count of turns: a www row's first writer waits on a
+// real timer before it saves (its answer's cookies, 0 ms in tests), and how
+// many turns pass meanwhile is the machine's: a few dozen here, over 400 on CI
+// once (12-09).
 const overlap = async ({ keys, nth = 1, first, second }) => {
     let secondDone = null
+    let reach
+    const reached = new Promise(resolve => (reach = resolve))
     held = {
         keys: [].concat(keys),
         nth,
         seen: 0,
         reached: false,
+        reach,
         until: () => {
             secondDone = Promise.resolve().then(second)
             return Promise.race([secondDone.then(turns, turns), turns(100)])
         },
     }
     const firstDone = Promise.resolve().then(first)
-    await Promise.race([firstDone.then(turns, turns), turns(400)])
+    await within(Promise.race([reached, firstDone.then(turns, turns)]))
     expect(held.reached, "the first writer's read of the object").toBe(true)
-    await Promise.race([Promise.allSettled([firstDone, secondDone]), turns(400)])
+    await within(Promise.allSettled([firstDone, secondDone]))
     // And the writes neither waits for, such as a follow's save
     await turns()
     held = null
