@@ -387,7 +387,7 @@ describe('a person’s profile page, kept while the profiles switch is on', () =
 
     it('drops the copy of a comment it lists erased, as a thread page does, and only the person’s', async () => {
         await keepComments([record(103), record(102), record(101, { author: 'someone_else' })])
-        await load(profileFeed([card(104), card(103, { text: '[deleted]' }), card(102, { html: '<p> </p>' })]))
+        await load(profileFeed([card(104), card(103, { text: '[deleted]' }), card(102, { text: '[Removed]' })]))
         const kept = await comments()
         expect(kept).not.toHaveProperty(idOf(103))
         expect(kept).not.toHaveProperty(idOf(102))
@@ -401,6 +401,35 @@ describe('a person’s profile page, kept while the profiles switch is on', () =
             ),
         ).toEqual({ ok: true, dropped: 0 })
         expect((await comments())[idOf(101)]).toMatchObject({ html: `<p>${wordsOf(101)}</p>` })
+    })
+
+    // P1 of review-0601, and the user's rule of 12-08: an author's erasure is
+    // followed only where the page makes it certain. No save shows how a card
+    // draws a comment Reddit removed, so Reddit's stand-in in its words, or no
+    // words, may be Reddit's removal as much as its author's erasure: the copy
+    // stays as it was, a known removal of Reddit's included
+    it('leaves the copy of a comment whose card shows Reddit’s stand-in in its words, or no words, as it was', async () => {
+        await keepComments([record(103), record(102)])
+        const removedAt = NOW - HOUR / 2
+        await showCopies(POST, [idOf(103)], removedAt, 'listing', new Map([[idOf(103), true]]))
+        await load(
+            profileFeed([
+                card(104),
+                card(103, { text: '[ Removed by Reddit ]' }),
+                card(102, { html: '<p> </p><div><br></div>' }),
+            ]),
+        )
+        const kept = await comments()
+        expect(kept[idOf(103)]).toMatchObject({
+            html: `<p>${wordsOf(103)}</p>`,
+            removedAt,
+            how: 'listing',
+            byReddit: true,
+        })
+        expect(kept[idOf(103)]).not.toHaveProperty('profileOnly')
+        expect(kept[idOf(102)]).toMatchObject({ html: `<p>${wordsOf(102)}</p>`, readAt: NOW - HOUR })
+        expect(kept[idOf(104)]).toMatchObject({ profileOnly: 'visit' })
+        expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
     })
 
     it('starts when the switch is turned on, reading the cards already there, and stops when it’s turned off', async () => {

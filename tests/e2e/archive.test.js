@@ -2001,8 +2001,9 @@ test.describe('watching a person', () => {
         const page = await openPage('removals.html')
         await expect(
             page.getByText(
-                "Reddit doesn't show u/SomeOne's profile now. Everything of theirs kept in this browser was deleted, " +
-                    'and nothing more is kept until you start again.',
+                "Reddit doesn't show u/SomeOne's profile now. The removals found before stay, though one they " +
+                    'delete later may still show. Everything else of theirs kept in this browser was deleted, and ' +
+                    'nothing more is kept until you start again.',
             ),
         ).toBeVisible()
         await expect(page.getByRole('button', { name: 'Start again' })).toBeVisible()
@@ -2250,8 +2251,9 @@ test.describe('watching a person', () => {
         const page = await openPage('removals.html')
         await expect(
             page.getByText(
-                "Reddit doesn't show u/SomeOne's profile now. Everything of theirs kept in this browser was deleted, " +
-                    'and nothing more is kept until you start again.',
+                "Reddit doesn't show u/SomeOne's profile now. The removals found before stay, though one they " +
+                    'delete later may still show. Everything else of theirs kept in this browser was deleted, and ' +
+                    'nothing more is kept until you start again.',
             ),
         ).toBeVisible()
     })

@@ -583,12 +583,14 @@ export const watchConfirmText = (name: string) =>
     'Reddit limits how much an account reads, so these reads stay few: at most 6 pages an hour for ' +
     'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
     'browser and shown only once moderators or Reddit remove them. Anything they delete themselves is never ' +
-    `kept. If Reddit stops showing u/${name}'s profile, watching pauses, and everything of theirs kept in this ` +
-    'browser is deleted, with nothing more kept until you start again.'
-// A paused person's state line
+    `kept. If Reddit stops showing u/${name}'s profile, watching pauses: the removals found so far stay, and ` +
+    'everything else of theirs kept in this browser is deleted, with nothing more kept until you start again.'
+// A paused person's state line, which says what it can't know: no read
+// follows the removals that stay (archive-watch.ts pause)
 export const watchPausedText = (name: string) =>
-    `Reddit doesn't show u/${name}'s profile now. Everything of theirs kept in this browser was deleted, and ` +
-    'nothing more is kept until you start again.'
+    `Reddit doesn't show u/${name}'s profile now. The removals found before stay, though one they delete ` +
+    'later may still show. Everything else of theirs kept in this browser was deleted, and nothing more is ' +
+    'kept until you start again.'
 // The notification of removals a watch read or check found (archive-watch.ts,
 // Step 4's "Notifications"): its id, the person's name after this, which no
 // account's notification shares, as no Reddit name has a colon; and what it

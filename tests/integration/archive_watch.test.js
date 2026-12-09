@@ -2,7 +2,8 @@
 // as the background keeps it: the list in local storage, never sync storage,
 // 10 at most and never the person signed in; the mark every copy of theirs
 // takes, at the watch's start and as it's kept, which stays after the watch
-// stops; nothing of a paused person's kept from any page; their profile pages
+// stops; nothing of a paused person's kept anew from any page, while their
+// known removals kept from before the pause are read as anyone's; their profile pages
 // kept whatever the profiles switch says; a stop that deletes only the copies
 // kept only while watching; and forgetting a person's copies. Who may ask is
 // the identity rule's (rule_archive_identity.test.js), and the page that asks
@@ -24,7 +25,15 @@ import {
     keepUnderCap,
     pruneArchiveDaily,
 } from '../../src/src/archive-background'
-import { archiveUsage, clearArchive, closeArchiveStore, keepComments, showCopies, showPost } from '../../src/src/archive-store'
+import {
+    archiveUsage,
+    clearArchive,
+    closeArchiveStore,
+    keepComments,
+    keepPosts,
+    showCopies,
+    showPost,
+} from '../../src/src/archive-store'
 import { EDIT_UNSHOWN, EDITED_UNTIMED } from '../../src/src/archive-messages'
 
 const WWW = 'https://www.reddit.com'
@@ -329,6 +338,28 @@ describe('a paused person', () => {
         })
         expect(await fromProfile([comment('t1_f', { post: 't3_f' })])).toEqual({ ok: false, error: 'off' })
         expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_m', 't1_o'])
+    })
+
+    // A pause keeps their known removals (W1 of review-0601, the user's pick,
+    // 12-08), which pages read as anyone's: one shown live again is back, one
+    // a read from before the removal shows stays removed, and nothing new of
+    // theirs is kept
+    it('reads their known removals kept from before the pause as anyone’s, keeping nothing new', async () => {
+        const removedAt = NOW - HOUR / 2
+        await keepComments([comment('t1_r', { seen: NOW - HOUR }), comment('t1_s', { seen: NOW - HOUR })])
+        await showCopies(POST, ['t1_r', 't1_s'], removedAt, 'thread')
+        await keepPosts([post('t3_r', { seen: NOW - HOUR })], 'thread')
+        await showPost('t3_r', true, removedAt)
+        await fromThread([comment('t1_r'), comment('t1_s', { seen: NOW - HOUR }), comment('t1_n')])
+        await fromNewPosts([post('t3_r'), post('t3_n')])
+        const comments = await stored('comments')
+        expect(Object.keys(comments).sort()).toEqual(['t1_r', 't1_s'])
+        expect(comments.t1_r).not.toHaveProperty('removedAt')
+        expect(comments.t1_r.readAt).toBe(NOW - 1000)
+        expect(comments.t1_s).toMatchObject({ removedAt, how: 'thread' })
+        const posts = await stored('posts')
+        expect(Object.keys(posts)).toEqual(['t3_r'])
+        expect(posts.t3_r).not.toHaveProperty('removedAt')
     })
 
     it('is kept from again once started again', async () => {

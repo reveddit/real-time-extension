@@ -27,7 +27,7 @@ import {
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
 import { message } from './archive-missing'
-import { wordsOf } from './archive-words'
+import { isStandInOrBlank, wordsOf } from './archive-words'
 import { cardRedditMark, drawCardCopy, listedPost, MarkedCards } from './archive-posts'
 import { fillOldRedditTombstone } from './archive-fill'
 import { pageRenderedAt, RES_PAGE_MARKER } from './archive-listing'
@@ -80,6 +80,9 @@ const newRedditComment = (el: Element, owner: string, seen: number): CommentRead
     const author = profileCommentAuthor(el)
     if (!sameName(author, owner) || newRedditMarkedRemoved(el, id)) return undefined
     const box = el.querySelector(config.profileWordsIds.map(name => `[id="${name}"]`).join(', '))
+    // Reddit's stand-in in the words, or none: no save shows how a card draws
+    // a comment Reddit removed, so its copy is neither shown nor dropped
+    if (box && isStandInOrBlank(box)) return undefined
     const html = wordsOf(box, true, author)
     if (html === 'erased') return { erased: id }
     const created = utcMs(el.querySelector('faceplate-timeago')?.getAttribute('ts'))

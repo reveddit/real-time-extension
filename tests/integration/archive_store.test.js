@@ -28,6 +28,7 @@ import {
     showProfilePosts,
     listingGaps,
     postsGaps,
+    removedOf,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -809,6 +810,35 @@ describe('forgetting copies (the removals page)', () => {
         expect(await forgetCopies({ community: 'wanted' })).toEqual(['t1_b'])
         expect(Object.keys(await stored())).toEqual(['t1_a'])
         expect((await threads()).t3_x).toMatchObject({ count: 1 })
+    })
+
+    // As a watch pauses (archive-watch.ts pause; W1 of review-0601, the
+    // user's pick, 12-08): what removedOf counts stays. A bare record names no
+    // one, so it isn't theirs.
+    it('deletes all of a person’s but their known removals, one gone missing included', async () => {
+        await keepComments([
+            comment('t1_live'),
+            comment('t1_removed'),
+            comment('t1_gone'),
+            comment('t1_bare'),
+            comment('t1_under', { parent: 't1_bare', author: 'other' }),
+            comment('t1_other', { author: 'other' }),
+        ])
+        await showCopies('t3_post', ['t1_removed'], NOW, 'thread')
+        await showCopies('t3_post', ['t1_gone'], NOW)
+        await dropCopies('t3_post', ['t1_bare'], NOW)
+        const post = id => ({ id, subreddit: 'pics', author: 'someone', created: NOW - DAY, title: 'A title', seen: NOW })
+        await keepPosts([post('t3_live'), post('t3_removed')], 'thread')
+        await showPost('t3_removed', true, NOW)
+        expect((await forgetCopies({ author: 'SomeOne', removalsStay: true })).sort()).toEqual([
+            't1_gone',
+            't1_live',
+            't3_live',
+        ])
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_bare', 't1_other', 't1_removed', 't1_under'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_removed'])
+        expect(await archiveUsage()).toMatchObject({ comments: 3, posts: 1 })
+        expect(await removedOf(['someone'])).toEqual(new Map([['someone', 2]]))
     })
 })
 

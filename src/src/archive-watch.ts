@@ -991,13 +991,16 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
 }
 
 // A person Reddit no longer shows is paused: listed still, counted in the 10,
-// with their state line, and read no more until started again. Everything of
-// theirs kept here goes at once, posts and comments, page copies too, as
-// "Forget their copies" deletes (ARCHIVE_FORGOTTEN, never ARCHIVE_DROPPED,
-// which says its author deleted it): what stayed would need reads a pause
-// forbids. Only the watch that was read, in the turn that pauses it, with the
-// archive still on; keeping skips a paused person's items from then on
-// (archive-store.ts WatchMarks).
+// with their state line, and read no more until started again. Their known
+// removals stay, as an empty profile can be Reddit removing all they wrote
+// (review-0601 W1); everything else of theirs kept here goes at once, posts
+// and comments, page copies too, as "Forget their copies" deletes
+// (ARCHIVE_FORGOTTEN, never ARCHIVE_DROPPED, which says its author deleted
+// it). No read follows what stays, so one they delete later shows until a
+// page shows its deletion, as their state line says (the user, 12-08: no
+// reads to find an author's deletion). Only the watch that was read, in the
+// turn that pauses it, with the archive still on; keeping takes nothing new
+// of a paused person's from then on (archive-store.ts WatchMarks).
 const pause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>, why: string) => {
     const forgotten = await inTurn(async () => {
         if (!(await stillWanted())) return undefined
@@ -1006,7 +1009,7 @@ const pause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>,
         const paused: WatchedPerson = { name: person.name, since: person.since, paused: Date.now() }
         await writeWatched(people.map(other => (other.name === person.name ? paused : other)))
         await forgetQueuedChecks(person.name)
-        return forgetCopies({ author: person.name })
+        return forgetCopies({ author: person.name, removalsStay: true })
     })
     if (!forgotten) return
     if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })

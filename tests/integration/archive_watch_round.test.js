@@ -6,7 +6,8 @@
 // (the second account, else the person's own login, never signed out), one
 // page at a time with the checks; a refused read ends the round and the next
 // waits twice as long; and a profile Reddit no longer shows pauses its person,
-// deleting everything of theirs kept here. What a read keeps and judges is
+// deleting everything of theirs kept here but their known removals (W1 of
+// review-0601, the user's pick, 12-08). What a read keeps and judges is
 // archive_watch_read.test.js's.
 
 // Install chrome global BEFORE any source import
@@ -20,7 +21,14 @@ import { blockPage, json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { clearArchive, closeArchiveStore, keepComments, keepPosts } from '../../src/src/archive-store'
+import {
+    clearArchive,
+    closeArchiveStore,
+    keepComments,
+    keepPosts,
+    showCopies,
+    showPost,
+} from '../../src/src/archive-store'
 import {
     _checkPace,
     _resetArchiveCheck,
@@ -755,22 +763,29 @@ describe('a refused read', () => {
 })
 
 describe('when Reddit stops showing them', () => {
+    // A comment and a post of theirs kept from pages, a comment and a post of
+    // theirs found removed before, which a pause keeps, and someone else's
+    // comment
     const keepTheirs = async () => {
-        await keepComments([comment('someone', 't1_read'), comment('other', 't1_others')])
-        await keepPosts(
-            [
-                {
-                    id: 't3_theirs',
-                    subreddit: 'pics',
-                    author: 'someone',
-                    created: Date.now() - DAY,
-                    title: 'A title',
-                    seen: Date.now() - HOUR,
-                },
-            ],
-            'thread',
-        )
+        await keepComments([
+            comment('someone', 't1_read'),
+            comment('someone', 't1_removed'),
+            comment('other', 't1_others'),
+        ])
+        const post = id => ({
+            id,
+            subreddit: 'pics',
+            author: 'someone',
+            created: Date.now() - DAY,
+            title: 'A title',
+            seen: Date.now() - HOUR,
+        })
+        await keepPosts([post('t3_theirs'), post('t3_removed')], 'thread')
+        await showCopies('t3_post', ['t1_removed'], Date.now() - HOUR, 'thread')
+        await showPost('t3_removed', true, Date.now() - HOUR)
     }
+    // What a pause leaves of keepTheirs': their known removals and the other's
+    const LEFT = ['t1_others', 't1_removed', 't3_removed']
     const stored = async () => {
         const db = await new Promise((resolve, reject) => {
             const request = indexedDB.open('personal-archive')
@@ -797,7 +812,7 @@ describe('when Reddit stops showing them', () => {
             () => json(403, { reason: 'suspended', message: 'Forbidden', error: 403 }),
         ],
     ])(
-        'pauses a person whose listing is %s, deleting every copy of theirs, and reads the next at the next round',
+        'pauses a person whose listing is %s, deleting every copy of theirs but their known removals, and reads the next at the next round',
         async (_, refusal) => {
             signIn()
             await keepTheirs()
@@ -810,13 +825,16 @@ describe('when Reddit stops showing them', () => {
             await watchRound()
             expect(people()).toEqual(['someone/comments'])
             expect((await watched())[0]).toEqual({ name: 'someone', since: start - DAY, paused: expect.any(Number) })
-            expect(await stored()).toEqual(['t1_others'])
+            expect(await stored()).toEqual(LEFT)
             expect(told).toEqual(
                 expect.arrayContaining([
-                    { action: 'archive-forgotten', ids: expect.arrayContaining(['t1_read', 't3_theirs']) },
                     { action: 'archive-changed', on: true, profiles: true, owner: 'someone' },
                 ]),
             )
+            expect(told.find(message => message.action === 'archive-forgotten').ids.sort()).toEqual([
+                't1_read',
+                't3_theirs',
+            ])
             expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
             expect(await local(WATCH_BACKOFF_KEY)).toBeUndefined()
             await watchRound()
@@ -824,6 +842,8 @@ describe('when Reddit stops showing them', () => {
         },
     )
 
+    // As Reddit shows someone it removed everything of (W1): their known
+    // removals stay
     it('pauses a person whose listings are both empty, at the watch’s first read too (a profile hidden whole, W3)', async () => {
         signIn()
         await keepTheirs()
@@ -831,7 +851,7 @@ describe('when Reddit stops showing them', () => {
         pages['someone/comments'] = [listing('t1', [])]
         await watchRound()
         expect((await watched())[0]).toHaveProperty('paused')
-        expect(await stored()).toEqual(['t1_others'])
+        expect(await stored()).toEqual(LEFT)
     })
 
     it('judges a tab emptied while the other lists items, pausing no one', async () => {
@@ -849,6 +869,7 @@ describe('when Reddit stops showing them', () => {
     it('pauses a person after 4 reads in a row with nothing to judge, a judged read starting the count again', async () => {
         signIn()
         await connect({ expires: Date.now() / 1000 + 3 * 86400 })
+        await keepTheirs()
         fakeDate()
         const start = Date.now()
         await watching([{ name: 'someone', since: start - DAY }])
@@ -878,6 +899,7 @@ describe('when Reddit stops showing them', () => {
         pages['someone/comments'] = [unavailable]
         await watchRound()
         expect((await watched())[0]).toEqual({ name: 'someone', since: start - DAY, paused: expect.any(Number) })
+        expect(await stored()).toEqual(LEFT)
     })
 
     it('pauses only the watch that was read: a person stopped, or stopped and started again, meanwhile stays as they are', async () => {
@@ -893,7 +915,7 @@ describe('when Reddit stops showing them', () => {
         ]
         await watchRound()
         expect(await watched()).toEqual([{ name: 'someone', since: SINCE + 1 }])
-        expect(await stored()).toEqual(['t1_others', 't1_read', 't3_theirs'])
+        expect(await stored()).toEqual(['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs'])
     })
 
     it('reads a paused person no more, and clears the alarm once no one but the paused is watched', async () => {

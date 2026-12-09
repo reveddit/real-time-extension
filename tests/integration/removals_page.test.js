@@ -617,8 +617,9 @@ describe('the people watched', () => {
                 'Reddit limits how much an account reads, so these reads stay few: at most 6 pages ' +
                 'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
                 'only in this browser and shown only once moderators or Reddit remove them. Anything they delete ' +
-                "themselves is never kept. If Reddit stops showing u/AskAnswerer's profile, watching pauses, and " +
-                'everything of theirs kept in this browser is deleted, with nothing more kept until you start again.' +
+                "themselves is never kept. If Reddit stops showing u/AskAnswerer's profile, watching pauses: the " +
+                'removals found so far stay, and everything else of theirs kept in this browser is deleted, with ' +
+                'nothing more kept until you start again.' +
                 'cancelwatch',
         )
         answerDialog('cancel')
@@ -724,8 +725,9 @@ describe('the people watched', () => {
         const { text, button, dialog } = await openRemovals()
         await vi.waitFor(() =>
             expect(text()).toContain(
-                "Reddit doesn't show u/someone's profile now. Everything of theirs kept in this browser was deleted, " +
-                    'and nothing more is kept until you start again.',
+                "Reddit doesn't show u/someone's profile now. The removals found before stay, though one they " +
+                    'delete later may still show. Everything else of theirs kept in this browser was deleted, and ' +
+                    'nothing more is kept until you start again.',
             ),
         )
         button('Start again').click()

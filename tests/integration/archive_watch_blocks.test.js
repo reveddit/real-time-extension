@@ -7,7 +7,8 @@
 // "[unavailable]", is refused for the profile, or lists nothing of theirs
 // while the second account's read of their comments, next, lists items: then
 // nothing from the read is kept, and the watch pauses, deleting everything of
-// theirs kept here. The rounds themselves are archive_watch_round.test.js's.
+// theirs kept here but their known removals (W1 of review-0601, the user's
+// pick, 12-08). The rounds themselves are archive_watch_round.test.js's.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -20,7 +21,14 @@ import { blockPage, json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { clearArchive, closeArchiveStore, keepComments, keepPosts } from '../../src/src/archive-store'
+import {
+    clearArchive,
+    closeArchiveStore,
+    keepComments,
+    keepPosts,
+    showCopies,
+    showPost,
+} from '../../src/src/archive-store'
 import { _checkPace, _resetArchiveCheck, CHECK_REST_LOGIN_KEY } from '../../src/src/archive-check'
 import { _resetArchiveWatch, watchRound, WATCH_BACKOFF_KEY, WATCH_READS_KEY } from '../../src/src/archive-watch'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY, _viewerFetchState } from '../../src/src/viewer'
@@ -160,22 +168,21 @@ const watched = async () => local('archive_watched')
 const at = t => vi.setSystemTime(t)
 const fakeDate = () => vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
 
-// A comment and a post of theirs kept from pages, and someone else's comment
+// A comment and a post of theirs kept from pages, a comment and a post of
+// theirs found removed before, which a pause keeps, and someone else's comment
 const keepTheirs = async () => {
-    await keepComments([comment('someone', 't1_read'), comment('other', 't1_others')])
-    await keepPosts(
-        [
-            {
-                id: 't3_theirs',
-                subreddit: 'pics',
-                author: 'someone',
-                created: Date.now() - DAY,
-                title: 'A title',
-                seen: Date.now() - HOUR,
-            },
-        ],
-        'thread',
-    )
+    await keepComments([comment('someone', 't1_read'), comment('someone', 't1_removed'), comment('other', 't1_others')])
+    const post = id => ({
+        id,
+        subreddit: 'pics',
+        author: 'someone',
+        created: Date.now() - DAY,
+        title: 'A title',
+        seen: Date.now() - HOUR,
+    })
+    await keepPosts([post('t3_theirs'), post('t3_removed')], 'thread')
+    await showCopies('t3_post', ['t1_removed'], Date.now() - HOUR, 'thread')
+    await showPost('t3_removed', true, Date.now() - HOUR)
 }
 // The ids of every copy kept
 const stored = async () => {
@@ -195,17 +202,15 @@ const stored = async () => {
         db.close()
     }
 }
-// What a pause leaves: the person paused and everything of theirs deleted,
-// outright, as forgetting does, and Reddit tabs told so
+// What a pause leaves: the person paused and everything of theirs but their
+// known removals deleted, outright, as forgetting does, and Reddit tabs told so
 const expectPaused = async (since = SINCE) => {
     expect((await watched())[0]).toEqual({ name: 'someone', since, paused: expect.any(Number) })
-    expect(await stored()).toEqual(['t1_others'])
+    expect(await stored()).toEqual(['t1_others', 't1_removed', 't3_removed'])
     expect(told).toEqual(
-        expect.arrayContaining([
-            { action: 'archive-forgotten', ids: expect.arrayContaining(['t1_read', 't3_theirs']) },
-            { action: 'archive-changed', on: true, profiles: true, owner: 'someone' },
-        ]),
+        expect.arrayContaining([{ action: 'archive-changed', on: true, profiles: true, owner: 'someone' }]),
     )
+    expect(told.find(message => message.action === 'archive-forgotten').ids.sort()).toEqual(['t1_read', 't3_theirs'])
     expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
 }
 
@@ -587,7 +592,7 @@ describe('the second account’s reads', () => {
             unjudged: 1,
         })
         expect(await local(WATCH_CHECKS_KEY)).toBeUndefined()
-        expect(await stored()).toEqual(['t1_others', 't1_read', 't3_theirs'])
+        expect(await stored()).toEqual(['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs'])
     })
 })
 
