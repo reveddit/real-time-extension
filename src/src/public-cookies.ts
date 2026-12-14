@@ -43,6 +43,7 @@ import browser from 'webextension-polyfill'
 import { dlog } from './diaglog'
 import { getRemoteMechanism, MECHANISM_PUBLIC_COOKIES } from './news'
 import { readLocal } from './request-gates'
+import { noteRateHeaders } from './rate-headers'
 import {
     StoredCookie,
     isExpired,
@@ -316,15 +317,19 @@ const noteAnswered = (url: string) => {
 }
 
 // Only the extension's own reads are taken in: GETs carrying the jar's token.
-// A request of another kind with the marker isn't one of them.
+// A request of another kind with the marker isn't one of them. Their rate
+// headers go to the log too (rate-headers.ts), without holding up the cookies.
 const takeAnswer = async (details: {
     url?: string
     method?: string
+    statusCode?: number
+    tabId?: number
     responseHeaders?: { name: string; value?: string }[]
 }) => {
     await load()
     const url = String(details.url || '')
     if (jar && details.method === 'GET' && isMarkedUrl(MARKER_NAME, url, jar.token)) {
+        noteRateHeaders({ ...details, url })
         const lines = setCookieLines(details.responseHeaders)
         const before = jar.cookies
         const cookies = lines.length ? withSetCookies(before, lines, url) : before

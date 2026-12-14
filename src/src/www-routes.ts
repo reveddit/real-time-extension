@@ -9,7 +9,8 @@
 // same two headers as 'reload'; its routes use 'default' for no headers.
 // getWwwHtmlFetcher (www-fetcher.ts) explains why no route is fixed.
 //
-// Kept import-free: news.ts, www-fetcher.ts and content.ts import it.
+// Kept import-free: news.ts, www-fetcher.ts, content.ts and rate-headers.ts
+// import it.
 
 const WWW_ROUTE_LEGS = ['background', 'tab'] as const
 type WwwLeg = (typeof WWW_ROUTE_LEGS)[number]
@@ -134,4 +135,24 @@ declare const content: { fetch?: typeof fetch } | undefined
 export const pageContextFetch = (url: string, init: RequestInit): Promise<Response> => {
     const page = typeof content !== 'undefined' && content && typeof content.fetch === 'function' ? content : null
     return page ? page.fetch!(url, init) : fetch(url, init)
+}
+
+// The kinds of www.reddit.com page the public-view fetches read. Each keeps its
+// own memory of the routes reddit refused (www-fetcher.ts). The personal
+// archive's checks name theirs, 'archive'; the others come from the URL.
+export const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
+
+export type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
+
+export const wwwPageKind = (url: string): WwwPageKind => {
+    const path = url.replace(/^https?:\/\/[^/]+/, '')
+    // A profile's tabs; a post in the profile (/user/<name>/comments/<post>/)
+    // is a page like any other
+    if (path.startsWith('/user/') && !/^\/user\/[^/]+\/comments\/[^/?#]+/.test(path)) {
+        return 'profile'
+    }
+    if (path.startsWith('/svc/shreddit/profiles/')) {
+        return 'profile-partial'
+    }
+    return path.startsWith('/svc/') ? 'partial' : 'page'
 }
