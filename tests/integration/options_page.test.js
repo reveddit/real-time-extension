@@ -112,6 +112,20 @@ describe("the personal archive's section", () => {
         )
     })
 
+    // 0.0.6.2: what reveddit.com pages may ask (3b), and where watching's weekly
+    // checks stop following a deletion (the user's 12-08 rule: say where we
+    // fall short)
+    it('says reveddit.com pages can ask about copies, and that a watched removal is checked only for the days', async () => {
+        const { document } = await openArchive({ personal_archive: { on: true } })
+        const text = document.body.textContent.replace(/\s+/g, ' ')
+        expect(text).toContain(
+            'Reveddit.com pages open in this browser can ask which of the removed comments they show you have copies of, and show one when you click its button.',
+        )
+        expect(text).toContain(
+            "A watched person's removed post or comment is checked weekly only for the days chosen above, so one they delete after that may still show.",
+        )
+    })
+
     it('links to the removals page while it’s on, and not while it’s off', async () => {
         const { document, storageChanged } = await openArchive({ personal_archive: { on: true } })
         const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'see the ones moderators or Reddit removed ↗')

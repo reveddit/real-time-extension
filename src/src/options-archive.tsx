@@ -125,11 +125,13 @@ export function PersonalArchive() {
             signed out if you have none. It takes down the copy of one its author deleted. Until then, or if Reddit
             doesn&apos;t say, the copy is marked as removed or deleted. For people you watch, it reads their newest posts
             and comments about 4 times a day, signed in, and keeps them with the rest, shown only once moderators or
-            Reddit remove them. Copies never leave this browser, and private windows keep none. Clearing the
-            browser&apos;s history or site data doesn&apos;t remove them, so use the button below. A copy goes once you
-            haven&apos;t seen it for the days chosen above. Ones moderators or Reddit removed have no time limit, but
-            once they fill about 50 MB, the oldest removal goes first. If the disk gets nearly full, the browser may
-            remove them.
+            Reddit remove them. Copies never leave this browser, and private windows keep none. Reveddit.com pages open
+            in this browser can ask which of the removed comments they show you have copies of, and show one when you
+            click its button. Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use the
+            button below. A copy goes once you haven&apos;t seen it for the days chosen above. Ones moderators or Reddit
+            removed have no time limit, but once they fill about 50 MB, the oldest removal goes first. A watched
+            person&apos;s removed post or comment is checked weekly only for the days chosen above, so one they delete
+            after that may still show. If the disk gets nearly full, the browser may remove them.
           </Note>
           {usage && <Note>{usage}</Note>}
           {clearFailed && <Note>Clearing didn&apos;t finish. Try again.</Note>}
