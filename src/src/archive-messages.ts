@@ -1,7 +1,7 @@
 // The personal archive's messages. A Reddit tab's content script
 // (archive-page.ts) sends the comments it reads and asks about tombstones; the
 // options page asks for the usage line and clears; the removals page asks for
-// its removals and forgets. The background
+// its removals and a thread as kept, and forgets. The background
 // (archive-background.ts) answers each only after its guard. Its imports,
 // isFresh and isRedditHost, the content script carries already: none of the
 // background's code.
@@ -95,6 +95,9 @@ export const ARCHIVE_WATCH = 'archive-watch'
 export const ARCHIVE_NEW_REMOVALS = 'archive-new-removals'
 // And a person's check of a copy the removals page lists grey, by its id
 export const ARCHIVE_REMOVALS_CHECK = 'archive-removals-check'
+// And a thread as kept, its post and comments, for a card's "See it in its
+// thread" (PLAN-0.0.6.2-2026-12.md, 3a), by its post's id
+export const ARCHIVE_THREAD = 'archive-thread'
 export const ARCHIVE_PAGE_ACTIONS = [
     ARCHIVE_STATE,
     ARCHIVE_SAVE,
@@ -130,6 +133,7 @@ export const ARCHIVE_ACTIONS = [
     ARCHIVE_WATCH,
     ARCHIVE_NEW_REMOVALS,
     ARCHIVE_REMOVALS_CHECK,
+    ARCHIVE_THREAD,
 ]
 // To Reddit tabs, when the switch changes or the copies are cleared, and when
 // copies are dropped, so no page goes on showing one
@@ -507,6 +511,23 @@ export interface RemovedCopy {
     watchOnly?: true
     title?: string
     link?: string
+}
+// What the removals page's thread view gets (3a): the thread's community and
+// title as kept, the post's own copy where one is kept, and every comment kept
+// under it, each a copy as a card shows it, a removal or grey, or else plain,
+// with its parent, '' where no page that read it showed one. A bare record of
+// a comment its author deleted (deleted) has no author or words: a tombstone.
+// Never a copy kept only while watching its author and not known removed
+// (heldApart), which no one here read.
+export interface ThreadCopy extends RemovedCopy {
+    parent: string
+    deleted?: true
+}
+export interface KeptThreadShown {
+    subreddit: string
+    title?: string
+    postCopy?: RemovedCopy
+    comments: ThreadCopy[]
 }
 
 // --- Watching (Step 4's "Watching") ---

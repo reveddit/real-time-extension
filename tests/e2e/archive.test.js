@@ -1869,6 +1869,227 @@ test.describe('the removals page', () => {
             /^Your comment in r\/pics from [A-Z][a-z]+ \d{1,2}(, \d{4})? was removed by moderators\. Reddit may still show it to you, but not to others\. I saw it with Reveddit Real-Time: https:\/\/www\.reveddit\.com\/add-ons\/real-time\/$/,
         )
     })
+
+    // "See it in its thread" (PLAN-0.0.6.2-2026-12.md, 3a): the thread as
+    // read, from the copies alone, in a tab of its own
+    const threadCopy = (id, parent, minute, changes = {}) => ({
+        id,
+        post: 't3_tv',
+        parent,
+        subreddit: 'pics',
+        community: 'pics',
+        author: 'someone',
+        authorKey: 'someone',
+        created: Date.now() - 3 * DAY + minute * 60000,
+        score: 5,
+        html: `<p>Words of ${id}</p>`,
+        firstSeen: Date.now() - 2 * DAY,
+        readAt: Date.now() - 2 * DAY,
+        lastSeen: Date.now() - 2 * DAY,
+        bytes: 200,
+        ...changes,
+    })
+    const TV_THREAD = {
+        post: 't3_tv',
+        subreddit: 'pics',
+        lastVisit: Date.now() - DAY,
+        count: 0,
+        bytes: 0,
+        title: 'Why did the Romans build roads?',
+    }
+
+    test("opens a card's thread as kept in a tab of its own, each reply under its parent, the card's comment outlined in view", async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        const at = Date.now() - DAY
+        // Plain comments above, so the card's comment starts out of view
+        const above = Array.from({ length: 40 }, (_, i) => threadCopy(`t1_tvp${i.toString(36)}`, 't3_tv', i))
+        await seed(
+            worker,
+            [
+                ...above,
+                threadCopy('t1_tva', 't3_tv', 100),
+                threadCopy('t1_tvb', 't1_tva', 101, { removedAt: at, how: 'thread' }),
+                threadCopy('t1_tvc', 't1_tvb', 102),
+                threadCopy('t1_tvd', 't3_tv', 103, { goneAt: at - 1000 }),
+                threadCopy('t1_tvdel', 't3_tv', 104, { author: '', html: '', deletedAt: at }),
+                threadCopy('t1_tvu', 't1_tvdel', 105),
+                threadCopy('t1_tvl', '', 106, { listingOnly: true }),
+                // A removed reply to the reader's own comment, which is never kept
+                threadCopy('t1_tvm', 't1_tvmine', 107, { removedAt: at - 2000, how: 'thread' }),
+            ],
+            [TV_THREAD],
+        )
+        await seedPosts(worker, [
+            {
+                id: 't3_tv',
+                subreddit: 'pics',
+                community: 'pics',
+                author: 'op',
+                authorKey: 'op',
+                created: Date.now() - 4 * DAY,
+                title: 'Why did the Romans build roads?',
+                html: '<p>The post itself</p>',
+                score: 40,
+                firstSeen: Date.now() - 2 * DAY,
+                readAt: Date.now() - 2 * DAY,
+                lastSeen: Date.now() - 2 * DAY,
+                bytes: 300,
+            },
+        ])
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('button', FORGET)).toHaveCount(3)
+        // The removal's card, found newest
+        await expect(page.locator('.md-body').first()).toHaveText('Words of t1_tvb')
+        const [view] = await Promise.all([
+            context.waitForEvent('page'),
+            page.getByRole('link', { name: 'See it in its thread ↗' }).first().click(),
+        ])
+        await expect(view.getByRole('heading', { name: 'Why did the Romans build roads?' })).toBeVisible()
+        expect(new URL(view.url()).search).toBe('?thread=t3_tv&at=t1_tvb')
+        // The post, then the tree, oldest first, then the copies apart
+        await expect(view.locator('.md-body')).toHaveCount(48)
+        const words = await view.locator('.md-body').allTextContents()
+        expect(words.slice(0, 2)).toEqual(['The post itself', 'Words of t1_tvp0'])
+        expect(words.slice(41)).toEqual([
+            'Words of t1_tva',
+            'Words of t1_tvb',
+            'Words of t1_tvc',
+            'Words of t1_tvd',
+            'Words of t1_tvu',
+            'Words of t1_tvl',
+            'Words of t1_tvm',
+        ])
+        // Each reply a step in from its parent
+        const stepIn = id =>
+            view
+                .locator('.md-body', { hasText: `Words of ${id}` })
+                .evaluate(el => el.parentElement.getBoundingClientRect().left)
+        const [a, b, c, d, l, m] = await Promise.all(
+            ['t1_tva', 't1_tvb', 't1_tvc', 't1_tvd', 't1_tvl', 't1_tvm'].map(stepIn),
+        )
+        expect(b - a).toBe(16)
+        expect(c - b).toBe(16)
+        expect(d).toBe(a)
+        // Apart, the reply to the comment not kept a step in from a row for it
+        expect(l).toBe(a)
+        expect(m - l).toBe(16)
+        await expect(view.getByText('No copy of this comment to show.')).toBeVisible()
+        // The removal red as its card, the grey one with its check, the
+        // deleted comment's tombstone over its reply
+        const red = view.locator('.md-body', { hasText: 'Words of t1_tvb' })
+        expect(await red.evaluate(el => getComputedStyle(el).borderLeftColor)).toBe('rgb(255, 88, 91)')
+        expect(
+            await view
+                .locator('.md-body', { hasText: 'Words of t1_tva' })
+                .evaluate(el => getComputedStyle(el).borderLeftColor),
+        ).toBe('rgba(0, 0, 0, 0)')
+        await expect(view.getByText('Removed by moderators')).toHaveCount(2)
+        await expect(view.getByText('Removed or deleted')).toBeVisible()
+        await expect(view.getByRole('button', { name: 'Check which' })).toHaveCount(1)
+        await expect(view.getByText('Deleted by its author')).toBeVisible()
+        await expect(view.getByRole('heading', { name: 'Elsewhere in the thread' })).toBeVisible()
+        await expect(view.getByRole('link', { name: 'Open the thread on Reddit ↗' })).toHaveAttribute(
+            'href',
+            'https://www.reddit.com/comments/tv',
+        )
+        // The card's comment outlined, focused and in view
+        const focused = view.locator('[tabindex="-1"]')
+        await expect(focused).toContainText('Words of t1_tvb')
+        await expect(focused).toBeFocused()
+        await expect(focused).toBeInViewport()
+        expect(await focused.evaluate(el => getComputedStyle(el).boxShadow)).toMatch(/2px/)
+        await expect(view.locator('.md-body', { hasText: 'Words of t1_tvp0' })).not.toBeInViewport()
+    })
+
+    // Reddit's pages show ten levels before "Continue this thread": replies
+    // kept from a continued page go deeper, and still step in from what they
+    // answer, so none lines up under a comment it doesn't answer
+    test('steps each reply in from what it answers past ten levels, never lining up under one it doesn’t answer', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        // A chain fourteen deep, and a later reply to the comment ten levels in
+        const chain = Array.from({ length: 14 }, (_, i) =>
+            threadCopy(`t1_tvk${i.toString(36)}`, i ? `t1_tvk${(i - 1).toString(36)}` : 't3_tv', i),
+        )
+        await seed(
+            worker,
+            [...chain, threadCopy('t1_tvside', 't1_tvka', 20, { removedAt: Date.now() - DAY, how: 'thread' })],
+            [TV_THREAD],
+        )
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('button', FORGET)).toHaveCount(1)
+        const [view] = await Promise.all([
+            context.waitForEvent('page'),
+            page.getByRole('link', { name: 'See it in its thread ↗' }).click(),
+        ])
+        await expect(view.locator('.md-body')).toHaveCount(15)
+        const words = await view.locator('.md-body').allTextContents()
+        expect(words.slice(10)).toEqual([
+            'Words of t1_tvka',
+            'Words of t1_tvkb',
+            'Words of t1_tvkc',
+            'Words of t1_tvkd',
+            'Words of t1_tvside',
+        ])
+        const leftOf = id =>
+            view
+                .locator('.md-body', { hasText: `Words of ${id}` })
+                .evaluate(el => el.parentElement.getBoundingClientRect().left)
+        const lefts = await Promise.all(chain.map(copy => leftOf(copy.id)))
+        for (let i = 1; i < lefts.length; i++) expect(lefts[i]).toBeGreaterThan(lefts[i - 1])
+        // Beside the other reply to the comment it answers, short of the row above it
+        const side = await leftOf('t1_tvside')
+        expect(side).toBe(lefts[11])
+        expect(side).toBeLessThan(lefts[13])
+        await expect(view.locator('[tabindex="-1"]')).toContainText('Words of t1_tvside')
+        await expect(view.locator('[tabindex="-1"]')).toBeInViewport()
+    })
+
+    test('opens a thread of 3,000 kept comments quickly, at the card’s comment deep in it', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        test.setTimeout(60000)
+        await turnOn(worker)
+        await madeEmpty(openPage)
+        // Threes: a comment and two replies under it, the card's near the end
+        const many = Array.from({ length: 3000 }, (_, i) =>
+            threadCopy(
+                `t1_tv${i.toString(36)}`,
+                i % 3 ? `t1_tv${(i - (i % 3)).toString(36)}` : 't3_tv',
+                i,
+                i === 2701 ? { removedAt: Date.now() - DAY, how: 'thread' } : {},
+            ),
+        )
+        await seed(worker, many, [TV_THREAD])
+        const page = await openPage('removals.html')
+        await expect(page.getByRole('button', FORGET)).toHaveCount(1)
+        const started = Date.now()
+        const [view] = await Promise.all([
+            context.waitForEvent('page'),
+            page.getByRole('link', { name: 'See it in its thread ↗' }).click(),
+        ])
+        const focused = view.locator('[tabindex="-1"]')
+        await expect(focused).toBeInViewport()
+        const took = Date.now() - started
+        await expect(focused).toContainText(`Words of t1_tv${(2701).toString(36)}`)
+        await expect(view.locator('.md-body')).toHaveCount(3000)
+        const whole = Date.now() - started
+        console.log(`thread of 3,000 kept comments: ${took} ms to the card's comment, ${whole} ms to all of them`)
+        expect(took).toBeLessThan(5000)
+    })
 })
 
 // Watching a person (Step 4's "Watching"): the popup over their profile asks

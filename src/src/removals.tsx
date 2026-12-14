@@ -21,7 +21,7 @@
 // forgotten. Every card of a
 // moderator's removal offers a note for its author, which the person sends
 // themselves.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import styled from '@emotion/styled'
 import browser from 'webextension-polyfill'
 import { mountPage } from './ui/global'
@@ -34,6 +34,7 @@ import {
   CardActions,
   CardHeader,
   CardMeta,
+  MutedLink,
   Page,
   SectionHeader,
   Subreddit,
@@ -49,6 +50,7 @@ import {
   ARCHIVE_INVITE_TEXT,
   ARCHIVE_REMOVALS,
   ARCHIVE_REMOVALS_CHECK,
+  ARCHIVE_THREAD,
   ARCHIVE_WATCH,
   MAX_WATCHED,
   REDDIT_REMOVAL_WARNING,
@@ -62,8 +64,10 @@ import {
   watchPausedText,
   RemovalsCommunity,
   RemovedCopy,
+  ThreadCopy,
   WatchedShown,
 } from './archive-messages'
+import { threadLayout, ThreadRow, indentOf, STEP_PX, DEEP_STEP_PX, FULL_STEPS } from './removals-thread'
 
 const SR_PARAM = 'sr'
 // A person watched, chosen; and a person to watch, from the popup or the link
@@ -73,6 +77,12 @@ const WATCH_PARAM = 'watch'
 const REDDIT = 'https://www.reddit.com/'
 // A post's copy (Step 3), which is its own thread
 const POST_ID = /^t3_[a-z0-9]{1,20}$/
+// A thread as kept (PLAN-0.0.6.2-2026-12.md, 3a), by its post, and the copy
+// whose card opened it
+const THREAD_PARAM = 'thread'
+const AT_PARAM = 'at'
+const threadViewOf = (copy: RemovedCopy) =>
+  `/src/removals.html?${THREAD_PARAM}=${encodeURIComponent(copy.post)}&${AT_PARAM}=${encodeURIComponent(copy.id)}`
 
 // The background's answer (archive-background.ts removalsPage), or none
 interface Answer {
@@ -92,6 +102,11 @@ interface Answer {
   signedIn?: boolean
   wait?: boolean
   halved?: boolean
+  // A thread as kept (archive-store.ts keptThread)
+  subreddit?: string
+  title?: string
+  postCopy?: RemovedCopy
+  comments?: ThreadCopy[]
   // Whether checks are on; and a check's answer (archive-background.ts
   // checkThread, checkPosts): its verdict by id, or why it stopped
   checks?: boolean
@@ -164,11 +179,21 @@ const WordsBox = styled.div`
   }
 `
 
+// A copy no page found removed or missing, in a thread as kept: its words
+// plain, lined up with the marked ones
+const PlainWordsBox = styled(WordsBox)`
+  border-left-color: transparent;
+  background: none;
+  [data-theme='light'] & {
+    background: none;
+  }
+`
+
 // Drawn by the allowlist renderer the copies on Reddit's pages use, never as
 // an HTML string: this page has the extension's powers, and a page's script
 // can forge what was kept. Links Reddit wrote relative to its own pages go
 // there, in a tab of their own; a spoiler stays hidden until clicked.
-function Words({ html }: { html: string }) {
+function Words({ html, plain = false }: { html: string; plain?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const box = ref.current
@@ -191,7 +216,8 @@ function Words({ html }: { html: string }) {
       }),
     )
   }, [html])
-  return <WordsBox ref={ref} className="md-body" />
+  const Box = plain ? PlainWordsBox : WordsBox
+  return <Box ref={ref} className="md-body" />
 }
 
 const Lead = styled.p`
@@ -304,10 +330,10 @@ type ShownRemoval = RemovedCopy & { after?: 'deleted' | 'live' }
 
 // A check's verdict, drawn on its copy where it is: red once found removed,
 // first in the list at the page's next read as the newest found
-const afterCheck = (copy: ShownRemoval, verdict: string | undefined, now: number): ShownRemoval => {
+const afterCheck = <T extends ShownRemoval>(copy: T, verdict: string | undefined, now: number): T => {
   if (verdict === 'deleted' || verdict === 'live') return { ...copy, after: verdict }
   if (verdict === 'removed' || verdict === 'reddit') {
-    const removal: ShownRemoval = { ...copy, removedAt: now, how: 'check' }
+    const removal: T = { ...copy, removedAt: now, how: 'check' }
     delete removal.goneAt
     delete removal.checkedAt
     delete removal.held
@@ -354,6 +380,51 @@ function CheckWhich({ copy, onChecked }: { copy: RemovedCopy; onChecked: (verdic
   )
 }
 
+// A copy's label: grey until a check says which, a post's under Reddit's
+// notice alone saying it may be held for review; Reddit's own removal a
+// button that shows its warning (warned); or the moderators'
+function RemovalLabel({
+  copy,
+  warned,
+  onWarn,
+}: {
+  copy: RemovedCopy
+  warned: boolean
+  onWarn: (warned: boolean) => void
+}) {
+  if (copy.removedAt === undefined) {
+    return (
+      <Badge
+        title={
+          copy.held
+            ? 'Reddit shows its notice on a post both when it was removed and while it waits for review'
+            : 'Not shown on Reddit now: removed by moderators or by Reddit, or deleted by its author. A check tells which.'
+        }
+      >
+        {copy.held ? 'Removed or held for review' : 'Removed or deleted'}
+      </Badge>
+    )
+  }
+  if (copy.byReddit) {
+    return (
+      <BadgeButton
+        type="button"
+        variant="removed"
+        title={REDDIT_REMOVAL_WARNING}
+        aria-expanded={warned}
+        onClick={() => onWarn(!warned)}
+      >
+        Removed by Reddit
+      </BadgeButton>
+    )
+  }
+  return (
+    <Badge variant="removed" title="Removed by the community's moderators">
+      Removed by moderators
+    </Badge>
+  )
+}
+
 // A removal's card, or a grey copy's. A post's names its own title, and its
 // link by the link's domain, opened in a new tab with no referrer and only
 // over http or https off Reddit's hosts, as it was kept; its words show when
@@ -392,31 +463,7 @@ function RemovalCard({
   return (
     <Card>
       <CardHeader>
-        {grey ? (
-          <Badge
-            title={
-              copy.held
-                ? 'Reddit shows its notice on a post both when it was removed and while it waits for review'
-                : 'Not shown on Reddit now: removed by moderators or by Reddit, or deleted by its author. A check tells which.'
-            }
-          >
-            {copy.held ? 'Removed or held for review' : 'Removed or deleted'}
-          </Badge>
-        ) : copy.byReddit ? (
-          <BadgeButton
-            type="button"
-            variant="removed"
-            title={REDDIT_REMOVAL_WARNING}
-            aria-expanded={warned}
-            onClick={() => setWarned(!warned)}
-          >
-            Removed by Reddit
-          </BadgeButton>
-        ) : (
-          <Badge variant="removed" title="Removed by the community's moderators">
-            Removed by moderators
-          </Badge>
-        )}
+        <RemovalLabel copy={copy} warned={warned} onWarn={setWarned} />
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
           {isPost ? 'post' : 'comment'} by <Author>{authorName(copy.author)}</Author> in{' '}
           <Subreddit>{communityLabel(copy.subreddit)}</Subreddit>
@@ -465,6 +512,9 @@ function RemovalCard({
       <Actions>
         <BlueLink href={link} target="_blank" rel="noreferrer">
           Open on Reddit ↗
+        </BlueLink>
+        <BlueLink href={threadViewOf(copy)} target="_blank">
+          See it in its thread ↗
         </BlueLink>
         {grey && checks && <CheckWhich copy={copy} onChecked={verdict => onChecked(copy.id, verdict)} />}
         <Button variant="secondary" onClick={() => onForget(copy.id)}>
@@ -527,6 +577,27 @@ const NameInput = styled.input`
   border: 1px solid var(--border);
   border-radius: ${tokens.radius.sm};
 `
+
+// Read at once, and again whenever the page is shown again, the archive is
+// turned on, off or cleared, or Reddit limits reads or monitoring reads
+// through after it, which may end the wait the page shows
+const useReadingAgain = (readAgain: () => void) =>
+  useEffect(() => {
+    readAgain()
+    const onVisible = () => document.visibilityState === 'visible' && readAgain()
+    const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local') return
+      if ([ARCHIVE_SETTINGS_KEY, RATE_LIMIT_LAST_HIT_KEY, CLEAN_CYCLE_KEY].some(key => key in changes)) readAgain()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', readAgain)
+    chrome.storage.onChanged.addListener(onStorageChanged)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', readAgain)
+      chrome.storage.onChanged.removeListener(onStorageChanged)
+    }
+  }, [readAgain])
 
 function Removals() {
   const [chosen, setChosen] = useState<Chosen>(chosenAtStart)
@@ -596,26 +667,7 @@ function Removals() {
   }, [])
 
   const readAgain = useCallback(() => read(chosen, wanted.current), [read, chosen])
-
-  // Read at once, and again whenever the page is shown again, the archive is
-  // turned on, off or cleared, or Reddit limits reads or monitoring reads
-  // through after it, which may end the wait the page shows
-  useEffect(() => {
-    readAgain()
-    const onVisible = () => document.visibilityState === 'visible' && readAgain()
-    const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area !== 'local') return
-      if ([ARCHIVE_SETTINGS_KEY, RATE_LIMIT_LAST_HIT_KEY, CLEAN_CYCLE_KEY].some(key => key in changes)) readAgain()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('pageshow', readAgain)
-    chrome.storage.onChanged.addListener(onStorageChanged)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('pageshow', readAgain)
-      chrome.storage.onChanged.removeListener(onStorageChanged)
-    }
-  }, [readAgain])
+  useReadingAgain(readAgain)
 
   // A community chosen, or a person, or all of them: its address says so,
   // for a reload
@@ -1017,4 +1069,427 @@ function Removals() {
   )
 }
 
-mountPage(Removals)
+// --- A thread as kept (PLAN-0.0.6.2-2026-12.md, 3a) ---
+//
+// "See it in its thread" on a card: the thread as the person read it, from the
+// copies kept in this browser alone (archive-store.ts keptThread), so it shows
+// when Reddit's markup no longer lets the copies show on its pages, its reads
+// are refused, or the thread or its community is gone. It reads nothing of
+// Reddit's: the background answers only a tab of this browser's own identity,
+// as for the removals. The post as kept, then the comments, each under its
+// parent (removals-thread.ts), removals marked as their cards mark them, the
+// rest plain; apart below, with their replies, the copies whose place isn't
+// known, as what they answer wasn't shown or has no copy, never as the post's
+// own; and the card's own copy scrolled to and outlined. A big thread draws its first part at
+// once and the rest a part at a time, the card's copy in the first.
+
+// Rows drawn at first, and as many more each turn after, until all are drawn
+const ROWS_AT_ONCE = 200
+
+// Thread lines, one down each step in, as Reddit draws them, closer together
+// past the first ten (removals-thread.ts indentOf): each row draws those of
+// all its parents, so they run unbroken down the rows
+const RowLines = styled.div`
+  background-image:
+    repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px ${STEP_PX}px),
+    repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px ${DEEP_STEP_PX}px);
+  background-position:
+    0 0,
+    ${FULL_STEPS * STEP_PX}px 0;
+  background-repeat: no-repeat;
+`
+// Each row's own step in and lines set on it, so a thread of many depths
+// makes no style for each
+function RowBox({ depth, children }: { depth: number; children: ReactNode }) {
+  const full = indentOf(Math.min(depth, FULL_STEPS))
+  const indent = indentOf(depth)
+  return (
+    <RowLines style={{ paddingLeft: indent, backgroundSize: `${full}px 100%, ${indent - full}px 100%` }}>
+      {children}
+    </RowLines>
+  )
+}
+// The card's own copy, outlined. Never so narrow its words can't be read.
+const CommentBox = styled.div<{ focused?: boolean }>`
+  min-width: 12em;
+  padding: ${tokens.space.xs} ${tokens.space.sm};
+  margin-left: ${tokens.space.xs};
+  border-radius: ${tokens.radius.md};
+  scroll-margin: ${tokens.space.xl};
+  ${p => (p.focused ? 'background: var(--bg-surface); box-shadow: 0 0 0 2px var(--link);' : '')}
+  &:focus {
+    outline: none;
+  }
+`
+const PostCard = styled(Card)<{ focused?: boolean }>`
+  scroll-margin: ${tokens.space.xl};
+  ${p => (p.focused ? 'box-shadow: 0 0 0 2px var(--link);' : '')}
+  &:focus {
+    outline: none;
+  }
+`
+const Byline = styled(CardMeta)`
+  margin-bottom: 0;
+`
+const NoCopy = styled.p`
+  margin: ${tokens.space.xs} 0 ${tokens.space.xs} ${tokens.space.sm};
+  color: var(--text-muted);
+  font-size: 0.9em;
+  font-style: italic;
+`
+
+type ThreadShownCopy = ThreadCopy & { after?: 'deleted' | 'live' }
+type CheckedCopy = (id: string, verdict?: string) => void
+// What a row needs to be the card's own: a way to scroll to it
+type FocusRef = (el: HTMLDivElement | null) => void
+
+// Who wrote it, its score and its time as kept, which links to its own page
+// on Reddit, as Reddit's row links a comment's time
+function CopyByline({ copy, post }: { copy: RemovedCopy; post: string }) {
+  return (
+    <Byline>
+      <span>
+        <Author>{authorName(copy.author)}</Author>
+      </span>
+      {copy.score !== undefined && (
+        <span>
+          {copy.score.toLocaleString('en-US')} {copy.score === 1 ? 'point' : 'points'}
+        </span>
+      )}
+      {copy.created ? (
+        <span>
+          <MutedLink
+            href={redditItemUrl(copy.id, post)}
+            target="_blank"
+            rel="noreferrer"
+            title={fullTime(copy.created)}
+          >
+            written {ago(copy.created)}
+          </MutedLink>
+        </span>
+      ) : null}
+    </Byline>
+  )
+}
+
+// A copy's mark and what it says beyond its words: a removal's label and the
+// line saying how it was found, a grey copy's with its check, as its card has
+// them; a plain copy has neither. Who wrote it beside the label (children),
+// and what goes before the words (above), as a post's time and link.
+function Marked({
+  copy,
+  checks,
+  onChecked,
+  children,
+  above,
+}: {
+  copy: ThreadShownCopy | RemovedCopy
+  checks: boolean
+  onChecked: CheckedCopy
+  children: ReactNode
+  above?: ReactNode
+}) {
+  const [warned, setWarned] = useState(false)
+  // Found live by a check here: plain, as Reddit shows it
+  const live = 'after' in copy && copy.after === 'live'
+  const removed = !live && copy.removedAt !== undefined
+  const grey = !live && !removed && copy.goneAt !== undefined
+  return (
+    <>
+      <CardHeader>
+        {(removed || grey) && <RemovalLabel copy={copy} warned={warned} onWarn={setWarned} />}
+        {children}
+      </CardHeader>
+      {copy.byReddit && warned && <CardLine>{REDDIT_REMOVAL_WARNING}</CardLine>}
+      {above}
+      {copy.html && <Words html={copy.html} plain={!removed && !grey} />}
+      {live && <CardLine role="status">Its own page on Reddit still shows it.</CardLine>}
+      {(removed || grey) && <CardLine>{keptLine(copy)}</CardLine>}
+      {grey && checks && (
+        <Row>
+          <CheckWhich copy={copy} onChecked={verdict => onChecked(copy.id, verdict)} />
+        </Row>
+      )}
+    </>
+  )
+}
+
+// One row of the tree, or of the copies apart: a copy, a tombstone (a bare
+// record, or a copy a check here found deleted), or a comment with no copy to
+// show above replies that have one. Drawn again only when its own copy changes.
+const ThreadItem = memo(function ThreadItem({
+  row,
+  post,
+  checks,
+  onChecked,
+  focusRef,
+}: {
+  row: ThreadRow
+  post: string
+  checks: boolean
+  onChecked: CheckedCopy
+  focusRef?: FocusRef
+}) {
+  if (row.kind === 'missing') {
+    return (
+      <RowBox depth={row.depth}>
+        <NoCopy>No copy of this comment to show.</NoCopy>
+      </RowBox>
+    )
+  }
+  const copy: ThreadShownCopy = row.copy
+  const focused = !!focusRef
+  if (row.kind === 'tombstone' || copy.after === 'deleted') {
+    return (
+      <RowBox depth={row.depth}>
+        <CommentBox focused={focused} ref={focusRef} tabIndex={focused ? -1 : undefined}>
+          <CardHeader>
+            <Badge title="Its author deleted it after you read it">Deleted by its author</Badge>
+            <Byline>
+              <span>{DELETED_AUTHOR}</span>
+            </Byline>
+          </CardHeader>
+          <CardLine>Your copy is gone with it.</CardLine>
+        </CommentBox>
+      </RowBox>
+    )
+  }
+  return (
+    <RowBox depth={row.depth}>
+      <CommentBox focused={focused} ref={focusRef} tabIndex={focused ? -1 : undefined}>
+        <Marked copy={copy} checks={checks} onChecked={onChecked}>
+          <CopyByline copy={copy} post={post} />
+        </Marked>
+      </CommentBox>
+    </RowBox>
+  )
+})
+
+type ThreadState =
+  | { state: 'loading' }
+  | { state: 'off'; kept: boolean }
+  | { state: 'private' }
+  | { state: 'failed' }
+  | {
+      state: 'ready'
+      subreddit: string
+      title?: string
+      postCopy?: RemovedCopy & { after?: 'deleted' | 'live' }
+      comments: ThreadShownCopy[]
+      checks: boolean
+    }
+
+function ThreadView() {
+  const [{ post, at }] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    return { post: params.get(THREAD_PARAM) || '', at: params.get(AT_PARAM) || '' }
+  })
+  const [shown, setShown] = useState<ThreadState>({ state: 'loading' })
+  const [drawn, setDrawn] = useState(ROWS_AT_ONCE)
+  // Each read's number: an answer a later read overtook is dropped
+  const reads = useRef(0)
+  const scrolled = useRef(false)
+
+  const readAgain = useCallback(async () => {
+    const number = ++reads.current
+    const answer = await ask({ action: ARCHIVE_THREAD, post })
+    if (number !== reads.current) return
+    if (!answer?.ok) {
+      if (answer?.error === 'off') setShown({ state: 'off', kept: answer.kept === true })
+      else setShown({ state: answer?.private ? 'private' : 'failed' })
+      return
+    }
+    setShown({
+      state: 'ready',
+      subreddit: answer.subreddit || '',
+      ...(answer.title && { title: answer.title }),
+      ...(answer.postCopy && { postCopy: answer.postCopy }),
+      comments: answer.comments || [],
+      checks: answer.checks !== false,
+    })
+  }, [post])
+  useReadingAgain(readAgain)
+
+  // A grey copy's check: its verdict drawn where the copy is, or, when the
+  // check couldn't say, the thread read again
+  const checked = useCallback<CheckedCopy>(
+    (id, verdict) => {
+      if (!verdict) {
+        readAgain()
+        return
+      }
+      const now = Date.now()
+      setShown(was =>
+        was.state !== 'ready'
+          ? was
+          : {
+              ...was,
+              ...(was.postCopy?.id === id && { postCopy: afterCheck(was.postCopy, verdict, now) }),
+              comments: was.comments.map(copy => (copy.id === id ? afterCheck(copy, verdict, now) : copy)),
+            },
+      )
+    },
+    [readAgain],
+  )
+
+  const comments = shown.state === 'ready' ? shown.comments : undefined
+  const layout = useMemo(() => threadLayout(post, comments || []), [post, comments])
+  // The tree's rows, then those of the copies apart
+  const rows = useMemo((): ThreadRow[] => [...layout.tree, ...layout.apart], [layout])
+  const focusAt = rows.findIndex(row => row.kind !== 'missing' && row.id === at)
+  // The card's copy is in the first part drawn, with a few rows after it
+  const limit = Math.min(rows.length, Math.max(drawn, focusAt + 1 + 20))
+  useEffect(() => {
+    if (limit >= rows.length) return
+    const next = setTimeout(() => setDrawn(limit + ROWS_AT_ONCE), 0)
+    return () => clearTimeout(next)
+  }, [limit, rows.length])
+
+  // Scrolled to once, as soon as it's drawn, with its words in place
+  const focusRef = useCallback<FocusRef>(el => {
+    if (!el || scrolled.current) return
+    scrolled.current = true
+    el.scrollIntoView?.({ block: 'center' })
+    el.focus?.({ preventScroll: true })
+  }, [])
+
+  const title =
+    shown.state === 'ready'
+      ? shown.title || (shown.subreddit ? `A thread in ${communityLabel(shown.subreddit)}` : 'A thread you read')
+      : ''
+  useEffect(() => {
+    if (title) document.title = title
+  }, [title])
+
+  const back = <BlueLink href="/src/removals.html">Removed posts and comments you read</BlueLink>
+  if (shown.state !== 'ready') {
+    return (
+      <Page>
+        <TitleBar>
+          <h1 style={{ margin: 0 }}>A thread you read</h1>
+        </TitleBar>
+        {shown.state === 'private' && <Lead>Private windows keep no copies, and this page shows none here.</Lead>}
+        {shown.state === 'failed' && (
+          <Lead>This page couldn&apos;t read the copies just now. Reload it to try again.</Lead>
+        )}
+        {shown.state === 'off' && (
+          <>
+            <Lead>{ARCHIVE_INVITE_TEXT}</Lead>
+            {shown.kept && (
+              <Lead>It&apos;s off now, and the copies kept before stay in this browser until you clear them.</Lead>
+            )}
+            <Lead>
+              <BlueLink href="/src/options.html#personal-archive" target="_blank">
+                Turn it on in options ↗
+              </BlueLink>
+            </Lead>
+          </>
+        )}
+        {shown.state !== 'loading' && <Lead>{back}</Lead>}
+      </Page>
+    )
+  }
+
+  const { subreddit, postCopy, checks } = shown
+  const treeLength = layout.tree.length
+  const drawnRows = rows.slice(0, limit)
+  const item = (row: ThreadRow, i: number) => (
+    <ThreadItem
+      key={row.id}
+      row={row}
+      post={post}
+      checks={checks}
+      onChecked={checked}
+      focusRef={i === focusAt ? focusRef : undefined}
+    />
+  )
+  const postFocused = !!postCopy && at === post
+  return (
+    <Page>
+      <TitleBar>
+        <h1 style={{ margin: 0, overflowWrap: 'anywhere' }}>{title}</h1>
+      </TitleBar>
+      <Lead>
+        Your copies of this thread{subreddit && ` in ${communityLabel(subreddit)}`}, as you read it, kept only in this
+        browser. Replies are under what they answer, oldest first.
+      </Lead>
+      <Lead>
+        <BlueLink href={redditItemUrl(post)} target="_blank" rel="noreferrer">
+          Open the thread on Reddit ↗
+        </BlueLink>{' '}
+        · {back}
+      </Lead>
+      {postCopy ? (
+        <PostCard
+          focused={postFocused}
+          ref={postFocused ? focusRef : undefined}
+          tabIndex={postFocused ? -1 : undefined}
+        >
+          {/* As its card in the list says it, with nothing of what it said */}
+          {postCopy.after === 'deleted' ? (
+            <CardLine role="status">
+              The post&apos;s own page on Reddit says its author deleted it, so its copy is gone from this browser.
+            </CardLine>
+          ) : (
+            <Marked
+              copy={postCopy}
+              checks={checks}
+              onChecked={checked}
+              above={
+                <>
+                  <CardMeta>
+                    {postCopy.created ? (
+                      <span title={fullTime(postCopy.created)}>posted {ago(postCopy.created)}</span>
+                    ) : null}
+                    {postCopy.score !== undefined && (
+                      <span>
+                        {postCopy.score.toLocaleString('en-US')} {postCopy.score === 1 ? 'point' : 'points'}
+                      </span>
+                    )}
+                  </CardMeta>
+                  {isExternalLink(postCopy.link) && (
+                    <CardLine>
+                      <BlueLink
+                        href={postCopy.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        referrerPolicy="no-referrer"
+                      >
+                        {new URL(postCopy.link).hostname.replace(/^www\./, '')}
+                      </BlueLink>
+                    </CardLine>
+                  )}
+                </>
+              }
+            >
+              <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
+                post by <Author>{authorName(postCopy.author)}</Author> in{' '}
+                <Subreddit>{communityLabel(postCopy.subreddit)}</Subreddit>
+              </span>
+            </Marked>
+          )}
+        </PostCard>
+      ) : (
+        <NoCopy>No copy of the post to show.</NoCopy>
+      )}
+      {at && at !== post && focusAt < 0 && (
+        <Lead role="status">The copy you came from isn&apos;t kept in this browser now.</Lead>
+      )}
+      <SectionHeader>Comments</SectionHeader>
+      {rows.length === 0 && <Lead>No comments of this thread are kept in this browser.</Lead>}
+      {drawnRows.slice(0, treeLength).map(item)}
+      {limit > treeLength && layout.apart.length > 0 && (
+        <>
+          <SectionHeader>Elsewhere in the thread</SectionHeader>
+          <Lead>
+            Their place in the thread isn&apos;t known. The page you read them on didn&apos;t show what they answer, or
+            there&apos;s no copy of it to show.
+          </Lead>
+          {drawnRows.slice(treeLength).map((row, i) => item(row, treeLength + i))}
+        </>
+      )}
+    </Page>
+  )
+}
+
+mountPage(new URLSearchParams(window.location.search).has(THREAD_PARAM) ? ThreadView : Removals)

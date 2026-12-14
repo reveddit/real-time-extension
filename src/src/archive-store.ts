@@ -41,6 +41,7 @@ import {
     RemovalHow,
     RemovalsCommunity,
     RemovedCopy,
+    KeptThreadShown,
 } from './archive-messages'
 import { DELETED_AUTHOR, isTitleStandIn } from './common'
 
@@ -1552,35 +1553,70 @@ export const keptRemovals = (
             const thread: KeptThread | undefined = await request(threads.get(kept.post))
             if (thread?.title) titles.set(kept.post, thread.title)
         }
-        const copies = page.map((kept): RemovedCopy => {
-            const { id, subreddit, author, created, score, html, readAt, removedAt, how, byReddit } = kept
-            const shown = {
-                id,
-                subreddit,
-                author,
-                ...(created && { created }),
-                ...(score !== undefined && { score }),
-                html,
-                readAt,
-                ...(removedAt
-                    ? { removedAt, ...(how && { how }), ...(byReddit && { byReddit }) }
-                    : {
-                          goneAt: kept.goneAt!,
-                          ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
-                          // A post under Reddit's banner alone, which it shows
-                          // for a removal and while it's held for review
-                          ...(!('post' in kept) && how && { held: true as const }),
-                      }),
-                ...(kept.profileOnly === 'watch' && { watchOnly: true as const }),
-            }
-            // A post is its own thread: its title is its own, and its link
-            // where it has one
-            if (!('post' in kept)) {
-                return { ...shown, post: id, title: kept.title, ...(kept.link && { link: kept.link }) }
-            }
-            return { ...shown, post: kept.post, ...(titles.has(kept.post) && { title: titles.get(kept.post) }) }
-        })
+        const copies = page.map(kept => removedCopyOf(kept, titles))
         return { communities, copies, total: matching.length }
+    })
+
+// A copy as the removals page shows it: a removal, with when and how it was
+// found; a copy missing and not known why (isListedGone), with when it went;
+// or, in a thread as kept (keptThread), neither, a plain copy. A comment names
+// its thread, with the thread's title where kept (titles).
+const removedCopyOf = (kept: KeptComment | KeptPost, titles: Map<string, string>): RemovedCopy => {
+    const { id, subreddit, author, created, score, html, readAt, removedAt, how, byReddit } = kept
+    const shown = {
+        id,
+        subreddit,
+        author,
+        ...(created && { created }),
+        ...(score !== undefined && { score }),
+        html,
+        readAt,
+        ...(removedAt
+            ? { removedAt, ...(how && { how }), ...(byReddit && { byReddit }) }
+            : isListedGone(kept) && {
+                  goneAt: kept.goneAt!,
+                  ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+                  // A post under Reddit's banner alone, which it shows
+                  // for a removal and while it's held for review
+                  ...(!('post' in kept) && how && { held: true as const }),
+              }),
+        ...(kept.profileOnly === 'watch' && { watchOnly: true as const }),
+    }
+    // A post is its own thread: its title is its own, and its link
+    // where it has one
+    if (!('post' in kept)) {
+        return { ...shown, post: id, title: kept.title, ...(kept.link && { link: kept.link }) }
+    }
+    return { ...shown, post: kept.post, ...(titles.has(kept.post) && { title: titles.get(kept.post) }) }
+}
+
+// A thread as kept, for the removals page's thread view (PLAN-0.0.6.2-2026-12.md,
+// 3a): its community and title, the post's own copy where one is kept, and
+// every comment kept under it, by the post index, bare records too, which the
+// view draws as tombstones under which their replies stay. Never a copy kept
+// only while watching its author and not known removed (heldApart), post or
+// comment, which no one here read and only a removal shows (Step 4's "On the
+// removals page"). Reads only the store.
+export const keptThread = (post: string): Promise<KeptThreadShown> =>
+    inTransaction('readonly', async (store, threads, _stretches, posts) => {
+        const comments = ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).filter(
+            kept => !heldApart(kept),
+        )
+        const thread: KeptThread | undefined = await request(threads.get(post))
+        const kept: KeptPost | undefined = await request(posts.get(post))
+        const own = kept && !heldApart(kept) ? kept : undefined
+        const title = own?.title || thread?.title
+        const none = new Map<string, string>()
+        return {
+            subreddit: own?.subreddit || thread?.subreddit || comments[0]?.subreddit || '',
+            ...(title && { title }),
+            ...(own && { postCopy: removedCopyOf(own, none) }),
+            comments: comments.map(comment => ({
+                ...removedCopyOf(comment, none),
+                parent: comment.parent,
+                ...(comment.deletedAt && { deleted: true as const }),
+            })),
+        }
     })
 
 // How many of each person's posts and comments are known removed, by their

@@ -50,6 +50,7 @@ import {
     ARCHIVE_WATCH,
     ARCHIVE_NEW_REMOVALS,
     ARCHIVE_REMOVALS_CHECK,
+    ARCHIVE_THREAD,
     REMOVALS_SEEN_KEY,
     ARCHIVE_CHANGED,
     ARCHIVE_DROPPED,
@@ -144,6 +145,7 @@ import {
     markChecked,
     markLive,
     keptRemovals,
+    keptThread,
     listedGoneCopy,
     forgetCopies,
     markWatched,
@@ -684,12 +686,17 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         // normal windows, and its removals page that private windows keep none
         if (chrome.extension?.inIncognitoContext) {
             if (action === ARCHIVE_USAGE) return { ok: false, incognito: true }
-            if (action === ARCHIVE_REMOVALS) return { ok: false, private: true }
+            if (action === ARCHIVE_REMOVALS || action === ARCHIVE_THREAD) return { ok: false, private: true }
         }
         return FORBIDDEN
     }
     if ('extensionPage' in sender) {
-        if (action === ARCHIVE_REMOVALS || action === ARCHIVE_FORGET || action === ARCHIVE_REMOVALS_CHECK) {
+        if (
+            action === ARCHIVE_REMOVALS ||
+            action === ARCHIVE_FORGET ||
+            action === ARCHIVE_REMOVALS_CHECK ||
+            action === ARCHIVE_THREAD
+        ) {
             return removalsPage(request, sender.tab)
         }
         if (action === ARCHIVE_WATCH) return watchMessage(request, await pageTab(sender, request.tabId), !sender.tab)
@@ -2062,6 +2069,7 @@ export const checkWatched = async (
 // identity: a Firefox private window's or container's gets the private
 // window's note and nothing else, and one with no tab nothing. With the
 // archive off it shows the invite, though the copies stay until cleared.
+// Its thread view (3a) asks for a thread as kept, from the store alone.
 // Forgetting tells Reddit tabs, whose copies come down as clearing takes them.
 // Its log line holds a count only.
 const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
@@ -2094,6 +2102,14 @@ const removalsPage = async (request: any, tab: chrome.tabs.Tab | undefined) => {
             ...(await keptRemovals(community, offset, REMOVALS_PAGE_SIZE, author)),
             checks: !(await checksOff()),
         }
+    }
+    // A thread as kept, by its post's id (PLAN-0.0.6.2-2026-12.md, 3a): read
+    // from the store alone, nothing of Reddit's, with whether checks are on,
+    // so no grey copy offers one that's off
+    if (request.action === ARCHIVE_THREAD) {
+        const { post } = request
+        if (typeof post !== 'string' || !POST.test(post)) return FORBIDDEN
+        return { ok: true, ...(await keptThread(post)), checks: !(await checksOff()) }
     }
     // A grey copy's check, at its person's click (the user's call, 12-09):
     // one read, as its button on Reddit's pages makes (checkThread,

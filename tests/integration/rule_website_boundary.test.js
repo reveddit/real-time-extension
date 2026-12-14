@@ -58,6 +58,7 @@ const ARCHIVE_MESSAGE = {
     'archive-open-removals': { community: 'pics' },
     'archive-removals': { community: 'pics' },
     'archive-forget': { ids: ['t1_a'] },
+    'archive-thread': { post: POST },
     'archive-watch': { op: 'start', name: 'someone' },
     'archive-listing-save': { community: 'pics', comments: [] },
     'archive-listing-gaps': {

@@ -4,8 +4,8 @@
 // share this background and its database, not reveddit.com, not another
 // Reddit address or site and not a frame. The extension's own pages may read the usage line and clear, with or
 // without a tab; the removals page's own messages, its removals, forgetting,
-// a grey copy's check and the people watched (Step 4), need its tab in this
-// browser's own identity.
+// a grey copy's check, the people watched (Step 4) and a thread as kept (3a),
+// need its tab in this browser's own identity.
 // The popup, which has no tab, names the one it opened over for a watch's
 // start and its count of new removals: that tab must be active and of this
 // browser's own identity.
@@ -477,10 +477,14 @@ describe('who may reach the personal archive', () => {
             'archive-forget',
             'archive-new-removals',
             'archive-removals-check',
+            'archive-thread',
         ]) {
-            expect(await background.send({ action, ids: ['t1_a'], id: 't1_a', tabId: 5 }, tabSender(WWW + THREAD))).toEqual(
-                FORBIDDEN,
-            )
+            expect(
+                await background.send(
+                    { action, ids: ['t1_a'], id: 't1_a', tabId: 5, post: POST },
+                    tabSender(WWW + THREAD),
+                ),
+            ).toEqual(FORBIDDEN)
         }
         expect(
             await background.send(
@@ -539,6 +543,14 @@ describe('the removals page, and the link that opens it', () => {
             ok: true,
             communities: [{ name: 'pics', removed: 1, unconfirmed: 0 }],
             total: 1,
+        })
+        // And a thread as kept (3a), from the store alone
+        expect(await background.send({ action: 'archive-thread', post: POST }, removalsTab())).toMatchObject({
+            ok: true,
+            subreddit: 'pics',
+            title: 'Why did the Romans build roads?',
+            comments: [{ id: 't1_a', parent: POST, removedAt: expect.any(Number), html: '<p>Words</p>' }],
+            checks: true,
         })
         expect(await background.send({ action: 'archive-forget', ids: ['t1_a'] }, removalsTab())).toEqual({
             ok: true,
@@ -650,6 +662,7 @@ describe('the removals page, and the link that opens it', () => {
             { action: 'archive-watch', op: 'list' },
             { action: 'archive-watch', op: 'start', name: 'someone' },
             { action: 'archive-watch', op: 'stop', name: 'someone' },
+            { action: 'archive-thread', post: POST },
         ]) {
             expect(await background.send(message, removalsTab(tab))).toEqual({ ok: false, private: true })
         }
@@ -660,6 +673,10 @@ describe('the removals page, and the link that opens it', () => {
     it("tells it in Chrome's incognito copy that private windows keep no copies, forgets nothing and watches no one", async () => {
         chrome.extension.inIncognitoContext = true
         expect(await background.send({ action: 'archive-removals' }, removalsTab())).toEqual({
+            ok: false,
+            private: true,
+        })
+        expect(await background.send({ action: 'archive-thread', post: POST }, removalsTab())).toEqual({
             ok: false,
             private: true,
         })
@@ -684,6 +701,9 @@ describe('the removals page, and the link that opens it', () => {
             await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, { url: REMOVALS_PAGE }),
         ).toEqual(FORBIDDEN)
         expect(await background.send({ action: 'archive-removals-check', id: 't1_a' }, { url: REMOVALS_PAGE })).toEqual(
+            FORBIDDEN,
+        )
+        expect(await background.send({ action: 'archive-thread', post: POST }, { url: REMOVALS_PAGE })).toEqual(
             FORBIDDEN,
         )
         expect(await kept()).toBe(1)
@@ -713,6 +733,10 @@ describe('the removals page, and the link that opens it', () => {
         ['a forget of ids not a list', { action: 'archive-forget', ids: 't1_a' }],
         ['a forget of an account', { action: 'archive-forget', ids: ['t2_someone'] }],
         ['a forget of every community', { action: 'archive-forget', community: '' }],
+        ['a thread named by a comment', { action: 'archive-thread', post: 't1_a' }],
+        ['a thread that is a path', { action: 'archive-thread', post: '../options' }],
+        ['a thread not named', { action: 'archive-thread' }],
+        ['a thread named twice', { action: 'archive-thread', post: [POST, POST] }],
     ])('refuses %s, and forgets nothing', async (_, message) => {
         await removed()
         expect(await background.send(message, removalsTab())).toEqual(FORBIDDEN)
