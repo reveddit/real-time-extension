@@ -1674,6 +1674,18 @@ export const knownRemovalsOf = (authors: string[]): Promise<{ comments: KeptComm
               }
           })
 
+// Of these comments, by id, the known removals that keep their words: all a
+// reveddit.com page may learn of or be shown (3b, archive-background.ts
+// siteCopiesMessage). Never an ordinary copy, a missing one not known removed
+// (the removals page's grey "Removed or deleted"), a bare record or a copy
+// kept with no words.
+export const removedCopiesOf = (ids: string[]): Promise<KeptComment[]> =>
+    inTransaction('readonly', async store =>
+        (
+            (await Promise.all([...new Set(ids)].map(id => request(store.get(id))))) as (KeptComment | undefined)[]
+        ).filter((kept): kept is KeptComment => !!kept?.removedAt && !kept.deletedAt && !!kept.html?.trim()),
+    )
+
 // Forgets copies outright, at their person's ask on the removals page: no bare
 // record stays, unlike an author's deletion (dropCopies), so no page draws a
 // moderator's removal as "Deleted by its author". By id, or every comment kept

@@ -74,17 +74,19 @@ import {
     noteTabAddress,
     forgetTab,
     pruneArchiveDaily,
+    siteCopiesMessage,
 } from './src/archive-background'
 import { syncWatchAlarm, watchRound, WATCH_ALARM } from './src/archive-watch'
-import { isRedditName, WATCH_NOTICE, WATCHED_KEY } from './src/archive-messages'
+import { isRedditName, WATCH_NOTICE, WATCHED_KEY, SITE_ACTIONS, SITE_COPIES, SITE_COPY } from './src/archive-messages'
 
 // The background context is the diagnostic log's single writer — see diaglog.ts.
 initDiagPersistence()
 
-// Pages that may use the bridge: www.reveddit.com, where the site's other names
-// redirect, and the local website in dev and staging builds. A page on any
-// other reveddit.com name is an old deploy or someone else's, and the bridge
-// fetches with the user's login. Dev actions take the local website only.
+// Pages that may use the bridge, and ask for the archive's copies of removed
+// comments: www.reveddit.com, where the site's other names redirect, and the
+// local website in dev and staging builds. A page on any other reveddit.com
+// name is an old deploy or someone else's, and the bridge fetches with the
+// user's login. Dev actions take the local website only.
 const isDevSitePage = (url: string) => __DEV__ && url.startsWith('http://localhost:8080/')
 const isBridgePage = (url: string) =>
     url.startsWith('https://www.reveddit.com/') || (__LOCAL_SITE__ && url.startsWith('http://localhost:8080/'))
@@ -405,6 +407,16 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         }
         remoteConfigApplied.then(() => handleBridgeFetch(request, tabLogin)).then(sendResponse)
         return true
+    } else if (SITE_ACTIONS.includes(request.action)) {
+        // reveddit.com's asks for the archive's copies of removed comments
+        // (archive-background.ts siteCopiesMessage), relayed by its content
+        // script as the bridge's fetch is: only from a reveddit.com tab, and
+        // only of what its address shows now
+        const url = sender?.tab?.url || sender?.url || ''
+        siteCopiesMessage(request, { url, fromSite: isBridgePage(url), tab: sender?.tab }).then(sendResponse, () =>
+            sendResponse({ ok: false, error: 'failed' }),
+        )
+        return true
     } else if (request.action === 'store-reddit-cookies') {
         // Trigger cookie capture in background context
         storeRedditCookies()
@@ -547,6 +559,20 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
         case 'bridge-fetch':
             // reveddit.com pages fetch public reddit JSON through the extension
             remoteConfigApplied.then(() => handleBridgeFetch(message)).then(sendResponse)
+            break
+        case SITE_COPIES:
+        case SITE_COPY:
+            // And ask which removed comments have copies kept here, and for one
+            // at a click, of what the page's address shows now
+            // (archive-background.ts siteCopiesMessage). That's the tab's:
+            // sender.url stays the address the page loaded at, though the site
+            // moves between its pages with pushState (measured in Chromium
+            // 2026-12-11). A frame's ask goes by no page.
+            siteCopiesMessage(message, {
+                url: (sender.frameId === 0 && sender.tab?.url) || '',
+                fromSite: fromBridgePage,
+                tab: sender.tab,
+            }).then(sendResponse, () => sendResponse({ ok: false, error: 'failed' }))
             break
         default:
             // Dev actions answer only the local dev site of a dev build. Any

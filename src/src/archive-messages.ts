@@ -1,10 +1,11 @@
 // The personal archive's messages. A Reddit tab's content script
 // (archive-page.ts) sends the comments it reads and asks about tombstones; the
 // options page asks for the usage line and clears; the removals page asks for
-// its removals and a thread as kept, and forgets. The background
-// (archive-background.ts) answers each only after its guard. Its imports,
-// isFresh and isRedditHost, the content script carries already: none of the
-// background's code.
+// its removals and a thread as kept, and forgets; a reveddit.com page asks
+// which removed comments have copies, and for one at a click (0.0.6.2). The
+// background (archive-background.ts) answers each only after its guard. Its
+// imports, isFresh and isRedditHost, the content script carries already: none
+// of the background's code.
 import { isFresh } from './logged-in-fetch'
 import { isRedditHost } from './dom-helpers'
 
@@ -146,6 +147,33 @@ export const ARCHIVE_FORGOTTEN = 'archive-forgotten'
 // the edit rule takes its text: a page showing its copy draws it with its
 // title and any link alone, in the state it has (Review 38, finding 162)
 export const ARCHIVE_TEXT_GONE = 'archive-text-gone'
+
+// From a www.reveddit.com page (3b of PLAN-0.0.6.2-2026-12.md), in Chrome and
+// Edge through externally_connectable and in every build through the content
+// script's relay (content.ts): which of the removed comments it shows (ids, 1
+// to MAX_SITE_IDS) this browser kept a copy of as a known removal, and one
+// such copy (id), which the site asks for only at a person's click. The
+// background answers from the store alone (archive-background.ts
+// siteCopiesMessage). Not archive actions: no Reddit tab or extension page
+// sends them.
+export const SITE_COPIES = 'local-copies'
+export const SITE_COPY = 'local-copy'
+export const SITE_ACTIONS = [SITE_COPIES, SITE_COPY]
+export const MAX_SITE_IDS = 500
+// What the site gets of a copy: who wrote it and when, its score as last read,
+// its words as kept (Reddit's HTML, which the site draws through an
+// allowlist), when it was last read live and when it was found removed, in
+// ms, and whether Reddit removed it itself. Nothing of where or how it was read.
+export interface SiteCopy {
+    id: string
+    author: string
+    html: string
+    created?: number
+    score?: number
+    readAt: number
+    removedAt: number
+    byReddit?: true
+}
 
 // What the invites on the popup and the welcome banner say
 export const ARCHIVE_INVITE_TEXT =

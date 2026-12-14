@@ -4,6 +4,7 @@ import { OWN_LISTING_QUERY } from './common'
 import { revdditModifications } from './content-revddit'
 import { pageContextFetch, publicViewInit } from './www-routes'
 import { isWwwRouteCache } from './www-routes'
+import { SITE_ACTIONS, SITE_COPY, MAX_SITE_IDS } from './archive-messages'
 import browser from 'webextension-polyfill'
 ;(function () {
     // Guard against double-execution: the background injects this script into
@@ -156,6 +157,47 @@ import browser from 'webextension-polyfill'
                 })
         }
         window.addEventListener('message', onBridgeRequest)
+        // The site's asks for the archive's copies of removed comments
+        // (archive-messages.ts SITE_ACTIONS), relayed the same way for Firefox
+        // and for builds whose id the site doesn't know. What goes on is built
+        // here from plain values, as a page's objects reach a Firefox content
+        // script through Xrays; the background checks the rest.
+        const onCopiesRequest = (e: MessageEvent) => {
+            const d: any = e.data
+            if (e.source !== window || !d || d.type !== 'reveddit-copies-request' || typeof d.id !== 'number') {
+                return
+            }
+            if (!extensionAlive()) {
+                window.removeEventListener('message', onCopiesRequest)
+                return
+            }
+            const reply = (answer: unknown) =>
+                window.postMessage(
+                    { type: 'reveddit-copies-response', id: d.id, reply: answer },
+                    window.location.origin,
+                )
+            const { action, ids, id } = d.message || {}
+            if (!SITE_ACTIONS.includes(action)) {
+                reply({ ok: false, error: 'bad_request' })
+                return
+            }
+            const asked =
+                action === SITE_COPY
+                    ? { action, id: typeof id === 'string' ? id : undefined }
+                    : {
+                          action,
+                          ids:
+                              Array.isArray(ids) && ids.length <= MAX_SITE_IDS
+                                  ? Array.from(ids, (one: unknown) => (typeof one === 'string' ? one : ''))
+                                  : undefined,
+                      }
+            Promise.resolve(browser.runtime.sendMessage(asked))
+                .catch(() => undefined)
+                .then((answer: any) =>
+                    reply(answer && typeof answer === 'object' ? answer : { ok: false, error: 'failed' }),
+                )
+        }
+        window.addEventListener('message', onCopiesRequest)
         // Dev builds: test scripts on the local website (localhost:8080) reach
         // the background's dev actions through here, as Chrome pages do directly.
         if (__DEV__ && window.location.origin === 'http://localhost:8080') {

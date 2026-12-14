@@ -31,6 +31,7 @@ import {
     removedOf,
     listedGoneCopy,
     removalsSince,
+    removedCopiesOf,
     writePruned,
     _pruneBatch,
 } from '../../src/src/archive-store'
@@ -1328,6 +1329,45 @@ describe('Reddit’s own removals in the store', () => {
             ['t1_b', 'check', undefined],
             ['t1_a', 'thread', true],
         ])
+    })
+})
+
+// 3b of PLAN-0.0.6.2-2026-12.md: all a reveddit.com page may learn of or be shown
+describe('the copies a reveddit.com page may be shown', () => {
+    afterEach(() => closeArchiveStore())
+
+    it('are the known removals with words among the ids asked, each once, found by id', async () => {
+        await keepComments([
+            comment('t1_mods'),
+            comment('t1_reddit'),
+            comment('t1_later'),
+            comment('t1_plain'),
+            comment('t1_gone'),
+            comment('t1_bare'),
+            comment('t1_under', { parent: 't1_bare' }),
+            comment('t1_blank', { html: ' ' }),
+            comment('t1_other', { post: 't3_other', parent: 't3_other', subreddit: 'news' }),
+        ])
+        await keepComments([comment('t1_watched')], new Map(), 'watch')
+        await showCopies('t3_post', ['t1_mods', 't1_later', 't1_blank', 't1_watched'], NOW, 'thread')
+        await showCopies('t3_post', ['t1_reddit'], NOW, 'thread', new Map([['t1_reddit', true]]))
+        await showCopies('t3_other', ['t1_other'], NOW, 'check')
+        // Missing and not known why: the grey "Removed or deleted"
+        await showCopies('t3_post', ['t1_gone'], NOW)
+        // Its author's deletion, held up by a reply's copy as a bare record
+        await dropCopies('t3_post', ['t1_bare'], NOW)
+        // A removal its author deleted afterwards, which the user counts a removal
+        await dropCopies('t3_post', ['t1_later'], NOW + DAY)
+        const asked = ['t1_plain', 't1_gone', 't1_bare', 't1_blank', 't1_nothing', 't1_under']
+        const found = await removedCopiesOf([...asked, 't1_mods', 't1_reddit', 't1_mods', 't1_later'])
+        expect(found.map(kept => kept.id).sort()).toEqual(['t1_later', 't1_mods', 't1_reddit'])
+        expect(found.find(kept => kept.id === 't1_reddit')).toMatchObject({ removedAt: NOW, byReddit: true })
+        // Of any thread or community, and kept while watching its author too
+        expect((await removedCopiesOf(['t1_other', 't1_watched'])).map(kept => kept.id)).toEqual([
+            't1_other',
+            't1_watched',
+        ])
+        expect(await removedCopiesOf(asked)).toEqual([])
     })
 })
 

@@ -12,10 +12,12 @@
 // person, while the profiles switch is on (Step 4, archive-profile.ts). The
 // extension's own pages read the usage line and clear, and the
 // removals page, in a tab of this browser's own identity, reads the removals
-// and forgets copies. Nothing from reveddit.com reaches here: it sends only
-// the bridge's messages.
+// and forgets copies. From reveddit.com only two asks reach here, which name
+// comments and get back only known removals with words of the thread, person
+// or community the page shows (siteCopiesMessage, 0.0.6.2): the bridge's own
+// messages never touch the archive.
 import browser from 'webextension-polyfill'
-import { getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
+import { getFullIDsFromPath, getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { extraReadsWait, extrasHalved, isMechanismDisabled, readLocal } from './request-gates'
@@ -73,6 +75,10 @@ import {
     ARCHIVE_PROFILE_SHOW,
     ARCHIVE_PROFILE_CHECK,
     ARCHIVE_ACTIONS,
+    SITE_COPIES,
+    SITE_COPY,
+    MAX_SITE_IDS,
+    SiteCopy,
     ARCHIVE_HOSTS,
     MAX_SAVE_BATCH,
     MAX_ASKED,
@@ -151,6 +157,7 @@ import {
     markWatched,
     removedOf,
     removalsSince,
+    removedCopiesOf,
     KeptComment,
     KeptPost,
     PruneWrites,
@@ -2064,6 +2071,101 @@ export const checkWatched = async (
     )
     return { ...read, recorded: true, removed: newly }
 }
+
+// What a www.reveddit.com page may ask of the archive (3b of
+// PLAN-0.0.6.2-2026-12.md): which of the removed comments it shows have a copy
+// kept here as a known removal (SITE_COPIES), and one such copy (SITE_COPY),
+// which the site asks for only at a person's click on its button. The user
+// lifted the 11-23 rule on 12-07 for copies found removed: the copy goes only
+// to a page in this browser, nothing is stored on any reveddit server, and the
+// site says it's a local copy. So only known removals with words
+// (removedCopiesOf), never an ordinary copy, a missing one not known removed or
+// a bare record; only of the thread, person or community the page shows, so a
+// script on reveddit.com can't name ids from anywhere on Reddit and learn which
+// removals this person read (plan review, finding 2); only to a page the
+// bridge would serve (fromSite, judged in background.ts); and only in this
+// browser's own identity, never Chrome's incognito copy or its tabs, nor a
+// Firefox private window or container. Those, and keeping switched off, are
+// answered as a page with nothing kept, which browsers keep from a site
+// (review of 3b's website half): only the sender and the ask itself are
+// refused by name. The switch is read before the store is, so a profile never
+// switched on gets no store, and the store by id alone.
+const SITE_ID = /^t1_[a-z0-9]{1,13}$/
+const isSiteId = (id: unknown): id is string => typeof id === 'string' && SITE_ID.test(id)
+const BAD_REQUEST = { ok: false, error: 'bad_request' }
+// The comments an ask names, each once in the order asked, or none for an ask
+// that isn't one of the two
+const askedIds = (request: any): string[] | undefined => {
+    if (request?.action === SITE_COPIES) {
+        const { ids } = request
+        return Array.isArray(ids) && ids.length && ids.length <= MAX_SITE_IDS && ids.every(isSiteId)
+            ? [...new Set(ids)]
+            : undefined
+    }
+    return request?.action === SITE_COPY && isSiteId(request.id) ? [request.id] : undefined
+}
+// What a reveddit.com page shows, by its address as the browser has it now,
+// which follows the site's own moves between pages: one thread, one person's
+// page or one community's. Any other page, or one of several communities,
+// shows none the archive may name, and so does a person's page for no real
+// name: "[deleted]" is every deleted account's, from every thread (review of
+// 3b's extension half).
+type SitePage = { post: string } | { author: string } | { community: string }
+const sitePageOf = (url: string): SitePage | undefined => {
+    let path: string
+    try {
+        path = new URL(url).pathname.toLowerCase()
+    } catch {
+        return undefined
+    }
+    const [post, , author] = getFullIDsFromPath(path)
+    if (post) return { post }
+    if (author) return /^[\w-]{1,32}$/.test(author) ? { author } : undefined
+    const community = /^\/[vr]\/([a-z0-9_]+)(?:\/|$)/.exec(path)?.[1]
+    return community ? { community } : undefined
+}
+// A copy kept only while watching its author, which the person never read,
+// shows only on its author's page, as on the removals page (keptRemovals)
+const onSitePage = (page: SitePage, kept: KeptComment) =>
+    'author' in page
+        ? kept.authorKey === page.author
+        : kept.profileOnly !== 'watch' &&
+          ('post' in page ? kept.post.toLowerCase() === page.post : kept.community === page.community)
+// The one test both asks pass: known removals with words, of the page shown
+const siteCopiesOf = async (ids: string[], page: SitePage | undefined) =>
+    page ? (await removedCopiesOf(ids)).filter(kept => onSitePage(page, kept)) : []
+export const siteCopiesMessage = async (
+    request: any,
+    { url, fromSite, tab }: { url: string; fromSite: boolean; tab?: chrome.tabs.Tab },
+) => {
+    if (!fromSite || !tab) return FORBIDDEN
+    const asked = askedIds(request)
+    if (!asked) return BAD_REQUEST
+    // Another identity, or keeping off: no page, so the answer of one with
+    // nothing kept, and no store read
+    const page =
+        chrome.extension?.inIncognitoContext || tab.incognito || isOtherIdentity(tab) || !(await currentSettings()).on
+            ? undefined
+            : sitePageOf(url)
+    const kept = await siteCopiesOf(asked, page)
+    if (request.action === SITE_COPIES) {
+        const found = new Set(kept.map(copy => copy.id))
+        return { ok: true, ids: asked.filter(id => found.has(id)) }
+    }
+    return kept.length ? { ok: true, copy: asSiteCopy(kept[0]) } : { ok: false, error: 'not_found' }
+}
+// Not asShown, which tells a Reddit tab where a copy was read: one kept only
+// while watching would tell the site whom the person watches
+const asSiteCopy = ({ id, author, html, created, score, readAt, removedAt, byReddit }: KeptComment): SiteCopy => ({
+    id,
+    author,
+    html,
+    ...(created && { created }),
+    ...(score !== undefined && { score }),
+    readAt,
+    removedAt: removedAt!,
+    ...(byReddit && { byReddit }),
+})
 
 // The removals page (removals.tsx), only in a tab of this browser's own
 // identity: a Firefox private window's or container's gets the private

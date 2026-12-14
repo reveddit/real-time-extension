@@ -1,20 +1,36 @@
-// Nothing from the personal archive ever reaches reveddit.com (the user's rule,
-// 2026-11-23): what a person read is theirs, kept in this browser, and the
-// website mustn't seem to have archived it. A reveddit.com page reaches the
-// extension two ways: externally_connectable in Chrome and Edge, and the
-// content script's relay in Firefox. Each row is one message such a page can
-// send, and none may read the archive's store. Add a row for any new message
-// the background answers on either path.
+// What reveddit.com may get of the personal archive. The user's rule of
+// 2026-11-23 was nothing: what a person read is theirs, kept in this browser,
+// and the website mustn't seem to have archived it. The user lifted it on
+// 2026-12-07 for copies later found removed, and it was built on 2026-12-11
+// for 0.0.6.2 (3b of PLAN-0.0.6.2-2026-12.md), on these conditions: nothing is
+// stored on any reveddit server, the extension only hands its local copy to a
+// page in this browser, and the site makes clear it's a local copy. So a page
+// may ask two things (SITE_ACTIONS), and only those touch the store, by id
+// alone (removedCopiesOf): which of the comments it names are known removals
+// with words, and one such copy, each only of the thread, person or community
+// the page's address shows (plan review, finding 2), and none on any other
+// page. An ordinary copy, a missing one not known removed ("Removed or
+// deleted") and a bare record of an author's deletion are never listed or
+// given. A Firefox private window or container, Chrome's incognito tabs and
+// copy, and keeping copies switched off get the answer of a page with nothing
+// kept, so the site learns neither (review of 3b's website half, 2026-12-11),
+// and nothing is read for them. Any sender but a www.reveddit.com page, and
+// an ask that isn't for comments, is refused, reading nothing.
+// A reveddit.com page reaches the extension two ways: externally_connectable in
+// Chrome and Edge, and the content script's relay, which every build runs. Each
+// row is one message such a page can send, and none but those two may read the
+// archive's store. Add a row for any new message the background answers on
+// either path.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 import 'fake-indexeddb/auto'
 
-import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
-import { ARCHIVE_ACTIONS } from '../../src/src/archive-messages'
+import { ARCHIVE_ACTIONS, SITE_ACTIONS } from '../../src/src/archive-messages'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { POST } from '../reddit-markup.js'
@@ -46,9 +62,10 @@ Object.defineProperty(chrome.runtime, 'onMessageExternal', {
     set() {},
 })
 const SITE = 'https://www.reveddit.com/v/pics/comments/abc123/a_title/'
-const fromSiteInChrome = message =>
-    new Promise(resolve => external.forEach(listener => listener(message, { url: SITE }, resolve)))
-const fromSiteInFirefox = message => background.send(message, { tab: { id: 9, url: SITE }, frameId: 0, url: SITE })
+const SITE_TAB = { id: 9, url: SITE, incognito: false, cookieStoreId: 'firefox-default' }
+const fromSiteInChrome = (message, sender = { url: SITE, tab: SITE_TAB, frameId: 0 }) =>
+    new Promise(resolve => external.forEach(listener => listener(message, sender, resolve)))
+const fromSiteInFirefox = (message, tab = SITE_TAB) => background.send(message, { tab, frameId: 0, url: tab.url })
 
 // What each archive message carries, so it would pass the background's other checks
 const ARCHIVE_MESSAGE = {
@@ -121,7 +138,8 @@ const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
 
 // The page's messages: everything externally_connectable takes, and what the
-// Firefox relay forwards (content.ts), which is the bridge's fetch alone
+// relays forward (content.ts): the bridge's fetch, and the site's two asks for
+// copies, which have rows of their own below
 const rows = [
     ['the version, in Chrome', () => fromSiteInChrome({ action: 'version' })],
     ["the bridge's fetch, in Chrome", () => fromSiteInChrome(BRIDGE)],
@@ -214,5 +232,253 @@ describe('what reveddit.com can ask the extension', () => {
         expect(manifest.externally_connectable.matches).toEqual(['https://www.reveddit.com/*'])
         const bridge = readFileSync(new URL('../../src/src/bridge.ts', import.meta.url), 'utf8')
         expect(bridge).not.toMatch(/from '\.\/archive-/)
+    })
+})
+
+// The site's two asks (3b): the store read by id alone, and only known removals
+// with words of the page shown handed over, only to a www.reveddit.com page in
+// this browser's own identity while copies are kept
+describe("the site's asks for copies of removed comments", () => {
+    const NOW = Date.now()
+    const record = (id, changes = {}) => ({
+        id,
+        post: POST,
+        parent: POST,
+        subreddit: 'pics',
+        author: 'someone',
+        created: NOW - 60000,
+        html: '<p>Words</p>',
+        seen: NOW - 1000,
+        ...changes,
+    })
+    // What's never handed over: an ordinary copy, one missing and not known
+    // removed, a bare record of its author's deletion (held up by a reply's
+    // copy) and a removal kept with no words
+    const NEVER = ['t1_plain', 't1_gone', 't1_bare', 't1_blank']
+    beforeEach(async () => {
+        await store.clearArchive()
+        await store.keepComments([
+            record('t1_removed'),
+            record('t1_plain'),
+            record('t1_gone'),
+            record('t1_bare'),
+            record('t1_under', { parent: 't1_bare', html: '<p>A reply</p>' }),
+            record('t1_blank', { html: '' }),
+        ])
+        await store.showCopies(POST, ['t1_removed', 't1_blank'], NOW, 'thread')
+        await store.showCopies(POST, ['t1_gone'], NOW)
+        await store.dropCopies(POST, ['t1_bare'], NOW)
+        // Removals of the same person in another community's thread, of one
+        // kept only while its author was watched, in this thread, and of an
+        // account deleted before it was read, in a third community's thread
+        await store.keepComments([record('t1_elsewhere', { post: 't3_other', parent: 't3_other', subreddit: 'funny' })])
+        await store.keepComments([record('t1_watched', { author: 'Watched' })], new Map(), 'watch')
+        await store.keepComments([
+            record('t1_ghost', { post: 't3_ghost', parent: 't3_ghost', subreddit: 'news', author: '[deleted]' }),
+        ])
+        await store.showCopies('t3_other', ['t1_elsewhere'], NOW, 'thread')
+        await store.showCopies(POST, ['t1_watched'], NOW, 'check')
+        await store.showCopies('t3_ghost', ['t1_ghost'], NOW, 'thread')
+        for (const value of Object.values(store)) if (vi.isMockFunction(value)) value.mockClear()
+    })
+    afterEach(() => {
+        globalThis.__BUILT_FOR__ = 'firefox'
+        chrome.extension.inIncognitoContext = false
+    })
+
+    it('are the only messages from the site that may touch the store', () => {
+        expect(SITE_ACTIONS).toEqual(['local-copies', 'local-copy'])
+    })
+
+    const paths = [
+        ['in Chrome', message => fromSiteInChrome(message)],
+        ['through the relay', message => fromSiteInFirefox(message)],
+    ]
+    it.each(paths)('list only the known removals with words, %s, reading the store by id alone', async (_, send) => {
+        expect(await send({ action: 'local-copies', ids: ['t1_removed', ...NEVER, 't1_under'] })).toEqual({
+            ok: true,
+            ids: ['t1_removed'],
+        })
+        expect(storeCalls()).toEqual(['removedCopiesOf'])
+    })
+
+    it.each(paths)('give the words of a known removal alone, %s', async (_, send) => {
+        expect(await send({ action: 'local-copy', id: 't1_removed' })).toMatchObject({
+            ok: true,
+            copy: { id: 't1_removed', author: 'someone', html: '<p>Words</p>' },
+        })
+        for (const id of [...NEVER, 't1_under', 't1_elsewhere', 't1_watched']) {
+            expect(await send({ action: 'local-copy', id }), id).toEqual({ ok: false, error: 'not_found' })
+        }
+        expect(storeCalls()).toEqual(['removedCopiesOf'])
+    })
+
+    // Each page names only what it shows: a thread its own removals, a person's
+    // page theirs from any thread, a community's its own. A copy kept only
+    // while watching shows only on its author's page, as on the removals page.
+    const ALL = ['t1_removed', 't1_elsewhere', 't1_watched', 't1_ghost', ...NEVER]
+    const pages = [
+        ['a thread', SITE, ['t1_removed']],
+        ["a person's page", 'https://www.reveddit.com/y/SomeOne/', ['t1_removed', 't1_elsewhere']],
+        ["a watched person's page", 'https://www.reveddit.com/y/watched/comments/', ['t1_watched']],
+        ["a community's page", 'https://www.reveddit.com/v/Funny/comments/', ['t1_elsewhere']],
+    ]
+    const at = [
+        ['in Chrome', (message, url) => fromSiteInChrome(message, { url, tab: { ...SITE_TAB, url }, frameId: 0 })],
+        ['through the relay', (message, url) => fromSiteInFirefox(message, { ...SITE_TAB, url })],
+    ]
+    describe.each(at)('%s', (_, send) => {
+        it.each(pages)('give %s only its own', async (_, url, own) => {
+            expect(await send({ action: 'local-copies', ids: ALL }, url)).toEqual({ ok: true, ids: own })
+            for (const id of ALL) {
+                const answer = await send({ action: 'local-copy', id }, url)
+                if (own.includes(id)) expect(answer, id).toMatchObject({ ok: true, copy: { id } })
+                else expect(answer, id).toEqual({ ok: false, error: 'not_found' })
+            }
+            expect(storeCalls()).toEqual(['removedCopiesOf'])
+        })
+
+        it.each([
+            ['the home page', 'https://www.reveddit.com/'],
+            ['a search', 'https://www.reveddit.com/search/?q=t1_removed'],
+            ['the info page', 'https://www.reveddit.com/info/?id=t1_removed'],
+            ['a page of several communities', 'https://www.reveddit.com/v/pics+funny/comments/'],
+            ['the privacy page', 'https://www.reveddit.com/about/extension-privacy/'],
+            // Every deleted account's name, from every thread
+            ["a deleted account's page", 'https://www.reveddit.com/y/[deleted]/'],
+            ["a deleted account's page, its name escaped", 'https://www.reveddit.com/user/%5Bdeleted%5D/comments/'],
+        ])('give %s nothing, reading nothing', async (_, url) => {
+            expect(await send({ action: 'local-copies', ids: ALL }, url)).toEqual({ ok: true, ids: [] })
+            for (const id of ALL) {
+                expect(await send({ action: 'local-copy', id }, url), id).toEqual({ ok: false, error: 'not_found' })
+            }
+            expect(storeCalls()).toEqual([])
+        })
+
+        it('refuse an ask for anything but comments, reading nothing', async () => {
+            expect(await send({ action: 'local-copies', ids: [POST] }, SITE)).toEqual({
+                ok: false,
+                error: 'bad_request',
+            })
+            expect(await send({ action: 'local-copy', id: POST }, SITE)).toEqual({ ok: false, error: 'bad_request' })
+            expect(storeCalls()).toEqual([])
+        })
+    })
+
+    // Chrome's sender.url stays the address the page loaded at, while the tab's
+    // follows the site's pushState: the tab's is the page shown. A frame's ask
+    // goes by no page.
+    it('go by the tab’s address in Chrome, and give a frame nothing', async () => {
+        const away = 'https://www.reveddit.com/v/funny/comments/other/a_title/'
+        const ask = { action: 'local-copies', ids: ALL }
+        expect(await fromSiteInChrome(ask, { url: SITE, tab: { ...SITE_TAB, url: away }, frameId: 0 })).toEqual({
+            ok: true,
+            ids: ['t1_elsewhere'],
+        })
+        store.removedCopiesOf.mockClear()
+        expect(await fromSiteInChrome(ask, { url: SITE, tab: SITE_TAB, frameId: 2 })).toEqual({ ok: true, ids: [] })
+        expect(
+            await fromSiteInChrome({ action: 'local-copy', id: 't1_removed' }, { url: SITE, tab: SITE_TAB }),
+        ).toEqual({
+            ok: false,
+            error: 'not_found',
+        })
+        expect(storeCalls()).toEqual([])
+    })
+
+    // Another identity, and keeping off, which browsers keep from a site: the
+    // answer of a page with nothing kept, with nothing read
+    const silent = [
+        ['a Firefox private window', message => fromSiteInFirefox(message, { ...SITE_TAB, incognito: true })],
+        [
+            'a Firefox container tab',
+            message => fromSiteInFirefox(message, { ...SITE_TAB, cookieStoreId: 'firefox-container-1' }),
+        ],
+        [
+            'a Chrome or Edge incognito tab',
+            message => {
+                globalThis.__BUILT_FOR__ = 'chrome'
+                return fromSiteInChrome(message, { url: SITE, tab: { ...SITE_TAB, incognito: true }, frameId: 0 })
+            },
+        ],
+        [
+            "Chrome's incognito copy",
+            message => {
+                globalThis.__BUILT_FOR__ = 'chrome'
+                chrome.extension.inIncognitoContext = true
+                return fromSiteInChrome(message)
+            },
+        ],
+        [
+            'the site while keeping copies is off, though copies stay',
+            message => {
+                __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: false, days: 30, resetAt: 1 } })
+                _resetArchiveBackground()
+                return fromSiteInFirefox(message)
+            },
+        ],
+    ]
+    // Asks that find a copy on this page, asks that don't, and one that isn't
+    // for a comment
+    const ASKS = [
+        { action: 'local-copies', ids: ALL },
+        { action: 'local-copy', id: 't1_removed' },
+        { action: 'local-copy', id: 't1_plain' },
+        { action: 'local-copy', id: POST },
+    ]
+    it.each(silent)('answer %s as a page with nothing kept, reading nothing', async (_, send) => {
+        const answers = []
+        for (const message of ASKS) answers.push(await send(message))
+        expect(storeCalls()).toEqual([])
+        // The same as a thread here with none of its removals kept, on either path
+        const NOTHING_KEPT = 'https://www.reveddit.com/v/pics/comments/zzz999/a_title/'
+        __resetStorage({}, { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0 } })
+        _resetArchiveBackground()
+        globalThis.__BUILT_FOR__ = 'firefox'
+        chrome.extension.inIncognitoContext = false
+        for (const [, path] of at) {
+            const expected = []
+            for (const message of ASKS) expected.push(await path(message, NOTHING_KEPT))
+            expect(answers).toEqual(expected)
+        }
+        expect(answers.slice(0, 2)).toEqual([
+            { ok: true, ids: [] },
+            { ok: false, error: 'not_found' },
+        ])
+    })
+
+    const OFF_WWW = 'https://reveddit.com/v/pics/comments/abc123/a_title/'
+    const refused = [
+        [
+            'a reveddit.com page off www, in Chrome',
+            message => fromSiteInChrome(message, { url: OFF_WWW, tab: { ...SITE_TAB, url: OFF_WWW } }),
+        ],
+        [
+            'a reveddit.com page off www, through the relay',
+            message => fromSiteInFirefox(message, { ...SITE_TAB, url: OFF_WWW }),
+        ],
+        [
+            'a Reddit tab',
+            message =>
+                fromSiteInFirefox(message, {
+                    ...SITE_TAB,
+                    url: 'https://www.reddit.com/r/pics/comments/abc123/a_title/',
+                }),
+        ],
+        [
+            'another extension',
+            message => fromSiteInChrome(message, { id: 'another-extension', url: SITE, tab: SITE_TAB, frameId: 0 }),
+        ],
+    ]
+    it.each(refused)('refuse %s, reading nothing', async (_, send) => {
+        for (const message of [
+            { action: 'local-copies', ids: ['t1_removed'] },
+            { action: 'local-copy', id: 't1_removed' },
+        ]) {
+            const answer = await send(message)
+            expect(answer).toMatchObject({ ok: false, error: 'forbidden' })
+            expect(JSON.stringify(answer)).not.toMatch(/t1_removed|Words|someone/)
+        }
+        expect(storeCalls()).toEqual([])
     })
 })
