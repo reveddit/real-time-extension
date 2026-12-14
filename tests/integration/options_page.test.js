@@ -92,6 +92,26 @@ describe("the personal archive's section", () => {
         await vi.waitFor(() => expect(control('keep each copy for', 'select').value).toBe('90'))
     })
 
+    // 0.0.6.2: known removals have no time limit, in a share of their own
+    it('says by the days that removed ones have no time limit, and how their space works', async () => {
+        const { document, control } = await openArchive({ personal_archive: { on: true } })
+        const days = control('keep each copy for', 'select').parentElement
+        expect(days.textContent).toContain('Ones moderators or Reddit removed have no time limit.')
+        const text = document.body.textContent.replace(/\s+/g, ' ')
+        expect(text).toContain(
+            'Ones moderators or Reddit removed have no time limit, but once they fill about 50 MB, the oldest removal goes first.',
+        )
+        // Not a promise to keep them for good: clearing, forgetting, a live
+        // read and the browser can still take them
+        expect(text).not.toMatch(/forever/i)
+        expect(text).not.toContain(
+            'A copy goes once you haven’t seen it for the days chosen above, and if the disk gets nearly full the browser may remove them.',
+        )
+        expect(text).not.toContain(
+            "A copy goes once you haven't seen it for the days chosen above, and if the disk gets nearly full the browser may remove them.",
+        )
+    })
+
     it('links to the removals page while it’s on, and not while it’s off', async () => {
         const { document, storageChanged } = await openArchive({ personal_archive: { on: true } })
         const link = () => Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'see the ones moderators or Reddit removed ↗')

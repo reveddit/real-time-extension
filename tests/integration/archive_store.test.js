@@ -31,6 +31,8 @@ import {
     removedOf,
     listedGoneCopy,
     removalsSince,
+    writePruned,
+    _pruneBatch,
 } from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -288,6 +290,462 @@ describe('the personal archive store', () => {
         await clearArchive()
         expect(await stored()).toEqual({})
         expect(await archiveUsage()).toEqual({ comments: 0, posts: 0, bytes: 0 })
+    })
+})
+
+// Known removals (removedAt set) have no time limit, and a share of the space
+// of their own inside the cap (PLAN-0.0.6.2-2026-12.md, item 2; the user,
+// 12-11): the days and the whole-thread drop pass them by, over their share
+// the oldest removal goes first, and over the cap everything else goes first.
+// The rule across every prune is rule_removals_kept.test.js's.
+describe('known removals: no time limit, and a share of the space of their own', () => {
+    afterEach(() => closeArchiveStore())
+
+    const post = (id, changes = {}) => ({
+        id,
+        subreddit: 'pics',
+        author: 'op',
+        created: NOW - 200 * DAY,
+        title: `Title of ${id}`,
+        html: '<p>Post words</p>',
+        seen: NOW - DAY,
+        ...changes,
+    })
+    const removed = (post, ids, at) => showCopies(post, ids, at, 'thread')
+    const bytesOf = async (...ids) => {
+        const all = { ...(await stored()), ...(await stored('posts')) }
+        return ids.reduce((sum, id) => sum + all[id].bytes, 0)
+    }
+    // A thread with a removal at the top, one under a bare record, one under a
+    // chain of two, and a copy not removed (unless other is false), all read
+    // at `seen`, the authors' deletions found at `deleted`
+    const threadWithBareRecords = async (seen, deleted, { other = true } = {}) => {
+        await keepComments(
+            [
+                comment('t1_top', { seen }),
+                comment('t1_x', { seen }),
+                comment('t1_y', { parent: 't1_x', seen }),
+                comment('t1_p', { seen }),
+                comment('t1_q', { parent: 't1_p', seen }),
+                comment('t1_s', { parent: 't1_q', seen }),
+                ...(other ? [comment('t1_o', { seen })] : []),
+            ],
+            new Map([['t3_post', 'The title']]),
+        )
+        await removed('t3_post', ['t1_top', 't1_y', 't1_s'], seen + 1000)
+        await dropCopies('t3_post', ['t1_x', 't1_q'], deleted)
+        await dropCopies('t3_post', ['t1_p'], deleted)
+        const kept = await stored()
+        expect(['t1_x', 't1_p', 't1_q'].map(id => !!kept[id].deletedAt)).toEqual([true, true, true])
+    }
+    const HELD = ['t1_p', 't1_q', 't1_s', 't1_top', 't1_x', 't1_y']
+
+    it('pass by the days chosen, comments and posts alike, while the rest goes', async () => {
+        await keepComments([comment('t1_r', { seen: NOW - 100 * DAY }), comment('t1_o', { seen: NOW - 100 * DAY })])
+        await removed('t3_post', ['t1_r'], NOW - 99 * DAY)
+        await keepPosts([post('t3_r', { seen: NOW - 100 * DAY }), post('t3_o', { seen: NOW - 100 * DAY })], 'thread')
+        await showPost('t3_r', true, NOW - 99 * DAY)
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0, postsByAge: 1, postsBySize: 0 })
+        expect(Object.keys(await stored())).toEqual(['t1_r'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_r'])
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: await bytesOf('t1_r', 't3_r') })
+    })
+
+    it('keep the bare records holding one up, chains of them too, past the days chosen', async () => {
+        await threadWithBareRecords(NOW - 100 * DAY, NOW - 90 * DAY)
+        expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
+        expect(Object.keys(await stored()).sort()).toEqual(HELD)
+        expect((await threads()).t3_post).toMatchObject({ count: 3, bytes: await bytesOf(...HELD), title: 'The title' })
+    })
+
+    it('stay through the whole-thread drop, with their thread’s record and title, counting only them', async () => {
+        await threadWithBareRecords(NOW - 10 * DAY, NOW - 10 * DAY)
+        await keepComments([comment('t1_new', { post: 't3_other', parent: 't3_other', seen: NOW - DAY })])
+        const cap = (await bytesOf(...HELD)) + (await bytesOf('t1_new'))
+        expect(await pruneArchive(30, cap, NOW)).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
+        expect(Object.keys(await stored()).sort()).toEqual([...HELD, 't1_new'].sort())
+        expect((await threads()).t3_post).toEqual({
+            post: 't3_post',
+            subreddit: 'pics',
+            lastVisit: NOW - 10 * DAY + 1000,
+            count: 3,
+            bytes: await bytesOf(...HELD),
+            title: 'The title',
+        })
+        expect(await archiveUsage()).toEqual({ comments: 4, posts: 0, bytes: cap })
+        // Pruned again, the thread left with only what stays frees nothing
+        expect(await pruneArchive(30, cap - 1, NOW)).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
+        expect(Object.keys(await stored()).sort()).toEqual(HELD)
+    })
+
+    it('go over their share, the oldest removal first, comments and posts in one order, until they fit', async () => {
+        await keepComments([
+            comment('t1_r1', { seen: NOW - 9 * DAY }),
+            comment('t1_r2', { post: 't3_other', parent: 't3_other', seen: NOW - 9 * DAY }),
+            comment('t1_o', { seen: NOW - 9 * DAY }),
+        ])
+        await keepPosts([post('t3_r')], 'thread')
+        await removed('t3_post', ['t1_r1'], NOW - 5 * DAY)
+        await showPost('t3_r', true, NOW - 4 * DAY)
+        await removed('t3_other', ['t1_r2'], NOW - 3 * DAY)
+        const share = await bytesOf('t3_r', 't1_r2')
+        const prune = removalsBytes => pruneArchive(30, Infinity, NOW, [], { removalsBytes })
+        expect(await prune(share)).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_o', 't1_r2'])
+        expect(await prune(share - 1)).toEqual({ byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 1 })
+        expect(Object.keys(await stored('posts'))).toEqual([])
+        // Within their share nothing more goes
+        expect(await prune(await bytesOf('t1_r2'))).toEqual({ byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 0 })
+        expect(await archiveUsage()).toEqual({ comments: 2, posts: 0, bytes: await bytesOf('t1_o', 't1_r2') })
+    })
+
+    it('leave the bare records they held up to their days where their thread keeps a copy', async () => {
+        // Deletions found now, so no day takes them yet
+        await threadWithBareRecords(NOW - 10 * DAY, NOW)
+        // With no share, every removal goes
+        expect(await pruneArchive(30, Infinity, NOW, [], { removalsBytes: 0 })).toMatchObject({ bySize: 3 })
+        const bare = ['t1_p', 't1_q', 't1_x']
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_o', ...bare])
+        expect((await threads()).t3_post).toMatchObject({ count: 1, bytes: await bytesOf('t1_o', ...bare) })
+        // Then their days take them, as any bare record's
+        await pruneArchive(30, Infinity, NOW + 31 * DAY)
+        expect(await stored()).toEqual({})
+        expect(await threads()).toEqual({})
+    })
+
+    it('take the bare records they held up with them where their thread is left with no copies', async () => {
+        await threadWithBareRecords(NOW - 10 * DAY, NOW, { other: false })
+        await keepComments([comment('t1_new', { post: 't3_other', parent: 't3_other', seen: NOW - DAY })])
+        expect(await pruneArchive(30, Infinity, NOW, [], { removalsBytes: 0 })).toMatchObject({ bySize: 3 })
+        expect(Object.keys(await stored())).toEqual(['t1_new'])
+        expect(Object.keys(await threads())).toEqual(['t3_other'])
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 0, bytes: await bytesOf('t1_new') })
+    })
+
+    it('stay while everything else goes over the cap, whatever the cap, within their share', async () => {
+        await keepComments([comment('t1_r', { seen: NOW - 9 * DAY }), comment('t1_a', { seen: NOW - 9 * DAY })])
+        await keepComments([comment('t1_b', { post: 't3_other', parent: 't3_other', seen: NOW - 2 * DAY })])
+        await removed('t3_post', ['t1_r'], NOW - 8 * DAY)
+        await keepPosts([post('t3_r', { seen: NOW - 20 * DAY }), post('t3_o', { seen: NOW - 3 * DAY })], 'thread')
+        await keepPosts([post('t3_g', { seen: NOW - DAY })], 'ranked')
+        await showPost('t3_r', true, NOW - 20 * DAY)
+        expect(await pruneArchive(30, 1, NOW)).toEqual({ byAge: 0, bySize: 2, postsByAge: 0, postsBySize: 2 })
+        expect(Object.keys(await stored())).toEqual(['t1_r'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_r'])
+        expect(await threads()).toEqual({
+            t3_post: expect.objectContaining({ count: 1, bytes: await bytesOf('t1_r') }),
+        })
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: await bytesOf('t1_r', 't3_r') })
+    })
+
+    it('go on a full disk only once everything else has, the oldest removal first, until the rest fits', async () => {
+        await keepComments([comment('t1_r1', { seen: NOW - 9 * DAY }), comment('t1_o1', { seen: NOW - 9 * DAY })])
+        await keepComments([comment('t1_o2', { post: 't3_other', parent: 't3_other', seen: NOW - 2 * DAY })])
+        await keepComments([comment('t1_r3', { post: 't3_third', parent: 't3_third', seen: NOW - DAY })])
+        await keepPosts([post('t3_r2', { seen: NOW - 30 * DAY })], 'thread')
+        await removed('t3_post', ['t1_r1'], NOW - 5 * DAY)
+        await showPost('t3_r2', true, NOW - 4 * DAY)
+        await removed('t3_third', ['t1_r3'], NOW - 3 * DAY)
+        const all = (await archiveUsage()).bytes
+        // Its marks and counts follow in a second transaction
+        const fullDisk = async cap => {
+            const { writes, ...counts } = await pruneArchive(30, cap, NOW, [], { removalsToo: true })
+            await writePruned(writes, NOW)
+            return counts
+        }
+        // Room enough without them: they stay
+        expect(await fullDisk(all - (await bytesOf('t1_o1')))).toEqual({
+            byAge: 0,
+            bySize: 1,
+            postsByAge: 0,
+            postsBySize: 0,
+        })
+        expect(Object.keys(await stored()).sort()).toEqual(['t1_o2', 't1_r1', 't1_r3'])
+        // Not enough: the copy not removed goes, then the oldest removal, its
+        // thread's record with it
+        const cap = await bytesOf('t3_r2', 't1_r3')
+        expect(await fullDisk(cap)).toEqual({
+            byAge: 0,
+            bySize: 2,
+            postsByAge: 0,
+            postsBySize: 0,
+        })
+        expect(Object.keys(await stored())).toEqual(['t1_r3'])
+        expect(Object.keys(await stored('posts'))).toEqual(['t3_r2'])
+        expect(Object.keys(await threads())).toEqual(['t3_third'])
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: cap })
+        // Without a full disk, a cap below them takes none
+        expect(await pruneArchive(30, 1, NOW)).toEqual({ byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 0 })
+        expect(await archiveUsage()).toEqual({ comments: 1, posts: 1, bytes: cap })
+    })
+
+    it.each([false, true])(
+        'are left unmarked where the cap stops before reaching them, on a full disk too: %s',
+        async removalsToo => {
+            // A thread not removed visited longest ago, then a removal's and a
+            // removed post, read since
+            await keepComments([comment('t1_o', { post: 't3_old', parent: 't3_old', seen: NOW - 3 * DAY })])
+            await keepComments([comment('t1_r', { seen: NOW - DAY })])
+            await removed('t3_post', ['t1_r'], NOW - DAY + 1)
+            await keepPosts([post('t3_r', { seen: NOW - DAY })], 'thread')
+            await showPost('t3_r', true, NOW - DAY + 1)
+            const cap = (await archiveUsage()).bytes - (await bytesOf('t1_o'))
+            const { writes, ...pruned } = await pruneArchive(30, cap, NOW, [], { removalsToo })
+            if (writes) await writePruned(writes, NOW)
+            expect(pruned).toEqual({ byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 })
+            expect(Object.keys(await stored())).toEqual(['t1_r'])
+            expect((await stored()).t1_r).not.toHaveProperty('lapsedAt')
+            expect((await stored('posts')).t3_r).not.toHaveProperty('lapsedAt')
+        },
+    )
+
+    it('are marked lapsed once past their days, kept by a read from before and dropped with a live one', async () => {
+        await keepComments(['t1_r', 't1_l', 't1_k'].map(id => comment(id, { seen: NOW - 100 * DAY })))
+        await removed('t3_post', ['t1_r', 't1_l', 't1_k'], NOW - 99 * DAY)
+        await keepPosts([post('t3_r', { seen: NOW - 100 * DAY }), post('t3_l', { seen: NOW - 100 * DAY })], 'thread')
+        await showPost('t3_r', true, NOW - 99 * DAY)
+        await showPost('t3_l', true, NOW - 99 * DAY)
+        const none = { byAge: 0, bySize: 0, postsByAge: 0, postsBySize: 0 }
+        expect(await pruneArchive(30, Infinity, NOW)).toEqual(none)
+        const marked = { removedAt: NOW - 99 * DAY, lapsedAt: NOW }
+        for (const one of [...Object.values(await stored()), ...Object.values(await stored('posts'))]) {
+            expect(one).toMatchObject(marked)
+        }
+        // A read from before its removal leaves both, and a later prune at
+        // longer days marks it no later
+        await keepComments([comment('t1_k', { seen: NOW - 100 * DAY })])
+        expect(await pruneArchive(90, Infinity, NOW + DAY)).toEqual(none)
+        // Read live again, on a page or by a check: an ordinary copy, unmarked
+        await keepComments([comment('t1_r', { seen: NOW + 1000 })])
+        await markLive('t3_post', ['t1_l'], NOW + 1000)
+        await keepPosts([post('t3_r', { seen: NOW + 1000 })], 'thread')
+        await recordPostChecks('pics', { t3_l: 'live' }, NOW + 1000)
+        const kept = await stored()
+        const keptPosts = await stored('posts')
+        for (const one of [kept.t1_r, kept.t1_l, keptPosts.t3_r, keptPosts.t3_l]) {
+            expect(one).not.toHaveProperty('removedAt')
+            expect(one).not.toHaveProperty('lapsedAt')
+        }
+        expect(kept.t1_k).toMatchObject(marked)
+    })
+
+    // Every request the store sends while run runs, a cursor's steps too, and
+    // of them, the writes: puts, adds and a cursor's updates
+    const requestsOf = async run => {
+        const counted = [
+            [
+                IDBObjectStore.prototype,
+                ['get', 'getAll', 'getAllKeys', 'getKey', 'count', 'put', 'add', 'delete', 'clear', 'openCursor'],
+            ],
+            [IDBIndex.prototype, ['get', 'getAll', 'getAllKeys', 'getKey', 'count', 'openCursor', 'openKeyCursor']],
+            [IDBCursor.prototype, ['continue', 'advance', 'continuePrimaryKey', 'update', 'delete']],
+        ]
+        const patched = []
+        let requests = 0
+        let writes = 0
+        for (const [proto, names] of counted) {
+            for (const name of names) {
+                const real = proto[name]
+                if (typeof real !== 'function') continue
+                patched.push([proto, name, real])
+                proto[name] = function (...args) {
+                    requests++
+                    if (['put', 'add', 'update'].includes(name)) writes++
+                    return real.apply(this, args)
+                }
+            }
+        }
+        try {
+            return { result: await run(), requests, writes }
+        } finally {
+            for (const [proto, name, real] of patched) proto[name] = real
+        }
+    }
+    // n removals past their days, each under a copy read an hour ago, in four
+    // threads, and n / 10 removed posts past theirs. Besides: a thread whose
+    // bare records past their days hold removals up, with a copy past its
+    // days, and a post and a thread not removed, the archive over its cap by
+    // that thread once that copy goes. Returns the cap.
+    const overCapWith = async n => {
+        await clearArchive()
+        await threadWithBareRecords(NOW - 100 * DAY, NOW - 90 * DAY)
+        for (let t = 0; t < 4; t++) {
+            const thread = `t3_k${t}`
+            const ids = Array.from({ length: n / 4 }, (_, i) => `${t}_${i}`)
+            await keepComments([
+                ...ids.map(id => comment(`t1_m${id}`, { post: thread, parent: thread, seen: NOW - DAY / 24 })),
+                ...ids.map(id => comment(`t1_k${id}`, { post: thread, parent: `t1_m${id}`, seen: NOW - 100 * DAY })),
+            ])
+            await removed(
+                thread,
+                ids.map(id => `t1_k${id}`),
+                NOW - 99 * DAY,
+            )
+        }
+        const gone = Array.from({ length: n / 10 }, (_, i) => `t3_q${i}`)
+        await keepPosts(
+            [...gone.map(id => post(id, { seen: NOW - 100 * DAY })), post('t3_fresh', { seen: NOW - DAY / 24 })],
+            'thread',
+        )
+        for (const id of gone) await showPost(id, true, NOW - 99 * DAY)
+        await keepComments([comment('t1_old', { post: 't3_old', parent: 't3_old', seen: NOW - 5 * DAY })])
+        return (await archiveUsage()).bytes - (await bytesOf('t1_o', 't1_old'))
+    }
+
+    it('make no more requests to prune for keeping more of them, past their days and over the cap', async () => {
+        const pruned = async n => {
+            const cap = await overCapWith(n)
+            const prune = () => requestsOf(() => pruneArchive(30, cap, NOW, [], { removalsBytes: 50 * 1024 * 1024 }))
+            const first = await prune()
+            const kept = await stored()
+            expect(Object.keys(kept).filter(id => /^t1_[km]/.test(id))).toHaveLength(2 * n)
+            expect(
+                Object.keys(kept)
+                    .filter(id => !/^t1_[km]/.test(id))
+                    .sort(),
+            ).toEqual(HELD)
+            const keptPosts = await stored('posts')
+            expect(Object.keys(keptPosts)).toHaveLength(n / 10 + 1)
+            // Every removal past its days marked lapsed, the rest not
+            for (const one of [...Object.values(kept), ...Object.values(keptPosts)]) {
+                expect(one.lapsedAt).toBe(one.removedAt && !one.deletedAt ? NOW : undefined)
+            }
+            return { first, second: await prune() }
+        }
+        const fewer = await pruned(100)
+        const more = await pruned(400)
+        expect(fewer.first.result).toEqual({ byAge: 1, bySize: 1, postsByAge: 0, postsBySize: 0 })
+        expect(more.first.result).toEqual(fewer.first.result)
+        // A write to mark each, once: 300 comments and 30 posts more, and the
+        // next prune writes none of them again
+        expect(more.first.writes - fewer.first.writes).toBe(330)
+        expect(more.first.requests - more.first.writes).toBe(fewer.first.requests - fewer.first.writes)
+        expect(more.second.requests).toBe(fewer.second.requests)
+    })
+
+    // Removals found at once, three and three, two removed posts, four posts
+    // glimpsed at once and one read, a thread visited before and three copies
+    // past their days: pruned with batches of `size`, and on a full disk in
+    // two transactions, the first only deleting, the second (writePruned)
+    // unless `write` is false
+    const pruneMixed = async (size, fullDisk = false, write = true) => {
+        _pruneBatch.size = size
+        try {
+            await clearArchive()
+            const ids = ['t1_a', 't1_b', 't1_c', 't1_d', 't1_e', 't1_f', 't1_o']
+            await keepComments(
+                ids.map(id => comment(id, { seen: NOW - 2 * DAY })),
+                new Map([['t3_post', 'The title']]),
+            )
+            // Found three at once, then three more
+            await removed('t3_post', ['t1_a', 't1_b', 't1_c'], NOW - 2 * DAY + 1)
+            await removed('t3_post', ['t1_d', 't1_e', 't1_f'], NOW - 2 * DAY + 2)
+            await keepPosts([post('t3_r1', { seen: NOW - 2 * DAY }), post('t3_r2', { seen: NOW - 2 * DAY })], 'thread')
+            await showPost('t3_r1', true, NOW - 2 * DAY + 1)
+            await showPost('t3_r2', true, NOW - 2 * DAY + 1)
+            // Glimpsed at once, four, and one read on its thread then too
+            const glimpsed = ['t3_g1', 't3_g2', 't3_g3', 't3_g4']
+            await keepPosts(
+                glimpsed.map(id => post(id, { seen: NOW - 3 * DAY })),
+                'ranked',
+            )
+            await keepPosts([post('t3_o', { seen: NOW - 3 * DAY })], 'thread')
+            // A thread visited before, and three copies past their days
+            await keepComments([comment('t1_z', { post: 't3_z', parent: 't3_z', seen: NOW - 4 * DAY })])
+            const aged = ['t1_y1', 't1_y2', 't1_y3']
+            await keepComments(aged.map(id => comment(id, { post: 't3_y', parent: 't3_y', seen: NOW - 40 * DAY })))
+            const all = (await archiveUsage()).bytes
+            const removals = await bytesOf('t1_a', 't1_b', 't1_c', 't1_d', 't1_e', 't1_f', 't3_r1', 't3_r2')
+            // The share has room for all but the oldest four: the three
+            // found first, then the first post found with them
+            const overShare = await bytesOf('t1_a', 't1_b', 't1_c', 't3_r1')
+            // And the cap for all but those, the glimpsed, the thread
+            // visited before, the post read with them, and the copy not
+            // removed under the removals
+            const cap =
+                all - overShare - (await bytesOf(...aged)) - (await bytesOf(...glimpsed, 't1_z', 't3_o', 't1_o'))
+            const options = { removalsBytes: removals - overShare, removalsToo: fullDisk }
+            const { result: pruned, writes } = await requestsOf(() => pruneArchive(30, cap, NOW, [], options))
+            const { writes: held, ...result } = pruned
+            if (held && write) await writePruned(held, NOW)
+            return {
+                result,
+                comments: await stored(),
+                posts: await stored('posts'),
+                threads: await threads(),
+                usage: await archiveUsage(),
+                cap,
+                // On a full disk, what the prune wrote itself, and left
+                ...(fullDisk && { writes, held }),
+            }
+        } finally {
+            _pruneBatch.size = 1000
+        }
+    }
+
+    it('read a batch at a time with the same outcome as all at once, ties at a batch’s end too', async () => {
+        const atOnce = await pruneMixed(1000)
+        expect(atOnce.result).toEqual({ byAge: 3, bySize: 5, postsByAge: 0, postsBySize: 6 })
+        expect(Object.keys(atOnce.comments).sort()).toEqual(['t1_d', 't1_e', 't1_f'])
+        expect(Object.keys(atOnce.posts)).toEqual(['t3_r2'])
+        expect(Object.keys(atOnce.threads)).toEqual(['t3_post'])
+        expect(atOnce.threads.t3_post).toMatchObject({ count: 3, title: 'The title' })
+        expect(atOnce.usage).toEqual({ comments: 3, posts: 1, bytes: atOnce.cap })
+        expect(await pruneMixed(2)).toEqual(atOnce)
+    })
+
+    it('on a full disk only delete, ending as one transaction does once what they leave is written', async () => {
+        const atOnce = await pruneMixed(1000)
+        // The thread mixing removals and a copy not removed keeps its record,
+        // as it was, and the removals reached over the cap wait for their marks
+        const { writes, held, ...fullDisk } = await pruneMixed(1000, true)
+        expect(writes).toBe(0)
+        expect(held).toEqual({
+            comments: ['t1_d', 't1_e', 't1_f'],
+            posts: ['t3_r2'],
+            threads: ['t3_post'],
+            postTotals: true,
+        })
+        expect(fullDisk).toEqual(atOnce)
+        expect(Object.values(atOnce.comments).map(kept => kept.lapsedAt)).toEqual([NOW, NOW, NOW])
+        // In batches too
+        const { writes: batched, held: heldBatched, ...fullDiskBatched } = await pruneMixed(2, true)
+        expect({ batched, heldBatched }).toEqual({ batched: 0, heldBatched: held })
+        expect(fullDiskBatched).toEqual(atOnce)
+    })
+
+    it('write what a full disk left as the store has it then, as often as it’s tried', async () => {
+        const { held, threads: left } = await pruneMixed(1000, true, false)
+        // Only deletes: the thread left with copies counts what went, until
+        // its count is written, and its removals wait for their marks
+        expect(Object.keys(left)).toEqual(['t3_post'])
+        expect(left.t3_post.count).toBe(7)
+        expect(Object.values(await stored()).filter(kept => kept.lapsedAt)).toEqual([])
+        // Since then: a copy kept in the thread, one of its removals seen
+        // live, a post kept, and a removal gone by the time it's written
+        await keepComments([comment('t1_new', { seen: NOW })])
+        await markLive('t3_post', ['t1_e'], NOW)
+        await keepPosts([post('t3_new', { seen: NOW })], 'thread')
+        const writes = { ...held, comments: [...held.comments, 't1_gone'] }
+        await writePruned(writes, NOW + 1)
+        await writePruned(writes, NOW + 2)
+        const kept = await stored()
+        expect(kept.t1_d.lapsedAt).toBe(NOW + 1)
+        expect(kept.t1_f.lapsedAt).toBe(NOW + 1)
+        expect(kept.t1_e).not.toHaveProperty('lapsedAt')
+        expect(kept.t1_e).not.toHaveProperty('removedAt')
+        expect(kept).not.toHaveProperty('t1_gone')
+        const thread = (await threads()).t3_post
+        const records = Object.values(kept).filter(one => one.post === 't3_post')
+        expect(thread).toMatchObject({
+            count: records.filter(one => !one.deletedAt).length,
+            bytes: records.reduce((sum, one) => sum + one.bytes, 0),
+            title: 'The title',
+        })
+        expect(thread.count).toBe(4)
+        const usage = await archiveUsage()
+        expect(usage).toMatchObject({ comments: 4, posts: 2 })
+        expect(usage.bytes).toBe(await bytesOf(...Object.keys(kept), 't3_r2', 't3_new'))
     })
 })
 
@@ -782,13 +1240,18 @@ describe('the removals page’s read', () => {
         expect((await stored()).t1_d).toMatchObject({ goneAt: NOW, checkedAt: NOW + DAY })
     })
 
-    it('keeps a removal the days chosen from when it was found, read long before', async () => {
+    it('keeps a removal with no time limit, however long ago it was read or found (0.0.6.2)', async () => {
         await keepComments([comment('t1_a', { seen: NOW - 20 * DAY }), comment('t1_b', { seen: NOW - 20 * DAY })])
         await found('t3_post', ['t1_a'], NOW - DAY)
         expect(await pruneArchive(7, Infinity, NOW)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
         expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_a'])
-        expect(await pruneArchive(7, Infinity, NOW + 7 * DAY)).toEqual({ byAge: 1, bySize: 0, postsByAge: 0, postsBySize: 0 })
-        expect(await keptRemovals('', 0, 50)).toEqual({ communities: [], copies: [], total: 0 })
+        expect(await pruneArchive(7, Infinity, NOW + 400 * DAY)).toEqual({
+            byAge: 0,
+            bySize: 0,
+            postsByAge: 0,
+            postsBySize: 0,
+        })
+        expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_a'])
     })
 
     it('carries how a removal was found through a read from before it, never a later one', async () => {

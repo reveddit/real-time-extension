@@ -107,6 +107,13 @@ export interface KeptComment extends Omit<PageComment, 'seen'> {
     // a check's 'reddit': set with removedAt, cleared when a moderator's
     // removal shows, and with removedAt when it's seen live again
     byReddit?: true
+    // When pruning found this known removal where 0.0.6.1 let a copy go, past
+    // its days or with its thread for space: the copy stays, with no time
+    // limit since 0.0.6.2, but its weekly reads end for good (archive-watch.ts
+    // rereadWeekly), as they did with the copy. Set once, kept through any
+    // later showing or longer days, and cleared with removedAt when it's seen
+    // live again, an ordinary copy then.
+    lapsedAt?: number
     // When a clicked check of its own page last came back unknown: not asked
     // again for a day. A later live read drops it.
     checkedAt?: number
@@ -166,6 +173,9 @@ export interface KeptPost extends Omit<PagePost, 'seen' | 'html'> {
     removedAt?: number
     how?: RemovalHow
     byReddit?: true
+    // As a comment's: past its days, or passed by the cap where 0.0.6.1's
+    // dropped it
+    lapsedAt?: number
     checkedAt?: number
     goneAt?: number
     liveAt?: number
@@ -469,6 +479,7 @@ export const keepComments = (
                         removedAt: was.removedAt,
                         ...(was.how && { how: was.how }),
                         ...(was.byReddit && { byReddit: true as const }),
+                        ...(was.lapsedAt && { lapsedAt: was.lapsedAt }),
                     }),
                 ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
                 ...(was?.liveAt && was.liveAt > seen && { liveAt: was.liveAt }),
@@ -563,6 +574,7 @@ export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks
                     was.removedAt > seen && {
                         removedAt: was.removedAt,
                         ...(was.byReddit && { byReddit: true as const }),
+                        ...(was.lapsedAt && { lapsedAt: was.lapsedAt }),
                     }),
                 ...(was?.how && Math.max(was.removedAt ?? 0, was.goneAt ?? 0) > seen && { how: was.how }),
                 ...(was?.goneAt && was.goneAt > seen && { goneAt: was.goneAt }),
@@ -941,6 +953,7 @@ const recordPostChecksWhere = (
                     removedAt: _removed,
                     how: _how,
                     byReddit: _byReddit,
+                    lapsedAt: _lapsed,
                     ...live
                 } = kept
                 record = { ...live, liveAt: now }
@@ -1027,9 +1040,10 @@ export const showProfileCopies = (
 // check watching started, which no one read a page for, so no thread's last
 // visit moves, as a read moves none; or a watch's weekly read of known
 // removals (Step 4's "The author's deletion wins"), which moves neither, nor
-// such a removal's last seen, so it goes once its person hasn't seen it for
-// the days they chose, as options says, however long Reddit still shows it
-// removed
+// such a removal's last seen, as no one here read or saw it then: once its
+// person hasn't seen it for the days chosen, or pruning has marked it lapsed,
+// its weekly reads end (archive-watch.ts rereadWeekly), though the copy stays,
+// with no time limit since 0.0.6.2
 export type ShownFor = 'page' | 'watch check' | 'weekly read'
 const showOnListing = (
     inScope: (kept: KeptComment) => boolean,
@@ -1417,6 +1431,7 @@ export const markLive = (post: string, ids: string[], now: number): Promise<void
                 removedAt: _removed,
                 how: _how,
                 byReddit: _byReddit,
+                lapsedAt: _lapsed,
                 ...live
             } = kept
             store.put({ ...live, liveAt: now })
@@ -1724,50 +1739,443 @@ export const clearArchive = (): Promise<void> =>
         totals.clear()
     })
 
-// Comments and posts not seen for days go. Then, over capBytes: first the
-// copies kept only while watching their author, which no one here read, not
-// known removed, comments and posts in one order, the longest unseen first
-// (Step 4's store), read by the author index for the people watched, named in
-// any case, as stopping or pausing a watch forgets theirs, so with no one
-// watched it reads nothing; then the posts only glimpsed on a community's hot, top or
-// rising, never read on their thread or its new posts and not known removed,
-// the longest unseen first, so neither ever pushes out a thread; then whole
-// threads, by their last visit, and the other posts, by when they were last
-// seen, in one order, the oldest first, until the rest fit. A community's
+// A known removal as pruning weighs it: a comment's post and parent, or no
+// post for a post, a record of its own, and whether it's marked lapsed
+interface Removal {
+    id: string
+    post?: string
+    parent?: string
+    removedAt: number
+    bytes: number
+    lapsed: boolean
+}
+
+// Marks a known removal found where 0.0.6.1's pruning let a copy go (lapsedAt),
+// once. Its size isn't counted again, as showWhere's marks aren't.
+const markLapsed = (target: IDBObjectStore, kept: KeptComment | KeptPost, now: number) => {
+    if (!kept.lapsedAt) target.put({ ...kept, lapsedAt: now })
+}
+
+// How many records pruning reads at a time: never a request per record, which
+// tens of thousands of known removals would make slow at each prune, nor one
+// answer holding them all
+export const _pruneBatch = { size: 1000 }
+
+// Each record an index holds, in its order, until visit returns false: a batch
+// at a time, those at a batch's last key read again whole, as they may go on
+// past it, then on from after that key
+const eachInOrder = async <T>(
+    index: IDBIndex,
+    keyOf: (kept: T) => number,
+    visit: (kept: T) => boolean | void | Promise<boolean | void>,
+) => {
+    const goesOn = async (kept: T) => {
+        const went = visit(kept)
+        return (went instanceof Promise ? await went : went) !== false
+    }
+    let range: IDBKeyRange | undefined
+    for (;;) {
+        const batch = (await request(index.getAll(range, _pruneBatch.size))) as T[]
+        const whole = batch.length < _pruneBatch.size
+        const last = whole ? Infinity : keyOf(batch[batch.length - 1])
+        for (const kept of batch) {
+            if (keyOf(kept) >= last) break
+            if (!(await goesOn(kept))) return
+        }
+        if (whole) return
+        for (const kept of (await request(index.getAll(IDBKeyRange.only(last)))) as T[]) {
+            if (!(await goesOn(kept))) return
+        }
+        range = IDBKeyRange.lowerBound(last, true)
+    }
+}
+
+// Each of these records, a batch's reads sent at once and visited before the
+// next is read, so no more than a batch is held; those gone left out
+const readEach = async <T>(store: IDBObjectStore, ids: string[], visit: (kept: T) => void) => {
+    for (let i = 0; i < ids.length; i += _pruneBatch.size) {
+        const batch = ids.slice(i, i + _pruneBatch.size)
+        for (const kept of await Promise.all(batch.map(id => request<T | undefined>(store.get(id))))) {
+            if (kept) visit(kept)
+        }
+    }
+}
+
+// The known removals (removedAt set), comments and posts, the oldest removal
+// first. Never a bare record, which no page lists as a removal. One not seen
+// since `since`, which 0.0.6.1's pruning let go by its days, is marked lapsed
+// (lapse) as it's read.
+type Lapse = (kind: 'comments' | 'posts', kept: KeptComment | KeptPost) => void
+const removalsByAge = async (
+    comments: IDBObjectStore,
+    posts: IDBObjectStore,
+    since: number,
+    lapse: Lapse,
+): Promise<Removal[]> => {
+    const removals: Removal[] = []
+    const lapsed = (kind: 'comments' | 'posts', kept: KeptComment | KeptPost) => {
+        if (!kept.lapsedAt && kept.lastSeen >= since) return false
+        lapse(kind, kept)
+        return true
+    }
+    await eachInOrder<KeptComment>(
+        comments.index(BY_REMOVED_AT),
+        kept => kept.removedAt!,
+        kept => {
+            if (kept.deletedAt) return
+            const { id, post, parent, removedAt, bytes } = kept
+            removals.push({ id, post, parent, removedAt: removedAt!, bytes, lapsed: lapsed('comments', kept) })
+        },
+    )
+    await eachInOrder<KeptPost>(
+        posts.index(BY_REMOVED_AT),
+        kept => kept.removedAt!,
+        kept => {
+            const { id, removedAt, bytes } = kept
+            removals.push({ id, removedAt: removedAt!, bytes, lapsed: lapsed('posts', kept) })
+        },
+    )
+    return removals.sort((a, b) => a.removedAt - b.removedAt)
+}
+
+// Of a thread's records, those its pruning by age and for space leaves: its
+// known removals, and each bare record holding one up, or holding up a bare
+// record that does (dropCopies' holdsUp, with only the removals kept), which
+// stays as long as the removal does; with their count (the removals, as a
+// bare record is never counted) and bytes
+const heldIn = (records: KeptComment[]) => {
+    const byId = new Map(records.map(kept => [kept.id, kept]))
+    const ids = new Set<string>()
+    let count = 0
+    let bytes = 0
+    for (const kept of records) {
+        if (!kept.removedAt || kept.deletedAt) continue
+        ids.add(kept.id)
+        count++
+        bytes += kept.bytes
+        for (
+            let above = byId.get(kept.parent);
+            above?.deletedAt && !ids.has(above.id);
+            above = byId.get(above.parent)
+        ) {
+            ids.add(above.id)
+            bytes += above.bytes
+        }
+    }
+    return { ids, count, bytes }
+}
+
+// Of these bare records past their days, those holding up a known removal, or
+// a bare record that does: found by the removals' parents among them, without
+// a read, and in a thread with a removal where that isn't enough, as a chain
+// may go through one seen since, by reading the thread
+const holdingUp = async (comments: IDBObjectStore, bare: KeptComment[], removals: Removal[]) => {
+    const byId = new Map(bare.map(kept => [kept.id, kept]))
+    const holding = new Set<string>()
+    const withRemovals = new Set<string>()
+    for (const { post, parent } of removals) {
+        if (post === undefined) continue
+        withRemovals.add(post)
+        for (
+            let above = byId.get(parent || '');
+            above?.post === post && !holding.has(above.id);
+            above = byId.get(above.parent)
+        ) {
+            holding.add(above.id)
+        }
+    }
+    const unsure = new Set(
+        bare.filter(kept => !holding.has(kept.id) && withRemovals.has(kept.post)).map(kept => kept.post),
+    )
+    for (const post of unsure) {
+        const { ids } = heldIn((await request(comments.index(BY_POST).getAll(post))) as KeptComment[])
+        for (const kept of bare) if (kept.post === post && ids.has(kept.id)) holding.add(kept.id)
+    }
+    return holding
+}
+
+// Pruning's changes to the threads. A thread left with no copies loses the
+// bare records left in it too: they hold up nothing now, and no thread would
+// count their bytes once its record goes.
+const applyPruned = async (comments: IDBObjectStore, threads: IDBObjectStore, changes: Map<string, ThreadChange>) => {
+    for (const [post, change] of changes) {
+        const thread: KeptThread | undefined = await request(threads.get(post))
+        if ((thread?.count || 0) + change.count > 0) continue
+        for (const kept of (await request(comments.index(BY_POST).getAll(post))) as KeptComment[]) {
+            if (kept.deletedAt) comments.delete(kept.id)
+        }
+    }
+    await applyChanges(threads, changes)
+}
+
+// What a prune on a full disk (removalsToo) leaves to a second transaction, as
+// Chrome and Edge commit one only if what it writes fits in the room left,
+// while one that only deletes always goes through: the known removals to mark
+// lapsed, the threads whose count and bytes changed, counted again from their
+// records, and whether a post went, so the posts' totals are counted again
+export interface PruneWrites {
+    comments: string[]
+    posts: string[]
+    threads: string[]
+    postTotals?: boolean
+}
+export interface Pruned {
+    byAge: number
+    bySize: number
+    postsByAge: number
+    postsBySize: number
+    writes?: PruneWrites
+}
+
+// The posts' count and size, from the posts themselves, a batch at a time
+const countPosts = async (posts: IDBObjectStore): Promise<Totals> => {
+    const counted = { count: 0, bytes: 0 }
+    let range: IDBKeyRange | undefined
+    for (;;) {
+        const batch = (await request(posts.getAll(range, _pruneBatch.size))) as KeptPost[]
+        for (const kept of batch) {
+            counted.count++
+            counted.bytes += kept.bytes
+        }
+        if (batch.length < _pruneBatch.size) return counted
+        range = IDBKeyRange.lowerBound(batch[batch.length - 1].id, true)
+    }
+}
+
+// Writes what a full disk's prune left (PruneWrites), once its deletes have
+// made room, and as often as it's tried: a mark only where its record is
+// still a known removal, and each count and bytes as its records add up then,
+// so a write tried again, or one after other changes, counts nothing twice. A
+// thread with no copy left goes, with the bare records left in it, as
+// applyPruned's do.
+export const writePruned = (writes: PruneWrites, now: number): Promise<void> =>
+    inTransaction('readwrite', async (store, threads, _stretches, posts, totals) => {
+        await readEach<KeptComment>(store, writes.comments, kept => {
+            if (kept.removedAt && !kept.deletedAt) markLapsed(store, kept, now)
+        })
+        await readEach<KeptPost>(posts, writes.posts, kept => {
+            if (kept.removedAt) markLapsed(posts, kept, now)
+        })
+        for (const post of writes.threads) {
+            const thread: KeptThread | undefined = await request(threads.get(post))
+            const records = (await request(store.index(BY_POST).getAll(post))) as KeptComment[]
+            const count = records.filter(kept => !kept.deletedAt).length
+            if (!count) {
+                for (const kept of records) store.delete(kept.id)
+                if (thread) threads.delete(post)
+                continue
+            }
+            const bytes = records.reduce((sum, kept) => sum + kept.bytes, 0)
+            if (thread && (thread.count !== count || thread.bytes !== bytes)) threads.put({ ...thread, count, bytes })
+        }
+        if (writes.postTotals) totals.put(await countPosts(posts), POST_TOTALS)
+    })
+
+// Keeps a transaction open, a read at a time, until `done` settles, so what
+// it waits on before it commits needn't be a request of its own. Gives up
+// after HOLD_READS, committing then all the same.
+const HOLD_READS = 10_000
+const holdOpen = async (store: IDBObjectStore, done: Promise<unknown>) => {
+    let settled = false
+    done.then(
+        () => (settled = true),
+        () => (settled = true),
+    )
+    for (let reads = 0; !settled && reads < HOLD_READS; reads++) await request(store.get(''))
+}
+
+// Comments and posts not seen for days go, but known removals (removedAt set),
+// which have no time limit, and the bare records holding one up. Known
+// removals have a share of the space of their own inside capBytes
+// (removalsBytes): over it, the oldest removal goes first, comments and posts
+// in one order, until they fit (the user, 12-11: "Removed copies stay until
+// their share of space fills. Then the oldest removal goes first."). Then,
+// over capBytes: first the copies kept only while watching their author,
+// which no one here read, not known removed, comments and posts in one
+// order, the longest unseen first (Step 4's store), read by the author index
+// for the people watched, named in any case, as stopping or pausing a watch
+// forgets theirs, so with no one watched it reads nothing; then the posts
+// only glimpsed on a community's hot, top or rising, never read on their
+// thread or its new posts and not known removed, the longest unseen first,
+// so neither ever pushes out a thread; then whole threads, by their last
+// visit, and the other posts not known removed, by when they were last seen,
+// in one order, the oldest first, until the rest fit. A thread's known
+// removals and the bare records holding one up stay, and so does its record,
+// whose title the removals page shows, counting only them. On a full disk
+// (removalsToo) the known removals go too, the oldest first, once nothing
+// else is left to go. A known removal found where 0.0.6.1's pruning let its
+// copy go, past the days or reached over capBytes in a thread or with the
+// posts, is marked lapsed (lapsedAt), once, so its weekly reads end as they
+// did with the copy (0.0.6.2's fix-round review, 12-11). A community's
 // comment-page stretches read longer ago than the days go too. Counts
-// comments and posts apart.
-export const pruneArchive = (days: number, capBytes: number, now: number, watched: string[] = []) =>
+// comments and posts apart, a removal gone with those that went for space.
+// The known removals are read once, a batch at a time, for their share, and
+// passed by their ids after that, so a prune makes no more requests for
+// keeping more of them, but a write to mark each lapsed, once: a thread
+// holding only them is passed unread, but for those not yet marked when it's
+// reached, and one is read only when its other copies go. Copies past the
+// days are read a batch at a time too, and of them only the bare records are
+// held, to find those holding a removal up. On a full disk it only deletes,
+// as 0.0.6.1's room-making did, since Chrome and Edge refuse a commit whose
+// writes don't fit in the room left, and returns the marks, counts and
+// totals it would have written (PruneWrites) for writePruned to write once
+// its deletes have made room (0.0.6.2's third fix-round review, 12-12).
+export const pruneArchive = (
+    days: number,
+    capBytes: number,
+    now: number,
+    watched: string[] = [],
+    {
+        removalsBytes = Infinity,
+        removalsToo = false,
+        beforeCommit,
+    }: {
+        removalsBytes?: number
+        removalsToo?: boolean
+        // On a full disk, given what's left to write before the deletes go in
+        beforeCommit?: (writes: PruneWrites) => Promise<unknown>
+    } = {},
+): Promise<Pruned> =>
     inTransaction('readwrite', async (store, threads, stretches, posts, totals) => {
         const since = now - days * DAY_MS
+        // On a full disk it only deletes, what it would write held for
+        // writePruned (PruneWrites)
+        const held = removalsToo
         await walk(stretches.openCursor(), cursor => {
             const kept = cursor.value as KeptStretches
             if (kept.latest.readAt < since) cursor.delete()
-            else if (kept.before && kept.before.readAt < since)
+            // A write, left on a full disk to the next prune
+            else if (!held && kept.before && kept.before.readAt < since)
                 cursor.update({ community: kept.community, latest: kept.latest })
         })
+        // What a full disk's prune holds back: the marks, each thread's
+        // change of count and bytes, which the walk counts in as it goes, and
+        // the size of the posts gone, which their totals still count
+        const marks = { comments: new Set<string>(), posts: new Set<string>() }
+        const heldThreads = new Map<string, Totals>()
+        let postsHeld = false
+        let postBytesHeld = 0
+        const lapse: Lapse = (kind, kept) => {
+            if (kept.lapsedAt) return
+            if (held) marks[kind].add(kept.id)
+            else markLapsed(kind === 'posts' ? posts : store, kept, now)
+        }
         const changes = new Map<string, ThreadChange>()
-        let byAge = 0
-        await walk(store.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(since, true)), cursor => {
-            const kept = cursor.value as KeptComment
-            cursor.delete()
-            // A bare record was never counted
-            addChange(changes, kept.post, { count: kept.deletedAt ? 0 : -1, bytes: -kept.bytes })
-            if (!kept.deletedAt) byAge++
-        })
-        await applyChanges(threads, changes)
-        let postsByAge = 0
+        let bySize = 0
+        let postsBySize = 0
+        // Posts deleted that the posts' totals still count
+        let postsGone = 0
         let postBytesGone = 0
-        await walk(posts.index(BY_LAST_SEEN).openCursor(IDBKeyRange.upperBound(since, true)), cursor => {
-            postBytesGone += (cursor.value as KeptPost).bytes
-            cursor.delete()
+        const postGone = (bytes: number) => {
+            postsGone++
+            postBytesGone += bytes
+        }
+        const takeFromPostTotals = async () => {
+            if (!held) await addToPostTotals(totals, -postsGone, -postBytesGone)
+            else if (postsGone) {
+                postsHeld = true
+                postBytesHeld += postBytesGone
+            }
+            postsGone = 0
+            postBytesGone = 0
+        }
+        // Pruning's changes to the threads (applyPruned), or on a full disk
+        // held, but for a thread left with no copies, which goes with its bare
+        // records all the same
+        const settle = async (changes: Map<string, ThreadChange>) => {
+            if (!held) return applyPruned(store, threads, changes)
+            for (const [post, change] of changes) {
+                const thread: KeptThread | undefined = await request(threads.get(post))
+                const was = heldThreads.get(post) || { count: 0, bytes: 0 }
+                const count = was.count + change.count
+                heldThreads.set(post, { count, bytes: was.bytes + change.bytes })
+                if ((thread?.count || 0) + count > 0) continue
+                for (const kept of (await request(store.index(BY_POST).getAll(post))) as KeptComment[]) {
+                    if (kept.deletedAt) store.delete(kept.id)
+                }
+                threads.delete(post)
+                heldThreads.delete(post)
+            }
+        }
+        // The threads, the oldest visit first, with what's held counted in
+        const byVisit = async () =>
+            ((await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]).map(thread => {
+                const was = heldThreads.get(thread.post)
+                if (!was) return thread
+                return { ...thread, count: thread.count + was.count, bytes: Math.max(0, thread.bytes + was.bytes) }
+            })
+        // A known removal going, over their share or on a full disk
+        const dropRemoval = ({ id, post, bytes }: Removal) => {
+            if (post === undefined) {
+                posts.delete(id)
+                marks.posts.delete(id)
+                postGone(bytes)
+                postsBySize++
+            } else {
+                store.delete(id)
+                marks.comments.delete(id)
+                addChange(changes, post, { count: -1, bytes: -bytes })
+                bySize++
+            }
+        }
+        const allRemovals = await removalsByAge(store, posts, since, lapse)
+        let removalBytes = allRemovals.reduce((sum, removal) => sum + removal.bytes, 0)
+        let overShare = 0
+        while (overShare < allRemovals.length && removalBytes > removalsBytes) {
+            removalBytes -= allRemovals[overShare].bytes
+            dropRemoval(allRemovals[overShare++])
+        }
+        const removals = allRemovals.slice(overShare)
+        // Those left by id, each thread's count of them, and each thread's not
+        // yet marked lapsed
+        const removalIds = new Set(removals.map(removal => removal.id))
+        const removedIn = new Map<string, number>()
+        const unlapsedIn = new Map<string, string[]>()
+        for (const { id, post, lapsed } of removals) {
+            if (post === undefined) continue
+            removedIn.set(post, (removedIn.get(post) || 0) + 1)
+            if (lapsed) continue
+            const ids = unlapsedIn.get(post)
+            if (ids) ids.push(id)
+            else unlapsedIn.set(post, [id])
+        }
+        // Past the days, by id: the known removals passed unread, and the rest
+        // read a batch at a time to go, the bare records last, but those
+        // holding a removal up
+        const pastDays = IDBKeyRange.upperBound(since, true)
+        const unseen = async (index: IDBIndex) =>
+            ((await request(index.getAllKeys(pastDays))) as string[]).filter(id => !removalIds.has(id))
+        let byAge = 0
+        const bare: KeptComment[] = []
+        await readEach<KeptComment>(store, await unseen(store.index(BY_LAST_SEEN)), kept => {
+            if (kept.deletedAt) {
+                bare.push(kept)
+                return
+            }
+            store.delete(kept.id)
+            addChange(changes, kept.post, { count: -1, bytes: -kept.bytes })
+            byAge++
+        })
+        const holding = await holdingUp(store, bare, removals)
+        for (const kept of bare) {
+            if (holding.has(kept.id)) continue
+            store.delete(kept.id)
+            // A bare record was never counted
+            addChange(changes, kept.post, { count: 0, bytes: -kept.bytes })
+        }
+        await settle(changes)
+        changes.clear()
+        let postsByAge = 0
+        await readEach<KeptPost>(posts, await unseen(posts.index(BY_LAST_SEEN)), kept => {
+            posts.delete(kept.id)
+            postGone(kept.bytes)
             postsByAge++
         })
-        await addToPostTotals(totals, -postsByAge, -postBytesGone)
-        let threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
-        let bytes = threadsByVisit.reduce((sum, t) => sum + t.bytes, 0) + (await postTotals(totals)).bytes
-        let postsBySize = 0
-        let bySize = 0
-        postBytesGone = 0
+        await takeFromPostTotals()
+        let threadsByVisit = await byVisit()
+        let bytes =
+            threadsByVisit.reduce((sum, t) => sum + t.bytes, 0) +
+            Math.max(0, (await postTotals(totals)).bytes - postBytesHeld)
         if (bytes > capBytes && watched.length) {
             // Only what's needed of each, to order them
             const watchOnly: { id: string; post?: string; lastSeen: number; bytes: number }[] = []
@@ -1791,8 +2199,8 @@ export const pruneArchive = (days: number, capBytes: number, now: number, watche
                 bytes -= kept.bytes
                 if (kept.post === undefined) {
                     posts.delete(kept.id)
+                    postGone(kept.bytes)
                     postsBySize++
-                    postBytesGone += kept.bytes
                 } else {
                     store.delete(kept.id)
                     addChange(changes, kept.post, { count: -1, bytes: -kept.bytes })
@@ -1800,47 +2208,104 @@ export const pruneArchive = (days: number, capBytes: number, now: number, watche
                 }
             }
             if (changes.size) {
-                await applyChanges(threads, changes)
-                threadsByVisit = (await request(threads.index(BY_LAST_VISIT).getAll())) as KeptThread[]
+                await settle(changes)
+                threadsByVisit = await byVisit()
             }
         }
-        const dropPost = (cursor: IDBCursorWithValue) => {
-            const kept = cursor.value as KeptPost
-            cursor.delete()
+        const dropPost = (kept: KeptPost) => {
+            posts.delete(kept.id)
+            postGone(kept.bytes)
             postsBySize++
-            postBytesGone += kept.bytes
             bytes -= kept.bytes
         }
         if (bytes > capBytes) {
-            await walk(posts.index(BY_LAST_SEEN).openCursor(), cursor => {
-                const kept = cursor.value as KeptPost
-                if (kept.glimpsed && !kept.removedAt) dropPost(cursor)
-                return bytes > capBytes
-            })
+            await eachInOrder<KeptPost>(
+                posts.index(BY_LAST_SEEN),
+                kept => kept.lastSeen,
+                kept => {
+                    if (kept.glimpsed && !removalIds.has(kept.id)) dropPost(kept)
+                    return bytes > capBytes
+                },
+            )
         }
-        const over: KeptThread[] = []
+        // Each thread as it's reached, the oldest visit first: one with no
+        // known removals goes whole, as 0.0.6.1's did; of one with removals,
+        // only what doesn't stay goes, and its removals, which 0.0.6.1 let go
+        // with it, are marked lapsed
         let next = 0
-        const threadsUntil = (time: number) => {
+        const threadsUntil = async (time: number) => {
             while (bytes > capBytes && next < threadsByVisit.length && threadsByVisit[next].lastVisit <= time) {
-                over.push(threadsByVisit[next])
-                bytes -= threadsByVisit[next++].bytes
+                const thread = threadsByVisit[next++]
+                const removed = removedIn.get(thread.post) || 0
+                if (!removed) {
+                    for (const id of (await request(store.index(BY_POST).getAllKeys(thread.post))) as string[]) {
+                        store.delete(id)
+                    }
+                    threads.delete(thread.post)
+                    heldThreads.delete(thread.post)
+                    bySize += thread.count
+                    bytes -= thread.bytes
+                    continue
+                }
+                // Holding only its removals: nothing of it goes for space, and
+                // a bare record left over goes by its days
+                if (thread.count <= removed) {
+                    const ids = unlapsedIn.get(thread.post) || []
+                    if (held) for (const id of ids) marks.comments.add(id)
+                    else await readEach<KeptComment>(store, ids, kept => lapse('comments', kept))
+                    continue
+                }
+                const records = (await request(store.index(BY_POST).getAll(thread.post))) as KeptComment[]
+                const stays = heldIn(records)
+                for (const kept of records) if (kept.removedAt && !kept.deletedAt) lapse('comments', kept)
+                // What stays of it frees nothing
+                const freed = thread.bytes - stays.bytes
+                if (freed <= 0) continue
+                for (const kept of records) if (!stays.ids.has(kept.id)) store.delete(kept.id)
+                // What stays keeps the thread's record, counting only it
+                addChange(changes, thread.post, {
+                    count: stays.count - thread.count,
+                    bytes: stays.bytes - thread.bytes,
+                })
+                bySize += Math.max(0, thread.count - stays.count)
+                bytes -= freed
             }
         }
         if (bytes > capBytes) {
-            await walk(posts.index(BY_LAST_SEEN).openCursor(), cursor => {
-                const kept = cursor.value as KeptPost
-                threadsUntil(kept.lastSeen)
-                if (bytes <= capBytes) return false
-                dropPost(cursor)
-                return bytes > capBytes
-            })
-            threadsUntil(Infinity)
+            await eachInOrder<KeptPost>(
+                posts.index(BY_LAST_SEEN),
+                kept => kept.lastSeen,
+                async kept => {
+                    await threadsUntil(kept.lastSeen)
+                    if (bytes <= capBytes) return false
+                    // A known removal stays, marked lapsed, where 0.0.6.1's went
+                    if (removalIds.has(kept.id)) lapse('posts', kept)
+                    else dropPost(kept)
+                    return bytes > capBytes
+                },
+            )
+            await threadsUntil(Infinity)
         }
-        await addToPostTotals(totals, -postsBySize, -postBytesGone)
-        for (const thread of over) {
-            for (const id of await request(store.index(BY_POST).getAllKeys(thread.post))) store.delete(id)
-            threads.delete(thread.post)
-            bySize += thread.count
+        if (removalsToo) {
+            for (const removal of removals) {
+                if (bytes <= capBytes) break
+                bytes -= removal.bytes
+                dropRemoval(removal)
+            }
         }
-        return { byAge, bySize, postsByAge, postsBySize }
+        await settle(changes)
+        await takeFromPostTotals()
+        const counts = { byAge, bySize, postsByAge, postsBySize }
+        if (!held) return counts
+        const writes: PruneWrites = {
+            comments: [...marks.comments],
+            posts: [...marks.posts],
+            threads: [...heldThreads].filter(([, { count, bytes }]) => count || bytes).map(([post]) => post),
+            ...(postsHeld ? { postTotals: true } : {}),
+        }
+        // Kept before the deletes go in, so that neither the second
+        // transaction refused nor the worker stopping between the two loses
+        // a mark
+        if (beforeCommit) await holdOpen(store, beforeCommit(writes))
+        return { ...counts, writes }
     })

@@ -9,6 +9,15 @@ export const Note = styled.p`
   margin: ${tokens.space.sm} 0;
 `
 
+// A line under a field's label, saying more about it
+export const Hint = styled.div`
+  font-size: 0.8em;
+  font-weight: normal;
+  color: var(--text-secondary);
+  margin-top: 3px;
+  max-width: 28em;
+`
+
 export const DiagActions = styled.div`
   display: flex;
   gap: ${tokens.space.sm};

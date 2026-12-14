@@ -79,6 +79,7 @@ import {
     isPagePost,
     isTitle,
     keepUnderCap,
+    lapsingIds,
     readQueuedChecks,
     readWatched,
     wantedSince,
@@ -365,7 +366,7 @@ export const readPerson = async (
             const kept = comments.length ? await keepComments(comments, titles, 'watch', marks) : 0
             return kept + (posts.length ? await keepPosts(posts, 'watch', marks) : 0)
         })
-        await keepUnderCap(Date.now())
+        await inTurn(() => keepUnderCap(Date.now()))
     }
     if (marked.size) {
         read.removed = await inTurn(async () => {
@@ -763,16 +764,29 @@ const rereadAt = (kept: { removedAt?: number; checkedAt?: number }, now: number)
 // person's a round. None while the checks' remote switch is off or with no
 // Reddit login in the browser, and each page gated as a check's is. A removal
 // is told only where a page saw its copy live meanwhile, so the weekly read
-// set it first.
+// set it first. Only one 0.0.6.1 would still have kept: seen within the days
+// chosen, and never marked lapsed (archive-store.ts lapsedAt), as pruning marks
+// one where 0.0.6.1's let its copy go, past its days or with its thread for
+// space, however it's seen or the days set after, nor one whose mark a full
+// disk's prune left waiting to be written (archive-background.ts lapsingIds).
+// Its copy stays, with no time limit since 0.0.6.2, but a deletion by its
+// author after that goes unfollowed.
 const rereadWeekly = async (people: WatchedPerson[], resetAt: number) => {
     if ((await checksOff()) || !(await hasBrowserLogin())) return
     const now = Date.now()
     const room = (await extraCap(WATCH_READS_PER_HOUR)) - READ_ROOM - (await readsThisHour(now)).length
     if (room <= 0) return
     const watching = people.filter(person => !person.paused)
-    const { comments, posts } = await knownRemovalsOf(watching.map(person => person.name))
+    const since = now - (await currentSettings()).days * DAY_MS
+    // In the store's turn, so a full disk's prune is wholly before it, or
+    // after it with its marks written or held
+    const { lapsing, comments, posts } = await inTurn(async () => ({
+        lapsing: await lapsingIds(),
+        ...(await knownRemovalsOf(watching.map(person => person.name))),
+    }))
     const due = [...comments, ...posts]
-        .filter(kept => rereadAt(kept, now) <= now + EARLY_MS)
+        .filter(kept => !kept.lapsedAt && !lapsing.has(kept.id))
+        .filter(kept => kept.lastSeen >= since && rereadAt(kept, now) <= now + EARLY_MS)
         .sort((a, b) => rereadAt(a, now) - rereadAt(b, now))
     const person = due.length ? watchedNamed(watching, due[0].authorKey!) : undefined
     if (!person) return

@@ -10,7 +10,7 @@ import {
 } from './storage'
 import { ARCHIVE_USAGE, ARCHIVE_CLEAR } from './archive-messages'
 import { inIncognitoContext } from './viewer'
-import { Note, DiagActions, Field, FieldStack, CheckField, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
+import { Note, Hint, DiagActions, Field, FieldStack, CheckField, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
 
 // "12,345 comments and 67 posts kept, about 9 MB", from the totals the store
 // keeps (approximate), each kind counted apart and left out when there's none
@@ -96,7 +96,10 @@ export function PersonalArchive() {
               />
             )}
             <Field>
-              <label>keep each copy for</label>
+              <label>
+                keep each copy for
+                <Hint>Ones moderators or Reddit removed have no time limit.</Hint>
+              </label>
               <select value={settings.days} onChange={e => change({ days: Number(e.target.value) })}>
                 {ARCHIVE_DAYS.map(days => (
                   <option key={days} value={days}>
@@ -124,7 +127,9 @@ export function PersonalArchive() {
             and comments about 4 times a day, signed in, and keeps them with the rest, shown only once moderators or
             Reddit remove them. Copies never leave this browser, and private windows keep none. Clearing the
             browser&apos;s history or site data doesn&apos;t remove them, so use the button below. A copy goes once you
-            haven&apos;t seen it for the days chosen above, and if the disk gets nearly full the browser may remove them.
+            haven&apos;t seen it for the days chosen above. Ones moderators or Reddit removed have no time limit, but
+            once they fill about 50 MB, the oldest removal goes first. If the disk gets nearly full, the browser may
+            remove them.
           </Note>
           {usage && <Note>{usage}</Note>}
           {clearFailed && <Note>Clearing didn&apos;t finish. Try again.</Note>}

@@ -5,8 +5,9 @@
 // whose checks are done and with no one due to be read, within the hour's 6
 // reads less the 3 a person's read may need, one person's a round. Their
 // deletion drops the copy, an approval takes it down, and a removal stays,
-// Reddit's or the moderators' as it now shows, its last seen unmoved, so the
-// days chosen still take it. What checks of missing copies do is
+// Reddit's or the moderators' as it now shows, its last seen unmoved, as no
+// one here saw it (a known removal has no time limit since 0.0.6.2). What
+// checks of missing copies do is
 // archive_watch_checks.test.js's; the size pass, archive_posts.test.js's.
 
 // Install chrome global BEFORE any source import
@@ -22,6 +23,7 @@ import { commentPage, oldPost, oldThread, postElement } from '../reddit-markup.j
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
+    archiveUsage,
     clearArchive,
     closeArchiveStore,
     keepComments,
@@ -580,15 +582,145 @@ describe('a weekly read’s verdict', () => {
         expect(told).toContainEqual(expect.objectContaining({ action: 'archive-dropped', ids: ['t3_p1'] }))
     })
 
-    it('leaves a removal still shown to go once its person hasn’t seen it for the days they chose', async () => {
+    it('leaves a removal still shown with its last seen unmoved, kept with no time limit (0.0.6.2)', async () => {
         signIn()
         await removedComments('someone', ['t1_c1'], 8)
+        const { lastSeen } = await stored('comments', 't1_c1')
         await watchingSomeone()
         pages.t1_c1 = removedPage('t1_c1')
         await watchRound()
         expect(reads()).toEqual(['t1_c1'])
-        expect(await pruneArchive(7, Infinity, Date.now())).toMatchObject({ byAge: 1 })
-        expect(await stored('comments', 't1_c1')).toBeUndefined()
+        expect(await stored('comments', 't1_c1')).toMatchObject({ lastSeen })
+        expect(await pruneArchive(7, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+        expect(await stored('comments', 't1_c1')).toMatchObject({ removedAt: expect.any(Number) })
+    })
+
+    // Until 0.0.6.2 the days walk took the copy then, so it's read no longer
+    it.each([
+        ['30 days, last seen 29 days ago', 30, 29, ['t1_c1']],
+        ['30 days, last seen 31 days ago', 30, 31, []],
+        ['90 days, last seen 31 days ago', 90, 31, ['t1_c1']],
+        ['7 days, last seen 8 days ago', 7, 8, []],
+    ])(
+        'reads a removal only while its person has seen it within the days chosen, its copy kept after: %s',
+        async (_, days, seen, read) => {
+            await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { ...SETTINGS, days } })
+            _resetArchiveBackground()
+            signIn()
+            await removedComments('someone', ['t1_c1'], seen)
+            await watchingSomeone()
+            // The daily prune, which leaves it
+            expect(await pruneArchive(days, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+            pages.t1_c1 = removedPage('t1_c1')
+            await watchRound()
+            expect(reads()).toEqual(read)
+            expect(await stored('comments', 't1_c1')).toMatchObject({ removedAt: expect.any(Number) })
+            // Nor later, as nothing here moves its last seen
+            requests = []
+            await watchRound()
+            expect(reads()).toEqual([])
+        },
+    )
+
+    it('reads a removed post no more once its person hasn’t seen it for the days chosen, either', async () => {
+        signIn()
+        await removedPosts('someone', ['t3_p1'], 31)
+        await removedPosts('someone', ['t3_p2'], 29)
+        await watchingSomeone()
+        expect(await pruneArchive(30, Infinity, Date.now())).toMatchObject({ postsByAge: 0 })
+        pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: STAND_IN })
+        pages.t3_p2 = postElement('t3_p2', { author: 'someone', postTitle: STAND_IN })
+        await watchRound()
+        expect(reads()).toEqual(['t3_p2'])
+        expect(await stored('posts', 't3_p1')).toMatchObject({ removedAt: expect.any(Number) })
+    })
+
+    // Where 0.0.6.1's pruning took the copy, its reads end for good, though
+    // the copy now stays: marked lapsed (lapsedAt), which nothing after undoes
+    it('reads no removal the cap passed where its thread went until 0.0.6.2, a removed post neither', async () => {
+        signIn()
+        await removedComments('someone', ['t1_c1'], 8)
+        await removedPosts('someone', ['t3_p1'], 8)
+        // Read since: a thread and a post, neither removed
+        await keepComments([
+            {
+                id: 't1_new',
+                post: 't3_new',
+                parent: 't3_new',
+                subreddit: 'pics',
+                author: 'other',
+                created: Date.now() - DAY,
+                html: '<p>New words</p>',
+                seen: Date.now() - HOUR,
+            },
+        ])
+        await keepPosts(
+            [{ id: 't3_new', subreddit: 'pics', author: 'other', created: Date.now() - DAY, seen: Date.now() - HOUR }],
+            'thread',
+        )
+        await watchingSomeone()
+        // Over the cap by a byte: 0.0.6.1 took the oldest thread or post, a
+        // removal, and stopped. Here the cap passes both removals, marking
+        // each, then takes the new thread: a mark sooner than 0.0.6.1's drop
+        // only means fewer reads
+        const { bytes } = await archiveUsage()
+        expect(await pruneArchive(30, bytes - 1, Date.now(), ['someone'], { removalsBytes: 50 * 1024 * 1024 })).toEqual(
+            { byAge: 0, bySize: 1, postsByAge: 0, postsBySize: 0 },
+        )
+        const lapsed = { removedAt: expect.any(Number), lapsedAt: expect.any(Number) }
+        expect(await stored('comments', 't1_c1')).toMatchObject(lapsed)
+        expect(await stored('posts', 't3_p1')).toMatchObject(lapsed)
+        expect(await stored('posts', 't3_new')).not.toHaveProperty('lapsedAt')
+        pages.t1_c1 = removedPage('t1_c1')
+        pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: STAND_IN })
+        await watchRound()
+        expect(reads()).toEqual([])
+    })
+
+    it('reads no removal past its days once pruned, though the days are raised after', async () => {
+        signIn()
+        await removedComments('someone', ['t1_c1'], 40)
+        await watchingSomeone()
+        expect(await pruneArchive(30, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+        await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { ...SETTINGS, days: 90 } })
+        _resetArchiveBackground()
+        pages.t1_c1 = removedPage('t1_c1')
+        await watchRound()
+        expect(reads()).toEqual([])
+        expect(await pruneArchive(90, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+        expect(await stored('comments', 't1_c1')).toMatchObject({ lapsedAt: expect.any(Number) })
+    })
+
+    it('reads no removal past its days once pruned, though its thread is opened again', async () => {
+        signIn()
+        await removedComments('someone', ['t1_c1'], 40)
+        await watchingSomeone()
+        expect(await pruneArchive(30, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+        const { lapsedAt } = await stored('comments', 't1_c1')
+        expect(lapsedAt).toEqual(expect.any(Number))
+        // Its copy shows in its thread again, last seen now
+        await showCopies('t3_post', ['t1_c1'], Date.now(), 'thread')
+        expect(close((await stored('comments', 't1_c1')).lastSeen)).toBe(true)
+        pages.t1_c1 = removedPage('t1_c1')
+        await watchRound()
+        expect(reads()).toEqual([])
+        expect(await pruneArchive(30, Infinity, Date.now())).toMatchObject({ byAge: 0 })
+        expect(await stored('comments', 't1_c1')).toMatchObject({ lapsedAt })
+    })
+
+    it('reads no removal whose mark a full disk’s prune left to write, until it’s written', async () => {
+        signIn()
+        await removedComments('someone', ['t1_c1', 't1_c2'], 8)
+        await watchingSomeone()
+        // Kept in storage, the second transaction refused or the worker
+        // stopped before it (archive-background.ts lapsingIds)
+        await browserMock.storage.local.set({
+            personal_archive_prune_writes: { comments: ['t1_c1'], posts: [], threads: [] },
+        })
+        pages.t1_c1 = removedPage('t1_c1')
+        pages.t1_c2 = removedPage('t1_c2')
+        await watchRound()
+        expect(reads()).toEqual(['t1_c2'])
     })
 
     it('tells a removal only where a page saw its copy live while the weekly read went on', async () => {

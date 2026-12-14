@@ -122,6 +122,7 @@ import {
     archiveUsage,
     clearArchive,
     pruneArchive,
+    writePruned,
     seenSince,
     keptOfPost,
     keptUnder,
@@ -150,14 +151,16 @@ import {
     removalsSince,
     KeptComment,
     KeptPost,
+    PruneWrites,
     WatchMarks,
 } from './archive-store'
 import { hasBrowserLogin, readOwnPages } from './archive-check'
 
 const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
-// The most the copies may take; a test lowers it
-export const _archiveLimits = { capBytes: 250 * 1024 * 1024 }
+// The most the copies may take, and the share of it known removals have,
+// which have no time limit (the user, 12-11); a test lowers them
+export const _archiveLimits = { capBytes: 250 * 1024 * 1024, removalsBytes: 50 * 1024 * 1024 }
 // A tab's late batch from the thread it just left still lands for this long
 const PREVIOUS_POST_MS = MINUTE_MS
 // Tombstones a tab may ask about in a minute, and as many copies of comments
@@ -169,6 +172,7 @@ const DEV_DISABLE_ARCHIVE_LISTING_KEY = 'dev_disable_archive_listing'
 const DEV_DISABLE_ARCHIVE_PROFILES_KEY = 'dev_disable_archive_profiles'
 const PRUNED_AT_KEY = 'personal_archive_pruned_at'
 const ROOM_MADE_KEY = 'personal_archive_room_made'
+const PRUNE_WRITES_KEY = 'personal_archive_prune_writes'
 
 export const isArchiveAction = (action: unknown) => ARCHIVE_ACTIONS.includes(action as string)
 
@@ -468,10 +472,18 @@ export const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
 
 const isQuotaError = (e: any) => e?.name === 'QuotaExceededError'
 
-// A full disk, or the browser's share of it: the oldest fifth goes, once. Until
-// a save gets through again, a later failure makes no more room, since the
-// disk is full for other reasons and pruning again would only empty the archive.
-// Kept in storage, as the worker stops between saves.
+// A full disk, or the browser's share of it: the oldest fifth goes, once.
+// Copies not known removed go first, in the cap's order, and known removals
+// only if those aren't enough, the oldest removal first, stopping once enough
+// is free (archive-store.ts pruneArchive, removalsToo). No share is held to
+// here, so no removal goes that the room didn't need; the daily prune holds
+// them to it. Its transaction only deletes, so the browser lets it through
+// with no room left, and its marks and counts follow (writeHeld). Until a
+// save gets through again, a later failure makes no more room, since the disk
+// is full for other reasons and pruning again would only empty the archive.
+// Kept in storage, as the worker stops between saves. The daily and over-cap
+// prunes write in their one transaction, as 0.0.6.1's did: a full disk shows
+// first as a save that fails, which makes room here.
 let roomMade: Promise<boolean> | undefined
 const wasRoomMade = () =>
     (roomMade ??= browser.storage.local.get({ [ROOM_MADE_KEY]: false }).then(
@@ -482,10 +494,90 @@ const makeRoomOnce = async (): Promise<boolean> => {
     if (await wasRoomMade()) return false
     roomMade = Promise.resolve(true)
     await browser.storage.local.set({ [ROOM_MADE_KEY]: true }).catch(() => {})
+    const now = Date.now()
     const { bytes } = await archiveUsage()
     const { days } = await currentSettings()
-    await pruneArchive(days, Math.floor(bytes * 0.8), Date.now(), await watchedNames())
+    const before = { held: heldWrites, stored: await storedWrites() }
+    const keep = async (writes: PruneWrites) => {
+        if (!hasWrites(writes)) return
+        heldWrites = joinWrites(before.held, writes)
+        await keepStored(joinWrites(before.stored, heldWrites))
+    }
+    try {
+        await pruneArchive(days, Math.floor(bytes * 0.8), now, await watchedNames(), {
+            removalsToo: true,
+            beforeCommit: keep,
+        })
+    } catch (e) {
+        // Its deletes didn't go in, so neither do its marks
+        heldWrites = before.held
+        await keepStored(before.stored)
+        throw e
+    }
+    await writeHeld(now)
     return true
+}
+
+// What a full disk's prune leaves to write (archive-store.ts PruneWrites): its
+// own transaction only deletes, as Chrome and Edge refuse a commit whose
+// writes don't fit in the room left, and these follow in a second one once
+// the deletes have made room. Kept in storage before the deletes go in
+// (pruneArchive beforeCommit), so neither that second write refused nor the
+// worker stopping between the two loses a mark, and held in memory too, so
+// the weekly reads pass the removals waiting for theirs (archive-watch.ts
+// rereadWeekly). Any refused are written at the next prune. Every prune runs
+// in the store's turn (inTurn), so none of this is read and written by two at
+// once.
+let heldWrites: PruneWrites | undefined
+const isIdList = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.every(id => typeof id === 'string')
+const isPruneWrites = (writes: any): writes is PruneWrites =>
+    !!writes &&
+    typeof writes === 'object' &&
+    isIdList(writes.comments) &&
+    isIdList(writes.posts) &&
+    isIdList(writes.threads) &&
+    (writes.postTotals === undefined || typeof writes.postTotals === 'boolean')
+const hasWrites = (writes: PruneWrites | undefined): writes is PruneWrites =>
+    !!writes && (!!writes.comments.length || !!writes.posts.length || !!writes.threads.length || !!writes.postTotals)
+const joinWrites = (a: PruneWrites | undefined, b: PruneWrites | undefined): PruneWrites | undefined =>
+    !a || !b
+        ? a || b
+        : {
+              comments: [...new Set([...a.comments, ...b.comments])],
+              posts: [...new Set([...a.posts, ...b.posts])],
+              threads: [...new Set([...a.threads, ...b.threads])],
+              ...(a.postTotals || b.postTotals ? { postTotals: true } : {}),
+          }
+const storedWrites = async (): Promise<PruneWrites | undefined> => {
+    const stored = await browser.storage.local.get(PRUNE_WRITES_KEY).catch(() => ({}))
+    const writes = (stored as Record<string, unknown>)[PRUNE_WRITES_KEY]
+    return isPruneWrites(writes) ? writes : undefined
+}
+const keepStored = (writes: PruneWrites | undefined) =>
+    (writes
+        ? browser.storage.local.set({ [PRUNE_WRITES_KEY]: writes })
+        : browser.storage.local.remove(PRUNE_WRITES_KEY)
+    ).catch(() => {})
+// Writes those held, and then none are. A refusal is logged and they wait.
+const writeHeld = async (now: number) => {
+    const writes = joinWrites(await storedWrites(), heldWrites)
+    if (!hasWrites(writes)) return
+    try {
+        await writePruned(writes, now)
+    } catch (e) {
+        console.log(
+            "[reveddit] personal archive: a prune's marks and counts wait for the next",
+            String((e as any)?.name || e),
+        )
+        return
+    }
+    heldWrites = undefined
+    await keepStored(undefined)
+}
+// The known removals whose lapsed mark waits to be written
+export const lapsingIds = async (): Promise<Set<string>> => {
+    const writes = joinWrites(await storedWrites(), heldWrites)
+    return new Set([...(writes?.comments || []), ...(writes?.posts || [])])
 }
 const roomFound = async () => {
     if (!(await wasRoomMade())) return
@@ -495,12 +587,17 @@ const roomFound = async () => {
 
 // The cap holds between the daily prunes too: a page can send large comments
 // faster than a day. Checked from the stored totals, at most once a minute.
+// The removals' share is held to at each prune: found a few at a time, they
+// can't outgrow it much in a day, and the store keeps no running total of them.
 let capCheckedAt = -Infinity
 export const keepUnderCap = async (now: number) => {
     if (isFresh(capCheckedAt, MINUTE_MS, now)) return
     capCheckedAt = now
+    await writeHeld(now)
     if ((await archiveUsage()).bytes > _archiveLimits.capBytes) {
-        await pruneArchive((await currentSettings()).days, _archiveLimits.capBytes, now, await watchedNames())
+        await pruneArchive((await currentSettings()).days, _archiveLimits.capBytes, now, await watchedNames(), {
+            removalsBytes: _archiveLimits.removalsBytes,
+        })
     }
 }
 
@@ -607,8 +704,11 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
                     // setting is read afresh through currentSettings
                     settings = undefined
                     await clearArchive()
-                    // What watching's reads left to check was of copies gone
+                    // What watching's reads left to check was of copies gone,
+                    // and so was what a full disk's prune left to write
                     await browser.storage.local.remove(WATCH_CHECKS_KEY).catch(() => {})
+                    heldWrites = undefined
+                    await keepStored(undefined)
                 }
             })
             dlog('ui', '[reveddit] personal archive cleared from the options page')
@@ -2045,10 +2145,12 @@ const openRemovals = async (tab: chrome.tabs.Tab & { id: number }, community: un
     }
 }
 
-// Once a day, on the monitoring alarm: comments past their days and over the
-// cap go. The day's start is kept before the prune runs, so a prune that
-// fails or stops the worker isn't tried again at every tick. Its line holds
-// counts only, since the log goes into public issues.
+// Once a day, on the monitoring alarm: comments past their days but known
+// removals, removals over their share and anything over the cap go. The
+// day's start is kept before the prune runs, so a prune that fails or stops
+// the worker isn't tried again at every tick. Its line holds counts only,
+// since the log goes into public issues; a removal over its share counts
+// with those over the cap.
 export const pruneArchiveDaily = async (now = Date.now()) => {
     const { on, days, resetAt } = await currentSettings()
     // Never turned on: nothing to prune, and no database to make
@@ -2058,9 +2160,12 @@ export const pruneArchiveDaily = async (now = Date.now()) => {
     if (isFresh(prunedAt, DAY_MS, now)) return
     await browser.storage.local.set({ [PRUNED_AT_KEY]: now })
     try {
-        const { byAge, bySize } = await inTurn(async () =>
-            pruneArchive(days, _archiveLimits.capBytes, now, await watchedNames()),
-        )
+        const { byAge, bySize } = await inTurn(async () => {
+            await writeHeld(now)
+            return pruneArchive(days, _archiveLimits.capBytes, now, await watchedNames(), {
+                removalsBytes: _archiveLimits.removalsBytes,
+            })
+        })
         const [{ comments, bytes }, seen] = await Promise.all([archiveUsage(), seenSince(prunedAt || now - DAY_MS)])
         dlog(
             'cycle',
@@ -2082,4 +2187,5 @@ export const _resetArchiveBackground = () => {
     storeTurn = Promise.resolve()
     capCheckedAt = -Infinity
     roomMade = undefined
+    heldWrites = undefined
 }

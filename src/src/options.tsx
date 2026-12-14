@@ -12,7 +12,7 @@ import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
 import { tokens } from './ui/tokens'
-import { Note, DiagActions, Field, FieldStack, CheckField, sendMessageAny, runtimeAny } from './options-shared'
+import { Note, Hint, DiagActions, Field, FieldStack, CheckField, sendMessageAny, runtimeAny } from './options-shared'
 import { SecondAccount } from './options-second-account'
 import { PersonalArchive } from './options-archive'
 
@@ -33,14 +33,6 @@ const TopBar = styled.div`
 const Title = styled.h1`
   margin: 0;
   font-size: 18px;
-`
-
-const Hint = styled.div`
-  font-size: 0.8em;
-  font-weight: normal;
-  color: var(--text-secondary);
-  margin-top: 3px;
-  max-width: 28em;
 `
 
 // && beats Field's "& > select" 90px width rule — these labels are longer.
