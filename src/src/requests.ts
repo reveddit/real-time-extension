@@ -1,6 +1,7 @@
-import { FetchHtml, PublicProfileData, getPublicProfileItems } from './parse_html/new'
+import { FetchHtml, PublicProfileData, fullnameValue, getPublicProfileItems } from './parse_html/new'
 import browser from 'webextension-polyfill'
 import { dlog } from './diaglog'
+import { getRemoteMechanism, MECHANISM_OLDER_PAGES_PACE } from './news'
 import { clearRateLimitBackoff } from './storage'
 import { isRemovedItem, RedditItem } from './common'
 import { getViewer, isSignedInViewer } from './viewer'
@@ -65,6 +66,72 @@ const controlProfileLoads = async (fetchHtml: FetchHtml): Promise<boolean> => {
     return control.valid
 }
 
+// The profile's older pages (its "load more" partials) are read at most every
+// OLDER_PAGES_MS. Reading each tab's first page and up to 4 older ones on
+// every check drew a 429 every 20 minutes (2026-12-13). The checks between
+// read the first pages alone and take the items past them from the last read,
+// so a removal there is seen up to OLDER_PAGES_MS later. Only a read that got
+// as far as it meant to is kept: after one whose pagination stopped, or that
+// left a tab unread (floor Infinity), the next check reads the older pages
+// again. So does a check started from the options page (forgetOlderPages).
+export const OLDER_PAGES_KEY = 'public_profile_older_pages'
+const OLDER_PAGES_MS = 10 * 60 * 1000
+
+interface OlderPages {
+    user: string
+    t: number
+    ids: string[]
+    coverage: { t1: number; t3: number }
+}
+
+export const forgetOlderPages = () => browser.storage.local.remove(OLDER_PAGES_KEY).catch(() => {})
+
+// A check's first pages, with the items past them from the last read of the
+// older pages, and that read's coverage where it went further. A tab the
+// check couldn't read (floor Infinity) leaves its items unjudged, and a kind
+// the last read listed none of (an empty or hidden tab) has nothing to go by.
+const withOlderPages = (profile: PublicProfileData, older: OlderPages, author: string): PublicProfileData => {
+    const items = new Map(profile.items)
+    const coverage = { ...profile.coverage }
+    for (const kind of ['t1', 't3'] as const) {
+        const floor = profile.coverage[kind]
+        const kept = older.ids.filter(id => id.startsWith(`${kind}_`))
+        if (floor === Infinity || !kept.length) continue
+        coverage[kind] = Math.min(floor, older.coverage[kind])
+        for (const id of kept) {
+            if (fullnameValue(id) < floor) items.set(id, { name: id, author })
+        }
+    }
+    return { ...profile, items, coverage }
+}
+
+// The profile as a check reads it, and the age of its older pages when they
+// come from an earlier read. The news feed's olderPagesPace switch, 'off',
+// reads them on every check.
+const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: string[]) => {
+    const user = username.toLowerCase()
+    const now = Date.now()
+    const paced = (await getRemoteMechanism(MECHANISM_OLDER_PAGES_PACE).catch(() => 'auto')) !== 'off'
+    const older = paced ? await readLocal<OlderPages | null>(OLDER_PAGES_KEY, null) : null
+    if (
+        older?.user === user &&
+        isFresh(older.t, OLDER_PAGES_MS, now) &&
+        Array.isArray(older.ids) &&
+        Number.isFinite(older.coverage?.t1) &&
+        Number.isFinite(older.coverage?.t3)
+    ) {
+        const profile = await getPublicProfileItems(username, fetchHtml, ids, 0)
+        return { profile: profile.valid ? withOlderPages(profile, older, username) : profile, olderAge: now - older.t }
+    }
+    const profile = await getPublicProfileItems(username, fetchHtml, ids)
+    const { t1, t3 } = profile.coverage
+    if (paced && profile.valid && !profile.paginationStopped && Number.isFinite(t1) && Number.isFinite(t3)) {
+        const kept: OlderPages = { user, t: now, ids: [...profile.items.keys()], coverage: { t1, t3 } }
+        await browser.storage.local.set({ [OLDER_PAGES_KEY]: kept }).catch(() => {})
+    }
+    return { profile, olderAge: undefined }
+}
+
 // Primary detection path: compare the requested (authenticated) ids against the
 // logged-out www.reddit.com profile. Present → not removed. Missing within the
 // paginated coverage window → removed. Missing below the window → status unknown,
@@ -76,7 +143,7 @@ export const lookupItemsByID_fromPublicProfile = async (
 ) => {
     const fetcher = await getWwwHtmlFetcher()
     const { fetchHtml } = fetcher
-    const profile = await getPublicProfileItems(username, fetchHtml, ids)
+    const { profile, olderAge } = await readPublicProfile(username, fetchHtml, ids)
     if (!profile.valid) {
         const reason = profile.error || 'unrecognized response'
         // Both profile tabs are a 404 while the logged-in view lists items:
@@ -316,7 +383,8 @@ export const lookupItemsByID_fromPublicProfile = async (
             // routes= names the route that last served each kind of page;
             // "www route for ... is now" lines record any change.
             `routes=${JSON.stringify(fetcher.servedRoutes())}` +
-            (profile.paginationStopped ? `, ${profile.paginationStopped}` : ''),
+            (profile.paginationStopped ? `, ${profile.paginationStopped}` : '') +
+            (olderAge !== undefined ? `, older pages read ${Math.round(olderAge / 60000)} min ago` : ''),
     )
     // Last, since a start-over changes the cookies the page checks above read with
     if (profile.unreadable) {

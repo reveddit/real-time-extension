@@ -103,6 +103,11 @@ export const MECHANISM_ABSENT_UNVERIFIED_UNKNOWN = 'absentUnverifiedIsUnknown'
 // them: the reads then go out without cookies, as they used to, and the
 // kept ones are dropped.
 export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
+// The profile's older pages read at most every 10 minutes, the checks between
+// taking the items past the first pages from the last read (requests.ts). On
+// by default. Flip to 'off' if that ever misses or misjudges removals: every
+// check reads the older pages again.
+export const MECHANISM_OLDER_PAGES_PACE = 'olderPagesPace'
 // What a page's tombstones lead the personal archive to do
 // (archive-background.ts): show a copy in place of a moderator's tombstone,
 // and drop the copy of a comment its author deleted or erased. On by default.

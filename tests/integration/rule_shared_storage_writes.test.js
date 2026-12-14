@@ -60,7 +60,7 @@ import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { setCurrentStateForId, _checkForChanges_thing_byId, checkForChanges, LOGIN_SEEN_KEY } from '../../src/src/monitoring'
 import { CHECK_GATED_KEY, CHECK_REST_LOGIN_KEY, CHECK_REST_VIEWER_KEY } from '../../src/src/archive-check'
 import { FOLLOWED_POST_IDS_KEY, _followedTiming } from '../../src/src/followed-lookup'
-import { lookupItemsByID } from '../../src/src/requests'
+import { lookupItemsByID, OLDER_PAGES_KEY } from '../../src/src/requests'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import {
     VIEWER_CONNECT_KEY,
@@ -682,11 +682,11 @@ describe('the same two writes one after the other', () => {
 })
 
 // What only the background's checks keep: the www route memory, the page
-// verdicts, the failure streaks, the profile control, the second account's
-// verdicts and its sign-in, and the cookie snapshot. One check runs at a time
-// (rule_check_cycles), so each is written in sequence, except the www route
-// memory, which a clicked check's fetcher saves too, one save at a time (the
-// row above). The logged-out reads'
+// verdicts, the failure streaks, the profile control, the profile's older
+// pages, the second account's verdicts and its sign-in, and the cookie
+// snapshot. One check runs at a time (rule_check_cycles), so each is written
+// in sequence, except the www route memory, which a clicked check's fetcher
+// saves too, one save at a time (the row above). The logged-out reads'
 // cookies are the background's alone too: it holds them in memory and saves
 // them, and a page only reads their marker (public-cookies.ts). So are what
 // monitoring's login check last found and the personal archive's check rests
@@ -714,6 +714,7 @@ const BACKGROUND_ONLY = [
     'viewer_thread_consecutive_failures',
     'viewer_item_verdicts',
     'public_profile_control',
+    OLDER_PAGES_KEY,
     `public_live_u_${USER}`,
     'stored_reddit_cookie_objects',
     VIEWER_CONNECT_KEY,
