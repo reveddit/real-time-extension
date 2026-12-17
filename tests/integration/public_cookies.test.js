@@ -602,6 +602,59 @@ describe('the logged-out reads’ cookies', () => {
         expect(stored().token).toBe(TOKEN)
     })
 
+    // A route resting after a failure of its own is asked beside the routes
+    // back from a 403 (www-fetcher.ts): one that keeps failing mustn't keep
+    // the cookies for as long as it does
+    it('a route that keeps failing, asked beside those back from a 403, leaves the cookies to their answers', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        try {
+            _publicCookieTiming.settleMs = 0
+            keepJar([kept('token_v2', 'T1')], OLD_ENOUGH)
+            const start = Date.now()
+            let minute = 0
+            // The first minute the routes a 403 rested were asked again
+            let retried
+            vi.stubGlobal('fetch', async (_url, init) => {
+                if (init?.cache === 'reload') throw new TypeError('Failed to fetch')
+                if (minute > 0) retried ??= minute
+                return res(403, 'network security', 'text/html; charset=utf-8')
+            })
+            let startedOver
+            for (; minute < 60 && startedOver === undefined; minute++) {
+                vi.setSystemTime(start + minute * 60 * 1000)
+                const lookup = await getWwwHtmlFetcher()
+                if (stored().token !== TOKEN) startedOver = minute
+                else await lookup.fetchHtml(PAGE_URL).catch(() => {})
+            }
+            // Not while only the failing route was asked, but at the lookup
+            // after the others were refused again
+            expect(retried).toBeGreaterThan(1)
+            expect(startedOver).toBe(retried + 1)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('a route resting after a failure of its own, asked alone while the others wait out a 403, still has its say', async () => {
+        _publicCookieTiming.settleMs = 0
+        keepJar([kept('token_v2', 'T1')], OLD_ENOUGH)
+        let reload = () => {
+            throw new TypeError('Failed to fetch')
+        }
+        vi.stubGlobal('fetch', async (_url, init) =>
+            init?.cache === 'reload' ? reload() : res(403, 'network security', 'text/html; charset=utf-8'),
+        )
+        await expect((await getWwwHtmlFetcher()).fetchHtml(PAGE_URL)).rejects.toThrow(/403/)
+        expect(stored().startOver).toBeUndefined()
+        // Asked alone, while the others wait, it draws a captcha
+        reload = () => res(200, CAPTCHA, 'text/html; charset=utf-8')
+        await expect((await getWwwHtmlFetcher()).fetchHtml(PAGE_URL)).rejects.toThrow(
+            /refused: background:reload captcha\)/,
+        )
+        await getWwwHtmlFetcher()
+        expect(stored().token).not.toBe(TOKEN)
+    })
+
     it('turned off by the news feed: requests go unmarked, and the kept cookies go', async () => {
         __resetStorage(
             {},

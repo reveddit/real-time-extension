@@ -241,10 +241,12 @@ describe('getWwwHtmlFetcher routes', () => {
         answersByCache({ 'no-store': 403 })
         const fetcher = await getWwwHtmlFetcher()
         await fetcher.fetchHtml(FEED)
-        answersByCache({})
+        answersByCache({ 'no-cache': 403 })
         await fetcher.fetchHtml(PARTIAL)
         await fetcher.fetchHtml(PROFILE_PARTIAL)
-        expect(cachesTried()).toEqual(['no-store', 'no-store'])
+        // The profile's partials start with the route its pages load by, and
+        // find no-store free, which rests only for the profile's pages
+        expect(cachesTried()).toEqual(['no-store', 'no-cache', 'no-store'])
         expect(fetcher.servedRoutes()).toEqual({
             profile: 'background:no-cache',
             'profile-partial': 'background:no-store',
@@ -344,6 +346,62 @@ describe('getWwwHtmlFetcher routes', () => {
         const open = await getWwwHtmlFetcher()
         expect(await open.fetchHtml(FEED)).toBe('TABPAGE')
         expect(globalThis.fetch).not.toHaveBeenCalled()
+    })
+
+    it('a captcha on every route costs a profile page one request, and keeps no route whose hold is over waiting', async () => {
+        answersByCache({ 'no-store': CAPTCHA, 'no-cache': CAPTCHA, reload: CAPTCHA })
+        const fetcher = await getWwwHtmlFetcher()
+        await expect(fetcher.fetchHtml(FEED)).rejects.toThrow('captcha')
+        for (let n = 0; n < 3; n++) {
+            globalThis.fetch.mockClear()
+            await expect(fetcher.fetchHtml(FEED)).rejects.toThrow('captcha')
+            expect(cachesTried()).toHaveLength(1)
+        }
+
+        // Two routes rest after a captcha, back sooner than the one after a 403
+        const captcha = ago => ({ t: Date.now() - ago, until: Date.now() - ago + WWW_SOFT_REFUSAL_MS })
+        __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+            profile: {
+                routes: {
+                    'background:no-store': captcha(20 * 60 * 1000),
+                    'background:no-cache': captcha(10 * 60 * 1000),
+                    'background:reload': after403(WWW_BLOCKED_RETRY_MS + 1000),
+                },
+            },
+        }
+        answersByCache({ 'no-store': CAPTCHA, 'no-cache': CAPTCHA })
+        expect(await (await getWwwHtmlFetcher()).fetchHtml(FEED)).toBe('PAGE')
+        expect(cachesTried()).toEqual(['no-store', 'reload'])
+    })
+
+    describe("the profile's older pages", () => {
+        // The first pages have loaded by no-cache for a minute
+        const given = (olderRoutes, t = Date.now() - 60 * 1000) => {
+            __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+                profile: { routes: {}, served: { route: 'background:no-cache', t } },
+                'profile-partial': { routes: olderRoutes, served: { route: 'background:no-store', t: 1 } },
+            }
+        }
+        const asked = async () => {
+            answersByCache({ 'no-store': 403, 'no-cache': 403, reload: 403 })
+            await expect((await getWwwHtmlFetcher()).fetchHtml(PROFILE_PARTIAL)).rejects.toThrow('403')
+            return cachesTried()
+        }
+
+        it('start with the route the first pages load by', async () => {
+            given({})
+            expect(await asked()).toEqual(['no-cache', 'no-store', 'reload'])
+            // Also one refused here before it loaded those, once its hold is over
+            given({ 'background:no-cache': after403(WWW_BLOCKED_RETRY_MS + 1000) })
+            expect(await asked()).toEqual(['no-cache', 'no-store', 'reload'])
+        })
+
+        it("don't when it's held here, or was refused here while it loaded the first pages", async () => {
+            given({ 'background:no-cache': after403(2 * 60 * 1000) })
+            expect(await asked()).toEqual(['no-store', 'reload'])
+            given({ 'background:no-cache': after403(WWW_BLOCKED_RETRY_MS + 1000) }, Date.now() - 60 * 60 * 1000)
+            expect(await asked()).toEqual(['no-store', 'reload', 'no-cache'])
+        })
     })
 
     it("a tab opened again is asked once its own 403s are half an hour old, whatever the background's", async () => {
