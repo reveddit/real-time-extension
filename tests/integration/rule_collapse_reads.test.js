@@ -27,7 +27,7 @@ import { COLLAPSE_CHECKS_KEY } from '../../src/src/collapse-check'
 import { getLocalStorageItems, getObjectNamesForThing, getUnseenIDs_thing } from '../../src/src/storage'
 import { VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
 import { _wwwRouteTiming } from '../../src/src/www-fetcher'
-import { defaultWwwRoutes, publicViewInit } from '../../src/src/www-routes'
+import { defaultWwwRoutes, publicViewInit, WWW_TAB_READY } from '../../src/src/www-routes'
 
 const ME = 'alice'
 const MINUTE = 60 * 1000
@@ -131,20 +131,31 @@ const ask = (url, init = {}, leg = 'background') => {
     return init.credentials === 'omit' && reddit.refuses(way) ? res(403, 'blocked') : answer(url)
 }
 // An open www.reddit.com tab, by what becomes of a request it's given: its
-// content script 'answers', or it's 'silent' after it sent it, or there's
-// 'none' and a script is injected to send it. No tab where it isn't given.
+// content script 'answers', or it's 'silent' after it sent it. Or 'gone': the
+// tab's page goes away while a thread is read, after the script sent the
+// request, and the message fails as Firefox fails one nobody got. Or there's
+// 'none' and a script is injected to send it, and 'none-gone' has that
+// script's page go away the same way. No tab where it isn't given.
+const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
 const openTab = script => {
+    const scriptThere = !String(script).startsWith('none')
     browserMock.tabs.query = async () => (script ? [{ id: 1, url: 'https://www.reddit.com/' }] : [])
     browserMock.tabs.sendMessage = async (_, { action, url, cache }) => {
+        if (action === WWW_TAB_READY) {
+            if (!scriptThere) throw new Error(NO_RECEIVER)
+            return true
+        }
         if (action !== 'fetch-www-profile-public') return undefined
-        if (script === 'none') throw new Error('Could not establish connection. Receiving end does not exist.')
+        if (!scriptThere) throw new Error(NO_RECEIVER)
         const { ok, status, text } = await ask(url, publicViewInit(cache), 'tab')
         if (script === 'silent') return undefined
+        if (script === 'gone' && isThreadRead(url)) throw new Error(NO_RECEIVER)
         return ok ? { success: true, html: await text() } : { success: false, status }
     }
     browserMock.scripting = {
         executeScript: async ({ args: [url, init] }) => {
             const { ok, status, text } = await ask(url, init, 'tab')
+            if (script === 'none-gone' && isThreadRead(url)) throw new Error('Frame with ID 0 was removed.')
             return [{ result: { ok, status, text: ok ? await text() : '' } }]
         },
     }
@@ -326,8 +337,9 @@ describe('the checks that look for it', () => {
         }
     })
 
-    // A tab that was given a request and didn't answer may have sent it
-    it.each(['answers', 'silent', 'none'])('send one request for a thread at most, and no more in all, whatever a tab does with it (its script: %s)', async script => {
+    // A tab that was given a request and didn't answer may have sent it, and so
+    // may an injected script whose page went away
+    it.each(['answers', 'silent', 'gone', 'none', 'none-gone'])('send one request for a thread at most, and no more in all, whatever a tab does with it (its script: %s)', async script => {
         for (const way of defaultWwwRoutes()) {
             for (const threadsRefused of [false, true]) {
                 const run = async collapse => {

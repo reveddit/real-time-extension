@@ -137,6 +137,11 @@ export const pageContextFetch = (url: string, init: RequestInit): Promise<Respon
     return page ? page.fetch!(url, init) : fetch(url, init)
 }
 
+// The message a www.reddit.com tab's content script answers with true at once,
+// sending Reddit nothing: a thread read asks it before its one request
+// (www-fetcher.ts)
+export const WWW_TAB_READY = 'www-tab-ready'
+
 // The kinds of www.reddit.com page the public-view fetches read. Each keeps its
 // own memory of the routes reddit refused (www-fetcher.ts). The personal
 // archive's checks and the thread reads for collapsed comments name theirs,

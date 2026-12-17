@@ -10,6 +10,7 @@ import {
     WWW_PAGE_KINDS,
     WwwPageKind,
     wwwPageKind,
+    WWW_TAB_READY,
 } from './www-routes'
 import browser from 'webextension-polyfill'
 import { isCaptchaPage, solveChallenge, isSolvedChallengeUrl, FetchHtml } from './parse_html/new'
@@ -138,6 +139,9 @@ const fetchWwwHtml_viaBackground = (url: string, cache: WwwRouteCache): Promise<
         }
     })
 
+// The one failure of an injected fetch that says no script ran
+const NO_SCRIPTING = 'scripting API unavailable'
+
 // Fallback for a tab whose content script is orphaned (every extension update
 // or reinstall severs content scripts in already-open tabs — issue #14's log
 // showed "Receiving end does not exist" on each cycle): inject the fetch with
@@ -153,7 +157,7 @@ export const _fetchViaExecuteScript = async (
 ): Promise<string> => {
     const scripting = (browser as any).scripting || (typeof chrome !== 'undefined' && (chrome as any).scripting)
     if (!scripting) {
-        throw new RouteError('scripting API unavailable', 'unavailable')
+        throw new RouteError(NO_SCRIPTING, 'unavailable')
     }
     let results: any[]
     try {
@@ -277,14 +281,13 @@ const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 // come last: Reddit refuses every kind of page the ways it refuses (seen
 // 2026-12-16). A challenge is a refusal there, as its answer would be a second
 // request, and so is a tab that doesn't answer, as its content script may have
-// sent the request all the same. A tab with no content script to get it (a
-// page still loading) sent nothing, so an injected fetch sends it, as for
-// other pages.
+// sent the request all the same. So it asks the tab first whether a content
+// script is there, which sends Reddit nothing: with none (a page still
+// loading), an injected fetch sends it, as for other pages, and its failures
+// are refusals too, unless the browser has no way to inject. The words a failed
+// message comes back with can't tell: Firefox fails one whose page went away
+// after its script sent the request as it fails one nobody got.
 const ONE_REQUEST_KINDS: ReadonlySet<WwwPageKind> = new Set(['collapse'])
-
-// How a message to a tab fails when no content script there listens, in
-// Chrome and Firefox alike
-const NO_RECEIVER = 'Receiving end does not exist'
 
 export { wwwPageKind }
 
@@ -551,13 +554,30 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     }
     const kindState = (kind: WwwPageKind): KindState => (state[kind] ||= { routes: {} })
 
+    // Whether the tab's content script answers a message that sends Reddit
+    // nothing. Anything but its true (no script yet, an older one, no answer in
+    // time) is a no.
+    const tabAnswers = async (): Promise<boolean> => {
+        try {
+            return (
+                (await withTimeout(browser.tabs.sendMessage(tab.id, { action: WWW_TAB_READY }), 'tab check')) === true
+            )
+        } catch {
+            return false
+        }
+    }
+
     // Rejects with Reddit's HTTP failure when the tab got one, and with an
     // 'unavailable' RouteError when neither tab leg can run.
     const fetchViaTab = async (url: string, cache: WwwRouteCache): Promise<string> => {
+        // A thread read asks first whether a content script is there to send
+        // its one request (ONE_REQUEST_KINDS): asking sends Reddit nothing
+        if (once && contentScriptAlive && !(await tabAnswers())) {
+            contentScriptAlive = false
+            dlog('feed', '[reveddit] no content script answered in the www tab, so the thread read is injected')
+        }
         if (contentScriptAlive) {
             let response: any
-            // No content script in the tab got the message, so nothing was sent
-            let noReceiver = false
             try {
                 response = await withTimeout(
                     browser.tabs.sendMessage(tab.id, { action: 'fetch-www-profile-public', url, cache }),
@@ -565,7 +585,6 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 )
             } catch (err: any) {
                 response = undefined
-                noReceiver = String(err?.message || err).includes(NO_RECEIVER)
                 // No receiver (the tab predates the extension's install or
                 // update, so its content script is orphaned) or no answer in
                 // time. Logged because this transition decides which leg
@@ -575,13 +594,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 // (issue #14, 2nd paste).
                 dlog(
                     'feed',
-                    `[reveddit] content-script www fetch failed${once && !noReceiver ? '' : ', trying an injected fetch'}:`,
+                    `[reveddit] content-script www fetch failed${once ? '' : ', trying an injected fetch'}:`,
                     String(err?.message || err),
                 )
             }
             if (response === undefined) {
                 contentScriptAlive = false
-                if (once && !noReceiver) {
+                if (once) {
                     throw new RouteError('www.reddit.com tab request error: no answer', 'network')
                 }
             } else {
@@ -609,6 +628,11 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 // Injection itself unavailable (tab closed/navigated mid-cycle,
                 // API missing): no tab route is tried again this lookup.
                 injectionUsable = false
+                // A thread read's injected script may have sent its request
+                // before it failed: its page went away, or it didn't end in time
+                if (once && err.message !== NO_SCRIPTING) {
+                    throw new RouteError(`www.reddit.com tab request error: ${err.message}`, 'network')
+                }
                 dlog('feed', '[reveddit] executeScript fetch unavailable, skipping tab routes:', err.message)
             }
         }
