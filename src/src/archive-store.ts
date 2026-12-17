@@ -29,6 +29,7 @@ import {
     ListingGap,
     ListingStretch,
     MAX_GAPS,
+    ofPausedWatch,
     PageComment,
     PagePost,
     pastPostEditRule,
@@ -196,8 +197,8 @@ interface KeptStretches {
 }
 
 // Who is watched now, by their names lowercased, and which of them are paused,
-// whose posts and comments no page or read keeps anew until they're started
-// again, while their removals kept from before the pause are read as anyone's
+// whose posts and comments no page or read keeps anew until the pause ends,
+// while a page that shows one kept from before it renews its copy as anyone's
 // (Step 4's "When Reddit stops showing them")
 export interface WatchMarks {
     watched: ReadonlySet<string>
@@ -427,8 +428,8 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
 // each, as it does a check's unknown answer. With the titles of the threads
 // the page showed, each kept on its thread's record if it has none. A watched
 // person's carries the mark (marks), which stays; a paused person's isn't
-// kept anew, while one of theirs kept from before the pause, a known removal,
-// is read as anyone's, so one read live again is back. Returns how many it
+// kept anew, while one of theirs kept from before the pause is read as
+// anyone's, so a known removal read live again is back. Returns how many it
 // kept.
 export const keepComments = (
     comments: PageComment[],
@@ -764,9 +765,15 @@ export const dropPost = (post: string, watchedOnly = false): Promise<boolean> =>
 // comments. lastSeen moves with every read, with its text or without, and
 // with every showing of its copy, so a post seen in any way at or after that
 // read isn't named: of a post's reads, only those of its text move readAt.
-// Never one a check found live, until it's read live or a removal shows.
-// Newest first, at most MAX_GAPS. listed: the arrival's posts, newest first.
-export const postsGaps = (community: string, listed: ListedComment[], renderedAt: number): Promise<PostsGap[]> =>
+// Never one of a paused watch, nor one a check found live, until it's read
+// live or a removal shows. Newest first, at most MAX_GAPS. listed: the
+// arrival's posts, newest first.
+export const postsGaps = (
+    community: string,
+    listed: ListedComment[],
+    renderedAt: number,
+    paused = NO_MARKS.paused,
+): Promise<PostsGap[]> =>
     inTransaction('readonly', async (_comments, _threads, _stretches, store) => {
         const wanted = community.toLowerCase()
         const newest = listed[0]
@@ -780,7 +787,7 @@ export const postsGaps = (community: string, listed: ListedComment[], renderedAt
         const found = (await request(store.index(BY_COMMUNITY_CREATED).getAll(range))) as KeptPost[]
         for (const kept of found.reverse()) {
             if (gaps.length >= MAX_GAPS) break
-            if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt)) continue
+            if (onPage.has(kept.id) || (kept.liveAt && !kept.removedAt) || ofPausedWatch(kept, paused)) continue
             if (kept.created > renderedAt - LISTED_AFTER_MS || kept.lastSeen >= renderedAt) continue
             gaps.push({
                 id: kept.id,
@@ -1185,21 +1192,21 @@ export const dropCopies = (post: string, ids: string[], now = Date.now()): Promi
 // shows: their ids and parents, when a check last read them, when they were
 // found removed or live, which are bare records of comments their authors
 // deleted, and which were read only on their authors' profiles or kept only
-// while watching them, which the page holds apart (heldApart)
-export const keptOfPost = (post: string): Promise<KeptRef[]> =>
+// while watching them, which the page holds apart (heldApart), those of a
+// paused watch marked
+export const keptOfPost = (post: string, paused = NO_MARKS.paused): Promise<KeptRef[]> =>
     inTransaction('readonly', async store =>
-        ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(
-            ({ id, parent, checkedAt, removedAt, byReddit, liveAt, deletedAt, profileOnly }) => ({
-                id,
-                parent,
-                ...(checkedAt && { checkedAt }),
-                ...(removedAt && { removedAt }),
-                ...(removedAt && byReddit && { byReddit }),
-                ...(liveAt && { liveAt }),
-                ...(deletedAt && { deleted: true as const }),
-                ...(profileOnly && { profileOnly }),
-            }),
-        ),
+        ((await request(store.index(BY_POST).getAll(post))) as KeptComment[]).map(kept => ({
+            id: kept.id,
+            parent: kept.parent,
+            ...(kept.checkedAt && { checkedAt: kept.checkedAt }),
+            ...(kept.removedAt && { removedAt: kept.removedAt }),
+            ...(kept.removedAt && kept.byReddit && { byReddit: kept.byReddit }),
+            ...(kept.liveAt && { liveAt: kept.liveAt }),
+            ...(kept.deletedAt && { deleted: true as const }),
+            ...(kept.profileOnly && { profileOnly: kept.profileOnly }),
+            ...(ofPausedWatch(kept, paused) && { paused: true as const }),
+        })),
     )
 
 // The records of these comments kept under this post, for a check to build
@@ -1256,20 +1263,22 @@ export const keptOfIds = (ids: string[]): Promise<KeptComment[]> =>
 // its stretch, after its oldest comment's second and before its newest's
 // (one in the same second as either end may sit on the next page), at least
 // LISTED_AFTER_MS before it was rendered, and last read live before then.
-// Never a bare record, nor one a check found live, until it's read live or a
-// removal shows. Newest first, at most MAX_GAPS. A first page also keeps its
-// stretch, in the same transaction, and answers with the stretch before it
-// as that write leaves it, for its note's link back: a page whose stretch
-// reaches down into the latest (its oldest no newer than the latest's
-// newest) widens the latest, and the one before stays; any other makes the
-// latest the one before, and itself the latest. So a page never links to
-// its own stretch. listed: the page's comments, newest first.
+// Never a bare record, nor one of a paused watch, nor one a check found live,
+// until it's read live or a removal shows. Newest first, at most MAX_GAPS. A
+// first page also keeps its stretch, in the same transaction, and answers
+// with the stretch before it as that write leaves it, for its note's link
+// back: a page whose stretch reaches down into the latest (its oldest no
+// newer than the latest's newest) widens the latest, and the one before
+// stays; any other makes the latest the one before, and itself the latest. So
+// a page never links to its own stretch. listed: the page's comments, newest
+// first.
 export const listingGaps = (
     community: string,
     listed: ListedComment[],
     renderedAt: number,
     first: boolean,
     now: number,
+    paused = NO_MARKS.paused,
 ): Promise<{ gaps: ListingGap[]; link?: ListingStretch }> =>
     inTransaction(first ? 'readwrite' : 'readonly', async (store, _threads, stretches) => {
         const wanted = community.toLowerCase()
@@ -1285,6 +1294,7 @@ export const listingGaps = (
             for (const kept of found.reverse()) {
                 if (gaps.length >= MAX_GAPS) break
                 if (kept.deletedAt || onPage.has(kept.id) || (kept.liveAt && !kept.removedAt)) continue
+                if (ofPausedWatch(kept, paused)) continue
                 if (kept.created > renderedAt - LISTED_AFTER_MS || kept.readAt >= renderedAt) continue
                 gaps.push({
                     id: kept.id,
@@ -1693,8 +1703,9 @@ export const removedCopiesOf = (ids: string[]): Promise<KeptComment[]> =>
 // and any other the removals page lists under that name. Or every post and
 // comment of a person's, by the author index ("Forget their copies", Step 4),
 // or only those kept only while watching them (watchOnly, as a watch stops),
-// or all but their known removals (removalsStay, as a watch pauses: those
-// removedOf counts, so never a bare record). Returns the ids forgotten.
+// or all but their known removals (removalsStay, as a watch pauses at a
+// block: those removedOf counts, so never a bare record). Returns the ids
+// forgotten.
 export const forgetCopies = ({
     ids,
     community,
@@ -2041,8 +2052,8 @@ const holdOpen = async (store: IDBObjectStore, done: Promise<unknown>) => {
 // over capBytes: first the copies kept only while watching their author,
 // which no one here read, not known removed, comments and posts in one
 // order, the longest unseen first (Step 4's store), read by the author index
-// for the people watched, named in any case, as stopping or pausing a watch
-// forgets theirs, so with no one watched it reads nothing; then the posts
+// for the people watched, paused ones too, named in any case, as stopping a
+// watch forgets theirs, so with no one watched it reads nothing; then the posts
 // only glimpsed on a community's hot, top or rising, never read on their
 // thread or its new posts and not known removed, the longest unseen first,
 // so neither ever pushes out a thread; then whole threads, by their last

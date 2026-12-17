@@ -240,6 +240,16 @@ describe('a watch notification', () => {
         expect(notices).toHaveLength(1)
     })
 
+    it('tells a post found removed by the try that takes a pause off, as any read does', async () => {
+        signIn()
+        await keepTheirPosts('someone', ['t3_p1'])
+        await watching([{ name: 'someone', since: SINCE, paused: Date.now() - 7 * HOUR, copiesStay: true }])
+        pages['someone/submitted'] = [removedPostListing('someone', 't3_p1')]
+        await watchRound()
+        expect((await local('archive_watched'))[0]).not.toHaveProperty('paused')
+        expect(messages()).toEqual(["1 of u/someone's posts was removed"])
+    })
+
     it('tells what Reddit’s own stand-in in a read shows removed, a comment and a post in one, once', async () => {
         signIn()
         await keepComments(copies('someone', ['t1_c1']))

@@ -2216,12 +2216,13 @@ test.describe('watching a person', () => {
         expect(await watched(worker)).toBeUndefined()
     })
 
-    test('pauses a person whose profile Reddit hides whole, at their first read, and says so', async ({
+    test('pauses a person whose profile Reddit hides whole, at their first read, and says so, the copy of theirs read before staying, and watches them on by itself once Reddit lists them', async ({
         context,
         worker,
         openPage,
     }) => {
         await turnOn(worker)
+        await readFirst(context, worker)
         // The browser's Reddit login, without which no one is read
         await context.addCookies([
             {
@@ -2241,18 +2242,21 @@ test.describe('watching a person', () => {
         )
         // Both listings empty, as a profile hidden whole answers (W3)
         const asked = []
+        let listed = []
         await context.route(/^https:\/\/www\.reddit\.com\/user\/SomeOne\/(comments|submitted)\.json/, route => {
-            asked.push(new URL(route.request().url()).pathname)
+            const { pathname } = new URL(route.request().url())
+            asked.push(pathname)
+            const children = pathname.endsWith('/comments.json') ? listed : []
             return route.fulfill({
                 status: 200,
                 contentType: 'application/json',
-                body: JSON.stringify({ kind: 'Listing', data: { after: null, before: null, dist: 0, children: [] } }),
+                body: JSON.stringify({ kind: 'Listing', data: { after: null, before: null, dist: 0, children } }),
             })
         })
         // A round now, as its alarm would run one, until one reads: a
         // monitoring cycle running makes a round wait for the next
-        await expect
-            .poll(
+        const round = () =>
+            expect.poll(
                 async () => {
                     await worker.evaluate(
                         () => new Promise(resolve => globalThis.__devAction({ action: 'dev-watch-round' }, resolve)),
@@ -2261,18 +2265,58 @@ test.describe('watching a person', () => {
                 },
                 { timeout: 15000 },
             )
-            .toEqual({ name: 'SomeOne', since: expect.any(Number), paused: expect.any(Number) })
+        await round().toEqual({
+            name: 'SomeOne',
+            since: expect.any(Number),
+            paused: expect.any(Number),
+            copiesStay: true,
+        })
         expect(asked).toEqual(['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'])
+        expect(await kept(worker)).toEqual({ [A]: POST })
         const page = await openPage('removals.html')
         await expect(
             page.getByText(
-                "Reddit doesn't show u/SomeOne's profile now. The removals found before stay, though one they " +
-                    'delete later may still show. Everything else of theirs kept in this browser was deleted, and ' +
-                    'nothing more is kept until you start again.',
+                "Reddit's list of u/SomeOne's posts or comments was missing or empty at the last read, so watching " +
+                    'is paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, ' +
+                    'and watching goes on once the list is back. Removals found stay, though one they delete later ' +
+                    'may still show. Anything else of theirs kept in this browser stays for the days you chose in ' +
+                    'options.',
             ),
         ).toBeVisible()
         await expect(page.getByRole('button', { name: 'Start again' })).toBeVisible()
         await expect(page.getByText('Sign in to Reddit to watch')).toHaveCount(0)
+
+        // Their profile shown again, and 6 hours gone since the pause
+        listed = [
+            {
+                kind: 't1',
+                data: {
+                    name: 't1_shown',
+                    author: 'SomeOne',
+                    body: 'Shown again',
+                    body_html: '<div class="md"><p>Shown again</p>\n</div>',
+                    parent_id: POST,
+                    link_id: POST,
+                    link_title: 'A title',
+                    subreddit: 'pics',
+                    created_utc: Date.now() / 1000 - 3600,
+                    score: 1,
+                    banned_by: null,
+                },
+            },
+        ]
+        await worker.evaluate(async () => {
+            const { archive_watched: people } = await chrome.storage.local.get('archive_watched')
+            const paused = people[0].paused - 6 * 60 * 60 * 1000
+            await chrome.storage.local.set({ archive_watched: [{ ...people[0], paused }] })
+        })
+        asked.length = 0
+        await round().toEqual({ name: 'SomeOne', since: expect.any(Number), readAt: expect.any(Number) })
+        expect(asked).toEqual(['/user/SomeOne/comments.json', '/user/SomeOne/submitted.json'])
+        expect(await kept(worker)).toEqual({ [A]: POST, t1_shown: POST })
+        await page.reload()
+        await expect(page.getByText(/^0 removed · read \d+ seconds? ago$/)).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Start again' })).toHaveCount(0)
     })
 
     test('checks the copy a read found missing on its own page as the second account, tells its removal, and lists it under them', async ({

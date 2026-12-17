@@ -906,16 +906,15 @@ function Removals() {
                   !p.paused && ' · not read yet'
                 )}
               </Counts>
-              {p.paused ? (
+              {p.paused && (
                 <CardLine>
-                  {watchPausedText(p.name)}{' '}
+                  {watchPausedText(p.name, p.copiesStay)}{' '}
                   <Button variant="secondary" onClick={() => startWatching(p.name)}>
                     Start again
                   </Button>
                 </CardLine>
-              ) : (
-                !signedIn && <CardLine>Sign in to Reddit to watch</CardLine>
               )}
+              {!signedIn && (!p.paused || p.copiesStay) && <CardLine>Sign in to Reddit to watch</CardLine>}
             </li>
           ))}
         </PeopleList>

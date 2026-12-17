@@ -403,6 +403,10 @@ describe('a weekly read', () => {
     it.each([
         ['of someone paused', () => watchingSomeone({ paused: Date.now() })],
         [
+            'of someone paused with their copies staying',
+            () => watchingSomeone({ paused: Date.now(), copiesStay: true }),
+        ],
+        [
             'of someone no longer watched',
             () => watching([{ name: 'other', since: SINCE, readAt: Date.now() - MINUTE }]),
         ],

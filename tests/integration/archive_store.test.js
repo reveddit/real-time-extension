@@ -1453,9 +1453,9 @@ describe('forgetting copies (the removals page)', () => {
         expect((await threads()).t3_x).toMatchObject({ count: 1 })
     })
 
-    // As a watch pauses (archive-watch.ts pause; W1 of review-0601, the
-    // user's pick, 12-08): what removedOf counts stays. A bare record names no
-    // one, so it isn't theirs.
+    // As a watch pauses at a block (archive-watch.ts pause; W1 of
+    // review-0601, the user's pick, 12-08): what removedOf counts stays. A
+    // bare record names no one, so it isn't theirs.
     it('deletes all of a person’s but their known removals, one gone missing included', async () => {
         await keepComments([
             comment('t1_live'),

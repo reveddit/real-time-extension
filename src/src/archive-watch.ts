@@ -260,13 +260,15 @@ export interface PersonRead {
     // (dueForCheck), newest first in each tab: each one a check may find removed
     missing: { id: string; post: string; subreddit: string }[]
     // An ask of the read's found the archive off, or turned off or cleared
-    // since the read began, or the person not watched or paused, so that turn
-    // did nothing: a read that counts for nothing. A later turn asks again,
-    // and does its part if the answer is yes again (the person watched again,
-    // say; held low S4e1-7).
+    // since the read began, or the person not watched or paused (or, in a try
+    // of someone paused, no longer paused as they were), so that turn did
+    // nothing: a read that counts for nothing. A later turn asks again, and
+    // does its part if the answer is yes again (the person watched again, say;
+    // held low S4e1-7).
     off?: true
     // What the read listed says Reddit isn't showing them to the watcher, as
-    // its caller judges (Step 4's "Blocks"): nothing from it was kept or judged
+    // its caller judges (Step 4's "Blocks"): nothing from it was kept or
+    // judged. With failed, their comments said so before their posts failed.
     blocked?: true
 }
 
@@ -292,20 +294,25 @@ const stretchFrom = (walk: ViewerListing, readAt: number): number | undefined =>
 // cleared since the read began, or the person isn't watched or is paused, as
 // a stop deletes their copies kept only while watching in a turn of its own.
 // Where blockedBy says what the walk listed shows a block, nothing is kept or
-// judged (Step 4's "Blocks").
+// judged (Step 4's "Blocks"). With resume, it's a try of someone paused, read
+// while they stay so: once both tabs have come, showing no block and listing
+// anything, resume takes the pause off, and only then is anything kept or
+// judged.
 export const readPerson = async (
     name: string,
     fetchJson: FetchJson,
     readAt = Date.now(),
     pagesLeft = Infinity,
     blockedBy?: (walks: Record<ProfileKind, ViewerListing>) => boolean,
+    resume?: () => Promise<boolean>,
 ): Promise<PersonRead> => {
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const read: PersonRead = { listed: 0, unavailable: 0, judged: false, kept: 0, removed: [], dropped: 0, missing: [] }
     const key = name.toLowerCase()
+    let paused = !!resume
     const wanted = async () => {
         const marks = await watchMarks()
-        if ((await stillWanted()) && marks.watched.has(key) && !marks.paused.has(key)) return true
+        if ((await stillWanted()) && marks.watched.has(key) && marks.paused.has(key) === paused) return true
         read.off = true
         return false
     }
@@ -327,7 +334,11 @@ export const readPerson = async (
         const walk = await walkListing(counted, name, tab, goOn(kind === 'comments' ? 2 : 1))
         if (walk.error !== undefined) {
             dlog('feed', `[reveddit] personal archive: a watch read's ${tab} listing failed: ${walk.error}`)
-            return { ...read, failed: { tab: kind, status: walk.status ?? 0, error: walk.error } }
+            return {
+                ...read,
+                failed: { tab: kind, status: walk.status ?? 0, error: walk.error },
+                ...(walks.comments && blockedBy?.(walks) && { blocked: true as const }),
+            }
         }
         walks[kind] = walk
     }
@@ -341,6 +352,10 @@ export const readPerson = async (
     read.listed = all.length
     read.unavailable = all.filter(([, shown]) => shown.kind === 'unavailable').length
     read.judged = read.listed > read.unavailable
+    if (resume && read.listed) {
+        if (!(await resume())) return { ...read, off: true }
+        paused = false
+    }
 
     const live = <T, Mark>(shown: Shown<T, Mark>[]) =>
         shown.flatMap(one => (one.kind === 'live' ? [one as { record: T; title?: string }] : []))
@@ -454,12 +469,15 @@ export const readPerson = async (
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
-// The round's alarm, every 15 minutes while someone is watched and not paused
-// with the archive on (background.ts)
+// The round's alarm, every 15 minutes while rounds read someone (isRead) with
+// the archive on (background.ts)
 export const WATCH_ALARM = 'archive-watch'
 const ROUND_MINUTES = 15
 // Each person is due 6 hours after their last read
 export const WATCH_DUE_MS = 6 * HOUR_MS
+// And someone paused with their copies staying, a day after each try that
+// still finds them not listed
+const TRY_AGAIN_MS = DAY_MS
 // At most 6 reads an hour for everyone watched (W-d), each read's time kept in
 // local storage, so a stopped worker or browser keeps the count (held low 53);
 // 3 while the extras' caps are halved, for a day after one of them met a 429
@@ -483,11 +501,18 @@ const DEV_DISABLE_ARCHIVE_WATCH_KEY = 'dev_disable_archive_watch'
 // reads no one
 const isIncognitoCopy = () => !!(globalThis as any).chrome?.extension?.inIncognitoContext
 
-// The round's alarm: set while the archive is on and someone is watched and
-// not paused, and cleared otherwise; one already set keeps its time
+// Whether rounds read a person: anyone watched and not paused, and someone
+// paused with their copies staying, to find whether Reddit lists them again,
+// so an answer it gave everyone ends no watch (the user, 12-16). Never someone
+// paused at a block, nor by 0.0.6.1, whose entry doesn't say why: those wait
+// to be started again by hand.
+const isRead = (person: WatchedPerson) => !person.paused || !!person.copiesStay
+
+// The round's alarm: set while the archive is on and rounds read someone, and
+// cleared otherwise; one already set keeps its time
 export const syncWatchAlarm = async () => {
     if (isIncognitoCopy()) return
-    const wanted = (await currentSettings()).on && (await readWatched()).some(person => !person.paused)
+    const wanted = (await currentSettings()).on && (await readWatched()).some(isRead)
     const alarm = await new Promise(resolve => chrome.alarms.get(WATCH_ALARM, resolve))
     if (wanted && !alarm) chrome.alarms.create(WATCH_ALARM, { delayInMinutes: 1, periodInMinutes: ROUND_MINUTES })
     if (!wanted && alarm) chrome.alarms.clear(WATCH_ALARM)
@@ -563,17 +588,23 @@ const answered = async () => {
 const mustWait = async () => isCycleInFlight() || (await isViewerConnecting()) || (await extraReadsWait())
 
 // When a person is due: 6 hours after their last read, or, never read, or read
-// at a time ahead of now by a clock since put right, from the watch's start
-const dueAt = (person: WatchedPerson, now: number) =>
-    person.readAt !== undefined && person.readAt <= now ? person.readAt + WATCH_DUE_MS : person.since
-// The person waiting longest of those due and not paused: anyone else due
+// at a time ahead of now by a clock since put right, from the watch's start.
+// Someone paused is tried as long after the pause, when their next read would
+// have come, so one odd answer costs one read; and then when their last try
+// put the next (pause), a day on at most.
+const dueAt = (person: WatchedPerson, now: number) => {
+    if (person.tryAt) return person.tryAt > now + TRY_AGAIN_MS ? person.since : person.tryAt
+    const last = person.paused ?? person.readAt
+    return last === undefined || last > now ? person.since : last + WATCH_DUE_MS
+}
+// The person waiting longest of those due whom rounds read: anyone else due
 // before those whose reads were refused since a read last answered, and of
 // them the one refused longest ago first, so profiles Reddit keeps refusing
 // don't keep the rest from being read
 const waitingLongest = (people: WatchedPerson[], now: number, refused: string[] = []) => {
     const order = (person: WatchedPerson) => refused.indexOf(person.name.toLowerCase())
     return people
-        .filter(person => !person.paused && dueAt(person, now) <= now + EARLY_MS)
+        .filter(person => isRead(person) && dueAt(person, now) <= now + EARLY_MS)
         .sort((a, b) => order(a) - order(b) || dueAt(a, now) - dueAt(b, now))[0] as WatchedPerson | undefined
 }
 // The day's block read (Step 4's "Blocks"): due with the first read 23 hours
@@ -587,10 +618,10 @@ const blockReadDue = (person: WatchedPerson, now: number) =>
     person.blockReadAt > now ||
     now - person.blockReadAt >= BLOCK_READ_EVERY_MS
 // Whether the watch read is still the person's: not stopped, paused, or
-// stopped and started again meanwhile
+// stopped and started again meanwhile; or, tried while paused, still so
 const isSameWatch = (person: WatchedPerson, people: WatchedPerson[]) => {
     const now = watchedNamed(people, person.name)
-    return !!now && now.since === person.since && !now.paused
+    return !!now && now.since === person.since && now.paused === person.paused
 }
 
 // --- Telling (Step 4's "Notifications") ---
@@ -882,19 +913,24 @@ const pacedAs =
         return as.fetchJson(url)
     }
 
-// A watch read whose first page got no listing from the account given
+// A watch read whose first page got no listing from the account given, and
+// how their comments, read before it, showed a block, where they did
 const noListing = async (
     person: WatchedPerson,
     as: WatchReader,
     { status, error }: { status: number; error: string },
     stillWanted: () => Promise<boolean>,
+    block = '',
 ) => {
     const blocked = error === BLOCK_PAGE_ERROR
     // Gone, or refused for the profile, as a suspended account's is: a 403
-    // that isn't the edge's block page
+    // that isn't the edge's block page. Or Reddit closing its listings to
+    // everyone, so with no block shown their copies stay (pause).
     if (status === 404 || status === 410 || (status === 403 && !blocked)) {
         await answered()
-        return pause(person, stillWanted, `its listing answered ${status}`)
+        return block
+            ? pause(person, stillWanted, block)
+            : pause(person, stillWanted, `its listing answered ${status}`, true)
     }
     // A 429 rests every read of Reddit's, and halves the extras' caps; the
     // edge's block page in both cache modes, that account's checks and watch
@@ -907,6 +943,13 @@ const noListing = async (
         `[reveddit] personal archive: a watch read ${as.as === 'viewer' ? 'as the second account' : 'with the login'} ` +
             `got no listing (${error}); the next round waits ${waitAfter(refused) / MINUTE_MS} minutes`,
     )
+    // Someone paused has had this try: still due, they'd be tried every round,
+    // as others' reads end the wait. But Reddit may be refusing the
+    // extension's requests, as its edge does in spells, and not them, so the
+    // next comes as soon as a read would, not a day on. With no answer, as
+    // just after the computer wakes, they stay due, and with a web page in
+    // place of JSON, which the login's read takes for none.
+    if (person.paused && status) await pause(person, stillWanted, `no listing came (${error})`, true, WATCH_DUE_MS)
 }
 
 // A due person's read, in the checks' turn, and what follows from it. While
@@ -916,11 +959,14 @@ const noListing = async (
 // resting, and room in the hour for it and the read's two pages, or no one is
 // read. Reddit isn't showing them to the watcher where that page lists any
 // item that reads "[unavailable]", or lists nothing of theirs while the
-// second account's read of their comments, next, lists items; and where a
+// second account's read of their comments, next, lists some; and where a
 // read by the login, every read with no second account, lists any item that
 // reads "[unavailable]". Nothing from the read is kept then, and the watch
 // pauses. A block read stopped, refused or followed by a refused read is
-// due again at the next.
+// due again at the next. A try of someone paused is the same read, as at a
+// watch's start: the block read first, so the second account never reads past
+// one that a refused listing hid; and it pauses them again, or takes the pause
+// off (unpause) and goes on as any.
 const readDue = async (person: WatchedPerson, left: number, resetAt: number) => {
     const stillWanted = wantedSince(resetAt)
     const reader = await watchReader()
@@ -958,7 +1004,9 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
             return pause(person, stillWanted, "the login's block read lists [unavailable]")
         }
         if (!mine) {
-            blockedBy = walks => walks.comments.items.size > 0
+            // Not just any item: what names no one may be all anyone gets
+            blockedBy = walks =>
+                [...walks.comments.items.values()].some(item => theirs(item, person.name) || shownBlocked(item))
             why = "the login's block read lists nothing of theirs while the second account's lists comments"
         }
     }
@@ -970,65 +1018,121 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
             readAt,
             login ? left - 1 : left,
             blockedBy,
+            person.paused ? () => unpause(person, stillWanted) : undefined,
         )
     } catch (err) {
         if (err instanceof RoundStop) return
         throw err
     }
-    if (read.failed) return noListing(person, reader, read.failed, stillWanted)
+    if (read.failed) return noListing(person, reader, read.failed, stillWanted, read.blocked && why)
     await answered()
     if (read.off) return
     if (read.blocked) return pause(person, stillWanted, why)
     // Empty in both tabs, as a profile hidden whole answers (W3), at the
-    // watch's first read too
-    if (read.listed === 0) return pause(person, stillWanted, 'both listings empty')
-    const unjudged = read.judged ? 0 : (person.unjudged ?? 0) + 1
-    if (unjudged >= UNJUDGED_PAUSE)
-        return pause(person, stillWanted, `${unjudged} reads in a row with nothing to judge`)
+    // watch's first read too, and as anyone's would where Reddit removed all
+    // they wrote, or lists nothing for anyone: their copies stay (pause)
+    if (read.listed === 0) return pause(person, stillWanted, 'both listings empty', true)
+    // Not paused, or no longer
+    const watch = unpaused(person)
+    const unjudged = read.judged ? 0 : (watch.unjudged ?? 0) + 1
+    if (unjudged >= UNJUDGED_PAUSE) return pause(watch, stillWanted, `${unjudged} reads in a row with nothing to judge`)
     const wrote = await inTurn(async () => {
         if (!(await stillWanted())) return false
         const people = await readWatched()
-        if (!isSameWatch(person, people)) return false
-        const blockReadAt = login ? readAt : person.blockReadAt
+        if (!isSameWatch(watch, people)) return false
+        const blockReadAt = login ? readAt : watch.blockReadAt
         const done: WatchedPerson = {
-            name: person.name,
-            since: person.since,
+            name: watch.name,
+            since: watch.since,
             readAt,
             ...(blockReadAt && { blockReadAt }),
             ...(unjudged > 0 && { unjudged }),
         }
-        await writeWatched(people.map(other => (other.name === person.name ? done : other)))
-        await queueChecks(person, read.missing, readAt, resetAt)
+        await writeWatched(people.map(other => (other.name === watch.name ? done : other)))
+        await queueChecks(watch, read.missing, readAt, resetAt)
         return true
     })
-    if (wrote) await tell(person, read.removed, stillWanted)
+    if (wrote) await tell(watch, read.removed, stillWanted)
 }
 
 // A person Reddit no longer shows is paused: listed still, counted in the 10,
-// with their state line, and read no more until started again. Their known
-// removals stay, as an empty profile can be Reddit removing all they wrote
-// (review-0601 W1); everything else of theirs kept here goes at once, posts
-// and comments, page copies too, as "Forget their copies" deletes
+// with their state line, and nothing of theirs kept. A listing that's missing,
+// refused or empty doesn't say it's them: Reddit answered 404 for everyone
+// when it closed its feeds (11-13), and an empty profile can be Reddit
+// removing all they wrote (review-0601 W1). So there every copy of theirs
+// stays (copiesStay), to go as anyone's does, with no read made to tell which
+// (the user, 12-08: nothing is taken for a person's own deletion unless the
+// site plainly shows it, and no extra reads to find out), and they're tried
+// again (isRead, dueAt): a try that finds no more pauses them as they were,
+// telling no one, with the next tryIn on. Where "[unavailable]" items, or a
+// listing only the second account gets, show a block, they're read no more
+// until started again by hand, their known removals stay, and the rest goes at
+// once, posts and comments, page copies too, as "Forget their copies" deletes
 // (ARCHIVE_FORGOTTEN, never ARCHIVE_DROPPED, which says its author deleted
-// it). No read follows what stays, so one they delete later shows until a
-// page shows its deletion, as their state line says (the user, 12-08: no
-// reads to find an author's deletion). Only the watch that was read, in the
+// it). Either way watching reads nothing of theirs meanwhile, so a removal
+// they delete later shows until a page shows its deletion, as their state line
+// says; and no page's own check reads a copy kept only while watching them
+// (archive-messages.ts ofPausedWatch). Only the watch that was read, in the
 // turn that pauses it, with the archive still on; keeping takes nothing new
 // of a paused person's from then on (archive-store.ts WatchMarks).
-const pause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>, why: string) => {
+const pause = async (
+    person: WatchedPerson,
+    stillWanted: () => Promise<boolean>,
+    why: string,
+    copiesStay = false,
+    tryIn = TRY_AGAIN_MS,
+) => {
+    const stays = copiesStay ? person.paused : undefined
     const forgotten = await inTurn(async () => {
         if (!(await stillWanted())) return undefined
         const people = await readWatched()
         if (!isSameWatch(person, people)) return undefined
-        const paused: WatchedPerson = { name: person.name, since: person.since, paused: Date.now() }
+        const now = Date.now()
+        const paused: WatchedPerson = {
+            name: person.name,
+            since: person.since,
+            paused: stays ?? now,
+            ...(copiesStay && { copiesStay: true as const }),
+            ...(stays && { tryAt: now + tryIn }),
+        }
         await writeWatched(people.map(other => (other.name === person.name ? paused : other)))
         await forgetQueuedChecks(person.name)
-        return forgetCopies({ author: person.name, removalsStay: true })
+        return copiesStay ? [] : forgetCopies({ author: person.name, removalsStay: true })
     })
     if (!forgotten) return
+    if (stays) {
+        dlog('feed', `[reveddit] personal archive: a paused watch tried again, ${why}; it stays paused`)
+        return
+    }
     if (forgotten.length) messageRedditTabs({ action: ARCHIVE_FORGOTTEN, ids: forgotten })
     messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: person.name })
-    dlog('feed', `[reveddit] personal archive: a watch paused, ${why}; ${forgotten.length} of theirs forgotten`)
+    dlog(
+        'feed',
+        `[reveddit] personal archive: a watch paused, ${why}; ` +
+            (copiesStay ? 'their copies stay' : `${forgotten.length} of theirs forgotten`),
+    )
+}
+
+// A person's watch with its pause off, if it has one, as a start by hand
+// leaves it, but the same watch
+const unpaused = (person: WatchedPerson): WatchedPerson =>
+    person.paused ? { name: person.name, since: person.since } : person
+// Takes the pause off someone Reddit lists again, so the try that found them
+// keeps and judges as any read (readPerson), and their profile tabs keep
+// again. Only the watch that was tried, with the archive still on; says
+// whether it did.
+const unpause = async (person: WatchedPerson, stillWanted: () => Promise<boolean>): Promise<boolean> => {
+    const done = await inTurn(async () => {
+        if (!(await stillWanted())) return false
+        const people = await readWatched()
+        if (!isSameWatch(person, people)) return false
+        await writeWatched(people.map(other => (other.name === person.name ? unpaused(person) : other)))
+        return true
+    })
+    if (!done) return false
+    messageRedditTabs({ action: ARCHIVE_CHANGED, on: true, profiles: true, owner: person.name })
+    dlog('feed', '[reveddit] personal archive: a paused watch goes on, its listings back')
+    return true
 }
 
 export const _resetArchiveWatch = () => {

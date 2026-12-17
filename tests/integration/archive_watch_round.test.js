@@ -6,8 +6,12 @@
 // (the second account, else the person's own login, never signed out), one
 // page at a time with the checks; a refused read ends the round and the next
 // waits twice as long; and a profile Reddit no longer shows pauses its person,
-// deleting everything of theirs kept here but their known removals (W1 of
-// review-0601, the user's pick, 12-08). What a read keeps and judges is
+// whose copies stay where the answer doesn't say it's them, in every way it can
+// come (rule_watched_copies_stay.test.js), and who is then tried again, 6 hours
+// later and once a day after that, until Reddit lists them (the user, 12-16:
+// "shouldnt we periodically check if it comes back?"); and go but for their
+// known removals (W1 of review-0601, the user's pick, 12-08) where all it
+// lists, 4 reads in a row, is across a block. What a read keeps and judges is
 // archive_watch_read.test.js's.
 
 // Install chrome global BEFORE any source import
@@ -20,7 +24,7 @@ import { loadBackground } from '../mocks/background.js'
 import { blockPage, json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
-import { _resetArchiveBackground } from '../../src/src/archive-background'
+import { _resetArchiveBackground, inTurn } from '../../src/src/archive-background'
 import {
     clearArchive,
     closeArchiveStore,
@@ -46,7 +50,7 @@ import {
 } from '../../src/src/archive-watch'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY, _viewerFetchState } from '../../src/src/viewer'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
-import { MAX_WATCHED } from '../../src/src/archive-messages'
+import { MAX_WATCHED, WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { LOGIN_SEEN_KEY } from '../../src/src/monitoring'
 
 const MINUTE = 60 * 1000
@@ -187,7 +191,7 @@ afterEach(() => {
 })
 
 describe('the round’s alarm', () => {
-    it('is set every 15 minutes while someone is watched and not paused with the archive on, and cleared otherwise', async () => {
+    it('is set every 15 minutes while someone is watched, or paused and tried again, with the archive on, and cleared otherwise', async () => {
         await watching([{ name: 'someone', since: Date.now() }])
         await syncWatchAlarm()
         expect(background.alarms.get(WATCH_ALARM)).toEqual({
@@ -199,6 +203,12 @@ describe('the round’s alarm', () => {
         await syncWatchAlarm()
         expect(background.alarms.has(WATCH_ALARM)).toBe(false)
         await watching([{ name: 'someone', since: Date.now() }])
+        await syncWatchAlarm()
+        expect(background.alarms.has(WATCH_ALARM)).toBe(true)
+        await watching([{ name: 'someone', since: Date.now(), paused: Date.now() }])
+        await syncWatchAlarm()
+        expect(background.alarms.has(WATCH_ALARM)).toBe(false)
+        await watching([{ name: 'someone', since: Date.now(), paused: Date.now(), copiesStay: true }])
         await syncWatchAlarm()
         expect(background.alarms.has(WATCH_ALARM)).toBe(true)
         await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { ...SETTINGS, on: false } })
@@ -764,7 +774,7 @@ describe('a refused read', () => {
 
 describe('when Reddit stops showing them', () => {
     // A comment and a post of theirs kept from pages, a comment and a post of
-    // theirs found removed before, which a pause keeps, and someone else's
+    // theirs found removed before, which every pause keeps, and someone else's
     // comment
     const keepTheirs = async () => {
         await keepComments([
@@ -784,7 +794,9 @@ describe('when Reddit stops showing them', () => {
         await showCopies('t3_post', ['t1_removed'], Date.now() - HOUR, 'thread')
         await showPost('t3_removed', true, Date.now() - HOUR)
     }
-    // What a pause leaves of keepTheirs': their known removals and the other's
+    // All of keepTheirs', and what a pause at a block leaves of them: their
+    // known removals and the other's
+    const ALL = ['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs']
     const LEFT = ['t1_others', 't1_removed', 't3_removed']
     const stored = async () => {
         const db = await new Promise((resolve, reject) => {
@@ -812,7 +824,7 @@ describe('when Reddit stops showing them', () => {
             () => json(403, { reason: 'suspended', message: 'Forbidden', error: 403 }),
         ],
     ])(
-        'pauses a person whose listing is %s, deleting every copy of theirs but their known removals, and reads the next at the next round',
+        'pauses a person whose listing is %s, every copy of theirs staying, and reads the next at the next round',
         async (_, refusal) => {
             signIn()
             await keepTheirs()
@@ -824,34 +836,58 @@ describe('when Reddit stops showing them', () => {
             pages['someone/comments'] = [refusal]
             await watchRound()
             expect(people()).toEqual(['someone/comments'])
-            expect((await watched())[0]).toEqual({ name: 'someone', since: start - DAY, paused: expect.any(Number) })
-            expect(await stored()).toEqual(LEFT)
-            expect(told).toEqual(
-                expect.arrayContaining([
-                    { action: 'archive-changed', on: true, profiles: true, owner: 'someone' },
-                ]),
-            )
-            expect(told.find(message => message.action === 'archive-forgotten').ids.sort()).toEqual([
-                't1_read',
-                't3_theirs',
-            ])
-            expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
+            expect((await watched())[0]).toEqual({
+                name: 'someone',
+                since: start - DAY,
+                paused: expect.any(Number),
+                copiesStay: true,
+            })
+            expect(await stored()).toEqual(ALL)
+            // Reddit tabs hear of the pause, and of no copy taken
+            expect(told).toEqual([{ action: 'archive-changed', on: true, profiles: true, owner: 'someone' }])
             expect(await local(WATCH_BACKOFF_KEY)).toBeUndefined()
             await watchRound()
             expect(people()).toEqual(['someone/comments', 'next/comments', 'next/submitted'])
         },
     )
 
-    // As Reddit shows someone it removed everything of (W1): their known
-    // removals stay
-    it('pauses a person whose listings are both empty, at the watch’s first read too (a profile hidden whole, W3)', async () => {
+    // As Reddit shows someone it removed everything of (W1), so their newest
+    // copies, not found removed yet, aren't taken for their own deletions
+    it('pauses a person whose listings are both empty, at the watch’s first read too (a profile hidden whole, W3), every copy of theirs staying', async () => {
         signIn()
         await keepTheirs()
-        await watching([{ name: 'someone', since: Date.now() - DAY }])
+        await watching([{ name: 'someone', since: SINCE }])
         pages['someone/comments'] = [listing('t1', [])]
         await watchRound()
-        expect((await watched())[0]).toHaveProperty('paused')
-        expect(await stored()).toEqual(LEFT)
+        expect(await watched()).toEqual([
+            { name: 'someone', since: SINCE, paused: expect.any(Number), copiesStay: true },
+        ])
+        expect(await stored()).toEqual(ALL)
+        expect(told.map(message => message.action)).toEqual(['archive-changed'])
+    })
+
+    // What the copies stay for: one removed while their watch was paused is
+    // still found, where the next read reaches back to it (2 days)
+    it('started again, checks what their listing no longer shows of the copies that stayed', async () => {
+        signIn()
+        fakeDate()
+        const start = Date.now()
+        await watching([{ name: 'someone', since: start - DAY }])
+        await watchRound()
+        expect(await stored()).toEqual(['t1_someone'])
+        at(start + 6 * HOUR)
+        pages['someone/comments'] = [json(404, { message: 'Not Found', error: 404 })]
+        await watchRound()
+        expect((await watched())[0]).toMatchObject({ paused: start + 6 * HOUR, copiesStay: true })
+        at(start + 7 * HOUR)
+        const page = 'chrome-extension://fakeid/src/removals.html'
+        const tab = { id: 8, url: page, incognito: false, cookieStoreId: 'firefox-default' }
+        await background.send({ action: 'archive-watch', op: 'start', name: 'someone' }, { url: page, tab })
+        expect(await watched()).toEqual([{ name: 'someone', since: start + 7 * HOUR }])
+        pages['someone/comments'] = [listing('t1', [jsonComment('someone', 't1_newer')])]
+        await watchRound()
+        expect(await stored()).toEqual(['t1_newer', 't1_someone'])
+        expect((await local(WATCH_CHECKS_KEY)).someone.ids).toEqual(['t1_someone'])
     })
 
     it('judges a tab emptied while the other lists items, pausing no one', async () => {
@@ -866,7 +902,7 @@ describe('when Reddit stops showing them', () => {
 
     // As the second account: a read by the login that lists an item reading
     // "[unavailable]" pauses at once (archive_watch_blocks.test.js)
-    it('pauses a person after 4 reads in a row with nothing to judge, a judged read starting the count again', async () => {
+    it('pauses a person after 4 reads in a row with nothing to judge, deleting every copy of theirs but their known removals, a judged read starting the count again', async () => {
         signIn()
         await connect({ expires: Date.now() / 1000 + 3 * 86400 })
         await keepTheirs()
@@ -915,21 +951,268 @@ describe('when Reddit stops showing them', () => {
         ]
         await watchRound()
         expect(await watched()).toEqual([{ name: 'someone', since: SINCE + 1 }])
-        expect(await stored()).toEqual(['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs'])
+        expect(await stored()).toEqual(ALL)
     })
 
-    it('reads a paused person no more, and clears the alarm once no one but the paused is watched', async () => {
+    // Nor one 0.0.6.1 paused, whose entry doesn't say why either
+    it('reads a person paused at a block no more, and clears the alarm once no one else is watched', async () => {
         signIn()
-        await watching([{ name: 'someone', since: Date.now() - DAY }])
+        fakeDate()
+        const start = Date.now()
+        await watching([{ name: 'someone', since: start - DAY }])
         await syncWatchAlarm()
         expect(background.alarms.has(WATCH_ALARM)).toBe(true)
-        pages['someone/comments'] = [listing('t1', [])]
+        pages['someone/comments'] = [listing('t1', [jsonComment('[unavailable]', 't1_x', { body: '[unavailable]' })])]
         await watchRound()
-        expect((await watched())[0]).toHaveProperty('paused')
+        expect(await watched()).toEqual([{ name: 'someone', since: start - DAY, paused: start }])
         await syncWatchAlarm()
         expect(background.alarms.has(WATCH_ALARM)).toBe(false)
         requests = []
-        await watchRound()
+        for (const days of [0.25, 1, 2, 30]) {
+            at(start + days * DAY)
+            await watchRound()
+        }
         expect(requests).toEqual([])
+    })
+
+    // One answer can pause everyone watched at once, as when Reddit closed its
+    // feeds (11-13), so none has to be started again by hand (the user, 12-16)
+    describe('a person paused with their copies staying', () => {
+        const GONE = () => json(404, { message: 'Not Found', error: 404 })
+        // Rounds every 15 minutes, these hours after a time
+        const rounds = async (start, from, to) => {
+            for (let t = start + from * HOUR; t <= start + to * HOUR; t += 15 * MINUTE) {
+                at(t)
+                await watchRound()
+            }
+        }
+
+        it('is tried again 6 hours after the pause, when their next read would have come, then a day after each try, with one request each while Reddit still refuses it', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            await watching([{ name: 'someone', since: start - DAY, readAt: start - 6 * HOUR }])
+            pages['someone/comments'] = Array(5).fill(GONE)
+            await rounds(start, 0, 101)
+            expect(requests.map(request => (request.at - start) / HOUR)).toEqual([0, 6, 30, 54, 78])
+            expect(new Set(people())).toEqual(new Set(['someone/comments']))
+            expect(await watched()).toEqual([
+                {
+                    name: 'someone',
+                    since: start - DAY,
+                    paused: start,
+                    copiesStay: true,
+                    tryAt: start + 102 * HOUR,
+                },
+            ])
+            // Reddit tabs hear of the pause, once
+            expect(told).toEqual([{ action: 'archive-changed', on: true, profiles: true, owner: 'someone' }])
+        })
+
+        it('is watched on once Reddit lists them again, that read keeping and judging as any, and the next 6 hours later', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            await keepTheirs()
+            await watching([{ name: 'someone', since: start - DAY }])
+            const listed = id => () => listing('t1', [jsonComment('someone', id)])
+            pages['someone/comments'] = [listed('t1_before'), GONE, listing('t1', []), listed('t1_after')]
+            await rounds(start, 0, 35.75)
+            // Read, then paused at 6 hours, and tried at 12, listing nothing
+            expect(await watched()).toEqual([
+                {
+                    name: 'someone',
+                    since: start - DAY,
+                    paused: start + 6 * HOUR,
+                    copiesStay: true,
+                    tryAt: start + 36 * HOUR,
+                },
+            ])
+            expect(await stored()).toEqual([...ALL, 't1_before'].sort())
+            requests = []
+            told = []
+            await rounds(start, 36, 36)
+            expect(people()).toEqual(['someone/comments', 'someone/submitted'])
+            expect(await watched()).toEqual([{ name: 'someone', since: start - DAY, readAt: start + 36 * HOUR }])
+            expect(await stored()).toEqual([...ALL, 't1_after', 't1_before'].sort())
+            // Their profile tabs keep again
+            expect(told).toEqual([{ action: 'archive-changed', on: true, profiles: true, owner: 'someone' }])
+            // Kept before the pause, not listed now and no older than 2 days:
+            // a check is to find out what became of it
+            expect((await local(WATCH_CHECKS_KEY)).someone.ids).toEqual(['t1_before'])
+            requests = []
+            await browserMock.storage.local.remove(WATCH_CHECKS_KEY)
+            pages['someone/comments'] = [listed('t1_after')]
+            await rounds(start, 36.25, 42)
+            expect(requests.map(request => (request.at - start) / HOUR)).toEqual([42, 42])
+        })
+
+        it('stays paused, with nothing kept, while only one of their two lists is back', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            await keepTheirs()
+            await watching([{ name: 'someone', since: start - DAY }])
+            pages['someone/comments'] = [GONE, () => listingOf('someone')]
+            pages['someone/submitted'] = [GONE]
+            await rounds(start, 0, 6)
+            expect(people()).toEqual(['someone/comments', 'someone/comments', 'someone/submitted'])
+            expect(await watched()).toEqual([
+                {
+                    name: 'someone',
+                    since: start - DAY,
+                    paused: start,
+                    copiesStay: true,
+                    tryAt: start + 30 * HOUR,
+                },
+            ])
+            expect(await stored()).toEqual(ALL)
+        })
+
+        const PAUSED = { name: 'someone', since: SINCE, paused: Date.now() - 7 * HOUR, copiesStay: true }
+        const turnOff = async () => {
+            const off = { ...SETTINGS, on: false }
+            await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: off })
+            background.storageChanged({ [ARCHIVE_SETTINGS_KEY]: { oldValue: SETTINGS, newValue: off } }, 'local')
+        }
+
+        describe.each([
+            ['they’re stopped', () => watching([]), []],
+            [
+                'they’re started again by hand',
+                () => watching([{ name: 'someone', since: SINCE + 1 }]),
+                [{ name: 'someone', since: SINCE + 1 }],
+            ],
+            ['the archive is turned off', turnOff, [PAUSED]],
+        ])('is left as they are, with nothing kept, when %s', (_, change, left) => {
+            it.each([
+                ['as a try’s last page comes', change => change()],
+                // In a store turn begun before the one that takes the pause off
+                [
+                    'as the pause waits its turn to come off',
+                    change => {
+                        void inTurn(async () => {
+                            await new Promise(resolve => setTimeout(resolve, 20))
+                            await change()
+                        })
+                    },
+                ],
+            ])('%s', async (_, at) => {
+                signIn()
+                await watching([PAUSED])
+                pages['someone/submitted'] = [
+                    async () => {
+                        await at(change)
+                        return listing('t3', [])
+                    },
+                ]
+                await watchRound()
+                expect(people()).toEqual(['someone/comments', 'someone/submitted'])
+                expect(await watched()).toEqual(left)
+                expect(await stored()).toEqual([])
+                // Their profile tabs aren't told to keep again
+                expect(told.filter(message => message.on)).toEqual([])
+            })
+        })
+
+        // Which says nothing of them. Reddit refuses them alone, and the others'
+        // reads go through, which brings rounds back to every 15 minutes.
+        it.each([
+            ['a 500', 'comments', () => res(500, 'oops')],
+            ['a 500 for their posts', 'submitted', () => res(500, 'oops')],
+            ['a 401', 'comments', () => json(401, { message: 'Unauthorized', error: 401 })],
+            ['the edge’s block page', 'comments', blockPage],
+        ])('is tried as often as read, and no more, where each try gets %s', async (_, tab, refusal) => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            const paused = { ...PAUSED, paused: start - 6 * HOUR }
+            const others = ['ann', 'ben', 'cat', 'dee', 'eve', 'fay']
+            await watching([paused, ...others.map((name, i) => ({ name, since: SINCE, readAt: start - i * HOUR }))])
+            pages[`someone/${tab}`] = Array(200).fill(refusal)
+            await rounds(start, 0, 71.75)
+            const theirs = requests.filter(({ url }) => tabOf(url)?.name === 'someone')
+            const tries = [...new Set(theirs.map(request => request.at))]
+            expect(tries[0]).toBe(start)
+            const apart = tries.slice(1).map((time, i) => (time - tries[i]) / HOUR)
+            expect(Math.min(...apart)).toBeGreaterThanOrEqual(6)
+            expect(Math.max(...apart)).toBeLessThan(8)
+            const [first, ...rest] = await watched()
+            expect(first).toEqual({ ...paused, tryAt: tries.at(-1) + 6 * HOUR })
+            for (const person of rest) expect(person.readAt).toBeGreaterThan(start + 65 * HOUR)
+        })
+
+        it('goes in turn with anyone else due, the one waiting longest first', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            const since = start - DAY
+            const due = hours => start - (6 + hours) * HOUR
+            await watching([
+                { name: 'ann', since, paused: due(1), copiesStay: true },
+                { name: 'ben', since, readAt: due(2) },
+                { name: 'cat', since, paused: due(3), copiesStay: true },
+                { name: 'dee', since, readAt: due(4) },
+            ])
+            for (const name of ['ann', 'ben', 'cat', 'dee']) pages[`${name}/comments`] = [GONE]
+            await rounds(start, 0, 0.75)
+            expect(people()).toEqual(['dee/comments', 'cat/comments', 'ben/comments', 'ann/comments'])
+        })
+
+        it('stays due when a try is cut short by a wait of the extension’s own, and is tried at the next round', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            const paused = { ...PAUSED, paused: start - 7 * HOUR }
+            await watching([paused])
+            pages['someone/comments'] = [
+                async () => {
+                    await browserMock.storage.local.set({ rate_limit_until: start + MINUTE })
+                    return listingOf('someone')
+                },
+                () => listingOf('someone'),
+            ]
+            await watchRound()
+            expect(people()).toEqual(['someone/comments'])
+            expect(await watched()).toEqual([paused])
+            at(start + 15 * MINUTE)
+            await watchRound()
+            expect(await watched()).toEqual([{ name: 'someone', since: SINCE, readAt: start + 15 * MINUTE }])
+        })
+
+        it('stays due when a try gets no answer, as just after the computer wakes, and is tried again after the wait', async () => {
+            signIn()
+            fakeDate()
+            const start = Date.now()
+            const paused = { ...PAUSED, paused: start - 7 * HOUR }
+            await watching([paused])
+            const offline = () => Promise.reject(new TypeError('Failed to fetch'))
+            pages['someone/comments'] = [offline, offline]
+            await watchRound()
+            expect(await watched()).toEqual([paused])
+            expect(await local(WATCH_BACKOFF_KEY)).toEqual({ refused: 1, t: start, who: ['someone'] })
+            requests = []
+            at(start + 15 * MINUTE)
+            await watchRound()
+            expect(requests).toEqual([])
+            at(start + 30 * MINUTE)
+            // Whatever of the refusals a first read's two modes left
+            pages['someone/comments'] = [() => listingOf('someone')]
+            await watchRound()
+            expect(await watched()).toEqual([{ name: 'someone', since: SINCE, readAt: start + 30 * MINUTE }])
+        })
+
+        it.each([
+            ['pause is dated ahead of now', { paused: HOUR }],
+            ['next try is dated more than a day ahead', { paused: -DAY, tryAt: DAY + HOUR }],
+        ])('is tried at once where their %s, by a clock since put right', async (_, ahead) => {
+            signIn()
+            fakeDate()
+            const now = Date.now()
+            const times = Object.fromEntries(Object.entries(ahead).map(([key, by]) => [key, now + by]))
+            await watching([{ ...PAUSED, ...times }])
+            await watchRound()
+            expect(await watched()).toEqual([{ name: 'someone', since: SINCE, readAt: now }])
+        })
     })
 })

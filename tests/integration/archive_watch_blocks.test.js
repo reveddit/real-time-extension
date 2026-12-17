@@ -4,11 +4,14 @@
 // their comments listing's first page, at the watch's start and then about
 // once a day, within the hour's 6 reads. Reddit isn't showing them to the
 // watcher when a read by the person's own login lists any item that reads
-// "[unavailable]", is refused for the profile, or lists nothing of theirs
-// while the second account's read of their comments, next, lists items: then
+// "[unavailable]", or lists nothing of theirs while the second account's read
+// of their comments, next, lists some of theirs or one that reads so: then
 // nothing from the read is kept, and the watch pauses, deleting everything of
 // theirs kept here but their known removals (W1 of review-0601, the user's
-// pick, 12-08). The rounds themselves are archive_watch_round.test.js's.
+// pick, 12-08). A read refused for the profile pauses the watch too, but
+// doesn't say it's them, so with no block shown every copy stays
+// (rule_watched_copies_stay.test.js). The rounds themselves are
+// archive_watch_round.test.js's.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -32,7 +35,7 @@ import {
 import { _checkPace, _resetArchiveCheck, CHECK_REST_LOGIN_KEY } from '../../src/src/archive-check'
 import { _resetArchiveWatch, watchRound, WATCH_BACKOFF_KEY, WATCH_READS_KEY } from '../../src/src/archive-watch'
 import { VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY, _viewerFetchState } from '../../src/src/viewer'
-import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
+import { dueForCheck, WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 
 const MINUTE = 60 * 1000
@@ -169,7 +172,8 @@ const at = t => vi.setSystemTime(t)
 const fakeDate = () => vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
 
 // A comment and a post of theirs kept from pages, a comment and a post of
-// theirs found removed before, which a pause keeps, and someone else's comment
+// theirs found removed before, which every pause keeps, and someone else's
+// comment
 const keepTheirs = async () => {
     await keepComments([comment('someone', 't1_read'), comment('someone', 't1_removed'), comment('other', 't1_others')])
     const post = id => ({
@@ -202,8 +206,9 @@ const stored = async () => {
         db.close()
     }
 }
-// What a pause leaves: the person paused and everything of theirs but their
-// known removals deleted, outright, as forgetting does, and Reddit tabs told so
+// What a pause at a block leaves: the person paused and everything of theirs
+// but their known removals deleted, outright, as forgetting does, and Reddit
+// tabs told so
 const expectPaused = async (since = SINCE) => {
     expect((await watched())[0]).toEqual({ name: 'someone', since, paused: expect.any(Number) })
     expect(await stored()).toEqual(['t1_others', 't1_removed', 't3_removed'])
@@ -212,6 +217,14 @@ const expectPaused = async (since = SINCE) => {
     )
     expect(told.find(message => message.action === 'archive-forgotten').ids.sort()).toEqual(['t1_read', 't3_theirs'])
     expect(told.some(message => message.action === 'archive-dropped')).toBe(false)
+}
+
+// What a pause at a refusal that shows no block leaves: the person paused
+// and every copy of theirs
+const expectStopped = async () => {
+    expect(await watched()).toEqual([{ name: 'someone', since: SINCE, paused: expect.any(Number), copiesStay: true }])
+    expect(await stored()).toEqual(['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs'])
+    expect(told).toEqual([{ action: 'archive-changed', on: true, profiles: true, owner: 'someone' }])
 }
 
 const LOGIN_COMMENTS = ['login', 'someone/comments']
@@ -389,6 +402,102 @@ describe('the block read', () => {
         expect(reads()).toEqual([LOGIN_COMMENTS, ...VIEWER_READ])
         expect(await stored()).toEqual(['t1_someone'])
     })
+
+    // A listing refused may be a block, which the second account reads past
+    it('comes first at each try of someone paused with their copies staying, the second account reading nothing while it’s refused', async () => {
+        await signedIn()
+        fakeDate()
+        const start = Date.now()
+        await keepTheirs()
+        const all = await stored()
+        await watching([{ name: 'someone', since: SINCE, paused: start - 6 * HOUR, copiesStay: true }])
+        pages['login:someone/comments'] = [json(404, { message: 'Not Found', error: 404 }), () => listingOf('someone')]
+        await watchRound()
+        expect(reads()).toEqual([LOGIN_COMMENTS])
+        expect(await watched()).toEqual([
+            { name: 'someone', since: SINCE, paused: start - 6 * HOUR, copiesStay: true, tryAt: start + DAY },
+        ])
+        expect(await stored()).toEqual(all)
+        requests = []
+        at(start + DAY)
+        await watchRound()
+        expect(reads()).toEqual([LOGIN_COMMENTS, ...VIEWER_READ])
+        expect(await watched()).toEqual([
+            { name: 'someone', since: SINCE, readAt: start + DAY, blockReadAt: start + DAY },
+        ])
+        expect(await stored()).toEqual([...all, 't1_someone'].sort())
+    })
+
+    it('waits at a try while the login rests, the second account reading nothing, and goes first once it doesn’t', async () => {
+        await signedIn()
+        fakeDate()
+        const start = Date.now()
+        const paused = { name: 'someone', since: SINCE, paused: start - 6 * HOUR, copiesStay: true }
+        await browserMock.storage.local.set({ [CHECK_REST_LOGIN_KEY]: { t: start - MINUTE } })
+        await watching([paused])
+        await watchRound()
+        expect(requests).toEqual([])
+        expect(await watched()).toEqual([paused])
+        at(start + 30 * MINUTE)
+        await watchRound()
+        expect(reads()).toEqual([LOGIN_COMMENTS, ...VIEWER_READ])
+    })
+
+    // Which may be the second account's trouble, and not theirs
+    it.each([
+        ['comments', VIEWER_READ.slice(0, 1)],
+        ['submitted', VIEWER_READ],
+    ])('is followed by the next try 6 hours on where, at one, only the second account’s read of their %s is refused', async (tab, asked) => {
+        await signedIn()
+        fakeDate()
+        const start = Date.now()
+        const paused = { name: 'someone', since: SINCE, paused: start - 6 * HOUR, copiesStay: true }
+        await keepTheirs()
+        const all = await stored()
+        await watching([paused])
+        pages[`viewer:someone/${tab}`] = [res(500, 'oops')]
+        await watchRound()
+        expect(reads()).toEqual([LOGIN_COMMENTS, ...asked])
+        expect(await watched()).toEqual([{ ...paused, tryAt: start + 6 * HOUR }])
+        expect(await stored()).toEqual(all)
+    })
+
+    it.each([
+        [
+            'lists an "[unavailable]" comment',
+            { 'login:someone/comments': listing('t1', [jsonComment('someone', 't1_x', { author: BLOCKED })]) },
+            [LOGIN_COMMENTS],
+        ],
+        [
+            'lists nothing while the second account’s lists comments',
+            { 'login:someone/comments': listing('t1', []) },
+            [LOGIN_COMMENTS, ...VIEWER_READ],
+        ],
+        [
+            'does that too and their posts are gone',
+            {
+                'login:someone/comments': listing('t1', []),
+                'viewer:someone/submitted': json(404, { message: 'Not Found', error: 404 }),
+            },
+            [LOGIN_COMMENTS, ...VIEWER_READ],
+        ],
+    ])('at a try, takes the copies that stayed when it %s, and ends the tries', async (_, answers, expected) => {
+        await signedIn()
+        fakeDate()
+        const start = Date.now()
+        await keepTheirs()
+        await watching([{ name: 'someone', since: SINCE, paused: start - 6 * HOUR, copiesStay: true }])
+        for (const [key, page] of Object.entries(answers)) pages[key] = [page]
+        await watchRound()
+        expect(reads()).toEqual(expected)
+        await expectPaused()
+        requests = []
+        for (const days of [0.25, 1, 2, 30]) {
+            at(start + days * DAY)
+            await watchRound()
+        }
+        expect(requests).toEqual([])
+    })
 })
 
 describe('Reddit not showing them to the login', () => {
@@ -422,22 +531,53 @@ describe('Reddit not showing them to the login', () => {
             'refused for the profile (a 403 that isn’t the edge’s block page)',
             () => json(403, { reason: 'suspended', message: 'Forbidden', error: 403 }),
         ],
-    ])('pauses someone whose comments the login finds %s, the second account reading nothing', async (_, refusal) => {
-        await signedIn()
-        await keepTheirs()
-        await watching([{ name: 'someone', since: SINCE }])
-        pages['login:someone/comments'] = [refusal]
-        await watchRound()
-        expect(reads()).toEqual([LOGIN_COMMENTS])
-        await expectPaused()
-    })
+    ])(
+        'pauses someone whose comments the login finds %s, the second account reading nothing and every copy of theirs staying',
+        async (_, refusal) => {
+            await signedIn()
+            await keepTheirs()
+            await watching([{ name: 'someone', since: SINCE }])
+            pages['login:someone/comments'] = [refusal]
+            await watchRound()
+            expect(reads()).toEqual([LOGIN_COMMENTS])
+            await expectStopped()
+        },
+    )
 
-    it('pauses someone the login’s block read lists nothing of while the second account’s read of their comments lists them, keeping nothing from it', async () => {
+    it('takes no copy when the login’s block read lists nothing of theirs and the second account’s is refused, which shows no block', async () => {
         await signedIn()
         await keepTheirs()
         await watching([{ name: 'someone', since: SINCE }])
         pages['login:someone/comments'] = [listing('t1', [])]
-        pages['viewer:someone/comments'] = [listing('t1', [jsonComment('someone', 't1_new')])]
+        pages['viewer:someone/comments'] = [json(404, { message: 'Not Found', error: 404 })]
+        await watchRound()
+        expect(reads()).toEqual([LOGIN_COMMENTS, ['viewer', 'someone/comments']])
+        await expectStopped()
+    })
+
+    it.each([
+        ['a comment of theirs', {}],
+        ['one reading "[unavailable]"', { author: BLOCKED }],
+    ])(
+        'pauses someone the login’s block read lists nothing of while the second account’s read of their comments lists %s, keeping nothing from it',
+        async (_, changes) => {
+            await signedIn()
+            await keepTheirs()
+            await watching([{ name: 'someone', since: SINCE }])
+            pages['login:someone/comments'] = [listing('t1', [])]
+            pages['viewer:someone/comments'] = [listing('t1', [jsonComment('someone', 't1_new', changes)])]
+            await watchRound()
+            expect(reads()).toEqual([LOGIN_COMMENTS, ...VIEWER_READ])
+            await expectPaused()
+        },
+    )
+
+    it('holds to a block the two accounts’ reads of their comments show, though their posts are gone', async () => {
+        await signedIn()
+        await keepTheirs()
+        await watching([{ name: 'someone', since: SINCE }])
+        pages['login:someone/comments'] = [listing('t1', [])]
+        pages['viewer:someone/submitted'] = [json(404, { message: 'Not Found', error: 404 })]
         await watchRound()
         expect(reads()).toEqual([LOGIN_COMMENTS, ...VIEWER_READ])
         await expectPaused()
@@ -543,6 +683,53 @@ describe('the login’s own reads, with no second account', () => {
         },
     )
 
+    it.each([
+        ['gone (404)', () => json(404, { message: 'Not Found', error: 404 })],
+        ['gone (410)', () => res(410, 'gone')],
+        ['refused (a 403 in JSON)', () => json(403, { message: 'Forbidden', error: 403 })],
+    ])('pause for an "[unavailable]" comment though their posts are %s', async (_, refusal) => {
+        signIn()
+        await keepTheirs()
+        await watching([{ name: 'someone', since: SINCE }])
+        pages['someone/comments'] = [listing('t1', [jsonComment('someone', 't1_x', { body: BLOCKED })])]
+        pages['someone/submitted'] = [refusal]
+        await watchRound()
+        expect(reads()).toEqual([
+            ['login', 'someone/comments'],
+            ['login', 'someone/submitted'],
+        ])
+        await expectPaused()
+    })
+
+    it.each([
+        ['gone (404)', () => json(404, { message: 'Not Found', error: 404 })],
+        ['gone (410)', () => res(410, 'gone')],
+        ['refused (a 403 in JSON)', () => json(403, { message: 'Forbidden', error: 403 })],
+    ])('take no copy when their comments list as ever and their posts are %s', async (_, refusal) => {
+        signIn()
+        await keepTheirs()
+        await watching([{ name: 'someone', since: SINCE }])
+        pages['someone/submitted'] = [refusal]
+        await watchRound()
+        expect(reads()).toEqual([
+            ['login', 'someone/comments'],
+            ['login', 'someone/submitted'],
+        ])
+        await expectStopped()
+    })
+
+    it('only wait at an "[unavailable]" comment while their posts get a 429, which rests every read', async () => {
+        signIn()
+        await keepTheirs()
+        await watching([{ name: 'someone', since: SINCE }])
+        pages['someone/comments'] = [listing('t1', [jsonComment('someone', 't1_x', { body: BLOCKED })])]
+        pages['someone/submitted'] = [res(429, 'too many')]
+        await watchRound()
+        expect(await watched()).toEqual([{ name: 'someone', since: SINCE }])
+        expect(await local(WATCH_BACKOFF_KEY)).toMatchObject({ refused: 1 })
+        await vi.waitFor(async () => expect(await local('rate_limit_until')).toBeGreaterThan(Date.now()))
+    })
+
     it('pause for an "[unavailable]" item on a later page too', async () => {
         signIn()
         await keepTheirs()
@@ -594,6 +781,98 @@ describe('the second account’s reads', () => {
         expect(await local(WATCH_CHECKS_KEY)).toBeUndefined()
         expect(await stored()).toEqual(['t1_others', 't1_read', 't1_removed', 't3_removed', 't3_theirs'])
     })
+})
+
+// A listing refused to the login may be a block, so nothing of a person
+// paused over one is read as the second account, but what was read on Reddit,
+// which a page checks as anyone's. Nor is a page told that the rest is
+// missing, as its few checks would go on copies it can't have read (the last
+// review's finding, 12-16); a thread's list marks them instead, for the
+// replies under them.
+describe('a page’s own check while someone is paused', () => {
+    // The newest and the oldest a page lists, the copies' day between them
+    const stretch = kind => [
+        { id: `${kind}_zzzz`, created: Date.now() - 2 * HOUR },
+        { id: `${kind}_aaaa`, created: Date.now() - 2 * DAY },
+    ]
+    it.each([
+        [
+            'a thread',
+            { post: 't3_post' },
+            { action: 'archive-kept' },
+            'archive-check',
+            '/r/pics/comments/post/a_title/',
+            ['t1_read', 't1_hidden', 't1_other'],
+        ],
+        [
+            'a community’s comments',
+            { community: 'pics' },
+            { action: 'archive-listing-gaps', listed: stretch('t1'), first: false },
+            'archive-listing-check',
+            '/r/pics/comments/',
+            ['t1_read', 't1_hidden', 't1_other'],
+        ],
+        [
+            'a community’s new posts',
+            { community: 'pics' },
+            { action: 'archive-posts-gaps', listed: stretch('t3') },
+            'archive-posts-check',
+            '/r/pics/new/',
+            ['t3_read', 't3_hidden', 't3_other'],
+        ],
+    ])(
+        'on %s is offered, and reads, what was read on Reddit, and not what was kept only while watching them, until they’re started again',
+        async (_, page, missing, action, path, ids) => {
+            await signedIn()
+            const post = (author, id) => ({
+                id,
+                subreddit: 'pics',
+                author,
+                created: Date.now() - DAY,
+                title: 'A title',
+                seen: Date.now() - HOUR,
+            })
+            await keepComments([comment('someone', 't1_read')])
+            await keepPosts([post('someone', 't3_read')], 'thread')
+            // Someone else watched, and not paused
+            const marks = { watched: new Set(['someone', 'other']), paused: new Set() }
+            await keepComments(
+                [comment('someone', 't1_hidden'), comment('other', 't1_other')],
+                new Map(),
+                'watch',
+                marks,
+            )
+            await keepPosts([post('someone', 't3_hidden'), post('other', 't3_other')], 'watch', marks)
+            const other = { name: 'other', since: SINCE, readAt: Date.now() }
+            await watching([{ name: 'someone', since: SINCE, paused: Date.now(), copiesStay: true }, other])
+            const url = `https://www.reddit.com${path}`
+            const send = async message => {
+                const answer = await background.send(
+                    { ...page, ...message },
+                    { tab: { id: 5, url, incognito: false, cookieStoreId: 'firefox-default' }, frameId: 0, url },
+                )
+                expect(answer).toMatchObject({ ok: true })
+                return answer
+            }
+            // What the page is told of that it may ask a check of on its own
+            const offered = async () => {
+                const { gaps, kept } = await send({ ...missing, renderedAt: Date.now() })
+                const due = (gaps ?? kept).filter(ref => dueForCheck(ref, Date.now())).map(ref => ref.id)
+                return ids.filter(id => due.includes(id))
+            }
+            const check = async () => {
+                requests = []
+                await send({ action, ids, asked: false })
+                return ids.filter(id => requests.some(({ url }) => url.includes(`/${id.slice(3)}/`)))
+            }
+            expect(await offered()).toEqual([ids[0], ids[2]])
+            expect(await check()).toEqual([ids[0], ids[2]])
+            await watching([{ name: 'someone', since: SINCE }, other])
+            // The two read came back unknown, so they wait a day
+            expect(await offered()).toEqual([ids[1]])
+            expect(await check()).toEqual([ids[1]])
+        },
+    )
 })
 
 describe('a block read stopped', () => {

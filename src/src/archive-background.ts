@@ -99,6 +99,7 @@ import {
     QueuedChecks,
     queuedChecksOf,
     dueForCheck,
+    ofPausedWatch,
     inListOrder,
     isEditSeen,
     isRedditPostMark,
@@ -903,8 +904,9 @@ export const handleArchiveMessage = async (request: any, rawSender: chrome.runti
         // Only for the thread the page shows
         if (!POST.test(post) || !showsPost(tab, url, post)) return FORBIDDEN
         if (action === ARCHIVE_KEPT) {
+            const { paused } = await watchMarks()
             // Whether checks are on, so no note offers one that's switched off
-            return { ok: true, kept: await keptOfPost(post), checks: !(await checksOff()) }
+            return { ok: true, kept: await keptOfPost(post, paused), checks: !(await checksOff()) }
         }
         return isIds(ids) ? checkThread(post, ids, request.asked === true) : FORBIDDEN
     }
@@ -1071,6 +1073,15 @@ export const checksOff = async () =>
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_CHECK_KEY, MECHANISM_ARCHIVE_CHECK, false)) ||
     (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_FILL_KEY, MECHANISM_ARCHIVE_FILL, false))
 
+// The copies a page's check on its own reads: those due one (dueForCheck),
+// but none of a paused watch (ofPausedWatch), which a page open since before
+// the pause may still ask about. What was read on Reddit is checked as
+// anyone's.
+const dueOnItsOwn = async <T extends KeptComment | KeptPost>(kept: T[], now: number): Promise<T[]> => {
+    const { paused } = await watchMarks()
+    return kept.filter(record => dueForCheck(record, now) && !ofPausedWatch(record, paused))
+}
+
 // A check (archive-check.ts), on its own as a thread settles or one its person
 // asked for, and what each verdict does: a moderator's removal is marked, and
 // never read again on its own, and so is Reddit's own, with byReddit, under
@@ -1092,9 +1103,8 @@ const checkThread = async (post: string, ids: string[], asked: boolean) => {
     if (await checksOff()) return { ok: false, error: 'off' }
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const now = Date.now()
-    const records = (await keptUnder(post, ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(
-        kept => asked || dueForCheck(kept, now),
-    )
+    const kept = await keptUnder(post, ids.slice(0, MAX_CHECKED_AT_ONCE))
+    const records = asked ? kept : await dueOnItsOwn(kept, now)
     const read = await readOwnPages(records, stillWanted, !asked)
     if ('error' in read) return { ok: false, error: read.error }
     const { verdicts, stopped, gated } = read
@@ -1242,7 +1252,9 @@ const listingMessage = async (request: any, tab: chrome.tabs.Tab & { id: number 
         const { listed, renderedAt, first } = request
         if (!isListed(listed) || !isTime(renderedAt) || typeof first !== 'boolean') return FORBIDDEN
         const stretch = listed.map(({ id, created }) => ({ id, created }))
-        const answer = await inTurn(() => listingGaps(community, stretch, renderedAt, first, now))
+        const answer = await inTurn(async () =>
+            listingGaps(community, stretch, renderedAt, first, now, (await watchMarks()).paused),
+        )
         // Whether checks are on, so no copy offers one that's switched off
         return { ok: true, ...answer, checks: !(await checksOff()) }
     }
@@ -1474,7 +1486,8 @@ const checkListedComments = async (
     if (await checksOff()) return { ok: false, error: 'off' }
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const now = Date.now()
-    const records = (await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(record => asked || dueForCheck(record, now))
+    const all = await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))
+    const records = asked ? all : await dueOnItsOwn(all, now)
     const { granted, halved } = asked
         ? { granted: records.length, halved: false }
         : await takeListingChecks(records.length, now)
@@ -1573,7 +1586,7 @@ export const writeQueuedChecks = (queue: Record<string, QueuedChecks>) =>
         ? browser.storage.local.set({ [WATCH_CHECKS_KEY]: queue })
         : browser.storage.local.remove(WATCH_CHECKS_KEY)
     ).catch(() => {})
-// A person's, at a stop or a pause, as they get no reads of any kind
+// A person's, at a stop or a pause, as watching reads no more of theirs
 export const forgetQueuedChecks = async (name: string) => {
     const queue = await readQueuedChecks()
     const key = name.toLowerCase()
@@ -1877,7 +1890,7 @@ const newPostsMessage = async (request: any, tab: chrome.tabs.Tab & { id: number
         const { listed, renderedAt } = request
         if (!isListed(listed, POST) || !isTime(renderedAt)) return FORBIDDEN
         const stretch = listed.map(({ id, created }) => ({ id, created }))
-        const gaps = await inTurn(() => postsGaps(community, stretch, renderedAt))
+        const gaps = await inTurn(async () => postsGaps(community, stretch, renderedAt, (await watchMarks()).paused))
         // Whether checks are on, so no copy offers one that's switched off
         return { ok: true, gaps, checks: !(await checksOff()) }
     }
@@ -1926,7 +1939,8 @@ const checkListedPosts = async (
     if (await checksOff()) return { ok: false, error: 'off' }
     const stillWanted = wantedSince((await currentSettings()).resetAt)
     const now = Date.now()
-    const records = (await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))).filter(post => asked || dueForCheck(post, now))
+    const all = await kept(ids.slice(0, MAX_CHECKED_AT_ONCE))
+    const records = asked ? all : await dueOnItsOwn(all, now)
     const { granted, halved } = asked
         ? { granted: records.length, halved: false }
         : await takeListingChecks(records.length, now)

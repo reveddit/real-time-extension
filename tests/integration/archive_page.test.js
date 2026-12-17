@@ -2576,6 +2576,24 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
         expect(sentOf('archive-check')).toHaveLength(1)
     })
 
+    it('asks no check of a copy kept only while watching someone paused since, its reply still under the comment above', async () => {
+        answers['archive-kept'] = () => ({
+            ok: true,
+            checks: true,
+            kept: [
+                { id: 't1_reply', parent: 't1_w', checkedAt: Date.now() },
+                { id: 't1_w', parent: 't1_a', ...WATCH, paused: true },
+                { id: 't1_a', parent: POST },
+            ],
+        })
+        answers['archive-show'] = ({ ids }) => ({ ok: true, copies: ids.map(id => copyOf(id)), later: [] })
+        await open(THREAD, thread([comment('t1_a')]))
+        await settled()
+        expect(placed('t1_w')).toBeNull()
+        expect(placed('t1_reply').closest('shreddit-comment').getAttribute('thingid')).toBe('t1_a')
+        expect(sentOf('archive-check')).toEqual([])
+    })
+
     it('draws a copy kept only while watching red "Removed by Reddit" once its check reads Reddit’s removal', async () => {
         let removedAt
         answers['archive-kept'] = () => ({

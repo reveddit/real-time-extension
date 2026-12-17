@@ -3,7 +3,7 @@
 // 10 at most and never the person signed in; the mark every copy of theirs
 // takes, at the watch's start and as it's kept, which stays after the watch
 // stops; nothing of a paused person's kept anew from any page, while their
-// known removals kept from before the pause are read as anyone's; their profile pages
+// copies kept from before the pause are read as anyone's; their profile pages
 // kept whatever the profiles switch says; a stop that deletes only the copies
 // kept only while watching; and forgetting a person's copies. Who may ask is
 // the identity rule's (rule_archive_identity.test.js), and the page that asks
@@ -225,7 +225,7 @@ describe('the people watched', () => {
     it('refuses the person signed in, in any case, and an eleventh person, but starts a paused one again at ten', async () => {
         expect(await watch('start', 'me_myself')).toEqual({ ok: false, error: 'me' })
         const ten = Array.from({ length: 10 }, (_, i) => ({ name: `person${i}`, since: NOW - HOUR }))
-        ten[3].paused = NOW - 1000
+        Object.assign(ten[3], { paused: NOW - 1000, copiesStay: true })
         await browserMock.storage.local.set({ archive_watched: ten })
         expect(await watch('start', 'person10')).toEqual({ ok: false, error: 'full' })
         expect(await watch('start', 'PERSON3')).toEqual({ ok: true })
@@ -233,6 +233,29 @@ describe('the people watched', () => {
         expect(again).toHaveLength(10)
         expect(again[3]).toEqual({ name: 'person3', since: expect.any(Number) })
         expect(again[3].since).toBeGreaterThan(NOW - 1000)
+    })
+
+    it('lists whether a paused person’s copies stay, and when they’re tried next, as a pause wrote it, and says so of no one else', async () => {
+        const paused = NOW - 1000
+        const tryAt = NOW + HOUR
+        await browserMock.storage.local.set({
+            archive_watched: [
+                { name: 'stay', since: NOW - HOUR, paused, copiesStay: true },
+                { name: 'tried', since: NOW - HOUR, paused, copiesStay: true, tryAt },
+                { name: 'went', since: NOW - HOUR, paused, tryAt },
+                { name: 'odd', since: NOW - HOUR, paused, copiesStay: 'yes', tryAt },
+                { name: 'odder', since: NOW - HOUR, paused, copiesStay: true, tryAt: 'today' },
+                { name: 'read', since: NOW - HOUR, copiesStay: true, tryAt },
+            ],
+        })
+        expect((await watch('list')).people).toEqual([
+            { name: 'stay', since: NOW - HOUR, paused, copiesStay: true, removed: 0 },
+            { name: 'tried', since: NOW - HOUR, paused, copiesStay: true, tryAt, removed: 0 },
+            { name: 'went', since: NOW - HOUR, paused, removed: 0 },
+            { name: 'odd', since: NOW - HOUR, paused, removed: 0 },
+            { name: 'odder', since: NOW - HOUR, paused, copiesStay: true, removed: 0 },
+            { name: 'read', since: NOW - HOUR, removed: 0 },
+        ])
     })
 
     it.each([
@@ -317,9 +340,15 @@ describe('the mark on a watched person’s copies', () => {
     })
 })
 
-describe('a paused person', () => {
+// Paused at a block, or where the answer didn't say it was them, whose copies stay
+describe.each([
+    ['at a block', {}],
+    ['with their copies staying', { copiesStay: true }],
+])('a person paused %s', (_, why) => {
     beforeEach(() =>
-        browserMock.storage.local.set({ archive_watched: [{ name: 'SomeOne', since: NOW - HOUR, paused: NOW - 1000 }] }),
+        browserMock.storage.local.set({
+            archive_watched: [{ name: 'SomeOne', since: NOW - HOUR, paused: NOW - 1000, ...why }],
+        }),
     )
 
     it('has nothing kept from a thread page, a comment page, a page of posts or a profile page, while the rest is kept', async () => {
@@ -362,10 +391,37 @@ describe('a paused person', () => {
         expect(posts.t3_r).not.toHaveProperty('removedAt')
     })
 
+    // Their other copies, which stay where the answer that paused them didn't
+    // say it was them (archive-watch.ts pause), go as anyone's do, as their
+    // state line says
+    it('has their copies that stayed renewed where a page shows them and deleted after the days chosen, but for the known removals', async () => {
+        const DAY = 24 * HOUR
+        const copies = ['t1_a', 't1_w', 't1_r']
+        await keepComments(copies.map(id => comment(id, { seen: NOW - 3 * DAY })))
+        await keptOnlyWatching('comments', ['t1_w'])
+        await showCopies(POST, ['t1_r'], NOW - 3 * DAY, 'thread')
+        await keepPosts([post('t3_p', { seen: NOW - 3 * DAY })], 'thread')
+        await fromThread([comment('t1_a')])
+        // 31 days since the rest were seen, and 28 since the page
+        await pruneArchiveDaily(NOW + 28 * DAY)
+        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_a', 't1_r'])
+        expect(await stored('posts')).toEqual({})
+        await pruneArchiveDaily(NOW + 31 * DAY)
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_r'])
+    })
+
     it('is kept from again once started again', async () => {
         expect(await watch('start', 'someone')).toEqual({ ok: true })
         await fromThread([comment('t1_a')])
         expect((await stored('comments')).t1_a.watched).toBe(true)
+    })
+
+    it('has the copies kept only while watching them deleted as the watch stops, and no other', async () => {
+        await keepComments([comment('t1_a'), comment('t1_w')])
+        await keptOnlyWatching('comments', ['t1_w'])
+        expect(await watch('stop', 'someone')).toEqual({ ok: true, forgotten: 1 })
+        expect(watchedList()).toEqual([])
+        expect(Object.keys(await stored('comments'))).toEqual(['t1_a'])
     })
 })
 

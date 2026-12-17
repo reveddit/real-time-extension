@@ -212,10 +212,13 @@ export const UNKNOWN_CHECK_MS = 24 * 60 * 60 * 1000
 // tombstone or a check: a removal stays one if its author deletes it
 // afterwards (the user, 12-02), though new reddit's page, which a check
 // reads, would then call it deleted. Nor one a check found live, however long
-// ago (the user, 12-04), until it's read live or a removal shows. A time to
-// come, as after the clock went back, counts as long ago, as isFresh reads it.
-export const dueForCheck = (ref: { checkedAt?: number; removedAt?: number; liveAt?: number }, now: number) =>
-    !ref.removedAt && !ref.liveAt && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
+// ago (the user, 12-04), until it's read live or a removal shows. Nor one a
+// thread's list marks as of a paused watch (KeptRef). A time to come, as
+// after the clock went back, counts as long ago, as isFresh reads it.
+export const dueForCheck = (
+    ref: { checkedAt?: number; removedAt?: number; liveAt?: number; paused?: true },
+    now: number,
+) => !ref.removedAt && !ref.liveAt && !ref.paused && (!ref.checkedAt || !isFresh(ref.checkedAt, UNKNOWN_CHECK_MS, now))
 // What a check finds on a comment's own page: a moderator's removal, or
 // Reddit's own (its mark, "Reddit's own removals" in
 // SUBREDDIT-REMOVALS-PLAN-2026-12.md), its author's deletion or an edit that
@@ -286,14 +289,27 @@ export interface KeptRef {
     deleted?: true
     // Read only on its author's profile page, or kept only while watching them
     profileOnly?: ProfileOnly
+    // Kept only while watching someone now paused (ofPausedWatch)
+    paused?: true
 }
 // A copy kept only while watching its author (Step 4), which the person never
 // read, and not known removed: where its item is missing, a page holds it
 // apart, never asking for it, drawing it or counting it, and checks it after
 // the copies drawn, as only a removal found shows it, red (Review 31, finding
-// 118). One a page shows removed is asked for as a removal, as any is.
+// 118), but never while its author is paused. One a page shows removed is
+// asked for as a removal, as any is.
 export const heldApart = (ref?: { profileOnly?: ProfileOnly; removedAt?: number; deleted?: true }) =>
     ref?.profileOnly === 'watch' && !ref.removedAt && !ref.deleted
+// One whose author is paused now, by the key their copies are kept under,
+// which is never read on its own: Reddit may have refused them to the
+// person's login as a block does, and a check, made as the second account
+// first, would read past it (Step 4's "Blocks"). So no page is told that one
+// is missing, or its few checks would go on them; a thread's list marks it
+// instead (KeptRef), as replies are placed past it.
+export const ofPausedWatch = (
+    kept: { profileOnly?: ProfileOnly; removedAt?: number; authorKey?: string },
+    paused: ReadonlySet<string>,
+) => heldApart(kept) && paused.has(kept.authorKey ?? '')
 // The longest a comment's kept words may be. A big table or list can reduce to
 // more, under Reddit's 10,000 characters of markdown: its words alone are kept.
 export const MAX_KEPT_HTML = 40000
@@ -564,8 +580,10 @@ export interface KeptThreadShown {
 // synced browser would read them too: each by the name first given, when the
 // watch started, when they were last read, when the person's own login last
 // read them while the second account reads them (the block read, Step 4's
-// "Blocks"), and when they were paused, where they were, with how many reads
-// in a row since the last judged one couldn't be judged (archive-watch.ts)
+// "Blocks"), and when they were paused, where they were, and whether their
+// copies stay, as they do where it may not be them, so they're tried again,
+// with when the next try is, once one has failed; and how many reads in a row
+// since the last judged one couldn't be judged (archive-watch.ts)
 export const WATCHED_KEY = 'archive_watched'
 export const MAX_WATCHED = 10
 export interface WatchedPerson {
@@ -574,6 +592,8 @@ export interface WatchedPerson {
     readAt?: number
     blockReadAt?: number
     paused?: number
+    copiesStay?: true
+    tryAt?: number
     unjudged?: number
 }
 // A name as Reddit gives one at sign-up: 3 to 20 letters, digits, - or _
@@ -588,7 +608,8 @@ export const watchedOf = (stored: unknown): WatchedPerson[] => {
     const people: WatchedPerson[] = []
     for (const entry of stored) {
         if (people.length >= MAX_WATCHED) break
-        const { name, since, readAt, blockReadAt, paused, unjudged } = (entry || {}) as Partial<WatchedPerson>
+        const { name, since, readAt, blockReadAt, paused, copiesStay, tryAt, unjudged } = (entry ||
+            {}) as Partial<WatchedPerson>
         if (!isRedditName(name) || !isWhen(since)) continue
         if (people.some(person => person.name.toLowerCase() === name.toLowerCase())) continue
         people.push({
@@ -597,6 +618,7 @@ export const watchedOf = (stored: unknown): WatchedPerson[] => {
             ...(isWhen(readAt) && { readAt }),
             ...(isWhen(blockReadAt) && { blockReadAt }),
             ...(isWhen(paused) && { paused }),
+            ...(isWhen(paused) && copiesStay === true && { copiesStay, ...(isWhen(tryAt) && { tryAt }) }),
             ...(isWhen(unjudged) && { unjudged }),
         })
     }
@@ -653,19 +675,31 @@ export const watchConfirmText = (name: string) =>
     'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
     'browser and shown only once moderators or Reddit remove them. One they delete themselves is deleted from ' +
     'this browser too, once Reveddit Real-Time finds out. ' +
-    `If Reddit stops showing u/${name}'s profile, watching pauses: the removals found so far stay, and ` +
-    'everything else of theirs kept in this browser is deleted, with nothing more kept until you start again.'
+    `If Reddit stops showing u/${name}'s profile, watching pauses, keeping nothing more, and Reveddit Real-Time ` +
+    'tries again 1 to 4 times a day. The removals found stay, and the rest stays for the days you chose in ' +
+    'options. If Reddit shows that one of you blocked the other, the rest is deleted, and watching pauses ' +
+    'until you start again.'
 // The popup's own confirmation, in short (the user's ask, 12-09), the whole
 // of it a link away on the removals page, which the link menu still opens
 export const WATCH_CONFIRM_SHORT_TEXT =
     'Reads their newest posts and comments about 4 times a day, signed in as you or your second account. ' +
     'Kept only in this browser.'
-// A paused person's state line, which says what it can't know: no read
-// follows the removals that stay (archive-watch.ts pause)
-export const watchPausedText = (name: string) =>
-    `Reddit doesn't show u/${name}'s profile now. The removals found before stay, though one they delete ` +
-    'later may still show. Everything else of theirs kept in this browser was deleted, and nothing more is ' +
-    'kept until you start again.'
+// A paused person's state line, which says what it can't know, as no read
+// follows the removals that stay. Where the answer didn't say it was them
+// (copiesStay, archive-watch.ts pause), it says what was wrong with it and no
+// more, as their profile may well show, and one of their two lists may have
+// come; how often they're tried again, a day or 6 hours after the last try;
+// and what becomes of any copy of theirs still here, as more may be found
+// removed on a page, and "Forget their copies" takes all.
+export const watchPausedText = (name: string, copiesStay = false) =>
+    copiesStay
+        ? `Reddit's list of u/${name}'s posts or comments was missing or empty at the last read, so watching is ` +
+          'paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, and watching ' +
+          'goes on once the list is back. Removals found stay, though one they delete later may still show. ' +
+          'Anything else of theirs kept in this browser stays for the days you chose in options.'
+        : `Reddit doesn't show u/${name}'s profile now. The removals found before stay, though one they delete ` +
+          'later may still show. Everything else of theirs kept in this browser was deleted, and nothing more is ' +
+          'kept until you start again.'
 // The notification of removals a watch read or check found (archive-watch.ts,
 // Step 4's "Notifications"): its id, the person's name after this, which no
 // account's notification shares, as no Reddit name has a colon; and what it

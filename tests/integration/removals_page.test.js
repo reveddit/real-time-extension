@@ -823,9 +823,10 @@ describe('the people watched', () => {
                 'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
                 'only in this browser and shown only once moderators or Reddit remove them. One they delete ' +
                 'themselves is deleted from this browser too, once Reveddit Real-Time finds out. ' +
-                "If Reddit stops showing u/AskAnswerer's profile, watching pauses: the " +
-                'removals found so far stay, and everything else of theirs kept in this browser is deleted, with ' +
-                'nothing more kept until you start again.' +
+                "If Reddit stops showing u/AskAnswerer's profile, watching pauses, keeping nothing more, and " +
+                'Reveddit Real-Time tries again 1 to 4 times a day. The removals found stay, and the rest stays for the ' +
+                'days you chose in options. If Reddit shows that one of you blocked the other, the rest is deleted, ' +
+                'and watching pauses until you start again.' +
                 'cancelwatch',
         )
         answerDialog('cancel')
@@ -926,18 +927,29 @@ describe('the people watched', () => {
         expect((await keptRemovals('', 0, 50)).copies.map(c => c.id)).toEqual(['t1_o'])
     })
 
-    it('shows a paused person’s state line, and starts them again with no confirmation', async () => {
-        background.people = [{ name: 'someone', since: NOW - DAY, paused: NOW - HOUR }]
-        const { text, button, dialog, items } = await openRemovals()
-        await vi.waitFor(() =>
-            expect(text()).toContain(
-                "Reddit doesn't show u/someone's profile now. The removals found before stay, though one they " +
-                    'delete later may still show. Everything else of theirs kept in this browser was deleted, and ' +
-                    'nothing more is kept until you start again.',
-            ),
-        )
+    // Paused by a listing gone, refused or empty, or at a block, or by 0.0.6.1,
+    // whose pauses all deleted the rest (archive-watch.ts pause)
+    it.each([
+        [
+            'whose copies stay',
+            { copiesStay: true },
+            "Reddit's list of u/someone's posts or comments was missing or empty at the last read, so watching is " +
+                'paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, and ' +
+                'watching goes on once the list is back. Removals found stay, though one they delete later may still ' +
+                'show. Anything else of theirs kept in this browser stays for the days you chose in options.',
+        ],
+        [
+            'whose copies went',
+            {},
+            "Reddit doesn't show u/someone's profile now. The removals found before stay, though one they delete " +
+                'later may still show. Everything else of theirs kept in this browser was deleted, and nothing more ' +
+                'is kept until you start again.',
+        ],
+    ])('shows the line of a paused person %s, and starts them again with no confirmation', async (_, how, line) => {
+        background.people = [{ name: 'someone', since: NOW - DAY, paused: NOW - HOUR, ...how }]
+        const { button, dialog, items } = await openRemovals()
         // No read is coming, so not "not read yet"
-        expect(items()[0]).toMatch(/^u\/someone 0 removedReddit doesn't show/)
+        await vi.waitFor(() => expect(items()[0]).toContain(`u/someone 0 removed${line}`))
         button('Start again').click()
         await vi.waitFor(() => expect(button('Start again')).toBeUndefined())
         expect(dialog()).toBeUndefined()
@@ -959,20 +971,23 @@ describe('the people watched', () => {
     })
 
     it.each([
-        [false, 1],
+        [false, 2],
         [true, 0],
     ])(
-        'asks for a Reddit login under each person watched and not paused only while the browser has none (signed in: %s)',
+        'asks for a Reddit login under each person watched, or paused and tried again, only while the browser has none (signed in: %s)',
         async (signedIn, lines) => {
             background.signedIn = signedIn
             background.people = [
                 { name: 'someone', since: NOW - DAY },
                 { name: 'other', since: NOW - DAY, paused: NOW - HOUR },
+                { name: 'tried', since: NOW - DAY, paused: NOW - HOUR, copiesStay: true },
             ]
-            const { text, button } = await openRemovals()
+            const { text, items, button } = await openRemovals()
             await vi.waitFor(() => expect(button('Start again')).toBeDefined())
             expect(text().split('Sign in to Reddit to watch')).toHaveLength(lines + 1)
             expect(text()).toContain("Reddit doesn't show u/other's profile now.")
+            const asks = items().filter(item => item.includes('Sign in to Reddit to watch'))
+            expect(asks.map(item => item.split(' ')[0])).toEqual(lines ? ['u/someone', 'u/tried'] : [])
         },
     )
 })

@@ -985,6 +985,34 @@ describe('a read of a watched person', () => {
         },
     )
 
+    // A try of someone paused, whose pause comes off in a store turn before
+    // anything is kept (archive-watch.ts unpause), or doesn't, as here, where
+    // they were started again by hand just before: the next round's read is theirs
+    it('keeps, changes and judges nothing of someone paused whose pause doesn’t come off', async () => {
+        await keepPosts([post('t3_del'), post('t3_mod')], 'thread', MARKS)
+        await keepComments([comment('t1_era'), comment('t1_gone', { created: NOW - DAY })], new Map(), 'thread', MARKS)
+        const before = { comments: await stored('comments'), posts: await stored('posts') }
+        await browserMock.storage.local.set({ archive_watched: PAUSED })
+        const { fetchJson } = theirListings()
+        const resume = async () => {
+            await browserMock.storage.local.set({ archive_watched: [{ name: 'someone', since: NOW }] })
+            return false
+        }
+        expect(await readPerson('someone', fetchJson, NOW, Infinity, undefined, resume)).toEqual({
+            listed: 5,
+            unavailable: 0,
+            judged: true,
+            kept: 0,
+            removed: [],
+            dropped: 0,
+            missing: [],
+            off: true,
+        })
+        expect(await stored('comments')).toEqual(before.comments)
+        expect(await stored('posts')).toEqual(before.posts)
+        expect(told).toEqual([])
+    })
+
     // Read before the walk, after it, twice in the keep's turn, then by the
     // judge before its turns, then in the comments' turn
     it.each([

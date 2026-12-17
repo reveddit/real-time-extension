@@ -802,12 +802,57 @@ describe('the personal archive writes no line per batch, and nothing it keeps', 
         expect(lines.filter(line => line.includes('personal archive'))).toEqual([
             '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 0 missing',
             '[reveddit] personal archive: a watch read listed 0 (0 [unavailable]), kept 0, found 0 removed and 0 deleted, 0 missing, nothing to judge',
-            '[reveddit] personal archive: a watch paused, both listings empty; 0 of theirs forgotten',
+            '[reveddit] personal archive: a watch paused, both listings empty; their copies stay',
             "[reveddit] personal archive: a watch read's comments listing failed: request failed: 503",
             '[reveddit] personal archive: a watch read with the login got no listing (request failed: 503); the next round waits 30 minutes',
         ])
         for (const line of lines) expect(line).not.toMatch(NAMED)
         for (const line of lines) expect(line).not.toMatch(/otherauthor|thirdauthor/)
+        _checkPace.gapMs = 3000
+    })
+
+    // A paused person tried again, 6 hours later and then once a day
+    it('a paused watch tried again is one line more, as it stays paused or goes on, naming no one', async () => {
+        signedIn()
+        _checkPace.gapMs = 0
+        const now = Date.now()
+        const hour = 60 * 60000
+        __getLocalStorage().archive_watched = [
+            { name: 'someauthor', since: now - 9 * hour, paused: now - 8 * hour, copiesStay: true },
+            { name: 'otherauthor', since: now - 9 * hour, paused: now - 7 * hour, copiesStay: true },
+        ]
+        const theirs = {
+            name: 't1_watched1',
+            author: 'otherauthor',
+            body: 'Words someone wrote',
+            body_html: '<div class="md"><p>Words someone wrote</p>\n</div>',
+            parent_id: 't3_abc123',
+            link_id: 't3_abc123',
+            link_title: 'A title someone read',
+            subreddit: 'secretsub',
+            created_utc: (now - 60000) / 1000,
+            score: 1,
+            banned_by: null,
+        }
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async url => {
+                if (String(url).includes('/user/someauthor/')) return json(404, { message: 'Not Found', error: 404 })
+                const children = String(url).includes('/comments.json') ? [{ kind: 't1', data: theirs }] : []
+                return json(200, { kind: 'Listing', data: { after: null, children } })
+            }),
+        )
+        const before = (await savedLines()).length
+        for (let round = 0; round < 2; round++) await watchRound()
+        const lines = (await savedLines()).slice(before)
+        expect(lines.filter(line => line.includes('personal archive'))).toEqual([
+            "[reveddit] personal archive: a watch read's comments listing failed: request failed: 404",
+            '[reveddit] personal archive: a paused watch tried again, its listing answered 404; it stays paused',
+            '[reveddit] personal archive: a paused watch goes on, its listings back',
+            '[reveddit] personal archive: a watch read listed 1 (0 [unavailable]), kept 1, found 0 removed and 0 deleted, 0 missing',
+        ])
+        for (const line of lines) expect(line).not.toMatch(NAMED)
+        for (const line of lines) expect(line).not.toMatch(/otherauthor/)
         _checkPace.gapMs = 3000
     })
 
