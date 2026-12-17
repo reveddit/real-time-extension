@@ -265,9 +265,12 @@ type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
 const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 
 // A thread read takes another request's place in its check, so it's one
-// request whatever comes back: a refused route rests, and the next thread read
-// starts with another. Only the background sends it, since a tab that doesn't
-// answer is asked again by an injected fetch.
+// request whatever comes back. It's sent by the route the profile's pages load
+// by, unless that refused a thread since it began to, and then by the route
+// refused a thread longest ago, so the read after a refusal goes another way,
+// also once every rest is over. A challenge is a refusal there, as its answer
+// would be a second request, and so is a tab that doesn't answer, as its
+// content script may have sent the request all the same.
 const ONE_REQUEST_KINDS: ReadonlySet<WwwPageKind> = new Set(['collapse'])
 
 export const wwwPageKind = (url: string): WwwPageKind => {
@@ -416,15 +419,16 @@ const mergeRouteState = (mine: WwwRouteState, theirs: WwwRouteState) => {
     }
 }
 
-type PageVerdict = 'served' | 'step' | 'captcha' | 're-challenged' | 'login' | 'unrecognized'
+type PageVerdict = 'served' | 'challenge' | 'captcha' | 're-challenged' | 'login' | 'unrecognized'
 
 // What a 200 from a route means. A page the caller accepts is served, whatever
 // else it mentions: the wall tests come after. A challenge is a step toward
-// the page, not proof the route reads pages, so it changes nothing; the same
-// challenge in answer to an already-solved URL means the route rejected the
-// solve. A login page served in place of the page asked for is known only by
-// the news feed's markers.
-const judgePage = (html: string, url: string, accept?: (html: string) => boolean): PageVerdict => {
+// the page, not proof the route reads pages, so it changes nothing, but a
+// thread read takes it as a refusal (ONE_REQUEST_KINDS); the same challenge in
+// answer to an already-solved URL means the route rejected the solve. A login
+// page served in place of the page asked for is known only by the news feed's
+// markers. With no accept, any other page is served, a login page too.
+export const judgePage = (html: string, url: string, accept?: (html: string) => boolean): PageVerdict => {
     if (accept?.(html)) {
         return 'served'
     }
@@ -432,7 +436,7 @@ const judgePage = (html: string, url: string, accept?: (html: string) => boolean
         return 'captcha'
     }
     if (solveChallenge(html, url) !== null) {
-        return isSolvedChallengeUrl(url) ? 're-challenged' : 'step'
+        return isSolvedChallengeUrl(url) ? 're-challenged' : 'challenge'
     }
     if (accept && isLoginWallPage(html)) {
         return 'login'
@@ -489,6 +493,7 @@ interface WwwHtmlFetcher {
 // kind: one kind of page for every fetch, rather than each URL's own
 export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind } = {}): Promise<WwwHtmlFetcher> => {
     const unlinked = !!ownKind && UNLINKED_KINDS.has(ownKind)
+    const once = !!ownKind && ONE_REQUEST_KINDS.has(ownKind)
     let tabs: any[] = []
     try {
         if (!unlinked && typeof chrome !== 'undefined' && chrome.tabs) {
@@ -562,12 +567,15 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 // (issue #14, 2nd paste).
                 dlog(
                     'feed',
-                    '[reveddit] content-script www fetch failed, trying an injected fetch:',
+                    `[reveddit] content-script www fetch failed${once ? '' : ', trying an injected fetch'}:`,
                     String(err?.message || err),
                 )
             }
             if (response === undefined) {
                 contentScriptAlive = false
+                if (once) {
+                    throw new RouteError('www.reddit.com tab request error: no answer', 'network')
+                }
             } else {
                 // The content script answered, so Reddit answered the tab. The
                 // injected fetch would make the same request and get the same
@@ -686,7 +694,10 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             )
         }
         const restingUntil = (route: WwwRoute) => routes[route]?.until || 0
-        const usable = order.filter(route => !route.startsWith('tab:') || (tabUsable() && !ONE_REQUEST_KINDS.has(kind)))
+        // When a route was last refused this kind of page: 0 when it never was,
+        // or has served one since, which ends its record's rest
+        const refusedAt = (route: WwwRoute) => (routes[route]?.until ? routes[route]!.t : 0)
+        const usable = order.filter(route => !route.startsWith('tab:') || tabUsable())
         const resting = new Set(usable.filter(route => restingUntil(route) > now))
         // The profile hold (explained above): each route waits out its own
         // half hour, so one reddit serves again is found within it
@@ -705,6 +716,14 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             ...usable.filter(route => !resting.has(route)),
             ...[...resting].filter(route => !held.has(route)).sort((a, b) => restingUntil(a) - restingUntil(b)),
         ]
+        // A thread read (ONE_REQUEST_KINDS): the profile's route, then the one
+        // refused longest ago, and resting routes still last
+        if (once) {
+            const served = state.profile?.served
+            const rank = (route: WwwRoute) =>
+                served?.route === route && refusedAt(route) <= served.t ? 0 : resting.has(route) ? 2 : 1
+            candidates.sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? refusedAt(a) - refusedAt(b) : 0))
+        }
         const refused: string[] = []
         // How each route tried ended: a status, 'network', or the page's verdict
         const outcomes: string[] = []
@@ -721,7 +740,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 if (route.startsWith('tab:') && !tabUsable()) {
                     continue
                 }
-                if (outcomes.length && ONE_REQUEST_KINDS.has(kind)) {
+                if (once && outcomes.length) {
                     untried = true
                     break
                 }
@@ -760,7 +779,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 }
                 restingTried ||= resting.has(route)
                 const verdict = judgePage(html, url, accept)
-                if (verdict === 'step') {
+                if (verdict === 'challenge' && !once) {
                     return html
                 }
                 if (verdict === 'served') {

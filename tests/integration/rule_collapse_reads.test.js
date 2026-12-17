@@ -3,9 +3,12 @@
 // Reddit than the same check without it, two checks in a row never both leave
 // out the login check, no thread is read with the person's own login, and
 // removals and locks are found in the same check as without it, and told
-// without waiting for a thread's page. A collapse is told once, with the
-// check's other news where there is some, and never for a low score or a
-// comment that's removed or locked.
+// without waiting for a thread's page. A thread is asked for the way the
+// person's profile is read, and another way after a refusal. Reddit refusing
+// the reads ends no comment's tries; a thread refused twice while others load
+// is given up.
+// A collapse is told once, with the check's other news where there is some, and
+// never for a low score or a comment that's removed or locked.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -23,6 +26,8 @@ import { checkForChanges, isCycleInFlight } from '../../src/src/monitoring'
 import { COLLAPSE_CHECKS_KEY } from '../../src/src/collapse-check'
 import { getLocalStorageItems, getObjectNamesForThing, getUnseenIDs_thing } from '../../src/src/storage'
 import { VIEWER_IDENTITY_KEY, VIEWER_KEY } from '../../src/src/viewer'
+import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { defaultWwwRoutes, publicViewInit } from '../../src/src/www-routes'
 
 const ME = 'alice'
 const MINUTE = 60 * 1000
@@ -31,6 +36,9 @@ const ON = { track: true, notify: true }
 // Each start is a week after the one before: monitoring keeps when the last
 // check ended for as long as the module lives
 let startAt = Date.UTC(2026, 11, 16, 12)
+
+// The second account's requests carry it
+const TOKEN = 'ab'.repeat(16)
 
 // --- A made-up Reddit. Others see each comment as it says here. ---
 let reddit
@@ -83,6 +91,7 @@ const threadAt = at => {
 }
 const answer = url => {
     if (url.includes('/api/me.json')) {
+        if (url.includes(TOKEN)) return json(200, { data: { name: 'second' } })
         return reddit.login ? json(200, { data: { name: reddit.login } }) : json(200, {})
     }
     if (url.includes('/user/me.json')) return json(200, { data: { children: reddit.login ? listing() : [] } })
@@ -108,11 +117,41 @@ const answer = url => {
     return res(404, '')
 }
 const isThreadRead = url => url.includes('/svc/shreddit/comments/') && url.includes('sort=new')
-const isLoginCheck = url => url.includes('/api/me.json')
+// Who the browser is signed in as, not the second account's own
+const isLoginCheck = url => url.includes('/api/me.json') && !url.includes(TOKEN)
+
+// One request. Reddit refuses the signed-out ones by the way they're sent,
+// whatever page they're for: from the background or a tab, and with which cache
+// headers.
+const ask = (url, init = {}, leg = 'background') => {
+    const way = `${leg}:${init.cache || 'default'}`
+    sent.push({ url, init, way })
+    if (isThreadRead(url)) reddit.threadWays.push(way)
+    for (const [part, reply] of Object.entries(reddit.on)) if (url.includes(part)) return reply(url, way)
+    return init.credentials === 'omit' && reddit.refuses(way) ? res(403, 'blocked') : answer(url)
+}
+// An open www.reddit.com tab, by what becomes of a request it's given: its
+// content script 'answers', or it's 'silent' after it sent it, or there's
+// 'none' and a script is injected to send it. No tab where it isn't given.
+const openTab = script => {
+    browserMock.tabs.query = async () => (script ? [{ id: 1, url: 'https://www.reddit.com/' }] : [])
+    browserMock.tabs.sendMessage = async (_, { action, url, cache }) => {
+        if (action !== 'fetch-www-profile-public') return undefined
+        if (script === 'none') throw new Error('Could not establish connection. Receiving end does not exist.')
+        const { ok, status, text } = await ask(url, publicViewInit(cache), 'tab')
+        if (script === 'silent') return undefined
+        return ok ? { success: true, html: await text() } : { success: false, status }
+    }
+    browserMock.scripting = {
+        executeScript: async ({ args: [url, init] }) => {
+            const { ok, status, text } = await ask(url, init, 'tab')
+            return [{ result: { ok, status, text: ok ? await text() : '' } }]
+        },
+    }
+}
 
 // --- The checks ---
 const keys = getObjectNamesForThing(ME, true)
-const TOKEN = 'ab'.repeat(16)
 const start = ({ collapse = 'on', options = {}, interval = 1, secondAccount = false } = {}) => {
     vi.setSystemTime((startAt += 7 * DAY))
     __resetStorage(
@@ -140,7 +179,8 @@ const start = ({ collapse = 'on', options = {}, interval = 1, secondAccount = fa
     )
     _resetLoggedInFetchState()
     clearDiagLog()
-    reddit = { login: ME, comments: [], on: {} }
+    reddit = { login: ME, comments: [], on: {}, refuses: () => false, threadWays: [] }
+    openTab(undefined)
     add('oldest', 60 * 24 * 30)
 }
 // The pages of items gone from the profile are read half a second apart, so a
@@ -172,25 +212,33 @@ const removeForGood = id => {
     __getLocalStorage()[`items_u_${ME}`][`t1_${id}`].r = 9
 }
 
+const { query, sendMessage } = browserMock.tabs
+const { switchDelayMs } = _wwwRouteTiming
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
     browserMock.cookies = cookiesApi
     fill([cookie('reddit_session', 'token'), cookie('token_v2', 'token')])
-    vi.stubGlobal('fetch', async (url, init) => {
-        url = String(url)
-        sent.push({ url, init })
-        for (const [part, reply] of Object.entries(reddit.on)) if (url.includes(part)) return reply(url)
-        return answer(url)
-    })
+    vi.stubGlobal('fetch', async (url, init) => ask(String(url), init))
+    _wwwRouteTiming.switchDelayMs = 0
 })
 afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     delete browserMock.cookies
+    delete browserMock.scripting
+    Object.assign(browserMock.tabs, { query, sendMessage })
+    Object.assign(_wwwRouteTiming, { switchDelayMs })
 })
+// The chrome global says nothing of Firefox's build but its name for the
+// toolbar button
+const inBuild = build => {
+    vi.stubGlobal('__BUILT_FOR__', build)
+    vi.stubGlobal('chrome', { ...chrome, browserAction: chrome.action })
+}
 
 // Two hours of a busy account: comments come and go, some folded, removed or
-// locked, some pages refused, and the same each time it's run
+// locked, some pages and some ways of asking are refused, a Reddit tab opens and
+// closes, and it's the same each time it's run
 const busyRun = async collapse => {
     start({ collapse })
     let seed = 7
@@ -211,6 +259,11 @@ const busyRun = async collapse => {
         if (random() < 0.1) one.removed = !one.removed
         if (random() < 0.1) one.locked = !one.locked
         reddit.on = random() < 0.1 ? { [`/user/${ME}/comments/`]: () => res(500, '') } : {}
+        if (random() < 0.1) {
+            const ways = defaultWwwRoutes().filter(() => random() < 0.5)
+            reddit.refuses = way => ways.includes(way)
+        }
+        if (random() < 0.1) openTab(['answers', 'silent', 'none', undefined][Math.floor(random() * 4)])
         const status = [200, 200, 200, 200, 403, 500][Math.floor(random() * 6)]
         if (status !== 200) reddit.on['/svc/shreddit/comments/'] = () => res(status, '')
         each.push(await check())
@@ -224,9 +277,7 @@ const busyRun = async collapse => {
 
 describe('the checks that look for it', () => {
     it.each(['chrome', 'firefox'])('send no more requests than the same checks without it, and find removals and locks in the same check, in %s', async build => {
-        vi.stubGlobal('__BUILT_FOR__', build)
-        // Firefox's name for the toolbar button
-        vi.stubGlobal('chrome', { ...chrome, browserAction: chrome.action })
+        inBuild(build)
         const without = await busyRun('off')
         const withIt = await busyRun('on')
         expect(threadReads(without.each)).toEqual([])
@@ -257,26 +308,42 @@ describe('the checks that look for it', () => {
         expect(reads[0].init.credentials).toBe('omit')
     })
 
-    // A tab that doesn't answer is asked again by an injected fetch, so one
-    // read there could be two or three requests
-    it('never read a thread through an open Reddit tab, even with every other way refused', async () => {
-        start()
-        for (let i = 0; i < 5; i++) add(`c${i}`, 2 + i, { parent: `t1_p${i}` })
-        reddit.on['/svc/shreddit/comments/'] = () => res(403, 'blocked')
-        const { query, sendMessage } = browserMock.tabs
-        const viaTab = []
-        browserMock.tabs.query = async () => [{ id: 1, url: 'https://www.reddit.com/' }]
-        browserMock.tabs.sendMessage = async (_, { url }) => {
-            viaTab.push(url)
-            return { success: false, status: 403 }
+    // Each way of asking in turn is the one Reddit answers, so the profile is
+    // read that way
+    it.each(['chrome', 'firefox'])('ask for a thread the way the profile was just read, through a tab too, so the first request gets its page, in %s', async build => {
+        inBuild(build)
+        for (const way of defaultWwwRoutes()) {
+            start()
+            openTab('answers')
+            reddit.refuses = other => other !== way
+            add('folded', 2, { folded: true })
+            await checks(2)
+            expect(reddit.threadWays).toEqual([way])
+            expect(Object.keys(kept().found)).toEqual(['t1_folded'])
         }
-        try {
-            expect(threadReads(await checks(12))).toHaveLength(5)
-        } finally {
-            Object.assign(browserMock.tabs, { query, sendMessage })
-        }
-        expect(viaTab.filter(url => url && isThreadRead(url))).toEqual([])
     })
+
+    // A tab that was given a request and didn't answer may have sent it
+    it.each(['answers', 'silent', 'none'])('send one request for a thread at most, and no more in all, whatever a tab does with it (its script: %s)', async script => {
+        for (const way of defaultWwwRoutes()) {
+            for (const threadsRefused of [false, true]) {
+                const run = async collapse => {
+                    start({ collapse })
+                    openTab(script)
+                    reddit.refuses = other => other !== way
+                    if (threadsRefused) reddit.on['/svc/shreddit/comments/'] = () => res(403, 'blocked')
+                    for (let i = 0; i < 3; i++) add(`c${i}`, 2 + i, { parent: `t1_p${i}` })
+                    return checks(7)
+                }
+                const without = await run('off')
+                const withIt = await run('on')
+                // Without a script there's nothing to send the third
+                expect(threadReads(withIt).length).toBeGreaterThan(1)
+                expect(withIt.every(urls => threadReads([urls]).length <= 1)).toBe(true)
+                expect(withIt.filter((urls, i) => urls.length > without[i].length)).toEqual([])
+            }
+        }
+    }, 30000)
 
     // With checks 5 minutes apart a find is told in the check that makes it,
     // so that one waits 5 seconds for the page
@@ -597,6 +664,19 @@ describe('a comment found open', () => {
         expect(reads.map(url => url.match(/abc123\/(\w+)/)[1])).toEqual(['p2', 'p1'])
     })
 
+    // One whose page keeps failing is the newest, and is due at every turn
+    it.each([5, 10, 15])("is read again a day later while another's page keeps failing, with checks %i minutes apart", async interval => {
+        start({ interval })
+        add('open', 2, { parent: 't1_p1' })
+        await checks(3, interval)
+        expect(kept().reads.t1_open.r).toBe('open')
+        wait(60 * 24)
+        add('failing', 5, { parent: 't1_p2' })
+        reddit.on['/p2?'] = () => res(403, 'blocked')
+        const reads = threadReads(await checks(6, interval))
+        expect(reads.map(url => url.match(/abc123\/(\w+)/)[1]).slice(0, 2)).toEqual(['p2', 'p1'])
+    })
+
     it("is forgotten once it's gone from the listing", async () => {
         start()
         add('open', 2)
@@ -605,6 +685,186 @@ describe('a comment found open', () => {
         reddit.comments = reddit.comments.filter(c => c.id !== 't1_open')
         await checks(1)
         expect(kept().reads).toEqual({})
+    })
+})
+
+// What Reddit answers when it won't give a page, whatever page it is
+const CAPTCHA = '<html><head><title>Reddit - Prove your humanity</title></head><body></body></html>'
+const CHALLENGE =
+    `<script>const solution = await(async e=>e+e)("ab");</script>` +
+    `<form hidden method="GET"><input type="hidden" name="js_challenge" value="1"/>` +
+    `<input type="hidden" name="jsc_token" value="tok1"/></form>`
+const noAnswer = () => {
+    throw new TypeError('Failed to fetch')
+}
+
+describe('a refusal', () => {
+    // ways: how many the first three requests are sent in. A server error says
+    // nothing of the way.
+    it.each([
+        ['a 403', () => res(403, 'blocked'), 3],
+        ['a captcha', () => res(200, CAPTCHA), 3],
+        ['a challenge', () => res(200, CHALLENGE), 3],
+        ['no answer', noAnswer, 3],
+        ['a server error', () => res(503, ''), 1],
+    ])('says nothing of the comment, which is asked about until Reddit answers: %s', async (_, reply, ways) => {
+        for (const secondAccount of [false, true]) {
+            start({ secondAccount })
+            add('folded', 2, { folded: true })
+            reddit.on['/svc/shreddit/comments/'] = reply
+            // Once every ten minutes
+            const each = await checks(35)
+            expect(each.flatMap((urls, i) => (urls.some(isThreadRead) ? [i] : []))).toEqual([1, 11, 21, 31])
+            if (!secondAccount) expect(new Set(reddit.threadWays.slice(0, 3)).size).toBe(ways)
+            delete reddit.on['/svc/shreddit/comments/']
+            expect(threadReads(await checks(12))).toHaveLength(1)
+            expect(listOf('collapsed')).toEqual(['t1_folded'])
+        }
+    }, 20000)
+
+    // Another thread's page loaded before this one was first asked about
+    it('says nothing of the comment after other pages loaded, which is asked about until Reddit answers', async () => {
+        start()
+        add('open', 2, { parent: 't1_p1' })
+        expect(threadReads(await checks(3))).toHaveLength(1)
+        add('folded', 2, { parent: 't1_p2', folded: true })
+        reddit.on['/svc/shreddit/comments/'] = () => res(403, 'blocked')
+        expect(threadReads(await checks(35))).toHaveLength(4)
+        delete reddit.on['/svc/shreddit/comments/']
+        expect(threadReads(await checks(12))).toHaveLength(1)
+        expect(listOf('collapsed')).toEqual(['t1_folded'])
+    })
+
+    // Its first page didn't have it yet, a thread lagging behind its newest
+    // comment, and another thread's page loaded since
+    it.each([
+        ['a captcha', () => res(200, CAPTCHA)],
+        ['a 403', () => res(403, 'blocked')],
+        ['no answer', noAnswer],
+    ])("after a page that didn't have it, and others' pages, doesn't end the tries for it: %s", async (_, reply) => {
+        for (const secondAccount of [false, true]) {
+            start({ secondAccount })
+            add('lagging', 2, { parent: 't1_p1', folded: true, offPage: true })
+            await checks(3)
+            add('other', 2, { parent: 't1_p2' })
+            await checks(3)
+            change('lagging', { offPage: false })
+            let left = 1
+            reddit.on['/svc/shreddit/comments/'] = url => (left-- > 0 ? reply() : answer(url))
+            await checks(30)
+            expect(listOf('collapsed')).toEqual(['t1_lagging'])
+        }
+    })
+
+    // Refused once after another thread's page loaded, before its own said it
+    // was open
+    it('counts none from before its page said it was open against the read a day later', async () => {
+        start()
+        add('open', 2, { parent: 't1_p1' })
+        add('other', 3, { parent: 't1_p2' })
+        reddit.on['/p1?'] = () => res(403, 'blocked')
+        await checks(15)
+        expect(kept().reads.t1_open.refusals).toBe(1)
+        delete reddit.on['/p1?']
+        await checks(15)
+        expect(kept().reads.t1_open.r).toBe('open')
+        wait(60 * 24)
+        add('later', 2, { parent: 't1_p3' })
+        change('open', { folded: true })
+        let left = 1
+        reddit.on['/p1?'] = url => (left-- > 0 ? res(403, 'blocked') : answer(url))
+        await checks(30)
+        expect(listOf('collapsed')).toEqual(['t1_open'])
+    })
+
+    // A thread's page loaded while the clock ran ahead, put right since
+    it('says nothing of the comment after a clock that was ahead is put right', async () => {
+        start()
+        add('other', 2, { parent: 't1_p2' })
+        await checks(3)
+        kept().loaded = Date.now() + 2 * DAY
+        add('folded', 2, { parent: 't1_p1', folded: true })
+        reddit.on['/svc/shreddit/comments/'] = () => res(403, 'blocked')
+        expect(threadReads(await checks(35))).toHaveLength(4)
+        delete reddit.on['/svc/shreddit/comments/']
+        expect(threadReads(await checks(12))).toHaveLength(1)
+        expect(listOf('collapsed')).toEqual(['t1_folded'])
+    })
+
+    it('costs no more than five requests, then one every six hours, for as long as it lasts', async () => {
+        start({ interval: 10 })
+        for (let i = 0; i < 8; i++) add(`c${i}`, 2 + i, { parent: `t1_p${i}` })
+        reddit.on['/svc/shreddit/comments/'] = () => res(403, 'blocked')
+        // Two days: until they're too old to ask about
+        const each = await checks(6 * 49, 10)
+        const reads = each.flatMap((urls, i) => (urls.some(isThreadRead) ? [i] : []))
+        expect(reads.slice(0, 5)).toEqual([1, 3, 5, 7, 9])
+        expect(reads.slice(5).every((i, n) => i - reads[n + 4] >= 36)).toBe(true)
+        expect(reads).toHaveLength(5 + 7)
+        expect(each.at(-1).some(isLoginCheck)).toBe(true)
+    }, 20000)
+
+    // Reddit refuses threads the way the profile is read, and every other way
+    // for the first hour only
+    it.each(['chrome', 'firefox'])("is followed, once the six hours are over, by a request another way, a tab's too, in %s", async build => {
+        inBuild(build)
+        for (const tabLater of [false, true]) {
+            start()
+            const profileWay = defaultWwwRoutes().find(way => way.startsWith('background:'))
+            let firstHour = true
+            reddit.on['/svc/shreddit/comments/'] = (url, way) =>
+                way === profileWay || firstHour ? res(403, 'blocked') : answer(url)
+            add('folded', 2, { folded: true })
+            expect(threadReads(await checks(60))).toHaveLength(5)
+            firstHour = false
+            if (tabLater) openTab('answers')
+            wait(60 * 6)
+            expect(threadReads(await checks(8))).toHaveLength(1)
+            expect(listOf('collapsed')).toEqual(['t1_folded'])
+        }
+    }, 20000)
+
+    // One thread's page fails every time while the others load: a new comment
+    // in another thread every two hours, folded
+    it.each([
+        ['a 403', () => res(403, 'blocked')],
+        ['a server error', () => res(503, '')],
+        ['no answer', noAnswer],
+    ])("of one thread alone, while others load, ends that comment's tries, and holds up the others for a while at most: %s", async (_, reply) => {
+        start({ interval: 5 })
+        add('failing', 2, { parent: 't1_p0' })
+        reddit.on['/p0?'] = reply
+        const posted = {}
+        const found = {}
+        let failingAsked = 0
+        for (let i = 0; i < 12 * 24; i++) {
+            if (i && i % 24 === 0) {
+                add(`folded${i}`, 0, { parent: `t1_p${i}`, folded: true })
+                posted[`t1_folded${i}`] = Date.now()
+            }
+            const urls = await check()
+            failingAsked += urls.filter(url => url.includes('/p0?')).length
+            for (const id of listOf('collapsed')) found[id] ??= Date.now()
+            wait(5)
+        }
+        expect(Object.keys(found).sort()).toEqual(Object.keys(posted).sort())
+        expect(failingAsked).toBeLessThanOrEqual(12)
+        // From the sixteenth hour, each is found within a quarter of an hour
+        const late = Object.keys(posted).filter(id => posted[id] - startAt >= 16 * 60 * MINUTE)
+        expect(late.length).toBeGreaterThan(3)
+        for (const id of late) expect(found[id] - posted[id]).toBeLessThanOrEqual(15 * MINUTE)
+    }, 60000)
+
+    it("isn't a page that's gone, which is asked for twice and no more", async () => {
+        for (const status of [404, 410]) {
+            start()
+            add('gone', 2, { parent: 't1_p1' })
+            add('folded', 60, { parent: 't1_p2', folded: true })
+            reddit.on['/p1?'] = () => res(status, '')
+            const reads = threadReads(await checks(60))
+            expect(reads.map(url => url.match(/abc123\/(\w+)/)[1])).toEqual(['p1', 'p2', 'p1'])
+            expect(listOf('collapsed')).toEqual(['t1_folded'])
+        }
     })
 })
 

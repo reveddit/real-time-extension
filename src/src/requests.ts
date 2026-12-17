@@ -23,7 +23,7 @@ import {
     viewerCheckedLast,
     VIEWER_THREAD_FAILURES_KEY,
 } from './lookup-status'
-import { getWwwHtmlFetcher, httpFailure } from './www-fetcher'
+import { getWwwHtmlFetcher, httpFailure, judgePage } from './www-fetcher'
 import { notePublicViewUnreadable, notePublicViewLoginWall, endPublicViewLoginWall } from './public-cookies'
 import { isLoginWallMessage } from './login-wall-config'
 import { noteRateLimited, isRateLimitedNow, readLocal, isFresh } from './request-gates'
@@ -470,6 +470,10 @@ export const getThreadFetcher = async (username: string): Promise<FetchHtml> => 
         const { html, status } = await fetchHtmlAsViewer(url, viewer, isBlockPageByWords, true)
         if (html === undefined) {
             throw httpFailure(status)
+        }
+        const verdict = judgePage(html, url)
+        if (verdict !== 'served') {
+            throw new Error(`www.reddit.com request refused: ${verdict}`)
         }
         return html
     }

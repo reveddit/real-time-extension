@@ -16,7 +16,7 @@ import { MECHANISM_COLLAPSE_CHECK } from './news'
 import { oneAtATime } from './one-at-a-time'
 import { isRateLimitError } from './parse_html/common'
 import { buildNewestPartialUrl, CollapseRead, FetchHtml, readCollapses } from './parse_html/new'
-import { extraReadsWait, isMechanismDisabled, readLocal } from './request-gates'
+import { extraReadsWait, failedStatus, isMechanismDisabled, readLocal } from './request-gates'
 import { getCollapseStatus } from './storage'
 
 export const COLLAPSE_CHECKS_KEY = 'collapse_checks'
@@ -33,11 +33,16 @@ const MOST_AGE_MS = 48 * HOUR_MS
 // Too soon after it's posted for a low score to have built up
 const EARLY_MS = 10 * MINUTE_MS
 // A page that didn't say is read again once: a thread can lag behind its
-// newest comment
+// newest comment. A page that's gone (a 404) is a try too. Refusals are
+// counted apart, each only once another thread's page has loaded since this
+// one was last asked for: until then it's Reddit refusing the reads, not this
+// page failing, and it's asked for again for as long as the comment is new.
+// Two tries, or two refusals, and it's given up.
 const TRY_AGAIN_MS = 10 * MINUTE_MS
 const MOST_TRIES = 2
-// Pages in a row that weren't the one asked for, after which none is read for
-// a while, and how long none is after a 429
+// Requests in a row that got no thread page (refused, lost, or another page),
+// after which none is read for a while, one more after the rest starting
+// another, and how long none is after a 429
 const MOST_MISSES = 5
 const MISSES_REST_MS = 6 * HOUR_MS
 const LIMITED_REST_MS = HOUR_MS
@@ -46,11 +51,13 @@ const LIMITED_REST_MS = HOUR_MS
 const GROUP_MS = 5 * MINUTE_MS
 
 interface CommentRead {
-    // when its page was last read, and what it said
+    // when its page was last asked for, and what it said
     t: number
     r: CollapseRead
-    // reads in a row that didn't say
+    // tries in a row that didn't say: pages that didn't, or are gone
     tries: number
+    // refusals since it last said, each after another thread's page loaded
+    refusals?: number
 }
 
 export interface CollapseChecks {
@@ -62,10 +69,12 @@ export interface CollapseChecks {
     reads: Record<string, CommentRead>
     // Found collapsed and not told yet, with when
     found: Record<string, number>
-    // Pages in a row that weren't the one asked for
+    // Requests in a row that got no thread page
     misses: number
     // No page is read before then
     restsUntil: number
+    // When a thread's page last loaded
+    loaded: number
 }
 
 const noChecks = (user: string): CollapseChecks => ({
@@ -76,13 +85,18 @@ const noChecks = (user: string): CollapseChecks => ({
     found: {},
     misses: 0,
     restsUntil: 0,
+    loaded: 0,
 })
 
 // Kept for one person at a time: another's start over
 const readChecks = async (user: string): Promise<CollapseChecks> => {
     const stored = await readLocal<any>(COLLAPSE_CHECKS_KEY, null)
     const none = noChecks(user)
-    return stored?.user === none.user ? { ...none, ...stored } : none
+    if (stored?.user !== none.user) return none
+    const checks = { ...none, ...stored }
+    // Kept by a clock since set back, it says nothing
+    if (!(checks.loaded <= Date.now())) checks.loaded = 0
+    return checks
 }
 
 // Most checks change nothing, and those write nothing. False when the browser
@@ -108,7 +122,7 @@ const dueAt = (item: RedditItem, read: CommentRead | undefined): number | null =
         const second = created + SECOND_READ_AGE_MS
         return read.t < second ? second : null
     }
-    return read.tries < MOST_TRIES ? read.t + TRY_AGAIN_MS : null
+    return read.tries < MOST_TRIES && (read.refusals || 0) < MOST_TRIES ? read.t + TRY_AGAIN_MS : null
 }
 
 // Reddit folds any comment with a low score, which is no news. While a
@@ -159,8 +173,9 @@ export const noteLoginAsked = (user: string, asked: boolean): Promise<boolean> =
         checks.asked = asked
     })
 
-// Reads one page for the comment due longest without an answer, the newest
-// first, and for any other due comment of theirs on the same page
+// Reads one page for a due comment, and for any other due comment of theirs on
+// the same page: one never asked about, the newest first, or else the one asked
+// about longest ago, so that one whose page keeps failing takes no other's turn
 export const readDueThread = async (
     user: string,
     listing: Record<string, RedditItem>,
@@ -171,12 +186,18 @@ export const readDueThread = async (
     const { reads } = await readChecks(user)
     const due = Object.values(listing)
         .filter(item => isAskable(item, live, now) && (dueAt(item, reads[item.name]) ?? Infinity) <= now)
-        .sort((a, b) => Number(!!reads[a.name]) - Number(!!reads[b.name]) || b.created_utc - a.created_utc)
+        .sort((a, b) => {
+            const [readA, readB] = [reads[a.name], reads[b.name]]
+            return Number(!!readA) - Number(!!readB) || (readA ? readA.t - readB.t : b.created_utc - a.created_utc)
+        })
     if (!due.length) return
     const { url, at } = pageOf(due[0])!
     const ids = due.filter(item => pageOf(item)!.url === url).map(item => item.name)
     let said: Record<string, CollapseRead>
     let why = ''
+    // Reddit refused the request, failed it (a server error), or it got lost,
+    // which says nothing of the page by itself. One that's gone (a 404) does.
+    let refused = false
     try {
         const html = await fetchHtml(url)
         said = readCollapses(html, { postId: String(due[0].link_id), at, author: user, ids })
@@ -191,6 +212,7 @@ export const readDueThread = async (
             return
         }
         why = ` (${String(err?.message || err)})`
+        refused = ![404, 410].includes(failedStatus(err))
         said = Object.fromEntries(ids.map(id => [id, 'unreadable' as const]))
     }
     const list = ids.map(id => `${id} ${said[id]}`).join(', ')
@@ -200,10 +222,15 @@ export const readDueThread = async (
         checks.misses = missed ? checks.misses + 1 : 0
         if (checks.misses >= MOST_MISSES) checks.restsUntil = now + MISSES_REST_MS
         for (const id of ids) {
+            const before = checks.reads[id]
             const isSaid = said[id] !== 'unknown' && said[id] !== 'unreadable'
-            checks.reads[id] = { t: now, r: said[id], tries: isSaid ? 0 : (checks.reads[id]?.tries || 0) + 1 }
+            const counted = refused && !!before && checks.loaded > before.t
+            const tries = isSaid ? 0 : (before?.tries || 0) + (refused ? 0 : 1)
+            const refusals = isSaid ? 0 : (before?.refusals || 0) + (counted ? 1 : 0)
+            checks.reads[id] = { t: now, r: said[id], tries, ...(refusals && { refusals }) }
             if (said[id] === 'collapsed') checks.found[id] ||= now
         }
+        if (!missed) checks.loaded = now
     })
 }
 

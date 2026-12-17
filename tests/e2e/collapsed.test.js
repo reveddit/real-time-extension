@@ -40,8 +40,14 @@ const listing = items => ({
     }),
 })
 
-for (const secondAccount of [false, true]) {
-    const reader = secondAccount ? 'the second account' : 'a signed-out reader'
+// Who reads the thread. In the last case Reddit refuses what the background
+// sends signed out and answers an open Reddit tab, as it did on 2026-12-16.
+const READERS = [
+    { reader: 'a signed-out reader' },
+    { reader: 'the second account', secondAccount: true },
+    { reader: 'a signed-out reader, through an open tab,', throughTab: true },
+]
+for (const { reader, secondAccount, throughTab } of READERS) {
     test(`tells of a comment ${reader} sees folded in its thread, once, and lists it on the History page`, async ({
         context,
         worker,
@@ -56,8 +62,8 @@ for (const secondAccount of [false, true]) {
             item('t1_reply', 60, { parent_id: 't1_theirs' }),
             item('t1_old', 60 * 24 * 30),
         ]
-        // What was asked for, and as whom: with the person's own login, as the
-        // second account, or signed out
+        // What was asked for, as whom (with the person's own login, as the
+        // second account, or signed out), and from where
         const asked = []
         await context.route(/^https:\/\/www\.reddit\.com\//, async route => {
             const url = new URL(route.request().url())
@@ -67,9 +73,15 @@ for (const secondAccount of [false, true]) {
                 : cookie.includes('reddit_session=mine')
                   ? 'mine'
                   : 'no one'
-            asked.push(`${url.pathname} as ${as}`)
+            const from = route.request().serviceWorker() ? 'the background' : 'a tab'
+            asked.push(`${url.pathname} as ${as} from ${from}`)
             const html = body => route.fulfill({ contentType: 'text/html', body })
+            if (throughTab && as === 'no one' && from === 'the background') {
+                return route.fulfill({ status: 403, contentType: 'text/html', body: 'blocked by network security' })
+            }
             switch (url.pathname) {
+                case '/':
+                    return html('<html><body>reddit</body></html>')
                 case '/api/me.json':
                     return route.fulfill({
                         contentType: 'application/json',
@@ -151,6 +163,7 @@ for (const secondAccount of [false, true]) {
             await expect.poll(ended, { timeout: 15000 }).toBeGreaterThan(before)
             return [...asked]
         }
+        if (throughTab) await (await context.newPage()).goto('https://www.reddit.com/')
         // Every other check reads one page: the thread's, then the one opened at
         // the comment replied to. What the first finds waits for the second, as
         // that may find more to tell of with it.
@@ -159,12 +172,12 @@ for (const secondAccount of [false, true]) {
         for (let i = 0; i < 4; i++) reads.push((await check()).filter(path => path.startsWith('/svc/')))
         expect(await notices()).toEqual([])
         reads.push((await check()).filter(path => path.startsWith('/svc/')))
-        const as = secondAccount ? 'second' : 'no one'
+        const how = `as ${secondAccount ? 'second' : 'no one'} from ${throughTab ? 'a tab' : 'the background'}`
         expect(reads).toEqual([
             [],
-            [`/svc/shreddit/comments/r/test/abc123 as ${as}`],
+            [`/svc/shreddit/comments/r/test/abc123 ${how}`],
             [],
-            [`/svc/shreddit/comments/r/test/abc123/theirs as ${as}`],
+            [`/svc/shreddit/comments/r/test/abc123/theirs ${how}`],
             [],
         ])
         expect(await notices()).toEqual([
