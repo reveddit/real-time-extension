@@ -1,8 +1,10 @@
 import { FetchHtml, PublicProfileData, fullnameValue, getPublicProfileItems } from './parse_html/new'
 import browser from 'webextension-polyfill'
 import { dlog } from './diaglog'
-import { getRemoteMechanism, MECHANISM_OLDER_PAGES_PACE } from './news'
-import { clearRateLimitBackoff } from './storage'
+import { getRemoteMechanism, MECHANISM_OLDER_PAGES_PACE, MECHANISM_OLDER_PAGES_LEARN } from './news'
+import { clearRateLimitBackoff, getMsSinceLastRateLimitHit } from './storage'
+import { RateCount, rateCountSince } from './rate-headers'
+import { OLDER_PAGES_MS, olderPagesDue, ownPagePace } from './read-pace'
 import { isRemovedItem, RedditItem } from './common'
 import { getViewer, isSignedInViewer } from './viewer'
 import {
@@ -22,7 +24,7 @@ import {
     viewerCheckedLast,
     VIEWER_THREAD_FAILURES_KEY,
 } from './lookup-status'
-import { getWwwHtmlFetcher } from './www-fetcher'
+import { getWwwHtmlFetcher, WwwHtmlFetcher } from './www-fetcher'
 import { notePublicViewUnreadable, notePublicViewLoginWall, endPublicViewLoginWall } from './public-cookies'
 import { isLoginWallMessage } from './login-wall-config'
 import { noteRateLimited, isRateLimitedNow, readLocal, isFresh } from './request-gates'
@@ -66,25 +68,31 @@ const controlProfileLoads = async (fetchHtml: FetchHtml): Promise<boolean> => {
     return control.valid
 }
 
-// The profile's older pages (its "load more" partials) are read at most every
-// OLDER_PAGES_MS. Reading each tab's first page and up to 4 older ones on
-// every check drew a 429 every 20 minutes (2026-12-13). The checks between
-// read the first pages alone and take the items past them from the last read,
-// so a removal there is seen up to OLDER_PAGES_MS later. Only a read that got
-// as far as it meant to is kept: after one whose pagination stopped, or that
-// left a tab unread (floor Infinity), the next check reads the older pages
-// again. So does a check started from the options page (forgetOlderPages).
+// The profile's older pages (its "load more" partials) are read when they're
+// due (read-pace.ts): reading up to 4 a tab on every check drew a 429 every 20
+// minutes (2026-12-13). A check that doesn't read them, or that reddit refuses
+// them, takes the items past its own pages from the last read, for as long as
+// OLDER_PAGES_MS, so a removal there can be seen that much later.
 export const OLDER_PAGES_KEY = 'public_profile_older_pages'
-const OLDER_PAGES_MS = 10 * 60 * 1000
 
 interface OlderPages {
     user: string
-    t: number
-    ids: string[]
-    coverage: { t1: number; t3: number }
+    // The last read that nothing stopped: when, every item it listed, and how
+    // far down it got. It lists none of a tab that couldn't be read then.
+    read?: { t: number; ids: string[]; coverage: { t1: number; t3: number } }
+    // When a check last asked for an older page, read or not, and how many such
+    // tries have failed since that read, a 429 counting as two
+    tried?: number
+    failed?: number
+    // What reading them adds to reddit's count, 0 while that isn't known
+    cost?: number
 }
 
-export const forgetOlderPages = () => browser.storage.local.remove(OLDER_PAGES_KEY).catch(() => {})
+// For a check someone asked for, which reads the older pages whatever the pace
+export const makeOlderPagesDue = async () => {
+    const stored = await readLocal<OlderPages | null>(OLDER_PAGES_KEY, null)
+    if (stored) await browser.storage.local.set({ [OLDER_PAGES_KEY]: { ...stored, tried: 0 } }).catch(() => {})
+}
 
 // The profile as a check judges items by it
 interface ProfileReading {
@@ -93,8 +101,6 @@ interface ProfileReading {
     keptOnly: ReadonlySet<string>
     // Whether an item would be listed, if the public could see it
     covers: (id: string) => boolean
-    // How old that read is
-    olderAge?: number
 }
 
 const ownReading = (profile: PublicProfileData): ProfileReading => ({
@@ -109,7 +115,11 @@ const ownReading = (profile: PublicProfileData): ProfileReading => ({
 // the last read listed none of (an empty or hidden tab) has nothing to go by.
 // Nor does that read cover an item newer than all it lists: one that newer
 // ones have pushed past the first page since was in reach of neither.
-const withOlderPages = (profile: PublicProfileData, older: OlderPages, author: string): ProfileReading => {
+const withOlderPages = (
+    profile: PublicProfileData,
+    older: NonNullable<OlderPages['read']>,
+    author: string,
+): ProfileReading => {
     const items = new Map(profile.items)
     const coverage = { ...profile.coverage }
     const keptOnly = new Set<string>()
@@ -135,30 +145,69 @@ const withOlderPages = (profile: PublicProfileData, older: OlderPages, author: s
     }
 }
 
-// The news feed's olderPagesPace switch, 'off', reads the older pages on every check
-const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: string[]): Promise<ProfileReading> => {
+// now: when the check began. countNow: reddit's count, as the check's own
+// answers give it. The news feed's olderPagesPace switch, 'off', reads the
+// older pages on every check and keeps nothing of them.
+const readPublicProfile = async (
+    username: string,
+    { fetchHtml, asked }: WwwHtmlFetcher,
+    ids: string[],
+    now: number,
+    countNow: () => RateCount | undefined,
+): Promise<ProfileReading & { unread: boolean; olderPages: string }> => {
     const user = username.toLowerCase()
-    const now = Date.now()
     const paced = (await getRemoteMechanism(MECHANISM_OLDER_PAGES_PACE).catch(() => 'auto')) !== 'off'
-    const older = paced ? await readLocal<OlderPages | null>(OLDER_PAGES_KEY, null) : null
-    if (
-        older?.user === user &&
-        isFresh(older.t, OLDER_PAGES_MS, now) &&
-        Array.isArray(older.ids) &&
-        Number.isFinite(older.coverage?.t1) &&
-        Number.isFinite(older.coverage?.t3)
-    ) {
-        const profile = await getPublicProfileItems(username, fetchHtml, ids, 0)
-        const reading = profile.valid ? withOlderPages(profile, older, username) : ownReading(profile)
-        return { ...reading, olderAge: now - older.t }
+    const stored = paced ? await readLocal<OlderPages | null>(OLDER_PAGES_KEY, null) : null
+    const last: OlderPages = stored?.user === user ? stored : { user }
+    // What the last read listed, for as long as it serves
+    const serves = last.read && isFresh(last.read.t, OLDER_PAGES_MS, now) ? last.read : undefined
+    // Whether an item lies past the first pages
+    let needed = false
+    let before: RateCount | undefined
+    const profile = await getPublicProfileItems(username, fetchHtml, ids, undefined, async () => {
+        needed = true
+        before = countNow()
+        return olderPagesDue({
+            sinceTry: now - (last.tried ?? NaN),
+            again: last.failed === 1 && !serves,
+            cost: last.cost || 0,
+            count: before,
+            since429: await getMsSinceLastRateLimitHit(),
+        })
+    })
+    // Reddit's login page is no try: the cookies start over for it (below), and
+    // the checks after it ask with the new ones. Nor is a check that sent
+    // nothing, while the routes rest after a refusal.
+    const tried = asked('profile-partial') && !isLoginWallMessage(profile.paginationStopped)
+    const read = tried && profile.valid && !profile.paginationStopped
+    const after = countNow()
+    const rise = before && after?.window === before.window ? after.used - before.used : 0
+    if (paced && tried) {
+        const next: OlderPages = {
+            user,
+            read: read ? { t: now, ids: [...profile.items.keys()], coverage: profile.coverage } : last.read,
+            tried: now,
+            // Only a 429 here makes the whole profile invalid
+            failed: read ? 0 : (last.failed || 0) + (profile.valid ? 1 : 2),
+            // A read that was stopped can only say it costs more
+            cost: (read && rise) || Math.max(last.cost || 0, rise),
+        }
+        await browser.storage.local.set({ [OLDER_PAGES_KEY]: next }).catch(() => {})
     }
-    const profile = await getPublicProfileItems(username, fetchHtml, ids)
-    const { t1, t3 } = profile.coverage
-    if (paced && profile.valid && !profile.paginationStopped && Number.isFinite(t1) && Number.isFinite(t3)) {
-        const kept: OlderPages = { user, t: now, ids: [...profile.items.keys()], coverage: { t1, t3 } }
-        await browser.storage.local.set({ [OLDER_PAGES_KEY]: kept }).catch(() => {})
+    const kept = needed && !read ? serves : undefined
+    return {
+        ...(kept ? withOlderPages(profile, kept, username) : ownReading(profile)),
+        // Nothing this check has says how the items past its pages are
+        unread: needed && !read && !kept,
+        // Where they come from, for the lookup's log line
+        olderPages: kept
+            ? `read ${Math.round((now - kept.t) / 60000)} min ago`
+            : read
+              ? `read${rise ? ` at a cost of ${rise}` : ''}`
+              : needed
+                ? 'unread'
+                : '',
     }
-    return ownReading(profile)
 }
 
 // Primary detection path: compare the requested (authenticated) ids against the
@@ -170,9 +219,18 @@ export const lookupItemsByID_fromPublicProfile = async (
     username: string,
     authItemsMeta: AuthItemsMeta = {},
 ) => {
+    const start = Date.now()
     const fetcher = await getWwwHtmlFetcher()
     const { fetchHtml } = fetcher
-    const { profile, keptOnly, covers, olderAge } = await readPublicProfile(username, fetchHtml, ids)
+    const learns = (await getRemoteMechanism(MECHANISM_OLDER_PAGES_LEARN).catch(() => 'auto')) !== 'off'
+    const countNow = () => (learns ? rateCountSince(start) : undefined)
+    const { profile, keptOnly, covers, unread, olderPages } = await readPublicProfile(
+        username,
+        fetcher,
+        ids,
+        start,
+        countNow,
+    )
     if (!profile.valid) {
         const reason = profile.error || 'unrecognized response'
         // Both profile tabs are a 404 while the logged-in view lists items:
@@ -234,12 +292,14 @@ export const lookupItemsByID_fromPublicProfile = async (
         }
     }
     await notePublicProfileUnavailable(null)
-    await recordPaginationOutcome(profile.paginationStopped)
+    await recordPaginationOutcome(unread)
+    const mayReadOwnPage = ownPagePace(countNow)
     const { verdicts: postVerdicts, owed: postsOwed } = await verifyFeedPresentPosts(
         ids,
         new Set(profile.items.keys()),
         authItemsMeta,
         fetchHtml,
+        mayReadOwnPage,
     )
     // Feed-absent items within coverage can be profile-hidden rather than
     // removed — verify against their own pages before concluding anything.
@@ -271,7 +331,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     }
     const absentVerdicts =
         absentToVerify.length && !rateLimited
-            ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml)
+            ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml, mayReadOwnPage)
             : {}
     if (!absentToVerify.length) {
         // Nothing absent needs a page verdict (or verification is off), so the
@@ -413,6 +473,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     // about 100 ids, 3 KB, on every cycle's line.
     const notLive = Object.fromEntries(Object.entries(absentVerdicts).filter(([, v]) => v !== 'live'))
     const liveCount = Object.keys(absentVerdicts).length - Object.keys(notLive).length
+    const count = countNow()
     dlog(
         'feed',
         `[reveddit] www lookup ${username}: ${ids.length} requested, ${results.length} returned ` +
@@ -423,8 +484,14 @@ export const lookupItemsByID_fromPublicProfile = async (
             // routes= names the route that last served each kind of page;
             // "www route for ... is now" lines record any change.
             `routes=${JSON.stringify(fetcher.servedRoutes())}` +
-            (profile.paginationStopped ? `, ${profile.paginationStopped}` : '') +
-            (olderAge !== undefined ? `, older pages read ${Math.round(olderAge / 60000)} min ago` : ''),
+            (olderPages && `, older pages ${olderPages}`) +
+            // Reddit's count, its time in minutes: the canary takes a 403 or a
+            // 429 in this line for a complaint, which seconds could be
+            (count
+                ? `, ${count.left} of ${count.left + count.used} left, reset in ${(count.reset / 60).toFixed(1)} min`
+                : '') +
+            // Last, since the canary reads it to the end of the line
+            (profile.paginationStopped ? `, ${profile.paginationStopped}` : ''),
     )
     // Last, since a start-over changes the cookies the page checks above read with
     if (profile.unreadable) {

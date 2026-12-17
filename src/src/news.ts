@@ -103,14 +103,16 @@ export const MECHANISM_ABSENT_UNVERIFIED_UNKNOWN = 'absentUnverifiedIsUnknown'
 // them: the reads then go out without cookies, as they used to, and the
 // kept ones are dropped.
 export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
-// The profile's older pages read at most every 10 minutes, the checks between
-// taking the items past the first pages from the last read (requests.ts). On
-// by default. Flip to 'off' if that ever misses or misjudges removals: every
-// check reads the older pages again.
+// The profile's older pages read only when they're due (read-pace.ts), the
+// checks between taking the items past the first pages from the last read
+// (requests.ts). On by default. Flip to 'off' if that ever misses or misjudges
+// removals: every check reads the older pages again.
 export const MECHANISM_OLDER_PAGES_PACE = 'olderPagesPace'
-// What the logged-out reads learn from reddit's own answers about its rate
-// limit. So far that's only reddit's rate headers, logged (rate-headers.ts).
-// On by default. Flip to 'off' to stop those lines.
+// The pace of the logged-out reads by reddit's own count of them, from the
+// headers of its answers (rate-headers.ts, read-pace.ts). On by default. Flip
+// to 'off' if that count ever misleads it: the older pages are then read every
+// 10 minutes, items' own pages go by their own limits alone, and the headers
+// aren't logged.
 export const MECHANISM_OLDER_PAGES_LEARN = 'olderPagesLearn'
 // What a page's tombstones lead the personal archive to do
 // (archive-background.ts): show a copy in place of a moderator's tombstone,

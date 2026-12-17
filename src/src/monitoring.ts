@@ -1,4 +1,4 @@
-import { lookupItemsByID, forgetOlderPages } from './requests'
+import { lookupItemsByID, makeOlderPagesDue } from './requests'
 import {
     lookupItemsByLoggedInUserWithAuth,
     getLoggedinUserDetailed,
@@ -290,7 +290,7 @@ export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff
         }
         dlog('cycle', `[reveddit] checkForChanges: cycle start${opts.bypassBackoff ? ' (manual)' : ''}`)
         // A check someone asked for reads the profile's older pages too
-        if (opts.bypassBackoff) await forgetOlderPages()
+        if (opts.bypassBackoff) await makeOlderPagesDue()
         if (applyJitter) {
             await new Promise(r => setTimeout(r, Math.floor(Math.random() * POLL_JITTER_MAX_MS)))
             // One that began during the wait

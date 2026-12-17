@@ -380,7 +380,7 @@ const WARNINGS: Record<string, Warning> = {
   // reddit refused here, which it refused through the tab too (2026-11-11)
   profile_pagination_unavailable: {
     text: tabOpen =>
-      "⚠ Reddit stopped loading the older pages of your public profile, so removals of your older posts and comments can't be checked right now. " +
+      "⚠ Reddit isn't letting the extension read the older pages of your public profile, so removals of your older posts and comments can't be checked right now. " +
       (tabOpen
         ? 'If it keeps up with your www.reddit.com tab open, connect a second Reddit account.'
         : 'Opening a www.reddit.com tab sometimes restores this. If it keeps up, connect a second Reddit account.'),

@@ -318,7 +318,7 @@ const noteAnswered = (url: string) => {
 
 // Only the extension's own reads are taken in: GETs carrying the jar's token.
 // A request of another kind with the marker isn't one of them. Their rate
-// headers go to the log too (rate-headers.ts), without holding up the cookies.
+// headers are noted too (rate-headers.ts), without holding up the cookies.
 const takeAnswer = async (details: {
     url?: string
     method?: string
@@ -329,7 +329,7 @@ const takeAnswer = async (details: {
     await load()
     const url = String(details.url || '')
     if (jar && details.method === 'GET' && isMarkedUrl(MARKER_NAME, url, jar.token)) {
-        noteRateHeaders({ ...details, url })
+        noteRateHeaders({ ...details, url }, jar.token)
         const lines = setCookieLines(details.responseHeaders)
         const before = jar.cookies
         const cookies = lines.length ? withSetCookies(before, lines, url) : before

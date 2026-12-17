@@ -461,10 +461,13 @@ export const isLoginWalled = async (kinds: WwwPageKind[]): Promise<boolean> => {
     }
 }
 
-interface WwwHtmlFetcher {
+export interface WwwHtmlFetcher {
     fetchHtml: FetchHtml
     // The route that last served each kind of page, for the lookup's log line
     servedRoutes: () => Partial<Record<WwwPageKind, WwwRoute>>
+    // Whether a request for this kind of page went out. None does while its
+    // routes or its login page rest.
+    asked: (kind: WwwPageKind) => boolean
     // A www.reddit.com tab that can answer was open, as the popup counts one
     withTab: boolean
 }
@@ -657,6 +660,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     }
 
     const failureLogged = new Set<WwwPageKind>()
+    const asked = new Set<WwwPageKind>()
     const fetchKind = async (kind: WwwPageKind, url: string, accept?: (html: string) => boolean) => {
         const routes = kindState(kind).routes
         const now = Date.now()
@@ -716,12 +720,14 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 let html: string
                 try {
                     html = await fetchOnRoute(route, url)
+                    asked.add(kind)
                 } catch (err: any) {
-                    if (!(err instanceof RouteError)) {
-                        throw err
-                    }
                     if (err.failure === 'unavailable') {
                         continue
+                    }
+                    asked.add(kind)
+                    if (!(err instanceof RouteError)) {
+                        throw err
                     }
                     if (err.failure === 'login') {
                         noteLoginWall(kind, route, err)
@@ -834,6 +840,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             Object.fromEntries(
                 WWW_PAGE_KINDS.filter(kind => state[kind]?.served).map(kind => [kind, state[kind]!.served!.route]),
             ),
+        asked: kind => asked.has(kind),
         withTab: !!tab,
     }
 }
