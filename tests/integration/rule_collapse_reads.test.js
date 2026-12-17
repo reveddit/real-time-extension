@@ -309,17 +309,20 @@ describe('the checks that look for it', () => {
     })
 
     // Each way of asking in turn is the one Reddit answers, so the profile is
-    // read that way
+    // read that way. A tab's content script answers, or none is there yet to
+    // get the request (a page still loading), so a script is injected to send it.
     it.each(['chrome', 'firefox'])('ask for a thread the way the profile was just read, through a tab too, so the first request gets its page, in %s', async build => {
         inBuild(build)
-        for (const way of defaultWwwRoutes()) {
-            start()
-            openTab('answers')
-            reddit.refuses = other => other !== way
-            add('folded', 2, { folded: true })
-            await checks(2)
-            expect(reddit.threadWays).toEqual([way])
-            expect(Object.keys(kept().found)).toEqual(['t1_folded'])
+        for (const script of ['answers', 'none']) {
+            for (const way of defaultWwwRoutes()) {
+                start()
+                openTab(script)
+                reddit.refuses = other => other !== way
+                add('folded', 2, { folded: true })
+                await checks(2)
+                const read = { script, way, ways: reddit.threadWays, found: Object.keys(kept().found) }
+                expect(read).toEqual({ script, way, ways: [way], found: ['t1_folded'] })
+            }
         }
     })
 
@@ -823,6 +826,43 @@ describe('a refusal', () => {
             expect(listOf('collapsed')).toEqual(['t1_folded'])
         }
     }, 20000)
+
+    // Reddit answers every page one way alone, and the first thread read that
+    // way fails once: a captcha, a challenge or no answer at all, which come
+    // and go. The profile's pages were refused the ways before it.
+    it.each(['chrome', 'firefox'])("that passes, the way the profile is read, is followed by no read a way Reddit refuses the profile, and that way is asked again within half an hour, in %s", async build => {
+        inBuild(build)
+        const replies = [() => res(200, CAPTCHA), () => res(200, CHALLENGE), noAnswer]
+        let n = 0
+        for (const tab of [false, true]) {
+            const ways = defaultWwwRoutes().filter(way => tab || way.startsWith('background:'))
+            for (const way of ways) {
+                start()
+                if (tab) openTab('answers')
+                reddit.refuses = other => other !== way
+                const reply = replies[n++ % replies.length]
+                let left = 1
+                reddit.on['/svc/shreddit/comments/'] = (url, asked) =>
+                    left-- > 0 ? reply() : asked === way ? answer(url) : res(403, 'blocked')
+                add('folded', 2, { folded: true })
+                let foundAt = null
+                for (let i = 0; i < 40 && foundAt === null; i++) {
+                    await check()
+                    if (kept()?.found?.t1_folded) foundAt = i
+                    wait(1)
+                }
+                const profileRefused = ways.slice(0, ways.indexOf(way))
+                const read = {
+                    way,
+                    tab,
+                    first: reddit.threadWays[0],
+                    refusedWays: reddit.threadWays.filter(asked => profileRefused.includes(asked)),
+                    inTime: foundAt !== null && foundAt <= 31,
+                }
+                expect(read).toEqual({ way, tab, first: way, refusedWays: [], inTime: true })
+            }
+        }
+    }, 60000)
 
     // One thread's page fails every time while the others load: a new comment
     // in another thread every two hours, folded

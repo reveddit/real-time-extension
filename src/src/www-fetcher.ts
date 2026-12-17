@@ -271,10 +271,20 @@ const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 // request whatever comes back. It's sent by the route the profile's pages load
 // by, unless that refused a thread since it began to, and then by the route
 // refused a thread longest ago, so the read after a refusal goes another way,
-// also once every rest is over. A challenge is a refusal there, as its answer
-// would be a second request, and so is a tab that doesn't answer, as its
-// content script may have sent the request all the same.
+// also once every rest is over. A refusal there that wasn't a 403 (a captcha,
+// a challenge, no answer) keeps the profile's route away for its half hour
+// only, as those come and go. Routes a 403 rests for the profile's first pages
+// come last: Reddit refuses every kind of page the ways it refuses (seen
+// 2026-12-16). A challenge is a refusal there, as its answer would be a second
+// request, and so is a tab that doesn't answer, as its content script may have
+// sent the request all the same. A tab with no content script to get it (a
+// page still loading) sent nothing, so an injected fetch sends it, as for
+// other pages.
 const ONE_REQUEST_KINDS: ReadonlySet<WwwPageKind> = new Set(['collapse'])
+
+// How a message to a tab fails when no content script there listens, in
+// Chrome and Firefox alike
+const NO_RECEIVER = 'Receiving end does not exist'
 
 export { wwwPageKind }
 
@@ -543,6 +553,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     const fetchViaTab = async (url: string, cache: WwwRouteCache): Promise<string> => {
         if (contentScriptAlive) {
             let response: any
+            // No content script in the tab got the message, so nothing was sent
+            let noReceiver = false
             try {
                 response = await withTimeout(
                     browser.tabs.sendMessage(tab.id, { action: 'fetch-www-profile-public', url, cache }),
@@ -550,6 +562,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 )
             } catch (err: any) {
                 response = undefined
+                noReceiver = String(err?.message || err).includes(NO_RECEIVER)
                 // No receiver (the tab predates the extension's install or
                 // update, so its content script is orphaned) or no answer in
                 // time. Logged because this transition decides which leg
@@ -559,13 +572,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 // (issue #14, 2nd paste).
                 dlog(
                     'feed',
-                    `[reveddit] content-script www fetch failed${once ? '' : ', trying an injected fetch'}:`,
+                    `[reveddit] content-script www fetch failed${once && !noReceiver ? '' : ', trying an injected fetch'}:`,
                     String(err?.message || err),
                 )
             }
             if (response === undefined) {
                 contentScriptAlive = false
-                if (once) {
+                if (once && !noReceiver) {
                     throw new RouteError('www.reddit.com tab request error: no answer', 'network')
                 }
             } else {
@@ -711,11 +724,19 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             candidates.sort((a, b) => Number(b === first.route) - Number(a === first.route))
         }
         // A thread read (ONE_REQUEST_KINDS): the profile's route, then the one
-        // refused longest ago, and resting routes still last
+        // refused longest ago, then resting routes, and last the routes a 403
+        // rests for the profile's first pages
         if (once) {
             const served = state.profile?.served
+            const isProfileRoute = (route: WwwRoute) =>
+                served?.route === route &&
+                (refusedAt(route) <= served.t || (!restsAfter403(routes[route]) && !resting.has(route)))
+            const profileRefused = (route: WwwRoute) => {
+                const record = state.profile?.routes[route]
+                return restsAfter403(record) && record!.until! > now
+            }
             const rank = (route: WwwRoute) =>
-                served?.route === route && refusedAt(route) <= served.t ? 0 : resting.has(route) ? 2 : 1
+                profileRefused(route) ? 3 : isProfileRoute(route) ? 0 : resting.has(route) ? 2 : 1
             candidates.sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? refusedAt(a) - refusedAt(b) : 0))
         }
         const refused: string[] = []
