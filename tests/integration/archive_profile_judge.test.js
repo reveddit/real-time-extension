@@ -79,6 +79,8 @@ const wordsOf = n => `Words of ${idOf(n)}`
 const titleOf = n => `The post ${postIdOf(n)}`
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => to - i)
 const STAND_IN = '[ Removed by moderator ]'
+// The banner on a post Reddit's filters removed, its title kept (reddit.md, 11-04)
+const BANNER = 'Post is awaiting moderator approval.'
 
 const freshStore = async () => {
     closeArchiveStore()
@@ -735,6 +737,16 @@ describe('a person’s comments tab on new reddit, read again', () => {
         expect(requests).toEqual([postIdOf(102)])
         expect(labelOf(postIdOf(102))).toBe('Removed by moderators')
         expect((await stored('posts'))[postIdOf(102)]).toMatchObject({ removedAt: NOW + HOUR, how: 'check' })
+    })
+
+    it('says of a post under Reddit’s banner alone only that it’s removed, its notice not saying by whom', async () => {
+        await load(postFeed([102, 101]), { path: POSTS_TAB, search: BY_NEW })
+        vi.setSystemTime(NOW + HOUR)
+        pages[postIdOf(102)] = postPage(102, { banner: BANNER })
+        await load(postFeed([101]), { path: POSTS_TAB, search: BY_NEW })
+        expect(requests).toEqual([postIdOf(102)])
+        expect(labelOf(postIdOf(102))).toBe('Removed')
+        expect(noteText()).toContain("1 post is removed: Reddit's notice doesn't say by whom.")
     })
 
     it('judges nothing on the posts tab with no sort, the overview, or another sort, though it keeps from them', async () => {

@@ -526,8 +526,8 @@ export class ProfileJudge {
                 (entries.length === 1 ? 'Your copy is back in its place.' : 'Your copies are back in their places.'),
             summaryOf(removed, reddit, 0, 0, 0, '', noun),
             held &&
-                `${noun(held)} ${held === 1 ? 'is' : 'are'} removed or held for review: ` +
-                    "Reddit's notice doesn't say which.",
+                `${noun(held)} ${held === 1 ? 'is' : 'are'} removed: ` +
+                    (held === 1 ? "Reddit's notice doesn't say by whom." : "Reddit's notices don't say by whom."),
             browsing,
             summaryOf(0, 0, this.deletedFound, this.liveFound, unknown, this.told, noun),
         ]

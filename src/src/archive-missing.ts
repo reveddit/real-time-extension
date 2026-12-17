@@ -335,7 +335,7 @@ export const STATE_WORDS: Record<CopyState, string> = {
     unknown: 'removed or deleted',
     checking: 'checking…',
     // A post's, never in a comments' note
-    held: 'removed or held for review',
+    held: 'removed',
 }
 
 // What Reddit's pages said, in a sentence or two: of the copies the note

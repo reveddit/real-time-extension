@@ -509,9 +509,10 @@ describe('a thread as kept, from a card', () => {
         await keepPosts([postRead()], 'thread')
         await showPost(POST, false, NOW - 1000)
         background.checkAnswers.push({ ok: true, verdicts: { [POST]: 'deleted' } })
-        const { text, buttons, words, scrolledTo } = await openView(threadAt(POST))
+        const { text, buttons, words, scrolledTo, document } = await openView(threadAt(POST))
+        const held = () => Array.from(document.querySelectorAll('span')).filter(span => span.textContent === 'Removed')
         await vi.waitFor(() => expect(words()).toEqual(['The post itself', 'Words of t1_a']))
-        expect(text()).toContain('Removed or held for review')
+        expect(held()).toHaveLength(1)
         buttons('Check which')[0].click()
         await vi.waitFor(() =>
             expect(text()).toContain(
@@ -520,7 +521,7 @@ describe('a thread as kept, from a card', () => {
         )
         expect(asked).toContainEqual({ action: 'archive-removals-check', id: POST })
         expect(words()).toEqual(['Words of t1_a'])
-        expect(text()).not.toContain('Removed or held for review')
+        expect(held()).toEqual([])
         expect(text()).not.toContain('post by u/op')
         expect(buttons('Check which')).toEqual([])
         // Said in the card it was in, still outlined

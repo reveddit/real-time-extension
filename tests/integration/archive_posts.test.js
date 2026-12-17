@@ -934,12 +934,15 @@ describe('a thread page’s removed post', () => {
         expect(asked()).toHaveLength(1)
     })
 
-    it('shows a post under Reddit’s banner alone grey, “Removed or held for review”, and red once its removal is known', async () => {
+    it('shows a post under Reddit’s banner alone grey, a plain “Removed”, and red once its removal is known', async () => {
         showing(keptCopy())
         await open(THREAD, newPost({ banner: BANNER }) + NOTE + commentTree([]))
         expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
         expect(postsSent()).toEqual([])
-        expect(part('.label').textContent).toBe('Removed or held for review')
+        expect(part('.label').textContent).toBe('Removed')
+        expect(part('.label').getAttribute('title')).toBe(
+            "Reveddit Real-Time note: Reddit's notice on this post doesn't say who removed it",
+        )
         expect(part('.copy').classList.contains('unsettled')).toBe(true)
         expect(note().style.display).toBe('none')
         for (const [copy, label] of [
@@ -1179,7 +1182,7 @@ describe('a thread page’s removed post', () => {
             'grey, under Reddit’s banner alone, as another tab’s check found Reddit’s title since',
             () => keptCopy(),
             () => newPost({ banner: BANNER }),
-            'Removed or held for review',
+            'Removed',
         ],
     ])(
         'draws a copy shown %s with its title and link alone once its text is deleted, in its state',
@@ -1212,7 +1215,7 @@ describe('a thread page’s removed post', () => {
         await vi.advanceTimersByTimeAsync(50)
         await vi.advanceTimersByTimeAsync(SEND_EVERY_MS + 10)
         expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
-        expect(part('.label').textContent).toBe('Removed or held for review')
+        expect(part('.label').textContent).toBe('Removed')
         expect(postsSent()).toHaveLength(1)
     })
 
@@ -1227,7 +1230,7 @@ describe('a thread page’s removed post', () => {
         document.querySelector('shreddit-post').append(banner)
         await vi.advanceTimersByTimeAsync(0)
         expect(asked()).toEqual([{ action: 'archive-post-show', post: POST, removed: false }])
-        expect(part('.label').textContent).toBe('Removed or held for review')
+        expect(part('.label').textContent).toBe('Removed')
         await nextNewRedditPage()
         expect(sentOf('archive-save')).toEqual([
             expect.objectContaining({ comments: [expect.objectContaining({ id: 't1_a' })] }),
@@ -1239,7 +1242,7 @@ describe('a thread page’s removed post', () => {
     // Its copy comes with the page, never with the first save (the user, 12-09)
     it.each([
         ['under the moderators’ title, red', () => newPost({ postTitle: STAND_IN, text: undefined }), true, 'Removed by moderators'],
-        ['under Reddit’s banner alone, grey', () => newPost({ banner: BANNER }), false, 'Removed or held for review'],
+        ['under Reddit’s banner alone, grey', () => newPost({ banner: BANNER }), false, 'Removed'],
     ])('asks for the copy of a post %s at once, before the first save of what the page read', async (_, post, removed, label) => {
         showing(keptCopy(removed ? { removedAt: LOADED } : {}))
         await open(THREAD, post() + commentTree([comment('t1_a')]), { firstSave: false })

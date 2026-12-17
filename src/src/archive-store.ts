@@ -914,7 +914,7 @@ const keptPostsWhere = (inScope: (kept: KeptPost) => boolean, ids: string[]): Pr
 // byReddit by its verdict), its going missing and a live answer cleared, and
 // not read again on its own; Reddit's banner alone, with no removal known,
 // marked gone, with how 'check' where nothing said how yet, so its copy stays
-// grey "Removed or held for review" and is read again a day later at the
+// grey "Removed" and is read again a day later at the
 // soonest; its author's deletion, the copy deleted outright, unless it's a
 // known removal not marked watched, as dropPost; live, marked so, and what was found before
 // cleared, a removal too, as markLive; unknown, not read again on its own for

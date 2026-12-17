@@ -9,9 +9,9 @@
 // posted strictly inside an arrival's stretch, a while before it came and
 // last seen before then, that the page doesn't list has left it
 // (archive-store.ts postsGaps). Each one's copy goes back among the cards
-// where its time puts it: red when known removed; grey "Removed or held for
-// review" once Reddit's banner was seen on it alone; otherwise grey "Removed
-// or deleted", checked by its own thread page (archive-check.ts), a few a
+// where its time puts it: red when known removed; grey "Removed" once
+// Reddit's banner was seen on it alone; otherwise grey "Removed or deleted",
+// checked by its own thread page (archive-check.ts), a few a
 // load, which its batches share, within the hour's cap shared with
 // communities' comment pages, or at a person's click. A copy kept only while
 // watching its author (Step 4) is held apart, as on a comment page
@@ -89,7 +89,7 @@ export const serverList = (): Element[] => {
 }
 
 // What a copy says while no check reads it, as a comment's copy says
-// (archive-missing.ts restingState), but removed or held for review once
+// (archive-missing.ts restingState), but held, a plain "Removed", once
 // Reddit's banner was seen on it alone, on its thread page or by a check
 export const restingPostState = (gap?: PostsGap, copy?: ShownCopy): CopyState => {
     const state = restingState(gap, copy)
@@ -449,8 +449,8 @@ export class NewPosts {
                 (entries.length === 1 ? 'Your copy is back in its place.' : 'Your copies are back in their places.'),
             summaryOf(removed, reddit, 0, 0, 0, '', posts),
             held &&
-                `${posts(held)} ${held === 1 ? 'is' : 'are'} removed or held for review: ` +
-                    "Reddit's notice doesn't say which.",
+                `${posts(held)} ${held === 1 ? 'is' : 'are'} removed: ` +
+                    (held === 1 ? "Reddit's notice doesn't say by whom." : "Reddit's notices don't say by whom."),
             browsing,
             summaryOf(0, 0, this.deletedFound, this.liveFound, unknown, this.told, posts),
         ]

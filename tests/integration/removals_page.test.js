@@ -422,7 +422,7 @@ describe('the removals page', () => {
         const unconfirmed = Array.from(document.querySelectorAll('li span[title]')).map(span => span.getAttribute('title'))
         expect(unconfirmed).toEqual([
             "Posts and comments you read there that Reddit's pages no longer show, or show under its notice alone: " +
-                'removed by moderators or by Reddit, deleted by their authors, or held for review, not yet known which',
+                'removed by moderators or by Reddit, or deleted by their authors, not yet known which',
         ])
         // Newest found first, the one under Reddit's banner alone grey; the
         // link alone has no words to show
@@ -431,7 +431,7 @@ describe('the removals page', () => {
             .filter(b => b.textContent === 'Forget this copy')
             .map(b => b.closest('div').parentElement.textContent)
         expect(cardTexts.shift()).toMatch(
-            /^Removed or held for review.*post by u\/op in r\/pics.*Found under Reddit's notice \d+ seconds ago\./,
+            /^Removed.*post by u\/op in r\/pics.*Found under Reddit's notice \d+ seconds ago\./,
         )
         expect(cardTexts[0]).toContain('post by u/op in r/pics')
         expect(cardTexts[0]).toContain('posted 3 days ago')
@@ -465,10 +465,8 @@ describe('the removals page', () => {
             'https://www.reddit.com/comments/post/-/a?context=3',
             'https://www.reddit.com/comments/q',
         ])
-        const held = Array.from(document.querySelectorAll('span')).find(span => span.textContent === 'Removed or held for review')
-        expect(held.getAttribute('title')).toBe(
-            'Reddit shows its notice on a post both when it was removed and while it waits for review',
-        )
+        const held = Array.from(document.querySelectorAll('span')).filter(span => span.textContent === 'Removed')
+        expect(held.map(span => span.getAttribute('title'))).toEqual(["Reddit's notice on this post doesn't say who removed it"])
         expect(text()).not.toMatch(/monitor|track|alert|archive/i)
     })
 

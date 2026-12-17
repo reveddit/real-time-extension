@@ -381,8 +381,9 @@ function CheckWhich({ copy, onChecked }: { copy: RemovedCopy; onChecked: (verdic
 }
 
 // A copy's label: grey until a check says which, a post's under Reddit's
-// notice alone saying it may be held for review; Reddit's own removal a
-// button that shows its warning (warned); or the moderators'
+// notice alone saying only that it's removed, as the notice doesn't say by
+// whom (the user, 12-17); Reddit's own removal a button that shows its
+// warning (warned); or the moderators'
 function RemovalLabel({
   copy,
   warned,
@@ -397,11 +398,11 @@ function RemovalLabel({
       <Badge
         title={
           copy.held
-            ? 'Reddit shows its notice on a post both when it was removed and while it waits for review'
+            ? "Reddit's notice on this post doesn't say who removed it"
             : 'Not shown on Reddit now: removed by moderators or by Reddit, or deleted by its author. A check tells which.'
         }
       >
-        {copy.held ? 'Removed or held for review' : 'Removed or deleted'}
+        {copy.held ? 'Removed' : 'Removed or deleted'}
       </Badge>
     )
   }
@@ -966,8 +967,8 @@ function Removals() {
                     <span
                       title={
                         "Posts and comments you read there that Reddit's pages no longer show, or show under its " +
-                        'notice alone: removed by moderators or by Reddit, deleted by their authors, or held for ' +
-                        'review, not yet known which'
+                        'notice alone: removed by moderators or by Reddit, or deleted by their authors, not yet ' +
+                        'known which'
                       }
                     >
                       {' '}

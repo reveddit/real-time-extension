@@ -208,11 +208,13 @@ const storedLine = (copy: ShownCopy) => {
 // What a copy's label says: a removal known by its tombstone or by a check,
 // the moderators' or Reddit's own; before a check, or when one couldn't tell,
 // that it's gone either way, with what a check did beside it; or, for a post
-// under Reddit's banner alone (held), that it's removed or held for review,
-// as the banner shows for both. Pointed at, it names the extension, which the
-// copy's line doesn't in words (the user, 12-03 night), and says what gone
-// either way means, or, for Reddit's own removal, warns against reposting
-// (the user, 12-04).
+// under Reddit's banner alone (held), only that it's removed: the banner
+// reads alike for a post removed and one held for review, so it doesn't say
+// by whom, and the extension can't tell what the post's author was told (the
+// user, 12-17). Pointed at, it names the extension, which the copy's line
+// doesn't in words (the user, 12-03 night), and says what gone either way
+// means, or, for Reddit's own removal, warns against reposting (the user,
+// 12-04).
 export type CopyState = 'removed' | 'reddit' | 'unsettled' | 'checking' | 'unknown' | 'held'
 const LABEL: Record<CopyState, string> = {
     removed: 'Removed by moderators',
@@ -220,7 +222,7 @@ const LABEL: Record<CopyState, string> = {
     unsettled: 'Removed or deleted',
     checking: 'Removed or deleted',
     unknown: 'Removed or deleted',
-    held: 'Removed or held for review',
+    held: 'Removed',
 }
 const ASIDE: Partial<Record<CopyState, string>> = {
     checking: 'Checking which…',
@@ -234,7 +236,7 @@ const labelTitle = (state: CopyState) =>
         : state === 'reddit'
           ? REDDIT_WARNING
           : state === 'held'
-            ? `${FROM}: Reddit shows its notice on this post both when a post is removed and while it waits for review`
+            ? `${FROM}: Reddit's notice on this post doesn't say who removed it`
             : `${FROM}: not shown on Reddit, removed by a moderator or deleted by its author`
 // A known removal, red: the moderators' or Reddit's own
 const isRemoval = (state: CopyState) => state === 'removed' || state === 'reddit'

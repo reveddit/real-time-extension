@@ -216,7 +216,7 @@ describe('the copies a new posts page shows, and what its checks found (showList
         expect(kept[idOf(106)]).toMatchObject({ removedAt: NOW + HOUR, how: 'check', checkedAt: NOW + HOUR })
         expect(kept[idOf(106)].goneAt).toBeUndefined()
         expect(kept[idOf(105)]).toMatchObject({ removedAt: NOW + HOUR, byReddit: true })
-        // Removed or held for review: gone, never removed, and read again in a day
+        // Held, a plain "Removed": gone, never removed, and read again in a day
         expect(kept[idOf(104)]).toMatchObject({ goneAt: NOW, how: 'check', checkedAt: NOW + HOUR })
         expect(kept[idOf(104)].removedAt).toBeUndefined()
         expect(kept[idOf(103)]).toMatchObject({ liveAt: NOW + HOUR })
@@ -537,7 +537,7 @@ describe('a community’s new posts on new reddit, read again', () => {
             expect(labelOf(n)).toBe('Removed or deleted')
             expect(asideOf(n)).toBe('Checking which…')
         }
-        expect(labelOf(102)).toBe('Removed or held for review')
+        expect(labelOf(102)).toBe('Removed')
         expect(asideOf(102)).toBe('Checking which…')
         // The note sits above the feed
         expect(document.querySelector('.rev-archive-note').nextElementSibling.localName).toBe('shreddit-feed')
@@ -553,11 +553,11 @@ describe('a community’s new posts on new reddit, read again', () => {
         expect(labelOf(107)).toBe('Removed by moderators')
         // Found live: down, and out of the count
         expect(copyOf(106)).toBeUndefined()
-        expect(labelOf(102)).toBe('Removed or held for review')
+        expect(labelOf(102)).toBe('Removed')
         expect(asideOf(102)).toBe('')
         expect(noteText()).toContain("3 posts you read in this stretch of r/pics aren't listed now")
         expect(noteText()).toContain("Reddit's pages say moderators removed 2 posts.")
-        expect(noteText()).toContain("1 post is removed or held for review: Reddit's notice doesn't say which.")
+        expect(noteText()).toContain("1 post is removed: Reddit's notice doesn't say by whom.")
         expect(noteText()).toContain('1 post is still on Reddit, so its copy is gone.')
         const kept = await stored()
         const checked = expect.toSatisfy(at => at >= NOW + 2 * HOUR)
@@ -708,19 +708,30 @@ describe('a community’s new posts on new reddit, read again', () => {
         vi.setSystemTime(NOW + HOUR)
         pages[idOf(103)] = postPage(103, { banner: BANNER })
         await load(feed([105, 104, 102, 101, 100]))
-        expect(labelOf(103)).toBe('Removed or held for review')
+        expect(labelOf(103)).toBe('Removed')
         expect(buttonOf(103).hidden).toBe(false)
         expect((await stored())[idOf(103)]).toMatchObject({ goneAt: NOW + HOUR, how: 'check', checkedAt: NOW + HOUR })
         vi.setSystemTime(NOW + 3 * HOUR)
         await load(feed([105, 104, 102, 101, 100]))
-        expect(labelOf(103)).toBe('Removed or held for review')
-        expect(noteText()).toContain("1 post is removed or held for review: Reddit's notice doesn't say which.")
+        expect(labelOf(103)).toBe('Removed')
+        expect(noteText()).toContain("1 post is removed: Reddit's notice doesn't say by whom.")
         expect(requests).toEqual([idOf(103)])
         vi.setSystemTime(NOW + DAY + 3 * HOUR)
         pages[idOf(103)] = postPage(103, { postTitle: STAND_IN })
         await load(feed([105, 104, 102, 101, 100]))
         expect(requests).toEqual([idOf(103), idOf(103)])
         expect(labelOf(103)).toBe('Removed by moderators')
+    })
+
+    it('says of two posts under Reddit’s banner alone that its notices don’t say who removed them', async () => {
+        await load(feed(range(100, 105)))
+        vi.setSystemTime(NOW + HOUR)
+        pages[idOf(103)] = postPage(103, { banner: BANNER })
+        pages[idOf(102)] = postPage(102, { banner: BANNER })
+        await load(feed([105, 104, 101, 100]))
+        expect(labelOf(103)).toBe('Removed')
+        expect(labelOf(102)).toBe('Removed')
+        expect(noteText()).toContain("2 posts are removed: Reddit's notices don't say by whom.")
     })
 
     it('takes the deletion banner under its own title for its author’s deletion, and a deleted account’s post for live', async () => {
@@ -802,7 +813,7 @@ describe('a community’s new posts on new reddit, read again', () => {
         expect(labelOf(103)).toBe('Removed by moderators')
         expect(noteText()).toContain("2 posts kept in this browser aren't listed in this stretch of r/pics now")
         expect(noteText()).toContain("Reddit's pages say moderators removed 2 posts.")
-        expect(noteText()).not.toContain('held for review')
+        expect(noteText()).not.toContain("doesn't say by whom")
         // The next load reads the last: its author's deletion, unsaid
         vi.setSystemTime(NOW + HOUR)
         await load(feed([105, 100]), { wait: 500 })
