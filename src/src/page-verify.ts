@@ -86,12 +86,14 @@ export const isConfirmingRemoval = (entry: { v: string } | undefined, meta: Auth
     !!meta?.confirming && (entry?.v === 'removed' || entry?.v === 'held')
 
 // The page verdicts, and the posts owed one that got none this cycle (paced
-// after an 'unknown', undecided, or past the cycle's reads)
+// after an 'unknown', undecided, or past the cycle's reads). mayRead is asked
+// before each page, here and for the absent items: read-pace.ts's ownPagePace.
 export const verifyFeedPresentPosts = async (
     ids: string[],
     presentIds: Set<string>,
     authItemsMeta: AuthItemsMeta,
     fetchHtml: FetchHtml,
+    mayRead: () => boolean = () => true,
 ): Promise<{ verdicts: Record<string, PostPageStatus>; owed: Set<string> }> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
@@ -137,6 +139,9 @@ export const verifyFeedPresentPosts = async (
     const wasAdverse = (id: string) => isAdverseVerdict(cache[id])
     let fetched = 0
     for (const id of batch) {
+        if (!mayRead()) {
+            break
+        }
         if (fetched > 0) {
             await new Promise(r => setTimeout(r, budget.delayMs))
         }
@@ -337,6 +342,7 @@ export const verifyFeedAbsentItems = async (
     ids: string[],
     authItemsMeta: AuthItemsMeta,
     fetchHtml: FetchHtml,
+    mayRead: () => boolean = () => true,
 ): Promise<Record<string, PostPageStatus>> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
@@ -374,7 +380,7 @@ export const verifyFeedAbsentItems = async (
     let fetched = 0
     let freshDefinitive = 0
     for (const id of toFetch) {
-        if (fetched >= budget.maxPerCycle) {
+        if (fetched >= budget.maxPerCycle || !mayRead()) {
             break
         }
         if (fetched > 0) {

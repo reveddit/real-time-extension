@@ -409,7 +409,7 @@ export const lookupItemsByID_fromViewer = async (
     // So does a missing-profile reading: another account sees the profile. The
     // thread reads below keep their own streak.
     await recordAbsentVerifyOutcome(true)
-    await recordPaginationOutcome(undefined)
+    await recordPaginationOutcome(false)
     await recordWwwDetectOutcome(true)
     await notePublicProfileUnavailable(null)
 

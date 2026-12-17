@@ -25,9 +25,15 @@ _wwwRouteTiming.switchDelayMs = 0
 
 export const thingIdEl = id => `<div thing-id="${id}" class="something"></div>`
 
+// What ends a page with more after it: the next page starts past this item
+export const loadMoreEl = after =>
+    `<shreddit-feed-load-more-observer cursor="${btoa(after)}"></shreddit-feed-load-more-observer>`
+
 export const emptyStatePage = type =>
     `<shreddit-feed navigation-session-id="x"><div>Welcome! u/${USER} doesn&#x27;t have any ${type} yet, ` +
     `but check out their stats to learn more about them.</div></shreddit-feed>`
+
+export const hiddenTabPage = type => `<shreddit-feed>u/${USER} likes to keep their ${type} hidden</shreddit-feed>`
 
 export const commentEl = (id, author) =>
     `<shreddit-comment created="2019-10-12T00:53:40.750000+0000" author="${author}" ` +

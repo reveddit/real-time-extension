@@ -67,7 +67,7 @@ export interface PublicProfileData {
     missing?: boolean
     // A tab landed on reddit's login page (login-wall-config.ts)
     loginWall?: boolean
-    // A tab's page came back but couldn't be read (fetchTab's "page
+    // A tab's page came back but couldn't be read (fetchFirstPage's "page
     // unrecognized"): an answer from reddit, not a refusal
     unreadable?: boolean
     // The kind whose tab couldn't be read while the other tab was: the lookup
@@ -1007,6 +1007,8 @@ interface TabResult {
     // one is covered (floor 0) and checked on its own page
     hidden?: boolean
     floor: number
+    // Where its next page starts, null once it was read to its end
+    cursor: string | null
     // Why the tab is invalid, for the diagnostic log
     error?: string
     // Why pagination stopped before reaching what was needed
@@ -1022,20 +1024,28 @@ const isPartialPageFor = (typePrefix: string, owner: string) => (h: string) => {
     return p.hasItems || (p.cursor === null && !/<html\b/i.test(h) && h.length < EMPTY_FRAGMENT_MAX_BYTES)
 }
 
-const fetchTab = async (
-    username: string,
-    tab: TabName,
-    fetchHtml: FetchHtml,
-    neededValues: number[],
-    maxPartialPages: number,
-): Promise<TabResult> => {
+// Adds a page's items to its tab's. The floor is the smallest id value actually
+// seen: everything at or above it was reachable, so a needed id in that range
+// that's absent is genuinely gone. The cursor decodes to the last item's id,
+// but deriving the floor from collected ids also survives a cursor-format
+// change. With no cursor left, the tab was read to its end, and everything is
+// covered (floor 0).
+const addPage = (result: TabResult, page: ParsedPage, username: string) => {
+    for (const id of page.ids) {
+        result.items.set(id, { name: id, author: username, ...page.rows.get(id) })
+    }
+    result.cursor = page.cursor
+    result.floor =
+        page.cursor === null ? 0 : Math.min(result.floor, ...page.ids.map(fullnameValue).filter(Number.isFinite))
+}
+
+const fetchFirstPage = async (username: string, tab: TabName, fetchHtml: FetchHtml): Promise<TabResult> => {
     const { typePrefix } = TAB_CONFIG[tab]
-    const items = new Map<string, PublicItem>()
-    const invalid = (error: string): TabResult => ({ items, valid: false, emptyState: false, floor: Infinity, error })
+    const unread = { items: new Map<string, PublicItem>(), emptyState: false, floor: Infinity, cursor: null }
+    const invalid = (error: string): TabResult => ({ ...unread, valid: false, error })
 
     const recognized = (p: ParsedPage) => p.hasItems || p.emptyState || p.hidden
     const isProfilePage = (h: string) => recognized(parseProfileHtml(h, typePrefix, username))
-    const isPartialPage = isPartialPageFor(typePrefix, username)
     const url = buildTabUrl(username, tab)
     let html = await fetchHtml(url, isProfilePage)
     let page = parseProfileHtml(html, typePrefix, username)
@@ -1052,36 +1062,35 @@ const fetchTab = async (
         }
     }
     if (page.hidden && !page.hasItems) {
-        return { items, valid: true, emptyState: false, hidden: true, floor: 0 }
+        return { ...unread, valid: true, hidden: true, floor: 0 }
     }
-
-    // Track the smallest id value actually seen: everything at or above it was
-    // reachable, so a needed id in that range that's absent is genuinely gone.
-    // The cursor decodes to the last item's id, but deriving the floor from
-    // collected ids also survives a cursor-format change.
-    let floor = 0
-    const collect = (p: ParsedPage) => {
-        for (const id of p.ids) {
-            items.set(id, { name: id, author: username, ...p.rows.get(id) })
-            const value = fullnameValue(id)
-            if (Number.isFinite(value)) {
-                floor = floor === 0 ? value : Math.min(floor, value)
-            }
-        }
-    }
-    collect(page)
-
-    let cursor = page.cursor
-    if (cursor !== null && floor === 0) {
+    const result: TabResult = { ...unread, valid: true, emptyState: page.emptyState }
+    addPage(result, page, username)
+    if (page.cursor !== null && result.floor === Infinity) {
         // Items parsed but none decodable (unexpected): fall back to the cursor
-        floor = decodeCursorValue(cursor) ?? Infinity
+        result.floor = decodeCursorValue(page.cursor) ?? Infinity
     }
-    let partialPages = 0
-    let stopped: string | undefined
-    while (cursor !== null && partialPages < maxPartialPages && neededValues.some(v => v < floor)) {
+    return result
+}
+
+// Needed items past the pages read so far
+const goesPast = ({ cursor, floor }: TabResult, neededValues: number[]): boolean =>
+    cursor !== null && neededValues.some(v => v < floor)
+
+const addOlderPages = async (
+    result: TabResult,
+    username: string,
+    tab: TabName,
+    fetchHtml: FetchHtml,
+    neededValues: number[],
+    maxPartialPages: number,
+) => {
+    const { typePrefix } = TAB_CONFIG[tab]
+    const isPartialPage = isPartialPageFor(typePrefix, username)
+    for (let pages = 0; pages < maxPartialPages && goesPast(result, neededValues); pages++) {
         let partialHtml: string
         try {
-            partialHtml = await fetchHtml(buildPartialUrl(username, tab, cursor), isPartialPage)
+            partialHtml = await fetchHtml(buildPartialUrl(username, tab, result.cursor!), isPartialPage)
         } catch (err: any) {
             // A 429 means the client is rate limited, and the caller must back
             // off. Anything else (every route refused, a network failure) only
@@ -1089,8 +1098,8 @@ const fetchTab = async (
             if (isRateLimitError(err)) {
                 throw err
             }
-            stopped = `${tab} pagination stopped: ${String(err?.message || err).slice(0, 160)}`
-            break
+            result.stopped = `${tab} pagination stopped: ${String(err?.message || err).slice(0, 160)}`
+            return
         }
         const partialPage = parseProfileHtml(partialHtml, typePrefix, username)
         if (!partialPage.hasItems) {
@@ -1100,30 +1109,26 @@ const fetchTab = async (
             // to solve), which ends the pagination like a refusal. Keep what we
             // have: the floor already reflects how deep we actually got.
             if (!isPartialPage(partialHtml)) {
-                stopped = `${tab} pagination stopped: unreadable page: ${describePageForDiag(partialHtml)}`
+                result.stopped = `${tab} pagination stopped: unreadable page: ${describePageForDiag(partialHtml)}`
             }
-            break
+            return
         }
-        collect(partialPage)
-        cursor = partialPage.cursor
-        partialPages++
+        addPage(result, partialPage, username)
     }
-    if (cursor === null) {
-        // Enumerated to the end of the profile — everything is covered
-        floor = 0
-    }
-    return { items, valid: true, emptyState: page.emptyState, floor, ...(stopped && { stopped }) }
 }
 
 // Fetch the public (logged-out) view of a user's profile: the comments and
 // submitted tabs, paginated until `neededIds` are covered or the page budget is
 // exhausted. The overview tab is intentionally NOT used — it omits items that
-// the individual tabs show (verified).
+// the individual tabs show (verified). goOn is asked once, when both tabs'
+// first pages are in and a needed id lies past them: whether to read the older
+// pages now.
 export const getPublicProfileItems = async (
     username: string,
     fetchHtml: FetchHtml,
     neededIds: string[] = [],
     maxPartialPages = 4,
+    goOn: () => Promise<boolean> = async () => true,
 ): Promise<PublicProfileData> => {
     const neededValues = (prefix: string) =>
         neededIds
@@ -1139,8 +1144,8 @@ export const getPublicProfileItems = async (
     })
     try {
         const [commentsResult, postsResult] = await Promise.allSettled([
-            fetchTab(username, 'comments', fetchHtml, neededValues('t1_'), maxPartialPages),
-            fetchTab(username, 'posts', fetchHtml, neededValues('t3_'), maxPartialPages),
+            fetchFirstPage(username, 'comments', fetchHtml),
+            fetchFirstPage(username, 'posts', fetchHtml),
         ])
         if (commentsResult.status === 'rejected' || postsResult.status === 'rejected') {
             const why = (r: PromiseSettledResult<TabResult>) =>
@@ -1164,6 +1169,20 @@ export const getPublicProfileItems = async (
         }
         const comments = commentsResult.value
         const posts = postsResult.value
+        const short = [
+            { tab: 'comments' as const, result: comments, needed: neededValues('t1_') },
+            { tab: 'posts' as const, result: posts, needed: neededValues('t3_') },
+        ].filter(({ result, needed }) => goesPast(result, needed))
+        if (maxPartialPages && short.length && (await goOn())) {
+            const older = await Promise.allSettled(
+                short.map(({ tab, result, needed }) =>
+                    addOlderPages(result, username, tab, fetchHtml, needed, maxPartialPages),
+                ),
+            )
+            // Only a 429 rejects, and it fails the read
+            const limited = older.find(r => r.status === 'rejected')
+            if (limited) throw limited.reason
+        }
         const items = new Map([...comments.items, ...posts.items])
         const error = comments.error || posts.error
         const paginationStopped = [comments.stopped, posts.stopped].filter(Boolean).join('; ')

@@ -331,22 +331,22 @@ export const reportPublicProfileShadowban = async (
 // doesn't fetch the control's two tabs on every cycle.
 export const PROFILE_CONTROL_USER = 'reddit'
 
-// Consecutive lookups whose profile pagination stopped short of the items
-// monitoring needed (every route refused a partial page, a network error).
-// Items below where it stopped are omitted as unknown, so their removals go
-// unseen; a streak gets its own warning, kept at the end of a pass like
-// absent_verify_unavailable.
+// Consecutive lookups that left the items past the profile's first pages
+// unread: reddit refused an older page, or its count left no room for them
+// (read-pace.ts), and no earlier read of them still served. Those items are
+// omitted as unknown, so their removals go unseen; a streak gets its own
+// warning, kept at the end of a pass like absent_verify_unavailable.
 const PROFILE_PAGINATION_UNAVAILABLE = 'profile_pagination_unavailable'
 
 const PAGINATION_SHORTFALL_KEY = 'profile_pagination_consecutive_shortfalls'
 
 export const isProfilePaginationShort = () => isStreakLong(PAGINATION_SHORTFALL_KEY)
 
-export const recordPaginationOutcome = (stopped: string | undefined) =>
+export const recordPaginationOutcome = (unread: boolean) =>
     recordStreak(
         PAGINATION_SHORTFALL_KEY,
-        !stopped,
-        n => dlogSummary('feed', `[reveddit] profile pagination stopped short — consecutive lookups: ${n}`),
+        !unread,
+        n => dlogSummary('feed', `[reveddit] the profile's older pages went unread — consecutive lookups: ${n}`),
         async () => setWarningBadge(await paginationWarning()),
     )
 
