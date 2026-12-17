@@ -87,29 +87,57 @@ interface OlderPages {
 
 export const forgetOlderPages = () => browser.storage.local.remove(OLDER_PAGES_KEY).catch(() => {})
 
+// The profile as a check judges items by it
+interface ProfileReading {
+    profile: PublicProfileData
+    // The items only an earlier read of the older pages lists
+    keptOnly: ReadonlySet<string>
+    // Whether an item would be listed, if the public could see it
+    covers: (id: string) => boolean
+    // How old that read is
+    olderAge?: number
+}
+
+const ownReading = (profile: PublicProfileData): ProfileReading => ({
+    profile,
+    keptOnly: new Set(),
+    covers: id => isCovered(id, profile.coverage),
+})
+
 // A check's first pages, with the items past them from the last read of the
 // older pages, and that read's coverage where it went further. A tab the
 // check couldn't read (floor Infinity) leaves its items unjudged, and a kind
 // the last read listed none of (an empty or hidden tab) has nothing to go by.
-const withOlderPages = (profile: PublicProfileData, older: OlderPages, author: string): PublicProfileData => {
+// Nor does that read cover an item newer than all it lists: one that newer
+// ones have pushed past the first page since was in reach of neither.
+const withOlderPages = (profile: PublicProfileData, older: OlderPages, author: string): ProfileReading => {
     const items = new Map(profile.items)
     const coverage = { ...profile.coverage }
+    const keptOnly = new Set<string>()
+    const newest = { t1: 0, t3: 0 }
     for (const kind of ['t1', 't3'] as const) {
         const floor = profile.coverage[kind]
         const kept = older.ids.filter(id => id.startsWith(`${kind}_`))
         if (floor === Infinity || !kept.length) continue
         coverage[kind] = Math.min(floor, older.coverage[kind])
+        newest[kind] = Math.max(...kept.map(fullnameValue))
         for (const id of kept) {
-            if (fullnameValue(id) < floor) items.set(id, { name: id, author })
+            if (fullnameValue(id) >= floor) continue
+            items.set(id, { name: id, author })
+            keptOnly.add(id)
         }
     }
-    return { ...profile, items, coverage }
+    return {
+        profile: { ...profile, items, coverage },
+        keptOnly,
+        covers: id =>
+            isCovered(id, profile.coverage) ||
+            (isCovered(id, coverage) && fullnameValue(id) <= newest[id.startsWith('t3_') ? 't3' : 't1']),
+    }
 }
 
-// The profile as a check reads it, and the age of its older pages when they
-// come from an earlier read. The news feed's olderPagesPace switch, 'off',
-// reads them on every check.
-const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: string[]) => {
+// The news feed's olderPagesPace switch, 'off', reads the older pages on every check
+const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: string[]): Promise<ProfileReading> => {
     const user = username.toLowerCase()
     const now = Date.now()
     const paced = (await getRemoteMechanism(MECHANISM_OLDER_PAGES_PACE).catch(() => 'auto')) !== 'off'
@@ -122,7 +150,8 @@ const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: st
         Number.isFinite(older.coverage?.t3)
     ) {
         const profile = await getPublicProfileItems(username, fetchHtml, ids, 0)
-        return { profile: profile.valid ? withOlderPages(profile, older, username) : profile, olderAge: now - older.t }
+        const reading = profile.valid ? withOlderPages(profile, older, username) : ownReading(profile)
+        return { ...reading, olderAge: now - older.t }
     }
     const profile = await getPublicProfileItems(username, fetchHtml, ids)
     const { t1, t3 } = profile.coverage
@@ -130,7 +159,7 @@ const readPublicProfile = async (username: string, fetchHtml: FetchHtml, ids: st
         const kept: OlderPages = { user, t: now, ids: [...profile.items.keys()], coverage: { t1, t3 } }
         await browser.storage.local.set({ [OLDER_PAGES_KEY]: kept }).catch(() => {})
     }
-    return { profile, olderAge: undefined }
+    return ownReading(profile)
 }
 
 // Primary detection path: compare the requested (authenticated) ids against the
@@ -144,7 +173,7 @@ export const lookupItemsByID_fromPublicProfile = async (
 ) => {
     const fetcher = await getWwwHtmlFetcher()
     const { fetchHtml } = fetcher
-    const { profile, olderAge } = await readPublicProfile(username, fetchHtml, ids)
+    const { profile, keptOnly, covers, olderAge } = await readPublicProfile(username, fetchHtml, ids)
     if (!profile.valid) {
         const reason = profile.error || 'unrecognized response'
         // Both profile tabs are a 404 while the logged-in view lists items:
@@ -233,7 +262,7 @@ export const lookupItemsByID_fromPublicProfile = async (
         if (publiclyInvisibleReason(meta)) {
             return false
         }
-        return isCovered(id, profile.coverage)
+        return covers(id)
     })
     // A post page's 429 (verifyFeedPresentPosts) ends this cycle's page
     // checks: the absent items get no verdict, which is no news
@@ -266,6 +295,17 @@ export const lookupItemsByID_fromPublicProfile = async (
         // The author's own view is authoritative when it already shows removal.
         const authSaysRemoved = authSaysPostRemoved(id, meta)
         const publicItem = profile.items.get(id)
+        if (
+            keptOnly.has(id) &&
+            (meta.known_removed || meta.confirming) &&
+            !authSaysRemoved &&
+            (postVerdicts[id] || 'live') === 'live'
+        ) {
+            // Its removal has been seen, and the read that lists it may be from
+            // before that. So may a post's own page that says live, as that's
+            // kept for two hours: no news, until a new read says.
+            continue
+        }
         if (publicItem) {
             if (!isPost) {
                 // Present comment → live (removed comments vanish from the feed).
@@ -308,7 +348,7 @@ export const lookupItemsByID_fromPublicProfile = async (
                 }
             }
         } else {
-            const covered = isCovered(id, profile.coverage)
+            const covered = covers(id)
             const publiclyInvisible = !!publiclyInvisibleReason(meta)
             // The synthetic removed shape passes isRemovedComment (author+body
             // start with '[') and isRemovedPost (is_robot_indexable === false).

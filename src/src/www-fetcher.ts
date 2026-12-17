@@ -7,6 +7,9 @@ import {
     parseWwwRoute,
     publicViewInit,
     PUBLIC_VIEW_FETCH_INIT,
+    WWW_PAGE_KINDS,
+    WwwPageKind,
+    wwwPageKind,
 } from './www-routes'
 import browser from 'webextension-polyfill'
 import { isCaptchaPage, solveChallenge, isSolvedChallengeUrl, FetchHtml } from './parse_html/new'
@@ -251,10 +254,8 @@ export const _fetchViaExecuteScript = async (
 // archive's checks (archive-check.ts) name their own kind, so a route refused
 // to them never rests monitoring's page reads, and a 403 on every route there
 // is the page's own, which rests no route. A thread read for a collapsed
-// comment (collapse-check.ts) is a kind of its own too.
-const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive', 'collapse'] as const
-
-type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
+// comment (collapse-check.ts) is a kind of its own too. The kinds, and which a
+// URL is, are in www-routes.ts.
 
 // The archive's checks read other people's comments the person read, signed
 // in where the browser has a Reddit login (archive-check.ts). With none, they
@@ -273,18 +274,7 @@ const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
 // content script may have sent the request all the same.
 const ONE_REQUEST_KINDS: ReadonlySet<WwwPageKind> = new Set(['collapse'])
 
-export const wwwPageKind = (url: string): WwwPageKind => {
-    const path = url.replace(/^https?:\/\/[^/]+/, '')
-    // A profile's tabs; a post in the profile (/user/<name>/comments/<post>/)
-    // is a page like any other
-    if (path.startsWith('/user/') && !/^\/user\/[^/]+\/comments\/[^/?#]+/.test(path)) {
-        return 'profile'
-    }
-    if (path.startsWith('/svc/shreddit/profiles/')) {
-        return 'profile-partial'
-    }
-    return path.startsWith('/svc/') ? 'partial' : 'page'
-}
+export { wwwPageKind }
 
 export const WWW_ROUTE_STATE_KEY = 'www_routes_v2'
 

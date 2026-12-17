@@ -8,9 +8,11 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { lookupItemsByID_fromPublicProfile, OLDER_PAGES_KEY } from '../../src/src/requests'
-import { checkForChanges } from '../../src/src/monitoring'
+import { checkForChanges, _checkForChanges_thing_byId } from '../../src/src/monitoring'
+import { getObjectNamesForThing } from '../../src/src/storage'
+import { REMOVED, APPROVED } from '../../src/src/common'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { WWW_ROUTE_STATE_KEY } from '../../src/src/www-fetcher'
 import { getDiagEntries } from '../mocks/diag-entries.js'
@@ -55,7 +57,8 @@ const META = Object.fromEntries(
     ]),
 )
 
-const FIRST_PAGE = commentsPage('') + thingIdEl(NEWEST) + thingIdEl(LAST) + more(LAST)
+const firstPage = ids => commentsPage('') + ids.map(thingIdEl).join('') + more(ids.at(-1))
+const FIRST_PAGE = firstPage([NEWEST, LAST])
 // The older page lists these and ends the profile
 const routes = ({ older = [OLD, OLDEST], comments = FIRST_PAGE, posts = thingIdEl(POST) } = {}) => [
     [`/user/${USER}/comments/?sort=new`, comments],
@@ -68,9 +71,10 @@ const routes = ({ older = [OLD, OLDEST], comments = FIRST_PAGE, posts = thingIdE
     ]),
 ]
 
-const lookup = async (ids = IDS) => {
-    const results = await lookupItemsByID_fromPublicProfile(ids, USER, META)
-    return Object.fromEntries(results.map(({ data }) => [data.name, data.body === '[removed]' ? 'removed' : 'live']))
+const lookup = async (ids = IDS, meta = META) => {
+    const results = await lookupItemsByID_fromPublicProfile(ids, USER, meta)
+    const gone = data => data.body === '[removed]' || data.is_robot_indexable === false
+    return Object.fromEntries(results.map(({ data }) => [data.name, gone(data) ? 'removed' : 'live']))
 }
 const olderPagesRead = calls => calls.filter(url => url.includes('/svc/shreddit/profiles/')).length
 const lookupLine = async () =>
@@ -202,5 +206,124 @@ describe("a profile's older pages", () => {
         } finally {
             delete browserMock.cookies
         }
+    })
+})
+
+// The person writes more, and what the first page listed moves past it before
+// the older pages are read again
+describe('items pushed past the first page since the older pages were read', () => {
+    // Written after that read, oldest first
+    const [NEWER, NEWER2, NEWER3] = ['t1_zzz01', 't1_zzz02', 't1_zzz03']
+    const mechanisms = options => ({
+        news_cache: { feed: { messages: [], options: { mechanisms: options } }, lastFetched: 1 },
+    })
+    const withMeta = (ids, flags = {}) =>
+        Object.fromEntries(
+            ids.map(id => [
+                id,
+                { ...META[LAST], permalink: `/r/some/comments/abc123/t/${id.slice(3)}/`, ...flags[id] },
+            ]),
+        )
+
+    // The read listed a comment, and a moderator removed it after that
+    it("can't be read as approved by it: one alert, and an approval once two new reads list the comment", async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        const keys = getObjectNamesForThing(USER, true)
+        __resetStorage({
+            options: { removal_status: { track: true, notify: true }, lock_status: { track: true, notify: true } },
+            user_subscriptions: { [USER]: true },
+            other_subscriptions: {},
+            [keys.removed]: {},
+            [keys.approved]: {},
+            [keys.locked]: {},
+            [keys.unlocked]: {},
+            [keys.changes]: [],
+        })
+        const created_utc = Math.floor(start / 1000) - 3600
+        // A check at each of these minutes, and the changes recorded by then
+        const checks = async (from, to, ids, page) => {
+            const items = Object.fromEntries(
+                Object.entries(withMeta(ids)).map(([name, m]) => [
+                    name,
+                    { ...m, name, author: USER, body: 'words', created_utc },
+                ]),
+            )
+            for (let minute = from; minute <= to; minute++) {
+                minutesOn(minute)
+                installFetch(routes({ posts: emptyStatePage('posts'), ...page }))
+                await _checkForChanges_thing_byId(ids, USER, true, structuredClone(__getSyncStorage()), 2, items)
+                await new Promise(resolve => setImmediate(resolve))
+            }
+            return __getSyncStorage()[keys.changes].map(change => [change.i, change.g])
+        }
+        const before = [NEWEST, LAST, OLD]
+        expect(await checks(0, 0, before)).toEqual([])
+        // Removed while the first page reaches it: confirmed on its own page
+        const removed = [[LAST, REMOVED]]
+        expect(await checks(1, 5, before, { comments: firstPage([NEWEST, OLD]), older: [OLDEST] })).toEqual(removed)
+        // Pushed past the first page, where only the read of minute 0 lists it
+        const after = [NEWER2, NEWER, ...before]
+        const pushed = { comments: firstPage([NEWER2, NEWER]), older: [NEWEST, OLD, OLDEST] }
+        expect(await checks(6, 19, after, pushed)).toEqual(removed)
+        // Approved again: the reads of minutes 20 and 30 list it
+        const listed = { ...pushed, older: [NEWEST, LAST, OLD, OLDEST] }
+        expect(await checks(20, 29, after, listed)).toEqual(removed)
+        expect(await checks(30, 30, after, listed)).toEqual([...removed, [LAST, APPROVED]])
+    })
+
+    it.each([
+        ['stays live with no removal seen', {}, 'live'],
+        ['has no news with its removal recorded', { known_removed: true }, undefined],
+        ['has no news with its removal being counted', { confirming: true }, undefined],
+    ])('one it listed %s', async (_, flags, judged) => {
+        installFetch(routes())
+        await lookup()
+        const calls = installFetch(routes({ comments: firstPage([NEWER2, NEWER]) }))
+        const ids = [NEWER2, NEWER, NEWEST, LAST]
+        expect((await lookup(ids, withMeta(ids, { [LAST]: flags })))[LAST]).toBe(judged)
+        expect(olderPagesRead(calls)).toBe(0)
+    })
+
+    // Its own page may have been read before the removal too: that's kept for
+    // two hours. So live there is no news, and only a removal counts.
+    it.each([
+        ['known_removed', 'live', undefined],
+        ['known_removed', 'removed', 'removed'],
+        ['known_removed', 'unreadable', undefined],
+        ['confirming', 'live', undefined],
+        ['confirming', 'removed', 'removed'],
+    ])('a post it listed, %s and its own page %s, is judged %s', async (flag, ownPage, judged) => {
+        const [FIRST_POST, NEXT_POST] = ['t3_zzzzz1', 't3_zzzzz2']
+        const newer = thingIdEl(NEXT_POST) + thingIdEl(FIRST_POST) + more(FIRST_POST)
+        const postPage = banner =>
+            `<shreddit-post id="${POST}" author="${USER}" subreddit-name="some" permalink="/r/some/comments/${POST.slice(3)}/t/">${banner}</shreddit-post>`
+        const page = {
+            live: postPage(''),
+            removed: postPage('<div slot="post-removed-banner">Removed by the moderators</div>'),
+            unreadable: FRONT_PAGE,
+        }[ownPage]
+        const ids = [NEXT_POST, FIRST_POST, POST]
+        installFetch(routes())
+        await lookup()
+        installFetch([...routes({ posts: newer }), [`/comments/abc123/t/${POST.slice(3)}/`, page]])
+        // Posts get their own page read while they're young, or once one was recorded as removed
+        const created_utc = Math.floor(Date.now() / 1000) - 3600
+        expect((await lookup(ids, withMeta(ids, { [POST]: { [flag]: true, created_utc } })))[POST]).toBe(judged)
+    })
+
+    // Neither the read nor this check's first page reached it, so it isn't
+    // missing: nothing is asked about it, and nothing said
+    it.each([
+        ['', {}],
+        [", nor with the news feed's absentPageVerification switch off", mechanisms({ absentPageVerification: 'off' })],
+    ])("one written since, which neither reached, isn't taken for removed%s", async (_, local) => {
+        __resetStorage({}, local)
+        installFetch(routes())
+        await lookup()
+        const calls = installFetch(routes({ comments: firstPage([NEWER3, NEWER2]) }))
+        const ids = [NEWER3, NEWER2, NEWER, NEWEST]
+        expect(await lookup(ids, withMeta(ids))).toEqual({ [NEWER3]: 'live', [NEWER2]: 'live', [NEWEST]: 'live' })
+        expect(calls.filter(url => url.includes(NEWER.slice(3)))).toEqual([])
+        expect(olderPagesRead(calls)).toBe(0)
     })
 })

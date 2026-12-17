@@ -108,6 +108,10 @@ export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
 // by default. Flip to 'off' if that ever misses or misjudges removals: every
 // check reads the older pages again.
 export const MECHANISM_OLDER_PAGES_PACE = 'olderPagesPace'
+// What the logged-out reads learn from reddit's own answers about its rate
+// limit. So far that's only reddit's rate headers, logged (rate-headers.ts).
+// On by default. Flip to 'off' to stop those lines.
+export const MECHANISM_OLDER_PAGES_LEARN = 'olderPagesLearn'
 // Reading threads for the person's own comments folded for everyone else
 // (collapse-check.ts), one page at most in a check, in its login check's place.
 // On by default. Flip to 'off' if reddit refuses those pages, or folds comments
