@@ -567,12 +567,12 @@ describe("the older pages by reddit's count", () => {
             },
         )
 
-        // A 403 on every route: nothing is sent for half an hour (www-fetcher.ts)
+        // A 403 on every route: nothing is sent for 15 minutes, then 15 more (WWW_BLOCKED_WAITS_MS)
         it("a check that sends nothing while they rest isn't a try, so the first one after it asks", async () => {
             const reddit = serve()
             await check(0)
             reddit.instead = ({ kind }) => kind === 'older' && refused()
-            expect(await asking(reddit, 1, 31)).toEqual([2])
+            expect(await asking(reddit, 1, 31)).toEqual([2, 17])
             reddit.instead = () => undefined
             expect(await check(32)).toEqual(allLive)
             expect(stored().read.t).toBe(Date.now())

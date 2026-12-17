@@ -241,17 +241,21 @@ export const _fetchViaExecuteScript = async (
 // gets its turn again on its own. When every route is resting, a fetch tries
 // only the one that comes back soonest, so a client refused everywhere makes
 // one request per page. On the monitored profile's own pages, a route that got
-// a 403 isn't asked again for half an hour even then, and a fetch with no
-// other route left fails at once: a 403 block lasts hours, so asking at every
-// check only added refused requests (two a minute while reddit refused
-// profiles' older pages, 2026-11-11; also issue #28's log, with no www tab).
-// Each route keeps its own half hour, so one reddit serves again, or a tab
-// opened since, is asked within it. The profile's older pages start with the
-// route its first pages load by, which reddit serves now. A solved challenge's
-// URL still works on the next route (verified 2026-10-21), so a refusal right
-// after a solve costs one request, not a new challenge. Kinds of page keep
-// separate memories, since reddit has refused them differently, and the memory
-// survives restarts.
+// a 403 waits even then, and a fetch with no other route left fails at once: a
+// 403 block can last hours, so asking at every check only added refused
+// requests (two a minute while reddit refused profiles' older pages,
+// 2026-11-11; also issue #28's log, with no www tab). Some are over within the
+// hour (2026-12-15 and 16), so it waits 15 minutes, 15 more after the next 403,
+// and half an hour after each one since, until a page of that kind loads by any
+// route. New cookies don't end the wait: reddit kept refusing the same routes
+// right after a start-over. Each route keeps its own time, so one whose tab has
+// opened since is asked at once, and a fetch asks every route whose wait is
+// over, as one may load while the others are refused. The profile's older pages
+// start with the route its first pages load by, which reddit serves now. A
+// solved challenge's URL still works on the next route (verified 2026-10-21),
+// so a refusal right after a solve costs one request, not a new challenge.
+// Kinds of page keep separate memories, since reddit has refused them
+// differently, and the memory survives restarts.
 // Other failures (a 429, a 404) are about the client or the page, so they
 // never switch routes. Nor does a login page (login-wall-config.ts): every
 // route is logged out alike, so the fetch ends there, and that kind of page is
@@ -300,26 +304,34 @@ export const WWW_HARD_REFUSAL_MS = 6 * 3600 * 1000
 
 export const WWW_SOFT_REFUSAL_MS = 30 * 60 * 1000
 
-// How long a profile page's route goes unasked after a 403, even when no other
-// route is left (the profile hold)
-export const WWW_BLOCKED_RETRY_MS = 30 * 60 * 1000
+// How long a profile page's route goes unasked after its first 403, its second
+// and each one after that, even when no other route is left (the profile hold).
+// Counted since a page of that kind last loaded, by any route.
+export const WWW_BLOCKED_WAITS_MS = [15, 15, 30].map(minutes => minutes * 60 * 1000)
 
 // Pause before trying another route, so a refusal isn't answered with a burst
 // (the captcha came in bursts during back-to-back requests, 2026-10-21).
 // Mutable for tests.
 export const _wwwRouteTiming = { switchDelayMs: 500 }
 
-// A route's last outcome for a kind of page: t is when it happened, and until
-// (set only by a refusal) is when the route stops resting
+// A route's last outcome for a kind of page: t is when it happened, until (set
+// only by a refusal) is when the route stops resting, and blocks is how many
+// 403s it has got since a page of that kind last loaded
 interface RouteRecord {
     t: number
     until?: number
+    blocks?: number
 }
 
 // A rest a 403 began: only a 403 rests WWW_HARD_REFUSAL_MS from its refusal
 // (readRouteState keeps every rest within that, and drops future times)
 const restsAfter403 = (record: RouteRecord | undefined): boolean =>
     !!record?.until && record.until - record.t >= WWW_HARD_REFUSAL_MS
+
+// How long the profile hold lasts from a 403. One with no count, stored before
+// there was any or cleared since by a load, is a first one.
+const holdMs = (record: RouteRecord): number =>
+    WWW_BLOCKED_WAITS_MS[Math.min(record.blocks || 1, WWW_BLOCKED_WAITS_MS.length) - 1]
 
 // The kinds of page the profile hold applies to: the monitored profile's own
 // pages, where a 403 is about the route. An item's page can be refused for
@@ -378,7 +390,12 @@ const readRouteState = (raw: any, now: number): WwwRouteState => {
                 continue
             }
             const until = Number((record as any)?.until)
-            routes[route] = { t, ...(until > 0 && { until: Math.min(until, t + WWW_HARD_REFUSAL_MS) }) }
+            const blocks = Math.floor(Number((record as any)?.blocks))
+            routes[route] = {
+                t,
+                ...(until > 0 && { until: Math.min(until, t + WWW_HARD_REFUSAL_MS) }),
+                ...(blocks > 0 && { blocks }),
+            }
         }
         const servedT = Number(stored.served?.t)
         const loginT = Number(stored.login?.t)
@@ -660,13 +677,17 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
 
     const noteRefusal = (kind: WwwPageKind, route: WwwRoute, err: RouteError) => {
         const now = Date.now()
-        kindState(kind).routes[route] = {
+        const own = kindState(kind).routes
+        const is403 = err.status === 403
+        own[route] = {
             t: now,
-            until: now + (err.status === 403 ? WWW_HARD_REFUSAL_MS : WWW_SOFT_REFUSAL_MS),
+            until: now + (is403 ? WWW_HARD_REFUSAL_MS : WWW_SOFT_REFUSAL_MS),
+            blocks: (own[route]?.blocks || 0) + (is403 ? 1 : 0),
         }
         dirty = true
     }
-    // A served page also ends the kind's login wall: served moves past it
+    // A served page also ends the kind's login wall: served moves past it. And
+    // every route's count of 403s starts over.
     const noteServed = (kind: WwwPageKind, route: WwwRoute, refused: string[]) => {
         const own = kindState(kind)
         const now = Date.now()
@@ -674,6 +695,12 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         if (own.routes[route]?.until) {
             own.routes[route] = { t: now }
             dirty = true
+        }
+        for (const record of Object.values(own.routes)) {
+            if (record.blocks) {
+                record.blocks = 0
+                dirty = true
+            }
         }
         if (own.served?.route !== route || wall) {
             const changed = own.served?.route !== route
@@ -733,14 +760,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         const usable = order.filter(route => !route.startsWith('tab:') || tabUsable())
         const resting = new Set(usable.filter(route => restingUntil(route) > now))
         // The profile hold (explained above): each route a 403 rested waits out
-        // its own half hour, so one reddit serves again is found within it
+        // its own time, and is then tried in the next fetch that needs it
         const blocked = new Set([...resting].filter(route => HELD_KINDS.has(kind) && restsAfter403(routes[route])))
-        const held = new Set([...blocked].filter(route => isFresh(routes[route]!.t, WWW_BLOCKED_RETRY_MS, now)))
+        const held = new Set([...blocked].filter(route => isFresh(routes[route]!.t, holdMs(routes[route]!), now)))
         // Resting routes follow the rest, soonest back first. All stay
         // fallbacks, since one may turn out unable to run (a tab route with
-        // its tab gone), but only the first that sends a request is tried, and
-        // the first whose hold is over: one that draws a captcha at every try
-        // is always back sooner, and would keep those unasked for hours.
+        // its tab gone), but of those with no hold, only the first that sends a
+        // request is tried.
         const candidates = [
             ...usable.filter(route => !resting.has(route)),
             ...[...resting].filter(route => !held.has(route)).sort((a, b) => restingUntil(a) - restingUntil(b)),
@@ -779,13 +805,19 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         }
         let failure: RouteError | null = null
         let unreadable: string | null = null
-        // Which resting routes were tried: blocked ones (true), others (false)
-        const restingTried = new Set<boolean>()
+        let restingTried = false
         // A resting route left untried, so not every route answered
         let untried = false
         const refusedEverywhere = () => !untried && outcomes.length > 0 && outcomes.every(o => o === '403')
         // The routes' records as this fetch found them
         const before = { ...routes }
+        // What each route asked again after its hold got, to judge the waits by
+        const again: string[] = []
+        const noteAgain = (route: WwwRoute, answer: string) => {
+            if (blocked.has(route)) {
+                again.push(`${route} ${answer} after ${Math.round((now - before[route]!.t) / 60000)} min`)
+            }
+        }
         try {
             for (const route of candidates) {
                 if (route.startsWith('tab:') && !tabUsable()) {
@@ -796,7 +828,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                     break
                 }
                 const oneOfMany = resting.has(route) && !blocked.has(route)
-                if (resting.has(route) && restingTried.has(blocked.has(route))) {
+                if (oneOfMany && restingTried) {
                     untried = true
                     continue
                 }
@@ -819,8 +851,9 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                         noteLoginWall(kind, route, err)
                         throw err
                     }
-                    if (resting.has(route)) restingTried.add(blocked.has(route))
+                    restingTried ||= oneOfMany
                     noteRefusal(kind, route, err)
+                    noteAgain(route, describeFailure(err))
                     ended(describeFailure(err), oneOfMany)
                     refused.push(`${route} ${describeFailure(err)}`)
                     // A 403 decides what the whole fetch reports
@@ -829,12 +862,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                     }
                     continue
                 }
-                if (resting.has(route)) restingTried.add(blocked.has(route))
+                restingTried ||= oneOfMany
                 const verdict = judgePage(html, url, accept)
                 if (verdict === 'challenge' && !once) {
                     return html
                 }
                 if (verdict === 'served') {
+                    noteAgain(route, 'loaded')
                     noteServed(kind, route, refused)
                     return html
                 }
@@ -845,6 +879,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 }
                 const err = new RouteError(`www.reddit.com request refused: ${verdict}`, 'refused')
                 noteRefusal(kind, route, err)
+                noteAgain(route, verdict)
                 ended(verdict, oneOfMany)
                 refused.push(`${route} ${verdict}`)
                 if (verdict === 'unrecognized') {
@@ -862,6 +897,9 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                 }
             }
         } finally {
+            if (again.length) {
+                dlog('feed', `[reveddit] www ${kind} pages asked for again after a 403: ${again.join(', ')}`)
+            }
             await saveState()
         }
         // Reddit refused the monitored profile's own page on every route that
@@ -891,7 +929,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             return unreadable
         }
         if (!failure && held.size) {
-            const next = Math.min(...[...held].map(route => routes[route]!.t)) + WWW_BLOCKED_RETRY_MS
+            const next = Math.min(...[...held].map(route => routes[route]!.t + holdMs(routes[route]!)))
             throw new RouteError(
                 `${httpFailure(403).message} (every route that can run got a 403 for ${kind} pages; ` +
                     `next try after ${new Date(next).toISOString()})`,

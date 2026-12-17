@@ -5,16 +5,17 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { res, untilAborted } from '../mocks/responses.js'
+import { getDiagEntries } from '../mocks/diag-entries.js'
 import {
     getWwwHtmlFetcher,
     _fetchViaExecuteScript,
     WWW_ROUTE_STATE_KEY,
     WWW_HARD_REFUSAL_MS,
     WWW_SOFT_REFUSAL_MS,
-    WWW_BLOCKED_RETRY_MS,
+    WWW_BLOCKED_WAITS_MS,
     _wwwRouteTiming,
     wwwPageKind,
     isSupportedRedditTab,
@@ -292,7 +293,9 @@ describe('getWwwHtmlFetcher routes', () => {
     // A rest a 403 began, ago ms ago
     const after403 = ago => ({ t: Date.now() - ago, until: Date.now() - ago + WWW_HARD_REFUSAL_MS })
 
-    it("a profile page's route that got a 403 goes unasked for half an hour, each on its own clock", async () => {
+    const FIRST_WAIT_MS = WWW_BLOCKED_WAITS_MS[0]
+
+    it("a profile page's route that got a 403 waits before it's asked again, each on its own clock", async () => {
         answersByCache({ 'no-store': 403, 'no-cache': 403, reload: 403 })
         const fetcher = await getWwwHtmlFetcher()
         await expect(fetcher.fetchHtml(PROFILE_PARTIAL)).rejects.toThrow(
@@ -308,16 +311,188 @@ describe('getWwwHtmlFetcher routes', () => {
         await expect((await getWwwHtmlFetcher()).fetchHtml(PROFILE_PARTIAL)).rejects.toThrow(HELD)
         expect(globalThis.fetch).not.toHaveBeenCalled()
 
-        // Two routes' half hours are up: each is asked once, back soonest first,
-        // while the third waits out its own
+        // Two routes' waits are over: one fetch asks both, back soonest first,
+        // while the third waits out its own, so the next fetch asks nothing
         const routes = routeState()['profile-partial'].routes
-        routes['background:no-store'] = after403(WWW_BLOCKED_RETRY_MS + 2000)
-        routes['background:no-cache'] = after403(WWW_BLOCKED_RETRY_MS + 1000)
+        routes['background:no-store'] = after403(FIRST_WAIT_MS + 1000)
+        routes['background:no-cache'] = after403(FIRST_WAIT_MS + 2000)
         const later = await getWwwHtmlFetcher()
-        await expect(later.fetchHtml(PROFILE_PARTIAL)).rejects.toThrow('(refused: background:no-store 403)')
-        await expect(later.fetchHtml(PROFILE_PARTIAL)).rejects.toThrow('(refused: background:no-cache 403)')
+        await expect(later.fetchHtml(PROFILE_PARTIAL)).rejects.toThrow(
+            '(refused: background:no-cache 403, background:no-store 403)',
+        )
         await expect(later.fetchHtml(PROFILE_PARTIAL)).rejects.toThrow(HELD)
-        expect(cachesTried()).toEqual(['no-store', 'no-cache'])
+        expect(cachesTried()).toEqual(['no-cache', 'no-store'])
+    })
+
+    describe("a profile page's 403s in a row", () => {
+        const MINUTE = 60 * 1000
+        const START = Date.parse('2026-12-15T12:00:00Z')
+        const POSTS = 'https://www.reddit.com/user/u/submitted/?sort=new'
+        const EVERY = ['no-store', 'no-cache', 'reload']
+        const BLOCKED = { 'no-store': 403, 'no-cache': 403, reload: 403 }
+        // What a half hour's wait alone sends a day, to three routes
+        const HALF_HOURS_A_DAY = 3 * 48
+        beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: START }))
+        afterEach(() => vi.useRealTimers())
+
+        // A check some minutes after START, by a new fetcher with only what
+        // storage holds: which routes it asked, and how its last page ended
+        const checkAt = async (minute, urls = [FEED, POSTS]) => {
+            vi.setSystemTime(START + minute * MINUTE)
+            globalThis.fetch.mockClear()
+            const fetcher = await getWwwHtmlFetcher()
+            let ended
+            for (const url of urls) ended = await fetcher.fetchHtml(url).catch(err => err.message)
+            return { asked: cachesTried(), ended }
+        }
+        // A check a minute: what each that asked anything asked
+        const checks = async (from, to, urls) => {
+            const asked = {}
+            for (let minute = from; minute < to; minute++) {
+                const check = await checkAt(minute, urls)
+                if (check.asked.length) asked[minute] = check.asked
+            }
+            return asked
+        }
+        const blocksOf = cache => routeState().profile.routes[`background:${cache}`].blocks
+
+        it('are asked again after 15 minutes, 15 more, then every half hour, and the failure and the log say so', async () => {
+            answersByCache(BLOCKED)
+            for (const [minute, next] of [
+                [0, 15],
+                [15, 30],
+                [30, 60],
+                [60, 90],
+            ]) {
+                const check = await checkAt(minute)
+                expect(check.asked).toEqual(EVERY)
+                expect(check.ended).toContain(`next try after ${new Date(START + next * MINUTE).toISOString()}`)
+                expect(await checks(minute + 1, next)).toEqual({})
+            }
+            answersByCache({})
+            await checkAt(90)
+            const log = (await getDiagEntries()).map(entry => entry.m)
+            const asked = '[reveddit] www profile pages asked for again after a 403: '
+            expect(log).toContain(
+                `${asked}background:no-store 403 after 15 min, background:no-cache 403 after 15 min, ` +
+                    'background:reload 403 after 15 min',
+            )
+            expect(log).toContain(`${asked}background:no-store loaded after 30 min`)
+        })
+
+        it('cost a block of a day three requests more than half hours alone', async () => {
+            answersByCache(BLOCKED)
+            const asked = await checks(0, 24 * 60, [PROFILE_PARTIAL, PROFILE_PARTIAL])
+            expect(Object.values(asked).flat()).toHaveLength(HALF_HOURS_A_DAY + 3)
+        })
+
+        it('are counted anew once a page loads, by any route', async () => {
+            for (const [index, loads] of EVERY.entries()) {
+                __resetStorage()
+                answersByCache({})
+                await checkAt(0)
+                answersByCache(BLOCKED)
+                expect(Object.keys(await checks(1, 61))).toEqual(['1', '16', '31'])
+                expect(blocksOf('reload')).toBe(3)
+
+                answersByCache({ ...BLOCKED, [loads]: undefined })
+                expect((await checkAt(61)).ended).toBe('PAGE')
+                // Refused again a minute later, that route and those behind it
+                // wait 15 minutes, not 30, as do those refused on the way to it
+                answersByCache(BLOCKED)
+                const refusedBefore = EVERY.slice(0, index)
+                const rest = EVERY.slice(index)
+                expect(await checks(62, 91), loads).toEqual({
+                    62: rest,
+                    ...(index && { 76: refusedBefore }),
+                    77: rest,
+                })
+            }
+        })
+
+        it('are counted anew by a load that leaves nothing else to save, as by a tab opened again', async () => {
+            const record = () => ({ t: START, until: START + WWW_HARD_REFUSAL_MS, blocks: 3 })
+            __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+                profile: {
+                    routes: { 'background:no-store': record(), 'background:reload': record() },
+                    served: { route: 'background:no-cache', t: 1 },
+                },
+            }
+            answersByCache({})
+            await checkAt(1)
+            expect([blocksOf('no-store'), blocksOf('reload')]).toEqual([0, 0])
+        })
+
+        it('go on counting past a captcha', async () => {
+            answersByCache(BLOCKED)
+            await checks(0, 16)
+            answersByCache({ 'no-store': CAPTCHA, 'no-cache': CAPTCHA, reload: CAPTCHA })
+            await checkAt(30)
+            expect(EVERY.map(blocksOf)).toEqual([2, 2, 2])
+            answersByCache(BLOCKED)
+            await checks(31, 34)
+            expect(EVERY.map(blocksOf)).toEqual([3, 3, 3])
+        })
+
+        it('keep their count in storage, and one that is missing or makes no sense starts at the first', async () => {
+            answersByCache(BLOCKED)
+            for (const [blocks, wait, next] of [
+                [undefined, 15, 1],
+                ['x', 15, 1],
+                [-3, 15, 1],
+                [1, 15, 2],
+                [2.5, 15, 3],
+                [3, 30, 4],
+                [1e9, 30, 1e9 + 1],
+            ]) {
+                __resetStorage()
+                const record = { t: START, until: START + WWW_HARD_REFUSAL_MS, blocks }
+                __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+                    profile: { routes: Object.fromEntries(EVERY.map(cache => [`background:${cache}`, record])) },
+                }
+                expect(await checks(1, wait), String(blocks)).toEqual({})
+                expect((await checkAt(wait)).asked, String(blocks)).toEqual(EVERY)
+                expect(blocksOf('reload'), String(blocks)).toBe(next)
+            }
+        })
+
+        it('keep the newest count when lookups overlap', async () => {
+            answersByCache(BLOCKED)
+            await checkAt(0)
+            const early = await getWwwHtmlFetcher()
+            await checks(15, 31)
+            expect(blocksOf('reload')).toBe(3)
+            // It read the state of minute 0, and saves after the others have
+            answersByCache({})
+            await early.fetchHtml(PARTIAL)
+            expect(blocksOf('reload')).toBe(3)
+        })
+
+        // As on 2026-11-11, when reddit refused only the older pages
+        it('on its older pages are apart from the first pages, whichever route those load by', async () => {
+            let first = 0
+            globalThis.fetch = vi.fn(async (url, init) =>
+                url === FEED && init.cache === EVERY[first] ? res(200, 'PAGE') : res(403, 'BLOCK'),
+            )
+            let older = 0
+            for (let minute = 0; minute < 24 * 60; minute++) {
+                first = Math.floor(minute / 100) % 3
+                await checkAt(minute, [FEED])
+                older += (await checkAt(minute, [PROFILE_PARTIAL, PROFILE_PARTIAL])).asked.length
+            }
+            expect(older).toBeLessThanOrEqual(HALF_HOURS_A_DAY + 3)
+        })
+
+        it('of one first page, while the other loads, cost at most twice what half hours do', async () => {
+            let refused = 0
+            globalThis.fetch = vi.fn(async url => {
+                if (url === FEED) return res(200, 'PAGE')
+                refused++
+                return res(403, 'BLOCK')
+            })
+            await checks(0, 24 * 60)
+            expect(refused).toBeLessThanOrEqual(2 * HALF_HOURS_A_DAY)
+        })
     })
 
     // An absent item in a members-only community answers with a 403 of its own (0239fa4)
@@ -365,7 +540,7 @@ describe('getWwwHtmlFetcher routes', () => {
                 routes: {
                     'background:no-store': captcha(20 * 60 * 1000),
                     'background:no-cache': captcha(10 * 60 * 1000),
-                    'background:reload': after403(WWW_BLOCKED_RETRY_MS + 1000),
+                    'background:reload': after403(FIRST_WAIT_MS + 1000),
                 },
             },
         }
@@ -392,21 +567,21 @@ describe('getWwwHtmlFetcher routes', () => {
             given({})
             expect(await asked()).toEqual(['no-cache', 'no-store', 'reload'])
             // Also one refused here before it loaded those, once its hold is over
-            given({ 'background:no-cache': after403(WWW_BLOCKED_RETRY_MS + 1000) })
+            given({ 'background:no-cache': after403(FIRST_WAIT_MS + 1000) })
             expect(await asked()).toEqual(['no-cache', 'no-store', 'reload'])
         })
 
         it("don't when it's held here, or was refused here while it loaded the first pages", async () => {
             given({ 'background:no-cache': after403(2 * 60 * 1000) })
             expect(await asked()).toEqual(['no-store', 'reload'])
-            given({ 'background:no-cache': after403(WWW_BLOCKED_RETRY_MS + 1000) }, Date.now() - 60 * 60 * 1000)
+            given({ 'background:no-cache': after403(FIRST_WAIT_MS + 1000) }, Date.now() - 60 * 60 * 1000)
             expect(await asked()).toEqual(['no-store', 'reload', 'no-cache'])
         })
     })
 
-    it("a tab opened again is asked once its own 403s are half an hour old, whatever the background's", async () => {
+    it("a tab opened again is asked once its own 403s' wait is over, whatever the background's", async () => {
         const recent = after403(60 * 1000)
-        const old = after403(WWW_BLOCKED_RETRY_MS + 1000)
+        const old = after403(FIRST_WAIT_MS + 1000)
         __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
             profile: {
                 routes: {

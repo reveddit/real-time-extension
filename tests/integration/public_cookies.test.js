@@ -303,6 +303,19 @@ describe('the logged-out reads’ cookies', () => {
         expect(await log()).toMatch(/start over with new cookies and a new marker: profile pages refused \(/)
     })
 
+    // 2026-12-15 and 16: routes refused just before a start-over got a 403 again
+    // within minutes of it
+    it('new cookies don’t end a refused route’s wait', async () => {
+        keepJar([kept('token_v2', 'T1')], OLD_ENOUGH)
+        const sent = reddit(() => ({ status: 403, body: 'network security' }))
+        await expect((await getWwwHtmlFetcher()).fetchHtml(PAGE_URL)).rejects.toThrow(/403/)
+        const asked = sent.length
+        const lookup = await getWwwHtmlFetcher()
+        expect(stored().token).not.toBe(TOKEN)
+        await expect(lookup.fetchHtml(PAGE_URL)).rejects.toThrow(/next try after/)
+        expect(sent).toHaveLength(asked)
+    })
+
     it('the captcha on every route counts too, but not an identity younger than START_OVER_MIN_MS', async () => {
         keepJar([kept('token_v2', 'T1')], START_OVER_MIN_MS - 60 * 1000)
         reddit(() => ({ body: CAPTCHA }))
