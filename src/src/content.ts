@@ -3,7 +3,7 @@ import { redditModifications } from './content-reddit'
 import { OWN_LISTING_QUERY } from './common'
 import { revdditModifications } from './content-revddit'
 import { pageContextFetch, publicViewInit } from './www-routes'
-import { isWwwRouteCache } from './www-routes'
+import { isWwwRouteCache, WWW_TAB_READY } from './www-routes'
 import { SITE_ACTIONS, SITE_COPY, MAX_SITE_IDS } from './archive-messages'
 import browser from 'webextension-polyfill'
 ;(function () {
@@ -60,6 +60,8 @@ import browser from 'webextension-polyfill'
                     // for a clean pass (see checkForChanges_loggedInUser).
                     return { error: String(error?.message || error) }
                 })
+        } else if (message.action === WWW_TAB_READY) {
+            return Promise.resolve(true)
         } else if (message.action === 'fetch-www-profile-public') {
             // Public-view fetch for removal detection: what logged-out users see.
             // Runs in a www.reddit.com tab so the fetch is same-origin, which is
