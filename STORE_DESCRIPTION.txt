@@ -24,6 +24,9 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
+2026/12/16 - 0.0.6.2
+- tells you when your comment is collapsed for others, and keeps copies of removals longer
+
 2026/12/09 - 0.0.6.1
 - see removed posts and comments you read, by community, and watch chosen people's removals
 
