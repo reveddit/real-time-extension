@@ -6,6 +6,8 @@ import {
     trimDict_by_numberValuedAttribute,
     setWarningBadge,
     isPlaceholderText,
+    setAlarm,
+    ALARM_NAME,
 } from './common'
 import { oneAtATime, afterWrites } from './one-at-a-time'
 import browser from 'webextension-polyfill'
@@ -763,6 +765,27 @@ export const getOptions = (callback: (options: Record<string, any>) => any) => {
             console.log(err)
             return callback({})
         })
+}
+
+// The monitoring alarm at the interval the user chose on the options page,
+// never the compiled default, so that making it again never undoes a raised
+// interval
+export const setAlarmFromOptions = (): Promise<void> =>
+    getOptions(options => {
+        const interval = Number(options?.interval)
+        setAlarm(Number.isInteger(interval) && interval > 0 ? interval : INTERVAL_DEFAULT)
+    })
+
+// Chrome clears an extension's alarms when it updates it, a reload of a loaded
+// build included, and only the install and the options page make the
+// monitoring alarm. Checks then waited for the watchdog (background.ts), which
+// needs the worker awake for 65 s: none ran for 16 minutes after Chrome updated
+// the store copy to 0.0.5.28 (2026-10-26), nor in the minutes after a loaded
+// build was reloaded (2026-12-14). So each start of the background makes a
+// missing alarm again. One already set keeps its time.
+export const restoreCheckAlarm = async (): Promise<void> => {
+    const alarm = await new Promise(resolve => chrome.alarms.get(ALARM_NAME, resolve))
+    if (!alarm) await setAlarmFromOptions()
 }
 
 // Every option under its stored name, so the options page can't leave one out:

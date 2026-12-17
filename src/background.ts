@@ -19,7 +19,8 @@ import { getLoginWallLine, messageRedditTabs } from './src/www-fetcher'
 import {
     initStorage,
     INTERVAL_DEFAULT,
-    getOptions,
+    setAlarmFromOptions,
+    restoreCheckAlarm,
     subscribeUser,
     markThingSeen,
     clearPendingNotification,
@@ -850,16 +851,10 @@ if (__BUILT_FOR__ === 'chrome') {
 
 let lastAlarm = 0
 
-// Recreate the monitoring alarm at the interval the user chose on the options
-// page, never the compiled default: the watchdog must not undo a raised interval.
-function setAlarmFromOptions() {
-    getOptions(options => {
-        const interval = Number(options?.interval)
-        setAlarm(Number.isInteger(interval) && interval > 0 ? interval : INTERVAL_DEFAULT)
-    })
-}
-
 if (!chrome.extension.inIncognitoContext) {
+    // A monitoring alarm the browser dropped, as Chrome does when it updates the
+    // extension, made again at once (storage.ts restoreCheckAlarm)
+    restoreCheckAlarm().catch(() => {})
     // ### BEGIN WORKAROUND for broken alarms
     // https://bugs.chromium.org/p/chromium/issues/detail?id=1316588#c99
     ;(async function lostEventsWatchdog() {
