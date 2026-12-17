@@ -43,6 +43,16 @@ Measurements, not facts. Each line ends with the date it was verified or, where 
 - Reddit sometimes serves comment-less page shells for long stretches (12 of 12 in one run, 2026-07-26), and once served its front page for a permalink, even after a solved challenge (2026-08-17). Read both as unknown. The front page has `<link rel="canonical" href="https://www.reddit.com/">`, three `<shreddit-post>` feed items and no comment tree, while post pages, comment pages and `/svc` partials have no canonical link at all. So identify a thread page by the ids above, not by a canonical link or its title, which every page now shares. Code that only looked for those elements read the front page as "every comment removed, every post live". (2026-10-17)
 - Lighter routes that Reddit's own scripts load, and legacy pages, carry the same signals. The extension read legacy pages as a tiebreaker until 2026-11-22, when that code was removed: Reddit has answered every legacy page with its JS challenge since 2026-10-28. See `verifyFeedAbsentItems` in [page-verify.ts](../../../src/src/page-verify.ts) for the www pages' verdicts. (2026-10-17)
 
+## Collapsed comments
+
+Reddit can fold a comment for everyone but its author, seconds to minutes after it's posted and at an ordinary score (Crowd Control, and filters like it). The author sees it open, and nothing tells them. Measured on pages saved on 2026-12-16, signed in as someone else and signed out.
+
+- **The mark.** In its thread, the comment's `<shreddit-comment>` tag has a bare `collapsed` attribute, and its `<details>` lacks `open`. No reason is given, and the same attribute is on a comment folded for its low score (one at -5, while one at -4 was open), on AutoModerator's pinned comment in many threads, and on a removed comment kept for its replies. So a positive score is all that tells such a fold from one a low score brings, and while a community hides scores, Reddit gives 1 for any of them, in its JSON and on the page.
+- **Where it doesn't show.** A page opened at the comment itself shows it open whatever its state: its permalink, that page's `/svc` partial, and the comment's own `reload-url`. So does everything above the comment a page is opened at. A person's comments listing, as JSON or as a page, never marks one: it said `collapsed: false` for a comment folded in its thread at the same time. None of the JSON inside a page mentions it. So read the thread's page, or the one opened at the comment replied to.
+- **The address.** `/svc/shreddit/comments/r/<sub>/<post>?sort=new&render-mode=partial`, with `/<comment>` after the post for a page opened there, and `user/<name>` in place of `r/<sub>` for a post on a profile. Every saved thread page names it as what its sort menu loads. The `<shreddit-comment-tree>` in the answer names its post (`post-id`) and, opened at a comment, that comment (`thingId`). How Reddit answers the extension there hasn't been measured.
+- **What a page holds.** Newest first, the newest comments of the whole thread, a reply among them once the comment it replies to is there: 25 signed out, 78 signed in. Opened at a comment, the same, with that comment and those above it first. So a reply shows only while it's among the thread's newest, and a page opened two days later had none of the replies to the comment it was opened at. The rest come with a POST (`/svc/shreddit/more-comments/…`) as the reader scrolls or clicks, and an HTML-only save downloads a fresh copy of the page without them.
+- **The extension's check** (collapse-check.ts, 0.0.6.2) reads one such page at most in a check, as whoever judged the comment live in that check: signed out, or the second account. The page takes the place of that check's `/api/me.json`, since the person's own listing says whose it is, so no check sends more requests than before. A comment is read once it's a minute old and, if it was open, once more a day later. One past its first 10 minutes with its score hidden waits until the score shows. The check's other news doesn't wait for the page, a collapse is told of along with news that comes in the next few minutes, and a 429 there rests these reads for an hour and nothing else.
+
 ## Feeds
 
 Retired 2026-11-13. A Reddit admin's r/modnews post of 2026-10-01 announced the end of RSS feeds, with no replacement outside communities one moderates. Since then every `.rss` answers 404 with an Atom document titled "Not Found", signed in or out, for any person, thread or community (measured 2026-11-23), so the extension's scans, which read them, were removed. What follows is the record from before.
@@ -112,6 +122,7 @@ Also worth copying: a closed list of allowed paths, not a URL proxy; requests wa
 
 ## In the diagnostic log
 
+- `collapse check, whole thread: t1_… open` (or `opened at t1_…:`): what a thread's page said of the user's new comments there: `collapsed`, `low` (folded, at a score of 0 or less), `open`, `unknown` (the right page, which doesn't say) or `unreadable`. (0.0.6.2)
 - `www tab fetch refused` and `background www fetch refused`: a handoff between paths.
 - `via=tab` or `via=background` at the end of each `www lookup` line: the path that led when the lookup finished.
 - `page unreadable after challenge solve` or `page unreadable (no solvable challenge)`, with the page's shape: `bytes`, `challenge`, `scaffold`, `title`, `canonical`, `wall=captcha`.
@@ -124,7 +135,7 @@ Also worth copying: a closed list of allowed paths, not a URL proxy; requests wa
 - `src/src/www-fetcher.ts`: `getWwwHtmlFetcher` (paths and handoffs). `src/src/www-routes.ts`: `PUBLIC_VIEW_FETCH_INIT`.
 - `src/src/requests.ts`: `lookupItemsByID_fromPublicProfile` (classification).
 - `src/src/page-verify.ts`: `verifyFeedPresentPosts`, `verifyFeedAbsentItems`. `src/src/reddit-auth.ts`: `getLoggedinUserDetailed`.
-- `src/src/parse_html/new.ts`: profile parsing, `classifyPostPage`, `classifyCommentPage`, `solveChallenge`, `describePageForDiag`.
+- `src/src/parse_html/new.ts`: profile parsing, `classifyPostPage`, `classifyCommentPage`, `readCollapses`, `solveChallenge`, `describePageForDiag`.
 - `src/src/content-reddit.ts`: `showRemovalStatusOnPostPages`, the note on a post's page.
 - `src/src/challenge-config.ts`, `src/src/bridge.ts`, `src/src/monitoring.ts` (the cycle, confirmation counts, never-public classes) and `src/src/diaglog.ts`.
 - 2026-11-05: `fetchAndClassifyAbsentItem` is now `fetchAndClassifyItemPage`, and `BACKGROUND_FETCH_INIT` is gone: `publicViewInit` puts each route's cache mode on `PUBLIC_VIEW_FETCH_INIT`.

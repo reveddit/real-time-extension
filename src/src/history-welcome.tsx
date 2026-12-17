@@ -79,7 +79,7 @@ export function FullWelcomeBanner({ currentUser, onDismiss }: { currentUser: str
       <h2>Monitoring is active{currentUser ? ` for u/${currentUser}` : ''}</h2>
       <p>
         reveddit real-time is now watching your Reddit comments and posts. You'll be notified whenever content is
-        removed by moderators, reapproved, locked, or unlocked.
+        removed by moderators, reapproved, locked, unlocked, or collapsed for others.
       </p>
       <ul>
         <li>

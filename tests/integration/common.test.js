@@ -407,8 +407,20 @@ describe('getTestNotificationMessage', () => {
             lock_status: { track: true, notify: true },
         })
         expect(msg).toContain('notifications are working')
-        expect(msg).toContain('removed content')
+        // Comments collapsed for others go by the choice for removed content
+        // until one of their own is stored
+        expect(msg).toContain('removed and collapsed content')
         expect(msg).not.toContain('locked')
+    })
+
+    it('notes collapsed comments by their own choice once there is one', () => {
+        const on = { track: true, notify: true }
+        const off = { track: true, notify: false }
+        expect(getTestNotificationMessage({ removal_status: on, lock_status: on, collapse_status: off })).toContain(
+            'Note: notifications for collapsed content are',
+        )
+        const msg = getTestNotificationMessage({ removal_status: off, lock_status: on, collapse_status: on })
+        expect(msg).toContain('Note: notifications for removed content are')
     })
 
     it('treats untracked ("off") the same as notify-off', () => {
@@ -420,12 +432,12 @@ describe('getTestNotificationMessage', () => {
         expect(msg).not.toContain('removed content')
     })
 
-    it('notes both disabled types', () => {
+    it('notes every disabled type', () => {
         const msg = getTestNotificationMessage({
             removal_status: { track: true, notify: false },
             lock_status: { track: false },
         })
-        expect(msg).toContain('removed and locked content')
+        expect(msg).toContain('but notifications for removed, locked and collapsed content are turned off')
     })
 })
 

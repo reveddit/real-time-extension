@@ -111,7 +111,7 @@ export const isSupportedRedditTab = (tab: { url?: string }): boolean => {
 // route was refused. Other statuses say nothing about the route (a 429 is rate
 // limiting, which monitoring backs off from; a 404 is about the page), so they
 // end the fetch.
-const httpFailure = (status: number): Error => {
+export const httpFailure = (status: number): Error => {
     const message = `www.reddit.com request failed: ${status}`
     return status === 403 ? new RouteError(message, 'refused', 403) : new Error(message)
 }
@@ -250,8 +250,9 @@ export const _fetchViaExecuteScript = async (
 // pages, at once after the logged-out cookies start over. The personal
 // archive's checks (archive-check.ts) name their own kind, so a route refused
 // to them never rests monitoring's page reads, and a 403 on every route there
-// is the page's own, which rests no route.
-const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive'] as const
+// is the page's own, which rests no route. A thread read for a collapsed
+// comment (collapse-check.ts) is a kind of its own too.
+const WWW_PAGE_KINDS = ['profile', 'profile-partial', 'partial', 'page', 'archive', 'collapse'] as const
 
 type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
 
@@ -262,6 +263,12 @@ type WwwPageKind = (typeof WWW_PAGE_KINDS)[number]
 // are the person's. A login page there is that thread's own gate, not a wall
 // on every page of the kind.
 const UNLINKED_KINDS: ReadonlySet<WwwPageKind> = new Set(['archive'])
+
+// A thread read takes another request's place in its check, so it's one
+// request whatever comes back: a refused route rests, and the next thread read
+// starts with another. Only the background sends it, since a tab that doesn't
+// answer is asked again by an injected fetch.
+const ONE_REQUEST_KINDS: ReadonlySet<WwwPageKind> = new Set(['collapse'])
 
 export const wwwPageKind = (url: string): WwwPageKind => {
     const path = url.replace(/^https?:\/\/[^/]+/, '')
@@ -679,7 +686,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             )
         }
         const restingUntil = (route: WwwRoute) => routes[route]?.until || 0
-        const usable = order.filter(route => !route.startsWith('tab:') || tabUsable())
+        const usable = order.filter(route => !route.startsWith('tab:') || (tabUsable() && !ONE_REQUEST_KINDS.has(kind)))
         const resting = new Set(usable.filter(route => restingUntil(route) > now))
         // The profile hold (explained above): each route waits out its own
         // half hour, so one reddit serves again is found within it
@@ -713,6 +720,10 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             for (const route of candidates) {
                 if (route.startsWith('tab:') && !tabUsable()) {
                     continue
+                }
+                if (outcomes.length && ONE_REQUEST_KINDS.has(kind)) {
+                    untried = true
+                    break
                 }
                 if (resting.has(route)) {
                     if (restingTried) {

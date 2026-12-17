@@ -17,7 +17,7 @@ import { FullWelcomeBanner, SlimWelcomeBanner } from './history-welcome'
 import { NotificationLog } from './history-log'
 
 const searchParams = new URLSearchParams(window.location.search)
-const VALID_FILTERS = ['removed', 'deleted', 'approved', 'locked', 'unlocked', 'edited'] as const
+const VALID_FILTERS = ['removed', 'deleted', 'approved', 'locked', 'unlocked', 'collapsed', 'edited'] as const
 const initialFilter: FilterValue = (() => {
     const f = searchParams.get('filter')
     if (!f) return []
@@ -263,7 +263,7 @@ function History() {
         <Controls>
           <ControlGroup>
             <ControlLabel>filter</ControlLabel>
-            {([['removed', 'mod removed'], ['deleted', 'user deleted'], ['locked', 'locked'], ['unlocked', 'unlocked'], ['approved', 'approved'], ['edited', 'edited']] as const).map(([value, label]) => (
+            {([['removed', 'mod removed'], ['deleted', 'user deleted'], ['locked', 'locked'], ['unlocked', 'unlocked'], ['collapsed', 'collapsed'], ['approved', 'approved'], ['edited', 'edited']] as const).map(([value, label]) => (
               <label key={value}>
                 <input type="checkbox" checked={filter.includes(value)} onChange={e => {
                   setFilter(e.target.checked ? [...filter, value] : filter.filter(f => f !== value))

@@ -1,11 +1,20 @@
 import { useMemo } from 'react'
 import { getItemFromLocalStorage, FOLLOWED_NOTIFICATION } from './storage'
-import { ChangeForStorage, LocalStorageItem, getPrettyDate, getPrettyTimeLength, isComment } from './common'
+import {
+  CHANGE_TYPE_TEXT,
+  COLLAPSED,
+  ChangeForStorage,
+  LocalStorageItem,
+  getPrettyDate,
+  getPrettyTimeLength,
+  isComment,
+} from './common'
 import {
   Card,
   CardHeader,
   CardMeta,
   CardBody,
+  CardNote,
   CardActions,
   Badge,
   Button,
@@ -22,7 +31,7 @@ import { redditItemUrl } from './ui/links'
 export interface ChangeRow {
   id: string | null
   action: string
-  actionVariant: 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'edited' | 'default'
+  actionVariant: FilterOption | 'default'
   observedUTC: number
   createdUTC: number
   formattedObserved: string
@@ -39,7 +48,7 @@ export interface ChangeRow {
   seenCount: number | null
 }
 
-export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'edited'
+export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'edited'
 export type FilterValue = FilterOption[]
 export type SortValue = 'observed' | 'delta' | 'created'
 
@@ -49,6 +58,7 @@ const variantFromAction = (action: string): ChangeRow['actionVariant'] => {
   if (action === 'approved') return 'approved'
   if (action === 'locked') return 'locked'
   if (action === 'unlocked') return 'unlocked'
+  if (action === CHANGE_TYPE_TEXT[COLLAPSED]) return 'collapsed'
   if (action === 'edited') return 'edited'
   return 'default'
 }
@@ -67,6 +77,7 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
   }, [row.text, row.body, row.contentType])
 
   const showPostTitle = row.contentType === 'post' && row.text
+  const isCollapsed = row.actionVariant === 'collapsed'
   const bodyIsEmpty = !rendered || rendered.trim() === '' || rendered.trim() === '<p></p>'
 
   return (
@@ -88,7 +99,8 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
         <span title={row.formattedObservedFull}>observed {row.formattedObserved}</span>
         {row.timeLength !== 'n/a' && (
           <span title={row.formattedCreated}>
-            {row.action} {row.timeLength} after creation
+            {/* When Reddit folded it isn't known, only when it was first seen so */}
+            {isCollapsed ? 'first seen collapsed' : row.action} {row.timeLength} after creation
           </span>
         )}
         {row.seenCount ? <span>seen {row.seenCount}×</span> : null}
@@ -103,6 +115,13 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
           <MdBody className="md-body" dangerouslySetInnerHTML={{ __html: rendered }} />
         )}
       </CardBody>
+
+      {isCollapsed && (
+        <CardNote>
+          Others see this comment folded in its thread and have to click to read it. You see it open, and so does anyone
+          who follows a direct link to it.
+        </CardNote>
+      )}
 
       <CardActions>
         {row.needsResolve ? (

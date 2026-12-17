@@ -60,6 +60,7 @@ export const LOCKED = 3
 export const UNLOCKED = 4
 const EDITED = 5
 export const DELETED = 6
+export const COLLAPSED = 7
 export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [REMOVED]: 'mod removed',
     [DELETED]: 'user deleted',
@@ -67,6 +68,7 @@ export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [LOCKED]: 'locked',
     [UNLOCKED]: 'unlocked',
     [EDITED]: 'edited',
+    [COLLAPSED]: 'collapsed for others',
 }
 
 export function detectIsNewReddit(): boolean {

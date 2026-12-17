@@ -162,6 +162,15 @@ describe('retry of a pending notification', () => {
         expect(pendingNow()).toBeUndefined()
     })
 
+    it('still shows one of a collapse while only those notify', async () => {
+        const off = { track: true, notify: false }
+        seed({ ...OPTIONS, removal_status: off, lock_status: off, collapse_status: { track: true, notify: true } })
+        __getSyncStorage()[keys.collapsed] = { t1_c: { ...UNSEEN } }
+        setPending(pendingFor({ count: 1, types: ['collapsed for others'], itemIds: ['t1_c'] }))
+        await quietCycle()
+        expect(created).toEqual(['1 new [collapsed for others] actions, click to view'])
+    })
+
     it.each([
         ['Mark all seen', () => markEverythingAsSeen()],
         [
@@ -241,7 +250,7 @@ describe('a refused sync save', () => {
         expect(refused).toHaveLength(1)
         expect(refused[0]).toMatch(/^\[reveddit\] sync save refused \(QUOTA_BYTES_PER_ITEM quota exceeded\): /)
         expect(refused[0]).toContain(
-            ': removed_u_someuser 20, approved_u_someuser 84, locked_u_someuser 19, unlocked_u_someuser 84, changes_u_someuser 20',
+            ': removed_u_someuser 20, approved_u_someuser 84, locked_u_someuser 19, unlocked_u_someuser 84, collapsed_u_someuser 22, changes_u_someuser 20',
         )
         // The local copy is still written
         expect(__getLocalStorage()['items_u_' + USER]).toMatchObject({ [ID]: { t: 'my comment' } })

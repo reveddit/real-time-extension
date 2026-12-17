@@ -4,7 +4,8 @@ import { dlog } from './diaglog'
 import { getRemoteMechanism, MECHANISM_OLDER_PAGES_PACE } from './news'
 import { clearRateLimitBackoff } from './storage'
 import { isRemovedItem, RedditItem } from './common'
-import { getViewer, isSignedInViewer } from './viewer'
+import { fetchHtmlAsViewer, getViewer, isSignedInViewer } from './viewer'
+import { isBlockPageByWords } from './logged-in-fetch'
 import {
     PROFILE_CONTROL_USER,
     AuthItemsMeta,
@@ -22,7 +23,7 @@ import {
     viewerCheckedLast,
     VIEWER_THREAD_FAILURES_KEY,
 } from './lookup-status'
-import { getWwwHtmlFetcher } from './www-fetcher'
+import { getWwwHtmlFetcher, httpFailure } from './www-fetcher'
 import { notePublicViewUnreadable, notePublicViewLoginWall, endPublicViewLoginWall } from './public-cookies'
 import { isLoginWallMessage } from './login-wall-config'
 import { noteRateLimited, isRateLimitedNow, readLocal, isFresh } from './request-gates'
@@ -456,4 +457,20 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
                   return result
               })
     })
+}
+
+// Reads a thread page as whoever last checked this account's items: the second
+// account, or signed out (collapse-check.ts). One request a page.
+export const getThreadFetcher = async (username: string): Promise<FetchHtml> => {
+    const viewer = viewerCheckedLast.get(username.toLowerCase()) ? await getViewer() : null
+    if (!viewer) {
+        return (await getWwwHtmlFetcher({ kind: 'collapse' })).fetchHtml
+    }
+    return async url => {
+        const { html, status } = await fetchHtmlAsViewer(url, viewer, isBlockPageByWords, true)
+        if (html === undefined) {
+            throw httpFailure(status)
+        }
+        return html
+    }
 }

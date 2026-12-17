@@ -60,9 +60,9 @@ Adds a "reveddit subscribe" item to the right-click menu on links to reddit and 
 
 NOTIFICATIONS
 
-The extension shows a notification when content the user monitors is removed, locked, unlocked or approved again, when someone the user watches has a post or comment removed, and when the user asks for a test notification.
+The extension shows a notification when content the user monitors is removed, locked, unlocked, approved again or collapsed for other readers, when someone the user watches has a post or comment removed, and when the user asks for a test notification.
 
 
 ALARMS
 
-Schedules the periodic background check of the user's Reddit content for removal and lock changes: one recurring alarm at an interval the user can set (default: every minute), so notifications arrive promptly. Its tick also refreshes the extension's small settings file, at most hourly, and once a day removes private copies past the user's chosen age, removed ones aside, or past the size limits. While the user watches anyone, a second recurring alarm, every 15 minutes, reads the newest posts and comments of watched people who are due. A one-time alarm runs only during an optional second-account sign-in: it ends a sign-in left open for 15 minutes, so the user's own login goes back.
+Schedules the periodic background check of the user's Reddit content for removals, locks and collapses: one recurring alarm at an interval the user can set (default: every minute), so notifications arrive promptly. Its tick also refreshes the extension's small settings file, at most hourly, and once a day removes private copies past the user's chosen age, removed ones aside, or past the size limits. While the user watches anyone, a second recurring alarm, every 15 minutes, reads the newest posts and comments of watched people who are due. A one-time alarm runs only during an optional second-account sign-in: it ends a sign-in left open for 15 minutes, so the user's own login goes back.

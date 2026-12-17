@@ -39,9 +39,9 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 - [ ] All checkboxes render with correct defaults
 - [ ] Change "minutes between Reddit checks" → save → reopen → value persists
-- [ ] Change removed/locked pickers (off / badge only / badge + notifications) → save → verify persistence
-- [ ] "turn off all notifications" link sets both pickers to badge only, leaves "off" pickers alone, and hides itself
-- [ ] With both pickers on "badge only": detection updates badge and history, no notification appears (including the install-time backlog notice)
+- [ ] Change the removed, locked and "your comments collapsed for others" pickers (off / badge only / badge + notifications) → save → verify persistence
+- [ ] "turn off all notifications" link sets every picker to badge only, leaves "off" pickers alone, and hides itself
+- [ ] With every picker on "badge only": detection updates badge and history, no notification appears (including the install-time backlog notice)
 - [ ] "hide subscribe" toggle works
 - [ ] "reset to defaults" restores only "minutes between Reddit checks" and "same-status count before alert"
 - [ ] Invalid interval value shows error
@@ -67,6 +67,9 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Extension detects removal — badge count increments
 - [ ] Notification appears (if notifications enabled)
 - [ ] History page shows the detected removal with correct action type
+- [ ] Post a comment in an ordinary thread → within a few checks the diagnostic log has `collapse check, whole thread: t1_… open` (a reply's says `opened at t1_…`), and that check has no login check of its own
+- [ ] The same for a reply to an older comment in a thread others are posting in: `open`, not `unknown`
+- [ ] A comment others see folded in its thread (open the thread in a private window, newest first) → one notification, "1 new [collapsed for others] actions", and a "collapsed for others" card on the history page
 
 ---
 

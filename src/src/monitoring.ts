@@ -1,4 +1,13 @@
-import { lookupItemsByID, forgetOlderPages } from './requests'
+import { lookupItemsByID, forgetOlderPages, getThreadFetcher } from './requests'
+import {
+    findsToTell,
+    findsWait,
+    getFinds,
+    isThreadReadDue,
+    noteLoginAsked,
+    readDueThread,
+    settleChecks,
+} from './collapse-check'
 import {
     lookupItemsByLoggedInUserWithAuth,
     getLoggedinUserDetailed,
@@ -30,6 +39,8 @@ import {
     appendNotificationLog,
     MAX_SYNC_STORAGE_CHANGES,
     SEEN_COUNT_DEFAULT,
+    INTERVAL_DEFAULT,
+    getCollapseStatus,
     getObjectNamesForThing,
     subscribedThings,
     getOldestDateKey,
@@ -58,6 +69,7 @@ import {
     APPROVED,
     LOCKED,
     UNLOCKED,
+    COLLAPSED,
     createNotification,
     isUserDeletedItem,
     isRemovedItem,
@@ -213,6 +225,12 @@ let cycleEndedAtMs = 0
 // When the cycle's requests began: after the start jitter, which sends nothing
 let cycleBusySinceMs = 0
 const CYCLE_OVERLAP_WINDOW_MS = 3 * 60 * 1000
+// How long a check's news waits for its thread page, with checks far enough
+// apart that a find is told in the check that makes it (collapse-check.ts)
+const THREAD_PAGE_WAIT_MS = 5000
+// This check's thread page, read and judged. Its followed items don't wait for
+// it, only its end does.
+let threadPageDone: Promise<unknown> = Promise.resolve()
 
 // What monitoring's login check last found, from a definite answer only: the
 // browser signed in to Reddit, or not. The personal archive's checks read with
@@ -306,6 +324,8 @@ export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff
         return
     }
     cycleBusySinceMs = Date.now()
+    // An earlier check's page is no reason for this one to wait
+    threadPageDone = Promise.resolve()
     chrome.storage.sync.get(undefined as any, function (storage: Record<string, any>) {
         // A read the browser failed gives the check nothing to go on
         if (!storage) {
@@ -334,6 +354,7 @@ export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff
                 }
             })
             .then(async () => {
+                await threadPageDone
                 chrome.storage.sync.set({ last_check: now })
                 endCycle()
                 dlog('cycle', '[reveddit] checkForChanges: cycle done')
@@ -373,12 +394,30 @@ const getGraceUser = async (): Promise<string | null> => {
     }
 }
 
+// The name to check under without asking Reddit who's signed in, so that the
+// request goes to a thread page instead (collapse-check.ts): the last check's
+// answer, which this check's own listing has to confirm. '' to ask.
+const getStandInUser = async (options: Record<string, any>): Promise<string> => {
+    try {
+        const { last_logged_in_user: user } = (await browser.storage.local.get({ last_logged_in_user: '' })) as any
+        if (!user || !(await isThreadReadDue(user, options)) || !(await hasRedditLoginCookie())) return ''
+        // Kept before anything goes out, so a check cut short can't be followed
+        // by another that doesn't ask. Where it can't be kept, this one asks.
+        return (await noteLoginAsked(user, false)) ? String(user) : ''
+    } catch {
+        return ''
+    }
+}
+
 // Resolves true once the user's own posts and comments were read, which lets
-// extra reads go after a 429 (request-gates.ts noteCycleDone)
-const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
+// extra reads go after a 429 (request-gates.ts noteCycleDone).
+// listingRead: the listing this check has read already, under a name it didn't
+// confirm, so now Reddit is asked who's signed in.
+const checkForChanges_loggedInUser = async (storage: Record<string, any>, listingRead?: any[]): Promise<any> => {
+    const standIn = listingRead ? '' : await getStandInUser(storage.options)
     // First get the current logged-in user — with failure class, so a broken
     // detection channel isn't mistaken for "logged out" and silently skipped.
-    return getLoggedinUserDetailed()
+    return (standIn ? Promise.resolve({ user: standIn, indeterminate: false }) : getLoggedinUserDetailed())
         .then(async (detect: LoginDetectResult) => {
             // A sign-in that began meanwhile: the listing waits for the next check
             if (await isViewerConnecting()) return
@@ -409,15 +448,17 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                 return
             }
             // A name is a definite answer, so the login check isn't being refused
-            if (!usedGrace) {
+            if (!usedGrace && !standIn) {
                 await recordLoginDetectOutcome(false)
                 await noteLoginSeen(true)
             }
+            if (!standIn) await noteLoginAsked(loggedInUser, !usedGrace)
             // Remember the last detected logged-in user for popup display without
             // extra network calls. Grace mode skips the write: it only ever
             // echoes the stored value back, and a stale echo must not refresh it.
+            // So does a check that didn't ask.
             try {
-                if (!usedGrace) {
+                if (!usedGrace && !standIn) {
                     chrome.storage.local.set({ last_logged_in_user: loggedInUser })
                 }
             } catch {
@@ -436,6 +477,8 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
             let listingRefused = false
             // The listing came back but says nothing either way
             let noNews = false
+            // It doesn't confirm the name this check didn't ask Reddit for
+            let unconfirmed: any[] | undefined
             const checkListing = async (listing: any) => {
                 const ids: string[] = []
                 const itemLookup: Record<string, any> = {}
@@ -452,6 +495,12 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                 // the browser's login while the cycle runs
                 const isTheirs = (item: any) =>
                     String((item.data || item).author).toLowerCase() === String(loggedInUser).toLowerCase()
+                if (standIn && !listing.some(isTheirs)) {
+                    dlog('auth', "[reveddit] the listing doesn't say who's signed in, so Reddit is asked after all")
+                    noNews = true
+                    unconfirmed = listing
+                    return
+                }
                 if (listing.length && !listing.some(isTheirs)) {
                     dlog('auth', "[reveddit] the listing can't be taken for the user's, so it isn't checked")
                     return
@@ -465,10 +514,24 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                     itemLookup[item.name] = item
                 })
                 processedItems = true
-                return checkForChanges_thing_byId(ids, loggedInUser, true, storage, SUBSCRIBED_FROM_NA, itemLookup)
+                return checkForChanges_thing_byId(
+                    ids,
+                    loggedInUser,
+                    true,
+                    storage,
+                    SUBSCRIBED_FROM_NA,
+                    itemLookup,
+                    null,
+                    false,
+                    !!standIn,
+                )
             }
             // Use message passing to get items from content script context
             return new Promise(resolve => {
+                if (listingRead) {
+                    resolve(listingRead)
+                    return
+                }
                 // Try to find a Reddit tab to make the request from
                 chrome.tabs.query({ url: ['*://*.reddit.com/*'] }, tabs => {
                     if (!tabs?.length) {
@@ -576,7 +639,7 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>) => {
                         await noteItemsCheck(loggedInUser, false)
                     }
                 })
-                .then(() => itemsRead)
+                .then(() => (unconfirmed ? checkForChanges_loggedInUser(storage, unconfirmed) : itemsRead))
         })
         .catch(error => {
             dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))
@@ -664,6 +727,9 @@ const checkForChanges_thing_byId = async (
     // Tests hand the lookup's answer in here, and skip the confirmation count
     preFetchedItems: any[] | null = null,
     skipConfirmationThreshold = false,
+    // This check left out its login check, so it may read one thread page
+    // (collapse-check.ts)
+    mayReadThread = false,
 ) => {
     let promise: Promise<any>
     // For user-tracked lookups, `thing` is the username — the www.reddit.com
@@ -725,15 +791,43 @@ const checkForChanges_thing_byId = async (
         if (!found) return // handle expected errors from obj
         const removal_status = storage.options.removal_status
         const lock_status = storage.options.lock_status
+        const collapse_status = getCollapseStatus(storage.options)
         const target_seen_count = storage.options.seen_count || SEEN_COUNT_DEFAULT
+        const intervalMinutes = storage.options.interval || INTERVAL_DEFAULT
         const keys = getObjectNamesForThing(thing, isUser)
         const notification = notificationName(thing, isUser)
+        // Of the person's own, what others see live in this check, and not locked
+        const liveForOthers = new Set<string>()
+        const checksCollapse = isUser && collapse_status.track
+        let threadRead: Promise<unknown> | undefined
+        if (checksCollapse) {
+            const recorded = storage[keys['removed']] || {}
+            for (const { data } of found) {
+                const result = readLookupResult(data, itemLookup[data.name], recorded[data.name])
+                if (result === 'approved' && !data.locked) liveForOthers.add(data.name)
+            }
+            // Not after a 429 of this check's own, as with its later steps
+            if (mayReadThread && !(await isRateLimitedNow())) {
+                threadRead = getThreadFetcher(thing)
+                    .then(fetchHtml => readDueThread(thing, itemLookup, liveForOthers, fetchHtml))
+                    .catch(err => dlog('feed', '[reveddit] collapse check failed:', String(err?.message || err)))
+                // The check's other news doesn't wait for it, and a find is
+                // told in the next check. With checks far apart it waits a
+                // moment, for the find to be told with it.
+                if (!findsWait(intervalMinutes)) {
+                    await Promise.race([threadRead, new Promise(r => setTimeout(r, THREAD_PAGE_WAIT_MS))])
+                }
+            }
+        }
         // Local storage is read first, so that the lists' turn below waits on
         // nothing but their re-read and their save
-        const [existingLocalStorageItems, storedOldestDate]: [any, any] = await Promise.all([
+        const [existingLocalStorageItems, storedOldestDate, finds] = (await Promise.all([
             getLocalStorageItems(thing, isUser),
             getOldestDateThreshold(thing, isUser),
-        ])
+            checksCollapse ? getFinds(thing) : null,
+        ])) as [any, any, Awaited<ReturnType<typeof getFinds>> | null]
+        // Not one to ask about any more: told of, or removed or locked since
+        let isSettled = (_id: string) => false
         const newLocalStorageItems: Record<string, any> = {}
         // The user, a reveddit page or another check may have saved while the
         // lookup ran. So what this check compares and saves is read again, into
@@ -756,6 +850,7 @@ const checkForChanges_thing_byId = async (
             const known_approved = storage[keys['approved']] || {}
             const known_locked = storage[keys['locked']] || {}
             const known_unlocked = storage[keys['unlocked']] || {}
+            const known_collapsed = (isUser && storage[keys['collapsed']]) || {}
             const changes = storage[keys['changes']] || []
             if (!isUser) {
                 itemLookup = {}
@@ -851,6 +946,42 @@ const checkForChanges_thing_byId = async (
                     ),
                 )
             }
+            if (finds) {
+                isSettled = id => [known_removed, known_locked, known_collapsed].some(known => id in known)
+                // Seen removed or locked in this check, and not told of yet
+                const isConfirming = (ids: string[], known: Record<string, any>) =>
+                    ids.some(id => !(id in known) && !isTooOld(itemLookup[id]?.created_utc, oldestDateThreshold))
+                const ids = findsToTell(finds, {
+                    live: liveForOthers,
+                    isSettled,
+                    otherNews: mergedRealtime.count > 0,
+                    confirming:
+                        (removal_status.track && isConfirming(removed, known_removed)) ||
+                        (lock_status.track && isConfirming(locked, known_locked)),
+                    intervalMinutes,
+                })
+                for (const id of ids) {
+                    const item = itemLookup[id]
+                    const observed_utc = Math.floor(finds.found[id] / 1000)
+                    known_collapsed[id] = new ItemForStorage(item.created_utc, true, item.link_id)
+                    changes.push(new ChangeForStorage({ id, observed_utc, change_type: COLLAPSED }))
+                    // Its words, for the history page, where neither removals
+                    // nor locks are tracked, which keep them
+                    if (!existingLocalStorageItems[id]) {
+                        newLocalStorageItems[id] ||= new LocalStorageItem({ item, observed_utc })
+                    }
+                }
+                const told = collapse_status.notify ? ids : []
+                mergeResult({
+                    num_changes: ids.length,
+                    realtimeChanges: {
+                        count: told.length,
+                        changeTypes: told.length ? [CHANGE_TYPE_TEXT[COLLAPSED]] : [],
+                        ids: told,
+                    },
+                    backlogCount: 0,
+                })
+            }
             console.log('[debug] post-markChanges', {
                 thing,
                 isUser,
@@ -901,7 +1032,7 @@ const checkForChanges_thing_byId = async (
                         // seen, a reveddit page) — drop it rather than retry.
                         // The badge still counts what's unseen.
                         if (
-                            (!removal_status.notify && !lock_status.notify) ||
+                            (!removal_status.notify && !lock_status.notify && !collapse_status.notify) ||
                             !pending.itemIds?.some(id => unseen.includes(id))
                         ) {
                             clearPendingNotification(notification).catch(() => {})
@@ -922,6 +1053,7 @@ const checkForChanges_thing_byId = async (
                     [keys['approved']]: known_approved,
                     [keys['locked']]: known_locked,
                     [keys['unlocked']]: known_unlocked,
+                    ...(isUser && { [keys['collapsed']]: known_collapsed }),
                 },
                 storage,
                 keys,
@@ -949,6 +1081,11 @@ const checkForChanges_thing_byId = async (
                     t: newLocalStorageItems[k]?.t?.slice(0, 60),
                 })),
         })
+        if (checksCollapse) {
+            threadPageDone = Promise.resolve(threadRead)
+                .then(() => settleChecks(thing, itemLookup, liveForOthers, isSettled))
+                .catch(() => {})
+        }
         return addLocalStorageItems(newLocalStorageItems, thing, isUser)
     })
 }

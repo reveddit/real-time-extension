@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import styled from '@emotion/styled'
 import {
+  getCollapseStatus,
   getOptions,
   INTERVAL_DEFAULT,
   SEEN_COUNT_DEFAULT,
@@ -76,6 +77,7 @@ function Options() {
   const [seenCount, setSeenCount] = useState('')
   const [removedMode, setRemovedMode] = useState<TrackMode>('off')
   const [lockedMode, setLockedMode] = useState<TrackMode>('off')
+  const [collapsedMode, setCollapsedMode] = useState<TrackMode>('off')
   const [hideSubscribe, setHideSubscribe] = useState(false)
   const [highlightOwnProfileStatus, setHighlightOwnProfileStatus] = useState(true)
   const [themeMode, setThemeModeState] = useState<ThemeMode>('auto')
@@ -108,6 +110,7 @@ function Options() {
         setSeenCount(String(opts.seen_count || SEEN_COUNT_DEFAULT))
         setRemovedMode(modeFromStatus(removal))
         setLockedMode(modeFromStatus(lock))
+        setCollapsedMode(modeFromStatus(getCollapseStatus(opts)))
         setHideSubscribe(!!opts.hide_subscribe)
         setHighlightOwnProfileStatus(opts.highlight_own_profile_status !== false)
         setLoaded(true)
@@ -198,6 +201,7 @@ function Options() {
         interval: intervalNum,
         removal_status: { track: removedMode !== 'off', notify: removedMode === 'notify' },
         lock_status: { track: lockedMode !== 'off', notify: lockedMode === 'notify' },
+        collapse_status: { track: collapsedMode !== 'off', notify: collapsedMode === 'notify' },
         hide_subscribe: hideSubscribe,
         highlight_own_profile_status: highlightOwnProfileStatus,
       },
@@ -256,8 +260,24 @@ function Options() {
             ))}
           </ModeSelect>
         </Field>
+        <Field>
+          <label>
+            your comments collapsed for others
+            <Hint>
+              Reddit can fold a comment of yours for everyone else while you see it open. New comments are checked once
+              or twice, and one in a busy thread can be missed.
+            </Hint>
+          </label>
+          <ModeSelect value={collapsedMode} onChange={e => setCollapsedMode(e.target.value as TrackMode)}>
+            {MODE_OPTIONS.map(o => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </ModeSelect>
+        </Field>
       </FieldStack>
-      {(removedMode === 'notify' || lockedMode === 'notify') && (
+      {[removedMode, lockedMode, collapsedMode].includes('notify') && (
         <LinkRow>
           <BlueLink
             href="#"
@@ -268,6 +288,7 @@ function Options() {
               // tracking the user turned off.
               if (removedMode === 'notify') setRemovedMode('badge')
               if (lockedMode === 'notify') setLockedMode('badge')
+              if (collapsedMode === 'notify') setCollapsedMode('badge')
               // And watching's (options-archive.tsx), kept in this browser and
               // written at once, as that section's controls are
               setArchiveSettings({ watchNotify: false })

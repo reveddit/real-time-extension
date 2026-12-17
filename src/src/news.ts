@@ -108,6 +108,12 @@ export const MECHANISM_PUBLIC_COOKIES = 'publicViewCookies'
 // by default. Flip to 'off' if that ever misses or misjudges removals: every
 // check reads the older pages again.
 export const MECHANISM_OLDER_PAGES_PACE = 'olderPagesPace'
+// Reading threads for the person's own comments folded for everyone else
+// (collapse-check.ts), one page at most in a check, in its login check's place.
+// On by default. Flip to 'off' if reddit refuses those pages, or folds comments
+// for some other reason: no thread is read, no comment is told of as collapsed,
+// and every check asks who's signed in again.
+export const MECHANISM_COLLAPSE_CHECK = 'collapseCheck'
 // What a page's tombstones lead the personal archive to do
 // (archive-background.ts): show a copy in place of a moderator's tombstone,
 // and drop the copy of a comment its author deleted or erased. On by default.

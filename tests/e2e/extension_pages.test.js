@@ -367,19 +367,18 @@ test.describe('Options page', () => {
         // defaulting to badge + notifications
         await expect(page.getByText('removed content', { exact: true })).toBeVisible()
         await expect(page.getByText('locked content', { exact: true })).toBeVisible()
+        await expect(page.getByText('your comments collapsed for others')).toBeVisible()
         const pickers = page.locator('select').filter({ hasText: 'badge + notifications' })
-        await expect(pickers).toHaveCount(2)
+        await expect(pickers).toHaveCount(3)
         // No reload needed: the page stays on its loading screen until the
         // background's install-time initStorage has written the defaults.
-        await expect(pickers.first()).toHaveValue('notify')
-        await expect(pickers.nth(1)).toHaveValue('notify')
-        // "turn off all notifications" macro drops both pickers to badge only,
+        for (const picker of await pickers.all()) await expect(picker).toHaveValue('notify')
+        // "turn off all notifications" macro drops every picker to badge only,
         // then hides itself
         const turnOffAll = page.getByText('turn off all notifications')
         await expect(turnOffAll).toBeVisible()
         await turnOffAll.click()
-        await expect(pickers.first()).toHaveValue('badge')
-        await expect(pickers.nth(1)).toHaveValue('badge')
+        for (const picker of await pickers.all()) await expect(picker).toHaveValue('badge')
         await expect(turnOffAll).not.toBeVisible()
 
         // Polling section with interval input

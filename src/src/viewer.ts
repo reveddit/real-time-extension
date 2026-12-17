@@ -617,6 +617,7 @@ export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount, kindOf = '
 // isn't JSON either, so isBlock tells the edge's block page
 // (logged-in-fetch.ts isBlockPageByWords). The words come with a 2xx answer,
 // where it landed with any (a login page's address, after a redirect).
+// once: one request, with no retry in the other cache mode (collapse-check.ts).
 export interface ViewerHtml extends ViewerAnswer {
     html?: string
     url?: string
@@ -625,6 +626,7 @@ export const fetchHtmlAsViewer = (
     url: string,
     viewer: ViewerAccount,
     isBlock: (response: Response) => Promise<boolean>,
+    once = false,
 ): Promise<ViewerHtml> =>
     inModes(
         url,
@@ -637,6 +639,8 @@ export const fetchHtmlAsViewer = (
                 return { ok: true, status: response.status, blocked: false, html: await response.text(), ...landed }
             }),
         () => true,
+        '',
+        once,
     )
 
 // The cache mode kept per account and kind of request, and the retry in the
@@ -648,6 +652,7 @@ const inModes = async <T extends ViewerAnswer>(
     once: (cache: RequestCache) => Promise<T | ViewerAnswer>,
     passed: (answer: T | ViewerAnswer) => boolean,
     kindOf = '',
+    noRetry = false,
 ): Promise<T | ViewerAnswer> => {
     const kind = `${viewer.token}:${kindOf}${requestKind(url)}`
     // Past the edge, whatever the resource said: keep that mode. No answer at
@@ -667,6 +672,12 @@ const inModes = async <T extends ViewerAnswer>(
     if (!first.blocked) {
         return first
     }
+    const other = (mode + 1) % LOGGED_IN_CACHE_MODES.length
+    if (noRetry) {
+        // The next one of its kind tries the other mode
+        _viewerFetchState.preferredCacheMode[kind] = other
+        return first
+    }
     const sinceDoubleBlock = Date.now() - (_viewerFetchState.doubleBlockAt[kind] ?? -Infinity)
     if (sinceDoubleBlock < 0) {
         // Dated ahead by a clock since put right: it says nothing
@@ -677,7 +688,6 @@ const inModes = async <T extends ViewerAnswer>(
     if (own !== undefined && sinceDoubleBlock >= 0 && sinceDoubleBlock < VIEWER_DOUBLE_BLOCK_MEMORY_MS) {
         return first
     }
-    const other = (mode + 1) % LOGGED_IN_CACHE_MODES.length
     const second = await once(LOGGED_IN_CACHE_MODES[other])
     keep(second, other)
     if (second.blocked) {

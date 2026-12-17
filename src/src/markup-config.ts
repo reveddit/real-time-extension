@@ -36,6 +36,11 @@ export interface MarkupConfig {
     authorDeletedAttributes: string[]
     commentPostAttributes: string[]
     commentPermalinkAttributes: string[]
+    // On <shreddit-comment> in a thread: folded for whoever the page is served
+    // to (parse_html/new.ts readCollapses), read by presence. An added name can
+    // mark more comments, which the remote switch stops (news.ts
+    // MECHANISM_COLLAPSE_CHECK).
+    collapsedAttributes: string[]
     // Classes on old reddit's words box (.usertext-body) that mark Reddit's own
     // removal of the words, which no author can type (comment-dom.ts
     // oldRedditMark). An added class marks more comments as Reddit's removal,
@@ -88,6 +93,7 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     authorDeletedAttributes: ['is-comment-deleted'],
     commentPostAttributes: ['postId'],
     commentPermalinkAttributes: ['permalink'],
+    collapsedAttributes: ['collapsed'],
     redditRemovalClasses: ['admin_takedown'],
     // The moderator round's saves (12-04): new reddit's verdict on a comment a
     // moderator removed, on its element and its action row, and old reddit's
@@ -118,6 +124,7 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     authorDeletedAttributes: 'author_deleted_attributes',
     commentPostAttributes: 'comment_post_attributes',
     commentPermalinkAttributes: 'comment_permalink_attributes',
+    collapsedAttributes: 'collapsed_attributes',
     redditRemovalClasses: 'reddit_removal_classes',
     removalMarks: 'removal_marks',
     removalClasses: 'removal_classes',

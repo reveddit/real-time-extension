@@ -431,6 +431,90 @@ export const classifyCommentPage = (
     return servedForComment ? scaffoldAbsence : 'unknown'
 }
 
+// ---------------------------------------------------------------------------
+// Whether others see a comment collapsed (folded) in its thread
+// (collapse-check.ts).
+//
+// Reddit marks it only where the comment sits among others: in its thread, or
+// on the page opened at the comment it replies to. A page opened at the comment
+// itself shows it open whatever its state, and so does its /svc fragment
+// (reddit.md, Collapsed comments, 2026-12-16). The mark is a bare attribute
+// with no reason given, the same one a comment folded for a low score carries,
+// so only the score tells the two apart.
+// ---------------------------------------------------------------------------
+
+// A thread's comments newest first, as the site's own sort menu loads them;
+// with at, the page opened at that comment. A post on a profile, whose API
+// permalink is /r/u_<name>/, has the /user/ form there (sitePermalink).
+export const buildNewestPartialUrl = (permalink: string, at = ''): string | null => {
+    const m = permalink.match(THREAD_PERMALINK_REGEX)
+    if (!m) {
+        return null
+    }
+    const thread = sitePermalink(`/r/${m[1]}/${m[2]}`)
+    const opened = at ? `/${at.replace(/^t1_/, '')}` : ''
+    return `${newReddit}/svc/shreddit/comments${thread}${opened}?sort=new&render-mode=partial`
+}
+
+// 'low': folded at a score of 0 or less, as Reddit does with any comment.
+// 'unknown': the page asked for, which doesn't say: the comment isn't on it, or
+// its fold means something else. 'unreadable': some other page.
+export type CollapseRead = 'collapsed' | 'low' | 'open' | 'unknown' | 'unreadable'
+
+// Other people's comments that must all be folded before a page is taken to
+// fold every comment, whoever wrote it
+const FOLDS_ALL_MIN = 3
+
+// What a page from buildNewestPartialUrl says of the author's comments in ids,
+// all of them on the post postId and, with at, replies to it
+export const readCollapses = (
+    html: string,
+    { postId, at = '', author, ids }: { postId: string; at?: string; author: string; ids: string[] },
+): Record<string, CollapseRead> => {
+    const { commentIdAttributes, collapsedAttributes } = getMarkupConfig()
+    const name = author.toLowerCase()
+    const reads: Record<string, CollapseRead> = {}
+    // The tree names its post, and the comment it was opened at if there's one.
+    // By their values, so that renaming either attribute changes nothing.
+    const isAskedFor = [...html.matchAll(COMMENT_TREE_TAG_REGEX)].some(m => {
+        const values = Object.values(parseAttrs(m[1]))
+        return values.includes(postId) && (values.find(value => /^t1_[a-z0-9]+$/.test(value)) || '') === at
+    })
+    const comments = [...html.matchAll(COMMENT_TAG_REGEX)].map(m => {
+        const attrs = lowercaseAttrs(m[1])
+        return {
+            ids: commentIdAttributes.map(attribute => ownAttr(attrs, attribute.toLowerCase())),
+            author: (attrs.author || '').toLowerCase(),
+            // NaN when the page gives none
+            score: parseInt(attrs.score, 10),
+            folded: collapsedAttributes.some(
+                attribute => hasBareAttr(m[1], attribute) && ownAttr(attrs, attribute.toLowerCase()) !== 'false',
+            ),
+        }
+    })
+    // A page that folds everyone's ordinary comments says nothing about this
+    // one. AutoModerator's pinned comment is folded on many threads, and the
+    // comment a page is opened at never is. Nor does a moderator's view, which
+    // folds the comments that were removed.
+    const others = comments.filter(
+        comment =>
+            comment.score > 0 &&
+            ![name, 'automoderator', ''].includes(comment.author) &&
+            !comment.author.startsWith('[') &&
+            !comment.ids.includes(at),
+    )
+    const foldsAll = others.length >= FOLDS_ALL_MIN && others.every(comment => comment.folded)
+    for (const id of ids) {
+        const own = comments.find(comment => comment.ids.includes(id))
+        if (!isAskedFor) reads[id] = 'unreadable'
+        else if (!own || own.author !== name) reads[id] = 'unknown'
+        else if (!own.folded) reads[id] = 'open'
+        else if (foldsAll || isModeratorView(html)) reads[id] = 'unknown'
+        else reads[id] = own.score <= 0 ? 'low' : 'collapsed'
+    }
+    return reads
+}
+
 // What a comment's own page says of it, for the personal archive's check
 // (archive-check.ts). The same reading as a thread page's (archive-page.ts,
 // comment-dom.ts), from the page's HTML, since Chrome's worker has no DOM:

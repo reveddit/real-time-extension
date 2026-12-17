@@ -169,6 +169,12 @@ export const CardBody = styled.div`
     font-size: 0.95em;
 `
 
+export const CardNote = styled.div`
+    margin-top: ${tokens.space.sm};
+    color: var(--text-secondary);
+    font-size: 0.85em;
+`
+
 export const CardActions = styled.div`
     display: flex;
     gap: ${tokens.space.sm};
@@ -177,7 +183,7 @@ export const CardActions = styled.div`
     border-top: 1px solid var(--border);
 `
 
-type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'edited' | 'default'
+type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'edited' | 'default'
 
 const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     removed: ['var(--removed-bg)', 'var(--removed-border)', 'var(--removed-text)'],
@@ -185,6 +191,7 @@ const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     approved: ['var(--approved-bg)', 'var(--approved-border)', 'var(--text-primary)'],
     locked: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
     unlocked: ['var(--approved-bg)', 'var(--approved-border)', 'var(--text-primary)'],
+    collapsed: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
     edited: ['var(--bg-surface-hover)', 'var(--border)', 'var(--text-primary)'],
     default: ['var(--bg-surface-hover)', 'var(--border)', 'var(--text-secondary)'],
 }

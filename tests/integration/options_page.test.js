@@ -60,12 +60,22 @@ describe('a save', () => {
             interval: 5,
             removal_status: { track: true, notify: false },
             lock_status: { track: false, notify: false },
+            collapse_status: { track: true, notify: true },
             hide_subscribe: true,
             highlight_own_profile_status: false,
         }
         const { sync, save } = await open(stored)
         await save()
         expect(sync.options).toEqual(stored)
+    })
+
+    it('takes the choice for removed content for collapsed comments where none is stored', async () => {
+        const { sync, save } = await open({
+            removal_status: { track: true, notify: false },
+            lock_status: { track: true, notify: true },
+        })
+        await save()
+        expect(sync.options.collapse_status).toEqual({ track: true, notify: false })
     })
 })
 

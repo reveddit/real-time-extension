@@ -95,9 +95,9 @@ export const fitDicts_toSyncTotal = (
 }
 
 // A save of status lists, each trimmed to fit one sync item, with the entries
-// of alongside added as they are. Approved and unlocked get only the room left
-// under the total: losing their oldest entries announces nothing, while a known
-// removal dropped from removed would be announced again.
+// of alongside added as they are. Approved, unlocked and collapsed get only the
+// room left under the total: losing their oldest entries announces nothing,
+// while a known removal dropped from removed would be announced again.
 export const fitStatusLists = (
     lists: Record<string, any>,
     storage: Record<string, any>,
@@ -109,7 +109,7 @@ export const fitStatusLists = (
         toSave[key] = trimDict_toFitSyncItem(list, MAX_SYNC_STORAGE_ITEMS_PER_OBJECT, 'c', key)
     }
     Object.assign(toSave, alongside)
-    return fitDicts_toSyncTotal(toSave, storage, [keys['approved'], keys['unlocked']], 'c')
+    return fitDicts_toSyncTotal(toSave, storage, [keys['approved'], keys['unlocked'], keys['collapsed']], 'c')
 }
 
 // For the diagnostic log's header: how full sync storage is, and its largest
@@ -143,15 +143,20 @@ const trackTypes: Record<string, any[] | Record<string, any>> = {
 
 const getObjectName = (type: string, thing: string, isUser: boolean): string => type + (isUser ? '_u_' : '_') + thing
 
+// An account's lists hold its comments found collapsed for everyone else too
+// (collapse-check.ts). Nobody else's comments are checked for that.
+const userTrackTypes: typeof trackTypes = { ...trackTypes, collapsed: {} }
+const trackTypesFor = (isUser: boolean) => (isUser ? userTrackTypes : trackTypes)
+
 const addTrackTypes = (object: Record<string, any>, thing: string, isUser = true) => {
-    Object.keys(trackTypes).forEach(type => {
-        object[getObjectName(type, thing, isUser)] = trackTypes[type]
+    Object.entries(trackTypesFor(isUser)).forEach(([type, empty]) => {
+        object[getObjectName(type, thing, isUser)] = empty
     })
 }
 
 export const getObjectNamesForThing = (thing: string, isUser = true): Record<string, string> => {
     const names: Record<string, string> = {}
-    Object.keys(trackTypes).forEach(type => {
+    Object.keys(trackTypesFor(isUser)).forEach(type => {
         names[type] = getObjectName(type, thing, isUser)
     })
     return names
@@ -198,6 +203,7 @@ const getStorageInit = () => {
             seen_count: SEEN_COUNT_DEFAULT,
             removal_status: { track: true, notify: true },
             lock_status: { track: true, notify: true },
+            collapse_status: { track: true, notify: true },
             highlight_own_profile_status: true,
         },
         last_check: null,
@@ -633,6 +639,7 @@ export const getIDs_thing = (thing: string, isUser: boolean, storage: Record<str
     const keys = getObjectNamesForThing(thing, isUser)
     if (track_removal) types.push(keys['removed'], keys['approved'])
     if (track_lock) types.push(keys['locked'], keys['unlocked'])
+    if (isUser && getCollapseStatus(options).track) types.push(keys['collapsed'])
 
     types.forEach(type => {
         const storageType = storage[type] || {}
@@ -723,16 +730,28 @@ export const getAllChanges = (callback: (changesByUser: Record<string, any[]>) =
     })
 }
 
+// What's chosen for the person's own comments collapsed for others. With
+// nothing stored, as after the update that brought the choice, it goes by the
+// one for removed content, so no one who turned notifications off gets these.
+export const getCollapseStatus = (options: Record<string, any>): { track: boolean; notify: boolean } => {
+    const { track, notify } = options?.collapse_status || options?.removal_status || {}
+    return { track: track !== false, notify: notify !== false }
+}
+
 // Per-type notification eligibility: a change type can produce system
 // notifications only when it is both tracked and notify-enabled. Track alone
 // still records changes for the badge and history. Missing settings default
 // to enabled, matching the stored defaults.
-export const getNotifyFlags = (options: Record<string, any>): { removal: boolean; lock: boolean } => {
+export const getNotifyFlags = (
+    options: Record<string, any>,
+): { removal: boolean; lock: boolean; collapse: boolean } => {
     const removal = (options || {}).removal_status || {}
     const lock = (options || {}).lock_status || {}
+    const collapse = getCollapseStatus(options)
     return {
         removal: removal.track !== false && removal.notify !== false,
         lock: lock.track !== false && lock.notify !== false,
+        collapse: collapse.track && collapse.notify,
     }
 }
 
@@ -861,13 +880,15 @@ export const getRateLimitBackoffRemainingMs = (): Promise<number> =>
 // options so a quiet extension isn't mistaken for a broken one.
 export const getTestNotificationMessage = (options: Record<string, any>): string => {
     const flags = getNotifyFlags(options)
-    const base = 'If you see this, notifications are working.'
-    if (!flags.removal && !flags.lock) {
-        return 'If you see this, notifications are working, but notifications for removed and locked content are turned off in options.'
-    }
-    if (!flags.removal) return base + ' Note: notifications for removed content are turned off in options.'
-    if (!flags.lock) return base + ' Note: notifications for locked content are turned off in options.'
-    return base
+    const off = [flags.removal ? '' : 'removed', flags.lock ? '' : 'locked', flags.collapse ? '' : 'collapsed'].filter(
+        Boolean,
+    )
+    if (!off.length) return 'If you see this, notifications are working.'
+    const which = off.length > 1 ? `${off.slice(0, -1).join(', ')} and ${off[off.length - 1]}` : off[0]
+    const note = `notifications for ${which} content are turned off in options.`
+    return off.length === Object.keys(flags).length
+        ? `If you see this, notifications are working, but ${note}`
+        : `If you see this, notifications are working. Note: ${note}`
 }
 
 // NEW on the toolbar icon once an update brings a release announced by it
