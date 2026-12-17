@@ -199,12 +199,21 @@ interface KeptStretches {
 // Who is watched now, by their names lowercased, and which of them are paused,
 // whose posts and comments no page or read keeps anew until the pause ends,
 // while a page that shows one kept from before it renews its copy as anyone's
-// (Step 4's "When Reddit stops showing them")
+// (Step 4's "When Reddit stops showing them"). Those paused where Reddit's
+// answer didn't say it was them (copiesStay, archive-watch.ts pause) have what
+// pages show of theirs kept as anyone's, marked as any watched person's (the
+// user, 12-17: "keep them"), though no read of the watch keeps anew while
+// they're paused, nor their profile page (archive-background.ts profileKept).
 export interface WatchMarks {
     watched: ReadonlySet<string>
     paused: ReadonlySet<string>
+    copiesStay: ReadonlySet<string>
 }
-const NO_MARKS: WatchMarks = { watched: new Set(), paused: new Set() }
+const NO_MARKS: WatchMarks = { watched: new Set(), paused: new Set(), copiesStay: new Set() }
+// One that keeping takes nothing new of: paused, but for a page's where their
+// copies stay
+const keepsNoneOf = (marks: WatchMarks, authorKey: string, from: CommentSource | PostSource) =>
+    marks.paused.has(authorKey) && (from === 'watch' || !marks.copiesStay.has(authorKey))
 
 const communityOf = (kept: Pick<KeptComment, 'subreddit'> & { community?: string }) =>
     kept.community ?? kept.subreddit.toLowerCase()
@@ -428,9 +437,9 @@ const applyChanges = async (threads: IDBObjectStore, changes: Map<string, Thread
 // each, as it does a check's unknown answer. With the titles of the threads
 // the page showed, each kept on its thread's record if it has none. A watched
 // person's carries the mark (marks), which stays; a paused person's isn't
-// kept anew, while one of theirs kept from before the pause is read as
-// anyone's, so a known removal read live again is back. Returns how many it
-// kept.
+// kept anew, but from a page where their copies stay (keepsNoneOf), while one
+// of theirs kept from before the pause is read as anyone's, so a known removal
+// read live again is back. Returns how many it kept.
 export const keepComments = (
     comments: PageComment[],
     titles = new Map<string, string>(),
@@ -456,7 +465,7 @@ export const keepComments = (
             // Never read on its thread page so far
             const pageOnly = !was || bare || !!was.listingOnly || !!was.profileOnly
             const authorKey = authorKeyOf(words.author, bare ? undefined : was)
-            if (marks.paused.has(authorKey) && (!was || bare)) continue
+            if (keepsNoneOf(marks, authorKey, from) && (!was || bare)) continue
             const record: KeptComment = {
                 id: comment.id,
                 post: comment.post,
@@ -523,7 +532,7 @@ export const keepComments = (
 // background read while watching its author ('watch') changes none of these
 // for a post a page read, as for a comment. A watched person's carries the
 // mark, as a comment's, and a paused person's isn't kept anew, as a
-// comment's. Returns how many it kept.
+// comment's (keepsNoneOf). Returns how many it kept.
 export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks = NO_MARKS): Promise<number> =>
     inTransaction('readwrite', async (_comments, _threads, _stretches, store, totals) => {
         let kept = 0
@@ -545,7 +554,7 @@ export const keepPosts = (posts: PagePost[], from: PostSource, marks: WatchMarks
             // Never read on its thread page so far
             const pageOnly = !was || !!was.listingOnly || !!was.profileOnly
             const authorKey = authorKeyOf(author, was)
-            if (marks.paused.has(authorKey) && !was) continue
+            if (keepsNoneOf(marks, authorKey, from) && !was) continue
             const record: KeptPost = {
                 id: post.id,
                 subreddit,

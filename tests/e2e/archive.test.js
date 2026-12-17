@@ -2277,10 +2277,10 @@ test.describe('watching a person', () => {
         await expect(
             page.getByText(
                 "Reddit's list of u/SomeOne's posts or comments was missing or empty at the last read, so watching " +
-                    'is paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, ' +
-                    'and watching goes on once the list is back. Removals found stay, though one they delete later ' +
-                    'may still show. Anything else of theirs kept in this browser stays for the days you chose in ' +
-                    'options.',
+                    'is paused. Reveddit Real-Time tries again 1 to 4 times a day, and watching goes on once the list ' +
+                    'is back. Meanwhile, their posts and comments you read in threads and communities are still ' +
+                    'kept. Removals found stay, though one they delete later may still show. Anything else of theirs ' +
+                    'kept in this browser stays for the days you chose in options.',
             ),
         ).toBeVisible()
         await expect(page.getByRole('button', { name: 'Start again' })).toBeVisible()

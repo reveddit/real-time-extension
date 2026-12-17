@@ -675,10 +675,10 @@ export const watchConfirmText = (name: string) =>
     'everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept only in this ' +
     'browser and shown only once moderators or Reddit remove them. One they delete themselves is deleted from ' +
     'this browser too, once Reveddit Real-Time finds out. ' +
-    `If Reddit stops showing u/${name}'s profile, watching pauses, keeping nothing more, and Reveddit Real-Time ` +
-    'tries again 1 to 4 times a day. The removals found stay, and the rest stays for the days you chose in ' +
-    'options. If Reddit shows that one of you blocked the other, the rest is deleted, and watching pauses ' +
-    'until you start again.'
+    `If Reddit stops showing u/${name}'s profile, watching pauses and Reveddit Real-Time tries again 1 to 4 ` +
+    'times a day, while their posts and comments you read in threads and communities are still kept. The ' +
+    'removals found stay, and the rest stays for the days you chose in options. If Reddit shows that one of you ' +
+    'blocked the other, the rest is deleted, and watching pauses, keeping nothing more, until you start again.'
 // The popup's own confirmation, in short (the user's ask, 12-09), the whole
 // of it a link away on the removals page, which the link menu still opens
 export const WATCH_CONFIRM_SHORT_TEXT =
@@ -689,14 +689,16 @@ export const WATCH_CONFIRM_SHORT_TEXT =
 // (copiesStay, archive-watch.ts pause), it says what was wrong with it and no
 // more, as their profile may well show, and one of their two lists may have
 // come; how often they're tried again, a day or 6 hours after the last try;
-// and what becomes of any copy of theirs still here, as more may be found
-// removed on a page, and "Forget their copies" takes all.
+// that pages other than their profile still keep theirs (archive-store.ts
+// WatchMarks); and what becomes of any copy of theirs still here, as more may
+// be found removed on a page, and "Forget their copies" takes all.
 export const watchPausedText = (name: string, copiesStay = false) =>
     copiesStay
         ? `Reddit's list of u/${name}'s posts or comments was missing or empty at the last read, so watching is ` +
-          'paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, and watching ' +
-          'goes on once the list is back. Removals found stay, though one they delete later may still show. ' +
-          'Anything else of theirs kept in this browser stays for the days you chose in options.'
+          'paused. Reveddit Real-Time tries again 1 to 4 times a day, and watching goes on once the list is back. ' +
+          'Meanwhile, their posts and comments you read in threads and communities are still kept. Removals found ' +
+          'stay, though one they delete later may still show. Anything else of theirs kept in this browser stays ' +
+          'for the days you chose in options.'
         : `Reddit doesn't show u/${name}'s profile now. The removals found before stay, though one they delete ` +
           'later may still show. Everything else of theirs kept in this browser was deleted, and nothing more is ' +
           'kept until you start again.'

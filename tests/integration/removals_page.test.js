@@ -823,10 +823,11 @@ describe('the people watched', () => {
                 'an hour for everyone you watch, and fewer when Reddit pushes back. Their posts and comments are kept ' +
                 'only in this browser and shown only once moderators or Reddit remove them. One they delete ' +
                 'themselves is deleted from this browser too, once Reveddit Real-Time finds out. ' +
-                "If Reddit stops showing u/AskAnswerer's profile, watching pauses, keeping nothing more, and " +
-                'Reveddit Real-Time tries again 1 to 4 times a day. The removals found stay, and the rest stays for the ' +
-                'days you chose in options. If Reddit shows that one of you blocked the other, the rest is deleted, ' +
-                'and watching pauses until you start again.' +
+                "If Reddit stops showing u/AskAnswerer's profile, watching pauses and Reveddit Real-Time tries again " +
+                '1 to 4 times a day, while their posts and comments you read in threads and communities are still ' +
+                'kept. The removals found stay, and the rest stays for the days you chose in options. If Reddit shows ' +
+                'that one of you blocked the other, the rest is deleted, and watching pauses, keeping nothing more, ' +
+                'until you start again.' +
                 'cancelwatch',
         )
         answerDialog('cancel')
@@ -934,9 +935,10 @@ describe('the people watched', () => {
             'whose copies stay',
             { copiesStay: true },
             "Reddit's list of u/someone's posts or comments was missing or empty at the last read, so watching is " +
-                'paused and nothing more of theirs is kept. Reveddit Real-Time tries again 1 to 4 times a day, and ' +
-                'watching goes on once the list is back. Removals found stay, though one they delete later may still ' +
-                'show. Anything else of theirs kept in this browser stays for the days you chose in options.',
+                'paused. Reveddit Real-Time tries again 1 to 4 times a day, and watching goes on once the list is ' +
+                'back. Meanwhile, their posts and comments you read in threads and communities are still kept. ' +
+                'Removals found stay, though one they delete later may still show. Anything else of theirs kept in ' +
+                'this browser stays for the days you chose in options.',
         ],
         [
             'whose copies went',

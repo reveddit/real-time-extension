@@ -1056,7 +1056,7 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
 }
 
 // A person Reddit no longer shows is paused: listed still, counted in the 10,
-// with their state line, and nothing of theirs kept. A listing that's missing,
+// with their state line. A listing that's missing,
 // refused or empty doesn't say it's them: Reddit answered 404 for everyone
 // when it closed its feeds (11-13), and an empty profile can be Reddit
 // removing all they wrote (review-0601 W1). So there every copy of theirs
@@ -1074,7 +1074,8 @@ const readDue = async (person: WatchedPerson, left: number, resetAt: number) => 
 // says; and no page's own check reads a copy kept only while watching them
 // (archive-messages.ts ofPausedWatch). Only the watch that was read, in the
 // turn that pauses it, with the archive still on; keeping takes nothing new
-// of a paused person's from then on (archive-store.ts WatchMarks).
+// of a paused person's from then on, but what pages show of theirs where their
+// copies stay (archive-store.ts WatchMarks).
 const pause = async (
     person: WatchedPerson,
     stillWanted: () => Promise<boolean>,

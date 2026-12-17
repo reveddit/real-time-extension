@@ -2,9 +2,10 @@
 // as the background keeps it: the list in local storage, never sync storage,
 // 10 at most and never the person signed in; the mark every copy of theirs
 // takes, at the watch's start and as it's kept, which stays after the watch
-// stops; nothing of a paused person's kept anew from any page, while their
-// copies kept from before the pause are read as anyone's; their profile pages
-// kept whatever the profiles switch says; a stop that deletes only the copies
+// stops; nothing of a person paused at a block kept anew from any page, while
+// one paused with their copies staying has what pages show of theirs kept, but
+// for their profile page, and copies kept from before either pause are read as
+// anyone's; their profile pages kept whatever the profiles switch says; a stop that deletes only the copies
 // kept only while watching; and forgetting a person's copies. Who may ask is
 // the identity rule's (rule_archive_identity.test.js), and the page that asks
 // is removals_page.test.js's.
@@ -24,6 +25,7 @@ import {
     _resetArchiveBackground,
     keepUnderCap,
     pruneArchiveDaily,
+    watchMarks,
 } from '../../src/src/archive-background'
 import {
     archiveUsage,
@@ -340,23 +342,30 @@ describe('the mark on a watched person’s copies', () => {
     })
 })
 
-// Paused at a block, or where the answer didn't say it was them, whose copies stay
+// Paused at a block, or where the answer didn't say it was them, whose copies
+// stay, and what pages show of theirs too (the user, 12-17: "keep them")
 describe.each([
-    ['at a block', {}],
-    ['with their copies staying', { copiesStay: true }],
-])('a person paused %s', (_, why) => {
+    ['at a block', {}, false],
+    ['with their copies staying', { copiesStay: true }, true],
+])('a person paused %s', (_, why, keeps) => {
     beforeEach(() =>
         browserMock.storage.local.set({
             archive_watched: [{ name: 'SomeOne', since: NOW - HOUR, paused: NOW - 1000, ...why }],
         }),
     )
 
-    it('has nothing kept from a thread page, a comment page, a page of posts or a profile page, while the rest is kept', async () => {
+    it('has theirs kept from a thread page, a comment page and a page of posts only where their copies stay, marked, and never from their profile page', async () => {
         await fromThread([comment('t1_a'), comment('t1_o', { author: 'other' })])
         await fromListing([comment('t1_l', { post: 't3_l' }), comment('t1_m', { post: 't3_l', author: 'other' })])
         await fromNewPosts([post('t3_p'), post('t3_q', { author: 'other' })])
-        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_m', 't1_o'])
-        expect(Object.keys(await stored('posts'))).toEqual(['t3_q'])
+        const theirs = keeps ? ['t1_a', 't1_l'] : []
+        const comments = await stored('comments')
+        expect(Object.keys(comments).sort()).toEqual([...theirs, 't1_m', 't1_o'])
+        for (const id of theirs) expect(comments[id].watched).toBe(true)
+        expect(comments.t1_m.watched).toBeUndefined()
+        const posts = await stored('posts')
+        expect(Object.keys(posts).sort()).toEqual(keeps ? ['t3_p', 't3_q'] : ['t3_q'])
+        if (keeps) expect(posts.t3_p.watched).toBe(true)
         // Their profile page isn't kept, even with the profiles switch on
         await browserMock.storage.local.set({ [ARCHIVE_SETTINGS_KEY]: { on: true, days: 30, resetAt: 0, profiles: true } })
         _resetArchiveBackground()
@@ -366,14 +375,43 @@ describe.each([
             profile: false,
         })
         expect(await fromProfile([comment('t1_f', { post: 't3_f' })])).toEqual({ ok: false, error: 'off' })
-        expect(Object.keys(await stored('comments')).sort()).toEqual(['t1_m', 't1_o'])
+        expect(Object.keys(await stored('comments')).sort()).toEqual([...theirs, 't1_m', 't1_o'])
+    })
+
+    it('has their post kept from its thread page and from a hot page only where their copies stay', async () => {
+        await background.send(
+            { action: 'archive-save', comments: [], posts: [post(POST)], post: POST },
+            tabSender(THREAD),
+        )
+        await background.send(
+            {
+                action: 'archive-posts-save',
+                community: 'pics',
+                from: 'ranked',
+                posts: [post('t3_h'), post('t3_o', { author: 'other' })],
+            },
+            tabSender('/r/pics/hot/'),
+        )
+        const posts = await stored('posts')
+        expect(Object.keys(posts).sort()).toEqual(keeps ? [POST, 't3_h', 't3_o'] : ['t3_o'])
+        if (keeps) expect([posts[POST].watched, posts.t3_h.watched]).toEqual([true, true])
+    })
+
+    // A try reads them, which takes the pause off first (archive-watch.ts
+    // readPerson), so a read of the watch never keeps while they're paused
+    it('keeps nothing new of theirs from a read of the watch', async () => {
+        const marks = await watchMarks()
+        expect(await keepComments([comment('t1_w')], new Map(), 'watch', marks)).toBe(0)
+        expect(await keepPosts([post('t3_w')], 'watch', marks)).toBe(0)
+        expect(await stored('comments')).toEqual({})
+        expect(await stored('posts')).toEqual({})
     })
 
     // A pause keeps their known removals (W1 of review-0601, the user's pick,
     // 12-08), which pages read as anyone's: one shown live again is back, one
     // a read from before the removal shows stays removed, and nothing new of
-    // theirs is kept
-    it('reads their known removals kept from before the pause as anyone’s, keeping nothing new', async () => {
+    // theirs is kept at a block
+    it('reads their known removals kept from before the pause as anyone’s', async () => {
         const removedAt = NOW - HOUR / 2
         await keepComments([comment('t1_r', { seen: NOW - HOUR }), comment('t1_s', { seen: NOW - HOUR })])
         await showCopies(POST, ['t1_r', 't1_s'], removedAt, 'thread')
@@ -382,12 +420,12 @@ describe.each([
         await fromThread([comment('t1_r'), comment('t1_s', { seen: NOW - HOUR }), comment('t1_n')])
         await fromNewPosts([post('t3_r'), post('t3_n')])
         const comments = await stored('comments')
-        expect(Object.keys(comments).sort()).toEqual(['t1_r', 't1_s'])
+        expect(Object.keys(comments).sort()).toEqual(keeps ? ['t1_n', 't1_r', 't1_s'] : ['t1_r', 't1_s'])
         expect(comments.t1_r).not.toHaveProperty('removedAt')
         expect(comments.t1_r.readAt).toBe(NOW - 1000)
         expect(comments.t1_s).toMatchObject({ removedAt, how: 'thread' })
         const posts = await stored('posts')
-        expect(Object.keys(posts)).toEqual(['t3_r'])
+        expect(Object.keys(posts).sort()).toEqual(keeps ? ['t3_n', 't3_r'] : ['t3_r'])
         expect(posts.t3_r).not.toHaveProperty('removedAt')
     })
 

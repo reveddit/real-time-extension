@@ -1543,7 +1543,10 @@ const isMe = async (name: string) => {
 }
 // Whether a person's profile page is kept: with the profiles switch on, or
 // while they're watched whatever it says (Step 4's "Three ways in"); never
-// while they're paused, nor the person's own, nor with the remote switch off
+// while they're paused, even where their copies stay and other pages keep
+// theirs, as the page also judges their copies, and checks one kept only
+// while watching them (ofPausedWatch); nor the person's own, nor with the
+// remote switch off
 const profileKept = async (owner: string, settingsNow: ArchiveSettings) => {
     if (!settingsNow.on || (await isMe(owner))) return false
     if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false)) return false
@@ -1570,9 +1573,12 @@ const watchedNames = async () => (await readWatched()).map(person => person.name
 // Whose copies keeping marks, and whose it skips (archive-store.ts WatchMarks)
 export const watchMarks = async (): Promise<WatchMarks> => {
     const people = await readWatched()
+    const named = (which: (person: WatchedPerson) => boolean) =>
+        new Set(people.filter(which).map(person => person.name.toLowerCase()))
     return {
-        watched: new Set(people.map(person => person.name.toLowerCase())),
-        paused: new Set(people.filter(person => person.paused).map(person => person.name.toLowerCase())),
+        watched: named(() => true),
+        paused: named(person => !!person.paused),
+        copiesStay: named(person => !!person.paused && !!person.copiesStay),
     }
 }
 
