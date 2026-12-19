@@ -73,10 +73,24 @@ const getPinInstructions = (): string => {
   return 'Click the puzzle piece icon in the toolbar, then pin reveddit real-time.'
 }
 
-export function FullWelcomeBanner({ currentUser, onDismiss }: { currentUser: string | null; onDismiss: () => void }) {
+// "Active" only while no warning stands, as checks may have stopped
+function Heading({ currentUser, warning }: { currentUser: string | null; warning: boolean }) {
+  if (!warning) return <h2>Monitoring is active{currentUser ? ` for u/${currentUser}` : ''}</h2>
+  return <h2>{currentUser ? `Monitoring u/${currentUser}` : 'Monitoring your posts and comments'}</h2>
+}
+
+export function FullWelcomeBanner({
+  currentUser,
+  warning,
+  onDismiss,
+}: {
+  currentUser: string | null
+  warning: boolean
+  onDismiss: () => void
+}) {
   return (
     <WelcomeBanner>
-      <h2>Monitoring is active{currentUser ? ` for u/${currentUser}` : ''}</h2>
+      <Heading currentUser={currentUser} warning={warning} />
       <p>
         reveddit real-time is now watching your Reddit comments and posts. You'll be notified whenever content is
         removed by moderators, reapproved, locked, unlocked, or collapsed for others.
@@ -108,10 +122,10 @@ export function FullWelcomeBanner({ currentUser, onDismiss }: { currentUser: str
   )
 }
 
-export function SlimWelcomeBanner({ currentUser }: { currentUser: string | null }) {
+export function SlimWelcomeBanner({ currentUser, warning }: { currentUser: string | null; warning: boolean }) {
   return (
     <WelcomeBanner>
-      <h2>Monitoring is active{currentUser ? ` for u/${currentUser}` : ''}</h2>
+      <Heading currentUser={currentUser} warning={warning} />
       <p>
         No removed or changed content has been observed yet. You'll be notified when any of your comments or posts are
         removed by moderators.

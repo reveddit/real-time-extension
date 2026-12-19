@@ -8,7 +8,8 @@ import {
 } from './storage'
 import { ChangeForStorage } from './common'
 import { mountPage } from './ui/global'
-import { Page } from './ui/components'
+import { Page, MessageBanner } from './ui/components'
+import { useDiagStatus } from './diag-status'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { isViewerConnecting } from './viewer'
@@ -125,6 +126,9 @@ function History() {
   const [notifLog, setNotifLog] = useState<NotificationLogEntry[]>([])
   const [logOpen, setLogOpen] = useState(false)
   const logSectionRef = useRef<HTMLDivElement>(null)
+  // A warning stands (error_status): checks may have stopped
+  const [warning, setWarning] = useState(false)
+  const diagStatus = useDiagStatus()
 
   // The first scan is done once a check has read the user's items, or, with
   // nobody signed in to Reddit, once a check has run: a check whose lookup
@@ -140,8 +144,9 @@ function History() {
   }, [])
 
   const loadData = useCallback(() => {
-    chrome.storage.local.get(['last_logged_in_user'], result => {
+    chrome.storage.local.get(['last_logged_in_user', 'error_status'], result => {
       setCurrentUser(result?.last_logged_in_user || null)
+      setWarning(!!result?.error_status)
     })
     refreshScanDone()
     getAllChanges(changesByUser => {
@@ -183,6 +188,9 @@ function History() {
       }
       if (area === 'local' && changes.notification_log) {
         setNotifLog(changes.notification_log.newValue || [])
+      }
+      if (area === 'local' && changes.error_status) {
+        setWarning(!!changes.error_status.newValue)
       }
     }
     chrome.storage.onChanged.addListener(onChange)
@@ -244,8 +252,15 @@ function History() {
 
   return (
     <Page>
+      {/* What the toolbar icon's ! says. The popup says why. */}
+      {warning && (
+        <MessageBanner variant="warning">
+          ⚠ Your posts and comments may not be checked right now. Click the extension&apos;s icon in your toolbar to
+          see why.
+        </MessageBanner>
+      )}
       {showFullBanner ? (
-        <FullWelcomeBanner currentUser={currentUser} onDismiss={dismissBanner} />
+        <FullWelcomeBanner currentUser={currentUser} warning={warning} onDismiss={dismissBanner} />
       ) : (
         <ShowWelcomeLink onClick={() => { localStorage.removeItem('history_banner_dismissed'); setBannerDismissed(false) }}>
           show welcome message
@@ -259,6 +274,7 @@ function History() {
           setTimeout(() => logSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 50)
         }}>notification log</NotifLogLink>
       </TitleBar>
+      {diagStatus && <StatusLine>{diagStatus}</StatusLine>}
       <PageHeader>
         <Controls>
           <ControlGroup>
@@ -292,7 +308,7 @@ function History() {
       ) : (
         <>
           {showSlimBanner && (
-            <SlimWelcomeBanner currentUser={currentUser} />
+            <SlimWelcomeBanner currentUser={currentUser} warning={warning} />
           )}
           {!showSlimBanner && changes.length === 0 && !initialScanDone && (
             <Empty>
@@ -326,6 +342,12 @@ const TitleBar = styled.div`
     align-items: baseline;
     justify-content: space-between;
     margin-bottom: ${tokens.space.sm};
+`
+// The popup's line, as when the last check was
+const StatusLine = styled.div`
+    font-size: 0.85em;
+    color: var(--text-secondary);
+    margin-bottom: ${tokens.space.md};
 `
 const NotifLogLink = styled.button`
     background: none;

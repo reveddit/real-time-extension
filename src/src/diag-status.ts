@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
-// One status line shared by the popup and the options page: answers "is it
-// still checking?" without a diagnostic log. Times come from the background's
+// One status line shared by the popup, the options page and History: answers
+// "is it still checking?" without a diagnostic log. Times come from the background's
 // get-diag-status handler (last_check in seconds, the alarm's next fire in ms).
 export interface DiagStatus {
     backoffRemainingMs?: number

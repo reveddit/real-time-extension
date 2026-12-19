@@ -80,6 +80,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] "removed" actions have correct styling
 - [ ] Comment links navigate to the correct Reddit thread
 - [ ] Post links navigate to the correct Reddit submission
+- [ ] Under the title, the popup's status line (last check, next); while a warning is up, a yellow line at the top points to the icon, and the welcome reads "Monitoring u/NAME" without "is active"
 
 ---
 

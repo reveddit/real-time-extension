@@ -3,9 +3,13 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { REMOVED } from '../../src/src/common'
 import { openPage } from '../mocks/extension-page.js'
+
+// React runs a page's last effects in a task of its own: let it, before the
+// next test's start takes the page's window away under it
+afterEach(() => new Promise(resolve => setTimeout(resolve, 20)))
 
 const openHistory = (sync, local) =>
     openPage(
@@ -99,5 +103,50 @@ describe('the welcome banner', () => {
         await vi.waitFor(() => expect(page.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
         page.storageChanged({ personal_archive: { newValue: page.__getLocalStorage().personal_archive } }, 'local')
         await vi.waitFor(() => expect(invite(page.document).textContent).toContain("It's on."))
+    })
+})
+
+// What the toolbar icon's ! says, where a person looks for their removals
+describe('a warning about checks', () => {
+    const WARNING_LINE =
+        "⚠ Your posts and comments may not be checked right now. Click the extension's icon in your toolbar to see why."
+    const openWith = (local, status = {}) =>
+        openPage(
+            () => {
+                globalThis.window.location = { search: '' }
+                vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+                chrome.runtime.sendMessage = (message, callback) =>
+                    callback?.(message.action === 'get-diag-status' ? status : undefined)
+                return import('../../src/src/history.tsx')
+            },
+            { user_subscriptions: {}, other_subscriptions: {} },
+            local,
+        )
+    const heading = document => document.querySelector('h2')?.textContent
+
+    it('stands first while a warning does, and the welcome says monitoring, not active', async () => {
+        const page = await openWith({ last_logged_in_user: 'alice', error_status: 'checks_failing' })
+        await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring u/alice'))
+        const all = Array.from(page.document.querySelectorAll('*'))
+        const line = all.find(element => element.textContent === WARNING_LINE)
+        expect(all.indexOf(line)).toBeLessThan(all.indexOf(page.document.querySelector('h2')))
+
+        page.storageChanged({ error_status: { oldValue: 'checks_failing' } }, 'local')
+        await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring is active for u/alice'))
+        expect(page.document.body.textContent).not.toContain(WARNING_LINE)
+    })
+
+    it('with nobody signed in, the welcome says what it monitors', async () => {
+        const { document } = await openWith({ error_status: 'checks_failing' })
+        await vi.waitFor(() => expect(heading(document)).toBe('Monitoring your posts and comments'))
+    })
+
+    it('says under the title when the last good check was, as the popup does', async () => {
+        const at = new Date(2026, 11, 17, 14, 14).getTime()
+        const { document } = await openWith(
+            { last_logged_in_user: 'alice', error_status: 'checks_failing' },
+            { itemsCheckedAt: at, itemsFailingSince: at + 60000 },
+        )
+        await vi.waitFor(() => expect(document.body.textContent).toContain('last good check Dec 17, '))
     })
 })
