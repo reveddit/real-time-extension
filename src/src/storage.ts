@@ -4,7 +4,6 @@ import {
     LocalStorageItem,
     sortDict_by_numberValuedAttribute,
     trimDict_by_numberValuedAttribute,
-    setWarningBadge,
     isPlaceholderText,
     setAlarm,
     ALARM_NAME,
@@ -925,6 +924,18 @@ export const clearNewBadge = async () => {
         if (!(await browser.storage.local.get(NEW_BADGE))[NEW_BADGE]) return
         await browser.storage.local.remove(NEW_BADGE)
         updateBadgeUnseenCount()
+    } catch {
+        /* ignored */
+    }
+}
+
+export const setWarningBadge = (errorStatus?: string) => {
+    try {
+        actionApi().setBadgeText({ text: '!' })
+        actionApi().setBadgeBackgroundColor({ color: '#ffcc00' })
+        if (errorStatus) {
+            chrome.storage.local.set({ error_status: errorStatus })
+        }
     } catch {
         /* ignored */
     }

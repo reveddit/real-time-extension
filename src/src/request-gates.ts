@@ -1,13 +1,13 @@
 import browser from 'webextension-polyfill'
 import { CAPABILITY_REST_KEY, getRemoteMechanism, resolveMechanismDisabled } from './news'
 import { dlogSummary, dlog } from './diaglog'
-import { setWarningBadge } from './common'
 import {
     recordRateLimitHit,
     getRateLimitBackoffRemainingMs,
     getRateLimitHits,
     CLEAN_CYCLE_KEY,
     EXTRAS_HALVED_MS,
+    setWarningBadge,
 } from './storage'
 import { isRateLimitError } from './parse_html/common'
 import { oneAtATime } from './one-at-a-time'

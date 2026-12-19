@@ -1,13 +1,8 @@
 import { ViewerAccount, fetchJsonAsViewer, installViewerHeaderRule, checkViewerIdentity } from './viewer'
 import { dlog, dlogSummary } from './diaglog'
 import { fullnameValue } from './parse_html/new'
-import {
-    isViewerBlockedItem,
-    isUserDeletedComment,
-    isRemovedByCategory,
-    isRemovedItem,
-    setWarningBadge,
-} from './common'
+import { isViewerBlockedItem, isUserDeletedComment, isRemovedByCategory, isRemovedItem } from './common'
+import { setWarningBadge } from './storage'
 import browser from 'webextension-polyfill'
 import {
     www_reddit,

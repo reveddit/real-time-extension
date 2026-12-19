@@ -1,5 +1,6 @@
 import { dlog } from './diaglog'
-import { setWarningBadge, OWN_LISTING_QUERY } from './common'
+import { OWN_LISTING_QUERY } from './common'
+import { setWarningBadge } from './storage'
 import { hasRedditLoginCookie } from './viewer'
 import { MECHANISM_ME_CHALLENGE } from './news'
 import { solveChallenge } from './parse_html/new'

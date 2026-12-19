@@ -92,18 +92,6 @@ const maxRedditContentLength = 10000
 export const actionApi = (): typeof chrome.action =>
     __BUILT_FOR__ === 'chrome' ? chrome.action : (chrome as any).browserAction
 
-export const setWarningBadge = (errorStatus?: string) => {
-    try {
-        actionApi().setBadgeText({ text: '!' })
-        actionApi().setBadgeBackgroundColor({ color: '#ffcc00' })
-        if (errorStatus) {
-            chrome.storage.local.set({ error_status: errorStatus })
-        }
-    } catch {
-        /* ignored */
-    }
-}
-
 // Firefox runs one background for every window and container, and its fetches
 // carry the default container's cookies: a private window or a container tab
 // would get another identity's logged-in view. The bridge reads for a private

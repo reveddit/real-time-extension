@@ -1,7 +1,6 @@
 import browser from 'webextension-polyfill'
 import { dlogSummary, dlog } from './diaglog'
-import { setWarningBadge } from './common'
-import { getPublicLiveKey, OWN_ITEMS_CHECK_KEY } from './storage'
+import { getPublicLiveKey, OWN_ITEMS_CHECK_KEY, setWarningBadge } from './storage'
 import { VIEWER_FAILURES_KEY, ViewerAccount, getViewer, isSignedInViewer } from './viewer'
 import { isLoginWalled } from './www-fetcher'
 import { readLocal, isFresh } from './request-gates'
