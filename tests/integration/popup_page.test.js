@@ -731,6 +731,24 @@ describe('the news message', () => {
     })
 })
 
+// Checks may be stopped, which matters more than any card
+describe('a warning about checks', () => {
+    it('comes first, under the status line and above the news', async () => {
+        const messages = [{ id: 'a', title: 'Title a', body_markdown: 'Words of a', published_utc: 1 }]
+        const local = {
+            error_status: 'checks_failing',
+            last_logged_in_user: 'someone',
+            news_cache: { feed: { messages }, lastFetched: Date.now() },
+        }
+        const { document } = await openPopup({ local })
+        const all = () => Array.from(document.querySelectorAll('*'))
+        const warning = () => all().filter(element => element.textContent.startsWith('⚠')).at(-1)
+        const news = () => all().find(element => element.tagName === 'H4' && element.textContent === 'Title a')
+        await vi.waitFor(() => expect(warning() && news()).toBeTruthy())
+        expect(all().indexOf(warning())).toBeLessThan(all().indexOf(news()))
+    })
+})
+
 // The personal archive is off until the person turns it on: the popup asks
 // once, with one click to turn it on, until it's on, the invite is dismissed,
 // or it was turned off again

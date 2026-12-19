@@ -8,6 +8,7 @@ import {
     setAlarm,
     ALARM_NAME,
     andList,
+    PRODUCT_NAME,
 } from './common'
 import { oneAtATime, afterWrites } from './one-at-a-time'
 import browser from 'webextension-polyfill'
@@ -929,45 +930,40 @@ export const clearNewBadge = async () => {
     }
 }
 
-export const setWarningBadge = (errorStatus?: string) => {
-    try {
-        actionApi().setBadgeText({ text: '!' })
-        actionApi().setBadgeBackgroundColor({ color: '#ffcc00' })
-        if (errorStatus) {
-            chrome.storage.local.set({ error_status: errorStatus })
-        }
-    } catch {
-        /* ignored */
-    }
+// A warning: kept for the popup to explain, and marked on the toolbar icon
+export const setWarningBadge = (errorStatus: string) =>
+    browser.storage.local.set({ error_status: errorStatus }).then(updateBadgeUnseenCount, () => {})
+
+// The toolbar icon's mark: the count of changes not seen yet, with a ! after
+// it while a warning stands, so neither hides the other
+const badgeOf = (total: number, warning: boolean, isNew: boolean) => {
+    // A ! after three characters still fits
+    if (warning) return { text: `${total > 99 ? '99+' : total || ''}!`, color: '#ffcc00' }
+    if (total) return { text: String(total), color: 'red' }
+    return isNew ? { text: 'NEW', color: '#1c7ed6' } : { text: '', color: 'red' }
 }
 
+// And its tooltip, which says what the mark counts or warns of
+const badgeTitle = (total: number, warning: boolean) => {
+    const unseen = `${total} ${total === 1 ? 'change' : 'changes'} you haven't seen`
+    if (warning) return `${PRODUCT_NAME}: ${total ? `${unseen}, and a` : 'a'} warning about checks. Click to read it.`
+    return total ? `${PRODUCT_NAME}: ${unseen}` : PRODUCT_NAME
+}
+
+// Every check ends here, so a warning still standing keeps its mark
 export const updateBadgeUnseenCount = () => {
     if (inContentScript()) {
-        browser.runtime
-            .sendMessage({
-                action: 'update-badge',
-            })
-            .catch(() => {})
-    } else {
-        getSubscribedUsers_withUnseenIDs(usersUnseenIDs => {
-            let total = 0
-            Object.values(usersUnseenIDs).forEach(ids => {
-                total += ids.length
-            })
-            const setBadge = (text: string, color = 'red') => {
-                actionApi().setBadgeBackgroundColor({ color })
-                actionApi().setBadgeText({ text })
-            }
-            if (total > 0) {
-                setBadge(total.toString())
-                return
-            }
-            // A warning still standing keeps its mark: every check ends up here
-            chrome.storage.local.get(['error_status', NEW_BADGE], local => {
-                if (local?.error_status) setWarningBadge()
-                else if (local?.[NEW_BADGE]) setBadge('NEW', '#1c7ed6')
-                else setBadge('')
-            })
-        })
+        browser.runtime.sendMessage({ action: 'update-badge' }).catch(() => {})
+        return
     }
+    getSubscribedUsers_withUnseenIDs(usersUnseenIDs => {
+        const total = Object.values(usersUnseenIDs).reduce((sum, ids) => sum + ids.length, 0)
+        chrome.storage.local.get(['error_status', NEW_BADGE], local => {
+            const warning = !!local?.error_status
+            const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])
+            actionApi().setBadgeBackgroundColor({ color })
+            actionApi().setBadgeText({ text })
+            actionApi().setTitle({ title: badgeTitle(total, warning) })
+        })
+    })
 }

@@ -691,6 +691,23 @@ function Popup() {
       </TopRow>
       {diagStatus && <StatusLine>{diagStatus}</StatusLine>}
 
+      {/* First, as checks may be stopped. A notice waits until the popup
+          knows whether a tab is open, rather than offer one and take it back */}
+      {errorStatus &&
+        wwwTabOpen !== null &&
+        (currentUser || errorStatus === 'logged_in_view_unavailable' || errorStatus === 'checks_failing') && (
+          <ErrorNotice
+            errorStatus={errorStatus}
+            viewerName={viewerName}
+            currentUser={currentUser}
+            wwwTabOpen={wwwTabOpen}
+            wwwTabFailures={wwwTabFailures}
+            reconnectSuccess={reconnectSuccess}
+            reconnecting={reconnecting}
+            onReconnect={handleReconnect}
+          />
+        )}
+
       {pendingUpdate && (
         <UpdateNotice
           version={pendingUpdate.version}
@@ -717,23 +734,6 @@ function Popup() {
       {newsMessage && <NewsBanner message={newsMessage} onDismiss={handleDismissNews} />}
 
       {showRelease !== undefined && !archiveRelease && <ArchiveInvite state={invite} setState={setInvite} />}
-
-      {/* A notice waits until the popup knows whether a tab is open, rather
-          than offer one and take it back */}
-      {errorStatus &&
-        wwwTabOpen !== null &&
-        (currentUser || errorStatus === 'logged_in_view_unavailable' || errorStatus === 'checks_failing') && (
-          <ErrorNotice
-            errorStatus={errorStatus}
-            viewerName={viewerName}
-            currentUser={currentUser}
-            wwwTabOpen={wwwTabOpen}
-            wwwTabFailures={wwwTabFailures}
-            reconnectSuccess={reconnectSuccess}
-            reconnecting={reconnecting}
-            onReconnect={handleReconnect}
-          />
-        )}
 
       {switches.length > 0 && (
         <Card style={{ padding: `${tokens.space.sm} ${tokens.space.md}`, margin: `${tokens.space.sm} 0` }}>

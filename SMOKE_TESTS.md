@@ -31,6 +31,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] "options" link opens options page
 - [ ] "mark all as seen" link works
 - [ ] Badge count shows correctly (or is empty when no unseen changes)
+- [ ] With a warning up and changes unseen (e.g. sign out of Reddit), the icon shows the count and a !, as 3!, in yellow; its tooltip names both, and the popup's warning is first, under the status line
 - [ ] "send a test notification" shows a notification; with a notify setting off, its message names the disabled type(s)
 
 ---

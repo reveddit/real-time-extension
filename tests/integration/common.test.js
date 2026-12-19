@@ -33,6 +33,7 @@ import {
     getObjectNamesForThing,
     NEW_BADGE,
     clearNewBadge,
+    setWarningBadge,
 } from '../../src/src/storage.ts'
 
 describe('getFullIDsFromPath', () => {
@@ -507,6 +508,60 @@ describe('updateBadgeUnseenCount', () => {
             await clearNewBadge()
             await new Promise(resolve => setTimeout(resolve, 20))
             expect(text).not.toHaveBeenCalled()
+        })
+    })
+
+    // A warning stands until a check finds it gone. Its ! used to give way to
+    // a count, so a person with changes unseen never saw it.
+    describe('a warning beside the count', () => {
+        const WARNING = { error_status: 'checks_failing' }
+        const keys = getObjectNamesForThing('someuser', true)
+        const withUnseen = (count, local = {}) => {
+            const removed = Object.fromEntries(Array.from({ length: count }, (_, i) => [`t1_${i}`, { u: true }]))
+            const sync = { options: {}, user_subscriptions: { someuser: true }, other_subscriptions: {} }
+            __resetStorage({ ...sync, [keys.removed]: removed }, local)
+            vi.stubGlobal('location', { protocol: 'chrome-extension:' })
+            return {
+                text: vi.spyOn(chrome.action, 'setBadgeText'),
+                color: vi.spyOn(chrome.action, 'setBadgeBackgroundColor'),
+                title: vi.spyOn(chrome.action, 'setTitle'),
+            }
+        }
+        const last = spy => Object.values(spy.mock.calls.at(-1)[0])[0]
+
+        it.each([
+            [
+                'a count and a warning',
+                3,
+                WARNING,
+                '3!',
+                '#ffcc00',
+                "reveddit real-time: 3 changes you haven't seen, and a warning about checks. Click to read it.",
+            ],
+            [
+                'a warning alone',
+                0,
+                WARNING,
+                '!',
+                '#ffcc00',
+                'reveddit real-time: a warning about checks. Click to read it.',
+            ],
+            ['a count past 99 and a warning', 120, WARNING, '99+!', '#ffcc00', expect.stringContaining('120 changes')],
+            ['a count alone', 1, {}, '1', 'red', "reveddit real-time: 1 change you haven't seen"],
+            ['nothing', 0, {}, '', 'red', 'reveddit real-time'],
+            ['NEW, its tooltip the name alone', 0, { [NEW_BADGE]: true }, 'NEW', '#1c7ed6', 'reveddit real-time'],
+        ])('shows %s, with a tooltip', async (_, count, local, text, color, title) => {
+            const spies = withUnseen(count, local)
+            updateBadgeUnseenCount()
+            await vi.waitFor(() => expect(spies.title).toHaveBeenCalled())
+            expect([last(spies.text), last(spies.color), last(spies.title)]).toEqual([text, color, title])
+        })
+
+        it('marks a warning set while changes are unseen, and keeps it for the popup', async () => {
+            const spies = withUnseen(2)
+            await setWarningBadge('checks_failing')
+            await vi.waitFor(() => expect(spies.text).toHaveBeenCalledWith({ text: '2!' }))
+            expect(__getLocalStorage().error_status).toBe('checks_failing')
         })
     })
 })

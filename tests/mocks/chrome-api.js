@@ -26,6 +26,7 @@ globalThis.chrome = {
     action: {
         setBadgeText() {},
         setBadgeBackgroundColor() {},
+        setTitle() {},
     },
     runtime: {
         id: 'fakeid',
