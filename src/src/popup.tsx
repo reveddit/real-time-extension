@@ -5,7 +5,7 @@ import browser from 'webextension-polyfill'
 import { goToOptions, getFullIDsFromURL, createNotification, isOtherIdentity } from './common'
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
 import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
-import { DiagStatus, formatDiagStatus } from './diag-status'
+import { useDiagStatus } from './diag-status'
 import { tokens } from './ui/tokens'
 import {
   getSubscribedUsers_withSeenAndUnseenIDs,
@@ -271,27 +271,9 @@ function Popup() {
   const [connecting, setConnecting] = useState(false)
   const [connectResult, setConnectResult] = useState<{ success: boolean; user?: string } | null>(null)
   const [connectMessage, setConnectMessage] = useState<string | null>(null)
-  const [diagStatus, setDiagStatus] = useState<string>('')
-
   // 'last check 14:02 · next ~14:07' under the brand line: answers "is it
-  // still checking?" without the options page. Refreshed every 30 s.
-  useEffect(() => {
-    const refresh = () => {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ;(chrome.runtime.sendMessage as any)({ action: 'get-diag-status' }, (resp: DiagStatus) => {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          if ((chrome.runtime as any).lastError || !resp || resp.error) return
-          setDiagStatus(formatDiagStatus(resp))
-        })
-      } catch {
-        /* ignored */
-      }
-    }
-    refresh()
-    const timer = window.setInterval(refresh, 30000)
-    return () => window.clearInterval(timer)
-  }, [])
+  // still checking?" without the options page
+  const diagStatus = useDiagStatus()
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')

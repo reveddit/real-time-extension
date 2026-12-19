@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 // One status line shared by the popup and the options page: answers "is it
 // still checking?" without a diagnostic log. Times come from the background's
 // get-diag-status handler (last_check in seconds, the alarm's next fire in ms).
@@ -40,4 +42,25 @@ export const formatDiagStatus = (resp: DiagStatus, now = Date.now()): string => 
         parts.push(`next ~${clock(resp.nextCheck, now)}`)
     }
     return parts.join(' · ')
+}
+
+// The line for a page that stays open, asked again every 30 s
+export const useDiagStatus = () => {
+    const [line, setLine] = useState('')
+    useEffect(() => {
+        const refresh = () => {
+            try {
+                ;(chrome.runtime.sendMessage as any)({ action: 'get-diag-status' }, (resp: DiagStatus) => {
+                    if ((chrome.runtime as any).lastError || !resp || resp.error) return
+                    setLine(formatDiagStatus(resp))
+                })
+            } catch {
+                /* ignored */
+            }
+        }
+        refresh()
+        const timer = window.setInterval(refresh, 30000)
+        return () => window.clearInterval(timer)
+    }, [])
+    return line
 }
