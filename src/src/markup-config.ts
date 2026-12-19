@@ -41,6 +41,12 @@ export interface MarkupConfig {
     // mark more comments, which the remote switch stops (news.ts
     // MECHANISM_COLLAPSE_CHECK).
     collapsedAttributes: string[]
+    // On a comment's <shreddit-comment-action-row>: its thread is in contest
+    // mode, which shows every comment's score as 1, so a fold there can't be
+    // told from one for votes and reads unknown (parse_html/new.ts
+    // readCollapses). Read by presence. An added name reads more folds as
+    // unknown, never one as collapsed.
+    contestModeAttributes: string[]
     // Classes on old reddit's words box (.usertext-body) that mark Reddit's own
     // removal of the words, which no author can type (comment-dom.ts
     // oldRedditMark). An added class marks more comments as Reddit's removal,
@@ -94,6 +100,9 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     commentPostAttributes: ['postId'],
     commentPermalinkAttributes: ['permalink'],
     collapsedAttributes: ['collapsed'],
+    // The contest-mode saves (12-19): on every comment's action row, with
+    // is-score-hidden
+    contestModeAttributes: ['is-contest-mode'],
     redditRemovalClasses: ['admin_takedown'],
     // The moderator round's saves (12-04): new reddit's verdict on a comment a
     // moderator removed, on its element and its action row, and old reddit's
@@ -125,6 +134,7 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     commentPostAttributes: 'comment_post_attributes',
     commentPermalinkAttributes: 'comment_permalink_attributes',
     collapsedAttributes: 'collapsed_attributes',
+    contestModeAttributes: 'contest_mode_attributes',
     redditRemovalClasses: 'reddit_removal_classes',
     removalMarks: 'removal_marks',
     removalClasses: 'removal_classes',

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { buildNewestPartialUrl, readCollapses } from '../../src/src/parse_html/new'
 import { sanitizeMarkupConfig, setMarkupConfig } from '../../src/src/markup-config'
-import { POST, openOthers, threadComment, threadPage } from '../mocks/collapse'
+import { CONTEST_ROW, POST, contestOthers, openOthers, threadComment, threadPage } from '../mocks/collapse'
 
 const ME = 'TestUser'
 const MINE = 't1_mine11'
@@ -127,6 +127,37 @@ describe('readCollapses', () => {
             t1_mine22: 'open',
             t1_mine33: 'unknown',
         })
+    })
+
+    it('says nothing of a fold in a contest-mode thread, where every score shows as 1', () => {
+        const page = (opts = {}) => threadPage(contestOthers() + mine({ row: CONTEST_ROW, ...opts }))
+        expect(read(page({ folded: true }))).toBe('unknown')
+        expect(read(page())).toBe('open')
+        // the same fold, its action row drawn, out of contest mode
+        expect(read(threadPage(openOthers() + mine({ folded: true, row: '' })))).toBe('collapsed')
+    })
+
+    it("takes contest mode as the thread's, from any comment's action row", () => {
+        expect(read(threadPage(contestOthers() + mine({ folded: true })))).toBe('unknown')
+        // opened at a comment, as a reply's read is
+        const parent = threadComment(PARENT, 'someoneElse', { row: CONTEST_ROW })
+        const opened = threadPage(parent + contestOthers() + mine({ folded: true, parent: PARENT }), { at: PARENT })
+        expect(read(opened, { at: PARENT })).toBe('unknown')
+    })
+
+    it('reads the contest mark only as an attribute, never in a value, such as an author named after it', () => {
+        const named = threadComment('t1_named1', 'is-contest-mode', { row: '' })
+        const html = threadPage(openOthers() + named + mine({ folded: true, row: 'aria-label="is-contest-mode"' }))
+        expect(read(html)).toBe('collapsed')
+    })
+
+    it('takes another name for the contest mark from the news feed', () => {
+        const html = threadPage(openOthers() + mine({ folded: true, row: 'is-contest' }))
+        expect(read(html)).toBe('collapsed')
+        setMarkupConfig(sanitizeMarkupConfig({ contest_mode_attributes: ['is-contest'] }))
+        expect(read(html)).toBe('unknown')
+        // the built-in one stays
+        expect(read(threadPage(contestOthers() + mine({ folded: true })))).toBe('unknown')
     })
 
     it('takes another name for the mark from the news feed', () => {

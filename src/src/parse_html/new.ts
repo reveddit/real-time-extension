@@ -458,7 +458,8 @@ export const buildNewestPartialUrl = (permalink: string, at = ''): string | null
 
 // 'low': folded at a score of 0 or less, as Reddit does with any comment.
 // 'unknown': the page asked for, which doesn't say: the comment isn't on it, or
-// its fold means something else. 'unreadable': some other page.
+// its fold means something else, or can't be told from one for votes, as in a
+// contest-mode thread. 'unreadable': some other page.
 export type CollapseRead = 'collapsed' | 'low' | 'open' | 'unknown' | 'unreadable'
 
 // Other people's comments that must all be folded before a page is taken to
@@ -471,7 +472,7 @@ export const readCollapses = (
     html: string,
     { postId, at = '', author, ids }: { postId: string; at?: string; author: string; ids: string[] },
 ): Record<string, CollapseRead> => {
-    const { commentIdAttributes, collapsedAttributes } = getMarkupConfig()
+    const { commentIdAttributes, collapsedAttributes, contestModeAttributes } = getMarkupConfig()
     const name = author.toLowerCase()
     const reads: Record<string, CollapseRead> = {}
     // The tree names its post, and the comment it was opened at if there's one.
@@ -504,12 +505,19 @@ export const readCollapses = (
             !comment.ids.includes(at),
     )
     const foldsAll = others.length >= FOLDS_ALL_MIN && others.every(comment => comment.folded)
+    // Contest mode shows every comment's score as 1 and shuffles the comments
+    // (the saves of 12-19), so a fold there may be one for votes, which 'low'
+    // tells apart only by the score. It's the thread's, marked on each
+    // comment's action row.
+    const contestMode = [...html.matchAll(ACTION_ROW_TAG_REGEX)].some(row =>
+        contestModeAttributes.some(attribute => hasBareAttr(row[1], attribute)),
+    )
     for (const id of ids) {
         const own = comments.find(comment => comment.ids.includes(id))
         if (!isAskedFor) reads[id] = 'unreadable'
         else if (!own || own.author !== name) reads[id] = 'unknown'
         else if (!own.folded) reads[id] = 'open'
-        else if (foldsAll || isModeratorView(html)) reads[id] = 'unknown'
+        else if (foldsAll || contestMode || isModeratorView(html)) reads[id] = 'unknown'
         else reads[id] = own.score <= 0 ? 'low' : 'collapsed'
     }
     return reads
