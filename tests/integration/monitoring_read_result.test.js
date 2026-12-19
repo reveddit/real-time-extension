@@ -156,15 +156,12 @@ describe('lookup results through whole checks', () => {
 
         for (let i = 0; i < 5 && !removedList()[ID]; i++) await check(post('moderator'), synthetic(ID))
         expect(removedList()[ID]).toMatchObject({ a: 1 })
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['Your post was removed.'])
 
         // A moderator approves it: its author view stops showing the removal
         for (let i = 0; i < 4 && removedList()[ID]; i++) await check(post(null), synthetic(ID))
         expect(removedList()[ID]).toBeUndefined()
-        expect(announced()).toEqual([
-            '1 new [mod removed] actions, click to view',
-            '1 new [approved] actions, click to view',
-        ])
+        expect(announced()).toEqual(['Your post was removed.', 'Your post was reapproved.'])
 
         // The approval stays unseen on later checks, until it's viewed
         await check(post(null), synthetic(ID))

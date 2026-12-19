@@ -181,7 +181,7 @@ for (const { reader, secondAccount, throughTab } of READERS) {
             [],
         ])
         expect(await notices()).toEqual([
-            { title: ME, message: '1 new [collapsed for others] actions, click to view' },
+            { title: 'reveddit real-time', message: 'Your comment in r/test is collapsed for others.' },
         ])
         const synced = await worker.evaluate(me => chrome.storage.sync.get(`collapsed_u_${me}`), ME)
         expect(Object.keys(synced[`collapsed_u_${ME}`])).toEqual(['t1_folded'])

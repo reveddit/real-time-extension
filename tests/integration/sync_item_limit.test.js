@@ -107,7 +107,7 @@ const removeApproveRemove = async () => {
     expect(__getSyncStorage()[keys.removed][ID]).toBeDefined()
     // Still removed for a while: no new announcement
     for (let i = 0; i < 6; i++) await check(removedView)
-    expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+    expect(announced()).toEqual(['Your comment was removed.'])
 
     // Approved: announced after two live checks
     await check(authItem)
@@ -119,9 +119,9 @@ const removeApproveRemove = async () => {
     for (let i = 0; i < 5 && recorded(REMOVED).length < 2; i++) await check(removedView)
     expect(recorded(REMOVED)).toHaveLength(2)
     expect(announced()).toEqual([
-        '1 new [mod removed] actions, click to view',
-        '1 new [approved] actions, click to view',
-        '1 new [mod removed] actions, click to view',
+        'Your comment was removed.',
+        'Your comment was reapproved.',
+        'Your comment was removed.',
     ])
 }
 
@@ -390,7 +390,7 @@ describe('marking items seen from a reveddit page', () => {
         for (const id of newest) expect(stored[keys.approved][id].u).toBe(false)
         // Still removed: not announced again
         for (let i = 0; i < 6; i++) await check(removedView)
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was removed.'])
         expect(recorded(REMOVED)).toHaveLength(1)
     })
 

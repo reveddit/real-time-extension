@@ -63,10 +63,10 @@ const quietCycle = async () => {
     for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0))
 }
 
+const MESSAGE = 'Your comment was removed. Your comment was locked.'
 const pendingFor = (overrides = {}) => ({
     thing: USER,
-    count: 2,
-    types: ['mod removed', 'locked'],
+    message: MESSAGE,
     itemIds: ['t1_a', 't1_b'],
     firstAttemptAt: Date.now() - MIN_RETRY_DELAY_MS - 1000,
     attempts: 1,
@@ -104,12 +104,12 @@ describe('retry of a pending notification', () => {
     it('shows it again, counts the attempt and logs it as a retry; success clears the entry', async () => {
         setPending(pendingFor())
         await quietCycle()
-        expect(created).toEqual(['2 new [mod removed, locked] actions, click to view'])
+        expect(created).toEqual([MESSAGE])
         expect(log()).toHaveLength(1)
         expect(log()[0]).toMatchObject({
             id: USER,
-            title: USER,
-            message: '2 new [mod removed, locked] actions, click to view',
+            title: 'reveddit real-time',
+            message: MESSAGE,
             itemIds: ['t1_a', 't1_b'],
             source: 'retry',
         })
@@ -129,7 +129,7 @@ describe('retry of a pending notification', () => {
         setPending(pendingFor({ attempts: 3 }))
         await quietCycle()
         expect(created).toHaveLength(1)
-        expect(pendingNow()).toMatchObject({ attempts: 4, count: 2, itemIds: ['t1_a', 't1_b'] })
+        expect(pendingNow()).toMatchObject({ attempts: 4, message: MESSAGE, itemIds: ['t1_a', 't1_b'] })
         expect(log()[0].source).toBe('retry')
     })
 
@@ -166,9 +166,18 @@ describe('retry of a pending notification', () => {
         const off = { track: true, notify: false }
         seed({ ...OPTIONS, removal_status: off, lock_status: off, collapse_status: { track: true, notify: true } })
         __getSyncStorage()[keys.collapsed] = { t1_c: { ...UNSEEN } }
-        setPending(pendingFor({ count: 1, types: ['collapsed for others'], itemIds: ['t1_c'] }))
+        setPending(pendingFor({ message: 'Your comment is collapsed for others.', itemIds: ['t1_c'] }))
         await quietCycle()
-        expect(created).toEqual(['1 new [collapsed for others] actions, click to view'])
+        expect(created).toEqual(['Your comment is collapsed for others.'])
+    })
+
+    it('drops an entry an earlier version queued without its words', async () => {
+        const { message, ...earlier } = pendingFor()
+        setPending({ ...earlier, count: 2, types: ['mod removed', 'locked'] })
+        await quietCycle()
+        expect(created).toEqual([])
+        expect(log()).toEqual([])
+        expect(pendingNow()).toBeUndefined()
     })
 
     it.each([
@@ -193,7 +202,7 @@ describe('retry of a pending notification', () => {
         __getSyncStorage()[keys.removed].t1_a = { ...SEEN }
         setPending(pendingFor())
         await quietCycle()
-        expect(created).toEqual(['2 new [mod removed, locked] actions, click to view'])
+        expect(created).toEqual([MESSAGE])
     })
 
     // Followed items' check, of a comment that shows as it is

@@ -78,12 +78,13 @@ import {
     ItemForStorage,
     LocalStorageItem,
     ChangeForStorage,
-    CHANGE_TYPE_TEXT,
     setWarningBadge,
     getFullIDsFromURL,
     isOtherIdentity,
     PRODUCT_NAME,
+    andList,
 } from './common'
+import { communityLabel } from './archive-messages'
 import browser from 'webextension-polyfill'
 
 const SUBSCRIBED_FROM_REDDIT = 0
@@ -695,21 +696,71 @@ export const readLookupResult = (
     return isRemovedItem(item) ? 'removed' : 'approved'
 }
 
+// What a notification says: a sentence for each change, or for each set of
+// changes items had together, as "Your comment in r/pics was removed and
+// locked." Never who did it, as a moderator, an admin and Reddit's filters
+// look the same from here.
+const DONE: Record<number, string> = {
+    [REMOVED]: 'removed',
+    [DELETED]: 'deleted',
+    [APPROVED]: 'reapproved',
+    [LOCKED]: 'locked',
+    [UNLOCKED]: 'unlocked',
+    [COLLAPSED]: 'collapsed for others',
+}
+const DONE_ORDER = [REMOVED, DELETED, APPROVED, LOCKED, UNLOCKED]
+
+const noticeOf = (told: Told[], itemLookup: Record<string, any>, isUser: boolean) => {
+    const typesOf = new Map<string, Set<number>>()
+    for (const { id, type } of told) typesOf.set(id, (typesOf.get(id) || new Set()).add(type))
+    const idsBy = new Map<string, string[]>()
+    const add = (done: string, id: string) => idsBy.set(done, [...(idsBy.get(done) || []), id])
+    for (const [id, types] of typesOf) {
+        const done = DONE_ORDER.filter(type => types.has(type))
+        if (done.length) add(andList(done.map(type => DONE[type])), id)
+        // How others see it now, not a change done once
+        if (types.has(COLLAPSED)) add(DONE[COLLAPSED], id)
+    }
+    return [...idsBy].map(([done, ids]) => sentenceOf(done, ids, itemLookup, isUser)).join(' ')
+}
+
+// "Your post in r/pics was locked.", "3 comments you follow in r/news were
+// removed.", "4 of your comments in 3 communities were removed."
+const sentenceOf = (done: string, ids: string[], itemLookup: Record<string, any>, isUser: boolean) => {
+    const one = ids.length === 1
+    const posts = ids.filter(id => !isComment(id)).length
+    const kinds = !posts ? 'comments' : posts === ids.length ? 'posts' : 'posts and comments'
+    const what = one ? kinds.slice(0, -1) : kinds
+    const subject = isUser
+        ? one
+            ? `Your ${what}`
+            : `${ids.length} of your ${what}`
+        : one
+          ? `A ${what} you follow`
+          : `${ids.length} ${what} you follow`
+    // Only when every item's community is known
+    const communities = ids.map(id => itemLookup[id]?.subreddit)
+    const named = [...new Set(communities)]
+    const where = !communities.every(Boolean)
+        ? ''
+        : named.length > 2
+          ? ` in ${named.length} communities`
+          : ` in ${andList(named.map(communityLabel))}`
+    const verb = done === DONE[COLLAPSED] ? (one ? 'is' : 'are') : one ? 'was' : 'were'
+    return `${subject}${where} ${verb} ${done}.`
+}
+
 // Shows a notification of changes, keeps it as pending until it shows, and logs it either way
 const announce = (thing: string, name: string, pending: PendingNotificationData, source: 'recent' | 'retry') => {
-    const message = `${pending.count} new [${pending.types.join(', ')}] actions, click to view`
-    createNotification({
-        notificationId: name,
-        title: thing,
-        message,
-    }).then(success => {
+    const { message } = pending
+    createNotification({ notificationId: name, title: PRODUCT_NAME, message }).then(success => {
         if (success) clearPendingNotification(name).catch(() => {})
     })
     setPendingNotification(name, pending).catch(() => {})
     appendNotificationLog({
         ts: Date.now(),
         id: thing,
-        title: thing,
+        title: PRODUCT_NAME,
         message,
         itemIds: pending.itemIds,
         source,
@@ -1001,9 +1052,8 @@ const checkForChanges_thing_byId = async (
                     thing,
                     notification,
                     {
-                        count: told.length,
-                        types: [...new Set(told.map(change => CHANGE_TYPE_TEXT[change.type]))],
-                        itemIds: told.map(change => change.id),
+                        message: noticeOf(told, itemLookup, isUser),
+                        itemIds: [...new Set(told.map(change => change.id))],
                         firstAttemptAt: Date.now(),
                         attempts: 1,
                     },
@@ -1025,11 +1075,13 @@ const checkForChanges_thing_byId = async (
                         if (!pending) return
                         // The user turned notifications off after this entry
                         // was queued, or has seen its items since (Mark all
-                        // seen, a reveddit page) — drop it rather than retry.
+                        // seen, a reveddit page), or an earlier version queued
+                        // it without its words: drop it rather than retry.
                         // The badge still counts what's unseen.
                         if (
                             (!removal_status.notify && !lock_status.notify && !collapse_status.notify) ||
-                            !pending.itemIds?.some(id => unseen.includes(id))
+                            !pending.itemIds?.some(id => unseen.includes(id)) ||
+                            !pending.message
                         ) {
                             clearPendingNotification(notification).catch(() => {})
                             return

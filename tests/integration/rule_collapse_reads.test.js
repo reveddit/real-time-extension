@@ -213,7 +213,6 @@ const checks = async (n, minutes = 1) => {
     return each
 }
 const told = () => (__getLocalStorage().notification_log || []).map(({ message, itemIds }) => ({ message, itemIds }))
-const notice = (count, types) => `${count} new [${types}] actions, click to view`
 const listOf = type => Object.keys(__getSyncStorage()[keys[type]] || {})
 const threadReads = each => each.flat().filter(isThreadRead)
 const kept = () => __getLocalStorage()[COLLAPSE_CHECKS_KEY]
@@ -376,14 +375,17 @@ describe('the checks that look for it', () => {
             })
         await checkForChanges()
         await vi.waitFor(() => expect(told()).toHaveLength(1), { timeout: interval < 5 ? 2000 : 9000, interval: 5 })
-        expect(told()[0]).toEqual({ message: notice(1, 'mod removed'), itemIds: ['t1_gone'] })
+        expect(told()[0]).toEqual({ message: 'Your comment in r/test was removed.', itemIds: ['t1_gone'] })
         expect(listOf('removed')).toEqual(['t1_gone'])
         expect(isCycleInFlight()).toBe(true)
         load()
         await vi.waitFor(() => expect(isCycleInFlight()).toBe(false), { timeout: 9000, interval: 5 })
         wait(interval)
         await checks(1)
-        expect(told()[1]).toEqual({ message: notice(1, 'collapsed for others'), itemIds: ['t1_folded'] })
+        expect(told()[1]).toEqual({
+            message: 'Your comment in r/test is collapsed for others.',
+            itemIds: ['t1_folded'],
+        })
     }, 30000)
 
     it('tell of a followed item while the thread page still loads', async () => {
@@ -426,7 +428,7 @@ describe('a new comment collapsed for others', () => {
         add('folded', 0, { folded: true })
         await checks(10)
         expect(listOf('collapsed')).toEqual(['t1_folded'])
-        expect(told()).toEqual([{ message: notice(1, 'collapsed for others'), itemIds: ['t1_folded'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test is collapsed for others.', itemIds: ['t1_folded'] }])
         const [change] = __getSyncStorage()[keys.changes]
         expect(change).toMatchObject({ i: 't1_folded', g: 7 })
         expect(kept().found).toEqual({})
@@ -445,7 +447,9 @@ describe('a new comment collapsed for others', () => {
         add('one', 2, { folded: true })
         add('two', 3, { folded: true })
         expect(threadReads(await checks(8))).toHaveLength(1)
-        expect(told()).toEqual([{ message: notice(2, 'collapsed for others'), itemIds: ['t1_one', 't1_two'] }])
+        expect(told()).toEqual([
+            { message: '2 of your comments in r/test are collapsed for others.', itemIds: ['t1_one', 't1_two'] },
+        ])
     })
 
     it("is read on the page opened at the comment it replies to, not at itself, or on its thread's", async () => {
@@ -468,7 +472,10 @@ describe('a new comment collapsed for others', () => {
         change('gone', { removed: true })
         await checks(8)
         expect(told()).toEqual([
-            { message: notice(2, 'mod removed, collapsed for others'), itemIds: ['t1_gone', 't1_folded'] },
+            {
+                message: 'Your comment in r/test was removed. Your comment in r/test is collapsed for others.',
+                itemIds: ['t1_gone', 't1_folded'],
+            },
         ])
     })
 
@@ -489,7 +496,7 @@ describe('a new comment collapsed for others', () => {
             wait(interval)
         }
         // Found in the first of these, and told in the last one within 5 minutes
-        expect(told()).toEqual([{ message: notice(1, 'collapsed for others'), itemIds: ['t1_folded'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test is collapsed for others.', itemIds: ['t1_folded'] }])
         expect(waited[0]).toBe(5 - (5 % interval))
     })
 
@@ -521,7 +528,10 @@ describe('a new comment collapsed for others', () => {
         removeForGood('gone')
         await checks(1)
         expect(told()).toEqual([
-            { message: notice(2, 'mod removed, collapsed for others'), itemIds: ['t1_gone', 't1_c0'] },
+            {
+                message: 'Your comment in r/test was removed. Your comment in r/test is collapsed for others.',
+                itemIds: ['t1_gone', 't1_c0'],
+            },
         ])
     })
 
@@ -553,7 +563,7 @@ describe('a new comment collapsed for others', () => {
         await checks(8)
         expect(listOf('locked')).toEqual(['t1_c0'])
         expect(listOf('collapsed')).toEqual([])
-        expect(told()).toEqual([{ message: notice(1, 'locked'), itemIds: ['t1_c0'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test was locked.', itemIds: ['t1_c0'] }])
     })
 
     it("isn't told with other news while it's gone from others' view itself", async () => {
@@ -565,7 +575,7 @@ describe('a new comment collapsed for others', () => {
         removeForGood('gone')
         change('folded', { removed: true })
         await checks(1)
-        expect(told()).toEqual([{ message: notice(1, 'mod removed'), itemIds: ['t1_gone'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test was removed.', itemIds: ['t1_gone'] }])
         await checks(6)
         expect(listOf('removed').sort()).toEqual(['t1_folded', 't1_gone'])
         expect(listOf('collapsed')).toEqual([])
@@ -1033,7 +1043,7 @@ describe('when something is wrong', () => {
         delete reddit.on['/svc/shreddit/comments/']
         removeForGood('gone')
         await checks(1)
-        expect(told()).toEqual([{ message: notice(1, 'mod removed'), itemIds: ['t1_gone'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test was removed.', itemIds: ['t1_gone'] }])
         expect(threadReads(await checks(56))).toEqual([])
         await checks(8)
         expect(listOf('collapsed')).toEqual(['t1_folded'])
@@ -1100,7 +1110,7 @@ describe('with a second account connected', () => {
         const reads = threadReads(withIt)
         expect(reads).toHaveLength(1)
         expect(reads[0]).toContain(TOKEN)
-        expect(told()).toEqual([{ message: notice(1, 'collapsed for others'), itemIds: ['t1_folded'] }])
+        expect(told()).toEqual([{ message: 'Your comment in r/test is collapsed for others.', itemIds: ['t1_folded'] }])
     })
 
     it('sends one request even when that page is refused, and the next one in another way', async () => {

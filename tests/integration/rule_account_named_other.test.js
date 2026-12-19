@@ -66,8 +66,7 @@ const emptyLists = keys => ({ [keys.approved]: {}, [keys.locked]: {}, [keys.unlo
 // A notification that didn't show, old enough to be shown again
 const pendingEntry = (name, itemIds) => ({
     thing: name,
-    count: itemIds.length,
-    types: ['mod removed'],
+    message: 'Your comment was removed.',
     itemIds,
     firstAttemptAt: Date.now() - 3 * 60 * 1000,
     attempts: 1,

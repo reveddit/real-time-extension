@@ -65,11 +65,11 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Post a comment in r/CantSayAnything
 - [ ] Wait for 1–2 monitoring cycles (check alarm interval in options)
 - [ ] Extension detects removal — badge count increments
-- [ ] Notification appears (if notifications enabled)
+- [ ] Notification appears (if notifications enabled), titled "reveddit real-time": "Your comment in r/CantSayAnything was removed."
 - [ ] History page shows the detected removal with correct action type
 - [ ] Post a comment in an ordinary thread → within a few checks the diagnostic log has `collapse check, whole thread: t1_… open` (a reply's says `opened at t1_…`), and that check has no login check of its own
 - [ ] The same for a reply to an older comment in a thread others are posting in: `open`, not `unknown`
-- [ ] A comment others see folded in its thread (open the thread in a private window, newest first) → one notification, "1 new [collapsed for others] actions", and a "collapsed for others" card on the history page
+- [ ] A comment others see folded in its thread (open the thread in a private window, newest first) → one notification, "Your comment in r/NAME is collapsed for others.", and a "collapsed for others" card on the history page
 
 ---
 

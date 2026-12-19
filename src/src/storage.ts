@@ -322,8 +322,7 @@ const PENDING_NOTIFICATIONS_KEY = 'pending_notifications'
 
 type PendingNotification = {
     thing: string
-    count: number
-    types: string[]
+    message: string
     itemIds?: string[]
     firstAttemptAt: number
     attempts: number

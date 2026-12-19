@@ -78,6 +78,7 @@ const check = async (
 
 const list = (name, thing = USER) => Object.keys(__getSyncStorage()[keysOf(thing)[name]])
 const announced = () => (__getLocalStorage().notification_log || []).map(entry => entry.message)
+const subjectOf = thing => (thing === OTHER ? 'A comment you follow' : 'Your comment')
 
 // Checks until the item reaches the list, and how many it took
 const checksUntilListed = async (name, observation, thing = USER) => {
@@ -100,7 +101,7 @@ describe('an item both tracks are watching', () => {
         expect(list('removed')).toEqual([])
         expect(list('approved')).toEqual([ID])
         expect(list('locked')).toEqual([ID])
-        expect(announced()).toEqual(['1 new [approved] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was reapproved.'])
     })
 
     it('registers an approval that comes with a lock, then confirms the lock', async () => {
@@ -109,10 +110,7 @@ describe('an item both tracks are watching', () => {
         expect(list('approved')).toEqual([ID])
         expect(list('locked')).toEqual([])
         expect(await checksUntilListed('locked', { locked: true })).toBeLessThanOrEqual(MAX_CONFIRMATION)
-        expect(announced()).toEqual([
-            '1 new [approved] actions, click to view',
-            '1 new [locked] actions, click to view',
-        ])
+        expect(announced()).toEqual(['Your comment was reapproved.', 'Your comment was locked.'])
     })
 
     it('does not count checks of a locked, live item toward a removal', async () => {
@@ -129,7 +127,7 @@ describe('an item both tracks are watching', () => {
         const checks = await checksUntilListed('removed', { removed: true, locked: true })
         expect(checks).toBeGreaterThanOrEqual(MIN_CONFIRMATION)
         expect(checks).toBeLessThanOrEqual(MAX_CONFIRMATION)
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was removed.'])
     })
 
     it('gives a lock its own confirmation while the item shows live', async () => {
@@ -144,7 +142,7 @@ describe('an item both tracks are watching', () => {
         await checksUntilListed('removed', { removed: true, locked: true })
         expect(list('removed')).toEqual([ID])
         expect(list('locked')).toEqual([ID])
-        expect(announced()).toEqual(['2 new [mod removed, locked] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was removed and locked.'])
     })
 
     it('announces an approval and an unlock seen together in one notification', async () => {
@@ -152,7 +150,7 @@ describe('an item both tracks are watching', () => {
         for (let i = 0; i < SEEN_COUNT; i++) await check({})
         expect(list('approved')).toEqual([ID])
         expect(list('unlocked')).toEqual([ID])
-        expect(announced()).toEqual(['2 new [approved, unlocked] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was reapproved and unlocked.'])
     })
 
     it('unlocks an item that stays removed, then counts its approval from the start', async () => {
@@ -208,7 +206,7 @@ describe('a followed item', () => {
         seed(['removed', 'locked'], saved, OTHER)
         for (let i = 0; i < SEEN_COUNT; i++) await check({ removed: true }, OTHER)
         expect(list('unlocked', OTHER)).toEqual([ID])
-        expect(announced()).toEqual(['1 new [unlocked] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was unlocked.'])
         expect(__getLocalStorage()[localKey(OTHER)][ID]).toMatchObject({ t: saved.t, p: saved.p, s: saved.s })
     })
 
@@ -271,44 +269,44 @@ describe('what a notification says', () => {
 
     it('leaves out a backlog removal beside a recent lock', async () => {
         await firstCheck([backlogRemoval, recentLock])
-        expect(announced()).toEqual(['1 new [locked] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was locked.'])
         expect(list('removed', OTHER)).toEqual([backlogRemoval.name])
     })
 
     it('leaves out a backlog removal beside a recent deletion, which the same pass finds', async () => {
         await firstCheck([backlogRemoval, recentDeletion])
-        expect(announced()).toEqual(['1 new [user deleted] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was deleted.'])
     })
 
     it('leaves out a backlog deletion beside a recent removal', async () => {
         await firstCheck([{ ...recentDeletion, created_utc: OLD_CREATED }, recentRemoval])
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was removed.'])
     })
 
     it('names an older approval beside a recent removal, as an earlier check saw its removal', async () => {
         seed(['removed'], { ...STORED_ITEM, n: SEEN_COUNT - 1 }, OTHER)
         await firstCheck([comment(ID, OLD_CREATED), recentRemoval])
         expect(list('approved', OTHER)).toEqual([ID])
-        expect(announced()).toEqual(['2 new [mod removed, approved] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was removed. A comment you follow was reapproved.'])
     })
 
     it('names and counts recent changes of both tracks', async () => {
         await firstCheck([recentRemoval, recentLock])
-        expect(announced()).toEqual(['2 new [mod removed, locked] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was removed. A comment you follow was locked.'])
         expect(notifiedIds()).toEqual([[recentRemoval.name, recentLock.name]])
     })
 
     it('does not count a lock whose notifications are off', async () => {
         resetStorage({ notifyLock: false })
         await firstCheck([recentRemoval, recentLock])
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was removed.'])
         expect(notifiedIds()).toEqual([[recentRemoval.name]])
     })
 
     it('does not count a removal whose notifications are off', async () => {
         resetStorage({ notifyRemoval: false })
         await firstCheck([recentRemoval, recentLock])
-        expect(announced()).toEqual(['1 new [locked] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was locked.'])
         expect(notifiedIds()).toEqual([[recentLock.name]])
     })
 
@@ -321,13 +319,93 @@ describe('what a notification says', () => {
 
     it('calls a lock on a deleted comment a lock', async () => {
         await firstCheck([{ ...recentDeletion, locked: true }])
-        expect(announced()).toEqual(['2 new [user deleted, locked] actions, click to view'])
+        expect(announced()).toEqual(['A comment you follow was deleted and locked.'])
         expect(__getSyncStorage()[keysOf(OTHER).changes].map(change => change.g)).toEqual([DELETED, LOCKED])
     })
 
     it('stays quiet about the backlog alone', async () => {
         await firstCheck([backlogRemoval, comment('t1_oldlock', OLD_CREATED, { locked: true })])
         expect(announced()).toEqual([])
+    })
+
+    const post = (name, fields) => ({
+        name,
+        author: USER,
+        title: 'title',
+        selftext: 'text',
+        created_utc: CREATED,
+        locked: false,
+        ...fields,
+    })
+    const inCommunity = (subreddit, ...names) =>
+        names.map(name => (name.startsWith('t3_') ? post(name, { subreddit }) : comment(name, CREATED, { subreddit })))
+    const removedAs = item =>
+        item.name.startsWith('t3_') ? { ...item, is_robot_indexable: false } : { ...item, ...REMOVED_FIELDS }
+    // A first look at the account's own items, which its own view shows live
+    const ownFirstCheck = (shown, live = shown) =>
+        lookup(shown, USER, SUBSCRIBED_FROM_NA, Object.fromEntries(live.map(item => [item.name, item])))
+    const ownRemovals = items => ownFirstCheck(items.map(removedAs), items)
+
+    it.each([
+        ['a comment and its community', [['AskHistorians', 't1_a']], 'Your comment in r/AskHistorians was removed.'],
+        [
+            'comments in one community',
+            [['AskHistorians', 't1_a', 't1_b', 't1_c']],
+            '3 of your comments in r/AskHistorians were removed.',
+        ],
+        [
+            'posts and comments in two',
+            [
+                ['pics', 't3_a'],
+                ['news', 't1_b'],
+            ],
+            '2 of your posts and comments in r/pics and r/news were removed.',
+        ],
+        [
+            'how many communities, past two',
+            [
+                ['pics', 't1_a', 't1_b'],
+                ['news', 't1_c'],
+                ['AskHistorians', 't1_d'],
+            ],
+            '4 of your comments in 3 communities were removed.',
+        ],
+        ['a post on a profile', [['u_someuser', 't3_a']], 'Your post in u/someuser was removed.'],
+    ])('names %s', async (_, groups, message) => {
+        await ownRemovals(groups.flatMap(([subreddit, ...names]) => inCommunity(subreddit, ...names)))
+        expect(announced()).toEqual([message])
+    })
+
+    it('counts what a person follows', async () => {
+        await firstCheck(inCommunity('news', 't1_a', 't1_b', 't1_c').map(removedAs))
+        expect(announced()).toEqual(['3 comments you follow in r/news were removed.'])
+    })
+
+    it("leaves the communities out when one item's isn't known", async () => {
+        await ownRemovals([...inCommunity('pics', 't1_a'), comment('t1_b', CREATED)])
+        expect(announced()).toEqual(['2 of your comments were removed.'])
+    })
+
+    it('gives each set of changes its own sentence', async () => {
+        const comments = inCommunity('AskHistorians', 't1_a', 't1_b')
+        const locked = post('t3_c', { subreddit: 'pics', locked: true })
+        await ownFirstCheck([...comments.map(removedAs), locked], [...comments, locked])
+        expect(announced()).toEqual([
+            '2 of your comments in r/AskHistorians were removed. Your post in r/pics was locked.',
+        ])
+    })
+
+    it('names an item with two changes once, in the title of the product', async () => {
+        await ownFirstCheck(
+            [{ ...removedAs(inCommunity('pics', 't3_a')[0]), locked: true }],
+            [post('t3_a', { subreddit: 'pics', locked: true })],
+        )
+        const [entry] = __getLocalStorage().notification_log
+        expect(entry).toMatchObject({
+            title: 'reveddit real-time',
+            message: 'Your post in r/pics was removed and locked.',
+        })
+        expect(entry.itemIds).toEqual(['t3_a'])
     })
 })
 
@@ -351,24 +429,21 @@ describe('a change after the first look', () => {
         await check({}, thing)
         twoDaysLater()
         await checksUntilListed('removed', { removed: true }, thing)
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual([`${subjectOf(thing)} was removed.`])
     })
 
     it('tells of a lock two days after the item was seen unlocked', async () => {
         await check({})
         twoDaysLater()
         await checksUntilListed('locked', { locked: true })
-        expect(announced()).toEqual(['1 new [locked] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was locked.'])
     })
 
     it('tells of an approval two days after the removal it told of', async () => {
         await check({ removed: true })
         twoDaysLater()
         for (let i = 0; i < SEEN_COUNT; i++) await check({})
-        expect(announced()).toEqual([
-            '1 new [mod removed] actions, click to view',
-            '1 new [approved] actions, click to view',
-        ])
+        expect(announced()).toEqual(['Your comment was removed.', 'Your comment was reapproved.'])
     })
 
     it.each([USER, OTHER])('only counts on the badge an older removal the first look of %s finds', async thing => {
@@ -382,7 +457,7 @@ describe('a change after the first look', () => {
         await check({ removed: true, created: OLD })
         for (let i = 0; i < SEEN_COUNT; i++) await check({ created: OLD })
         expect(list('approved')).toEqual([ID])
-        expect(announced()).toEqual(['1 new [approved] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was reapproved.'])
     })
 
     it('stays quiet about an older removal trimmed from its list and found again', async () => {
@@ -414,7 +489,7 @@ describe('a change after the first look', () => {
         expect(announced()).toEqual([])
         for (let i = 0; i < MAX_CONFIRMATION; i++) await read(names)
         expect(list('removed')).toContain(ID)
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['Your comment was removed.'])
     })
 })
 

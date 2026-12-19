@@ -100,8 +100,7 @@ const SYNC = {
 }
 const pendingEntry = (thing, itemIds) => ({
     thing,
-    count: itemIds.length,
-    types: ['mod removed'],
+    message: 'Your comment was removed.',
     itemIds,
     firstAttemptAt: Date.now() - 3 * 60 * 1000,
     attempts: 1,
@@ -110,7 +109,7 @@ const pendingData = itemIds => {
     const { thing, ...data } = pendingEntry('', itemIds)
     return data
 }
-const logEntry = id => ({ ts: Date.now(), id, title: id, message: '1 new [mod removed] actions', source: 'recent' })
+const logEntry = id => ({ ts: Date.now(), id, title: id, message: 'Your comment was removed.', source: 'recent' })
 const record = t => ({ t, c: NOW - 600, p: 't3_post', o: NOW - 300, n: 0, r: 0 })
 const rest = () => ({ refusals: 1, until: Date.now() + 3600 * 1000, since: Date.now() })
 const callback = run => () => new Promise(resolve => run(resolve))
