@@ -37,6 +37,7 @@ import {
     setPendingNotification,
     clearPendingNotification,
     appendNotificationLog,
+    getNotificationLog,
     MAX_SYNC_STORAGE_CHANGES,
     SEEN_COUNT_DEFAULT,
     INTERVAL_DEFAULT,
@@ -97,7 +98,16 @@ const REMOVAL_CONFIRMATION_THRESHOLD = Math.floor(Math.random() * 3) + 3
 
 const FULL_RESPONSE_ITEM_COUNT = 100
 
+// A change found on the first look at an item older than this only adds to the
+// badge, so a new install, account or follow isn't flooded with its history.
+// A change after the first look is told whatever the item's age (markChanges).
 const BACKLOG_AGE_THRESHOLD_SECONDS = 48 * 60 * 60
+
+// A change a notification tells of: its item, and REMOVED or another type
+interface Told {
+    id: string
+    type: number
+}
 
 // One side of a track: what this check read, its type, and the known list
 interface TrackSide {
@@ -120,7 +130,7 @@ interface MarkChangesContext {
 
 interface MarkChangesResult {
     num_changes: number
-    realtimeChanges: { count: number; changeTypes: string[]; ids: string[] }
+    told: Told[]
     backlogCount: number
 }
 
@@ -900,20 +910,13 @@ const checkForChanges_thing_byId = async (
             //      tracking removals && item was in removed, now in approved
 
             let num_changes = 0
-            const mergedRealtime: { count: number; changeTypes: string[]; ids: string[] } = {
-                count: 0,
-                changeTypes: [],
-                ids: [],
-            }
+            // What this check's notification tells of
+            const told: Told[] = []
             let backlogCount = 0
             const mergeResult = (r: MarkChangesResult) => {
                 num_changes += r.num_changes
-                mergedRealtime.count += r.realtimeChanges.count
-                mergedRealtime.ids.push(...r.realtimeChanges.ids)
+                told.push(...r.told)
                 backlogCount += r.backlogCount
-                for (const t of r.realtimeChanges.changeTypes) {
-                    if (!mergedRealtime.changeTypes.includes(t)) mergedRealtime.changeTypes.push(t)
-                }
             }
             const context: MarkChangesContext = {
                 changes,
@@ -954,7 +957,7 @@ const checkForChanges_thing_byId = async (
                 const ids = findsToTell(finds, {
                     live: liveForOthers,
                     isSettled,
-                    otherNews: mergedRealtime.count > 0,
+                    otherNews: told.length > 0,
                     confirming:
                         (removal_status.track && isConfirming(removed, known_removed)) ||
                         (lock_status.track && isConfirming(locked, known_locked)),
@@ -971,14 +974,9 @@ const checkForChanges_thing_byId = async (
                         newLocalStorageItems[id] ||= new LocalStorageItem({ item, observed_utc })
                     }
                 }
-                const told = collapse_status.notify ? ids : []
                 mergeResult({
                     num_changes: ids.length,
-                    realtimeChanges: {
-                        count: told.length,
-                        changeTypes: told.length ? [CHANGE_TYPE_TEXT[COLLAPSED]] : [],
-                        ids: told,
-                    },
+                    told: collapse_status.notify ? ids.map(id => ({ id, type: COLLAPSED })) : [],
                     backlogCount: 0,
                 })
             }
@@ -994,20 +992,17 @@ const checkForChanges_thing_byId = async (
                 known_approved: Object.keys(known_approved).length,
                 existingLS: Object.keys(existingLocalStorageItems || {}).length,
                 num_changes,
-                realtimeCount: mergedRealtime.count,
+                realtimeCount: told.length,
                 backlogCount,
             })
-            if (mergedRealtime.count > 0) {
-                console.log(
-                    `Creating realtime notification for ${thing}: ${mergedRealtime.count} changes of type ${mergedRealtime.changeTypes.join(', ')}`,
-                )
+            if (told.length > 0) {
                 announce(
                     thing,
                     notification,
                     {
-                        count: mergedRealtime.count,
-                        types: mergedRealtime.changeTypes,
-                        itemIds: mergedRealtime.ids,
+                        count: told.length,
+                        types: [...new Set(told.map(change => CHANGE_TYPE_TEXT[change.type]))],
+                        itemIds: told.map(change => change.id),
                         firstAttemptAt: Date.now(),
                         attempts: 1,
                     },
@@ -1128,6 +1123,11 @@ function markChanges(
         normal_unseen_ids: string[] = [],
         alert_userDeleted_unseen_ids: string[] = [],
         now = Math.floor(Date.now() / 1000)
+    // Changed after the extension saw the item the other way: on the normal
+    // list before its removal or lock, on the alert list before its approval
+    // or unlock. Not a record alone, which a removal trimmed from its list
+    // still has (fitStatusLists): that one would be told again.
+    const seenBefore = new Set<string>()
     // Removal and lock tracking share one record per item, and each keeps its
     // own counts there, so an item can be approved while it stays locked
     const [seen_key, alert_key] = alert_type === REMOVED ? (['n', 'r'] as const) : (['ln', 'lr'] as const)
@@ -1191,6 +1191,7 @@ function markChanges(
                 markUnseen,
                 isComment(item.name) && item.link_id ? item.link_id : undefined,
             )
+            if (name in normal_known_hash) seenBefore.add(name)
             delete normal_known_hash[name]
             if (markUnseen) {
                 let alert_type_var = alert_type
@@ -1252,6 +1253,7 @@ function markChanges(
                         new ChangeForStorage({ id: name, observed_utc: now, change_type: normal_type, seen_count }),
                     )
                     normal_unseen_ids.push(name)
+                    seenBefore.add(name)
 
                     // A removed followed item keeps its record, as above: the
                     // lookup's copy would show [removed] on the history page
@@ -1279,35 +1281,22 @@ function markChanges(
             }
         }
     })
-    const allUnseenIds = [...alert_unseen_ids, ...normal_unseen_ids, ...alert_userDeleted_unseen_ids]
-    const num_changes = allUnseenIds.length
-
-    const realtimeIds: string[] = []
-    let realtimeCount = 0
+    const allUnseen: Told[] = [
+        ...alert_unseen_ids.map(id => ({ id, type: alert_type })),
+        ...alert_userDeleted_unseen_ids.map(id => ({ id, type: DELETED })),
+        ...normal_unseen_ids.map(id => ({ id, type: normal_type })),
+    ]
+    const told: Told[] = []
     let backlogCount = 0
-
-    for (const id of allUnseenIds) {
-        const item = itemLookup[id]
-        const age = item?.created_utc ? now - item.created_utc : 0
-        if (age > BACKLOG_AGE_THRESHOLD_SECONDS) {
+    for (const change of allUnseen) {
+        const created = itemLookup[change.id]?.created_utc
+        if (created && now - created > BACKLOG_AGE_THRESHOLD_SECONDS && !seenBefore.has(change.id)) {
             backlogCount++
         } else if (notify) {
-            realtimeCount++
-            realtimeIds.push(id)
+            told.push(change)
         }
     }
-    // A notification names only the changes it counts
-    const isRealtime = (id: string) => realtimeIds.includes(id)
-    const realtimeChangeTypes: string[] = []
-    if (alert_unseen_ids.some(isRealtime)) realtimeChangeTypes.push(CHANGE_TYPE_TEXT[alert_type])
-    if (alert_userDeleted_unseen_ids.some(isRealtime)) realtimeChangeTypes.push(CHANGE_TYPE_TEXT[DELETED])
-    if (normal_unseen_ids.some(isRealtime)) realtimeChangeTypes.push(CHANGE_TYPE_TEXT[normal_type])
-
-    return {
-        num_changes,
-        realtimeChanges: { count: realtimeCount, changeTypes: realtimeChangeTypes, ids: realtimeIds },
-        backlogCount,
-    } as MarkChangesResult
+    return { num_changes: allUnseen.length, told, backlogCount } as MarkChangesResult
 }
 
 // Ids that the backlog notifications may announce — a type counts only when
@@ -1364,7 +1353,10 @@ export const maybeFireBacklogSummary = async (storage: Record<string, any>): Pro
     if (!notifyFlags.removal && !notifyFlags.lock) return
     const typeText = [notifyFlags.removal ? 'removed' : '', notifyFlags.lock ? 'locked' : ''].filter(Boolean).join('/')
 
-    const unseenBacklogIds = getUnseenBacklogItemIds(storage)
+    // Not what a notification of its own told of: a change to an older item
+    // after its first look (markChanges), or a recent one that has aged since
+    const told = new Set((await getNotificationLog()).flatMap(entry => entry.itemIds || []))
+    const unseenBacklogIds = getUnseenBacklogItemIds(storage).filter(id => !told.has(id))
 
     if (!state.initialBacklogNotified) {
         if (unseenBacklogIds.length === 0) return

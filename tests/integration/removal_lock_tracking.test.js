@@ -6,7 +6,7 @@
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { _checkForChanges_thing_byId } from '../../src/src/monitoring.ts'
 import { getObjectNamesForThing } from '../../src/src/storage.ts'
@@ -66,8 +66,12 @@ const lookup = async (results, thing, subscribedFrom, itemLookup) => {
 
 // The author's own view always shows the comment; the lookup's result shows
 // what others see
-const check = async ({ removed = false, locked = false }, thing = USER, subscribedFrom = SUBSCRIBED_FROM_NA) => {
-    const authItem = { name: ID, author: USER, body: 'text', created_utc: CREATED, link_id: 't3_post', locked }
+const check = async (
+    { removed = false, locked = false, created = CREATED },
+    thing = USER,
+    subscribedFrom = SUBSCRIBED_FROM_NA,
+) => {
+    const authItem = { name: ID, author: USER, body: 'text', created_utc: created, link_id: 't3_post', locked }
     const result = removed ? { ...authItem, author: '[deleted]', body: '[removed]' } : authItem
     await lookup([result], thing, subscribedFrom, thing === OTHER ? {} : { [ID]: authItem })
 }
@@ -76,10 +80,10 @@ const list = (name, thing = USER) => Object.keys(__getSyncStorage()[keysOf(thing
 const announced = () => (__getLocalStorage().notification_log || []).map(entry => entry.message)
 
 // Checks until the item reaches the list, and how many it took
-const checksUntilListed = async (name, observation) => {
+const checksUntilListed = async (name, observation, thing = USER) => {
     let checks = 0
-    while (!list(name).length && checks <= MAX_CONFIRMATION) {
-        await check(observation)
+    while (!list(name, thing).length && checks <= MAX_CONFIRMATION) {
+        await check(observation, thing)
         checks++
     }
     return checks
@@ -281,11 +285,11 @@ describe('what a notification says', () => {
         expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
     })
 
-    it('leaves out a backlog approval beside a recent removal', async () => {
+    it('names an older approval beside a recent removal, as an earlier check saw its removal', async () => {
         seed(['removed'], { ...STORED_ITEM, n: SEEN_COUNT - 1 }, OTHER)
         await firstCheck([comment(ID, OLD_CREATED), recentRemoval])
         expect(list('approved', OTHER)).toEqual([ID])
-        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+        expect(announced()).toEqual(['2 new [mod removed, approved] actions, click to view'])
     })
 
     it('names and counts recent changes of both tracks', async () => {
@@ -324,6 +328,93 @@ describe('what a notification says', () => {
     it('stays quiet about the backlog alone', async () => {
         await firstCheck([backlogRemoval, comment('t1_oldlock', OLD_CREATED, { locked: true })])
         expect(announced()).toEqual([])
+    })
+})
+
+// The 48 hours after posting quiet only a first look, so that a new install,
+// account or follow isn't flooded with its history. A change after the first
+// look is told whatever the item's age.
+describe('a change after the first look', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const OLD = CREATED - 3 * 24 * 60 * 60
+    const twoDaysLater = () => vi.setSystemTime(Date.now() + 2 * DAY_MS)
+    const unseen = (name, thing = USER) => __getSyncStorage()[keysOf(thing)[name]][ID]?.u
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it.each([USER, OTHER])('tells of a removal two days after the item of %s was seen live', async thing => {
+        await check({}, thing)
+        twoDaysLater()
+        await checksUntilListed('removed', { removed: true }, thing)
+        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
+    })
+
+    it('tells of a lock two days after the item was seen unlocked', async () => {
+        await check({})
+        twoDaysLater()
+        await checksUntilListed('locked', { locked: true })
+        expect(announced()).toEqual(['1 new [locked] actions, click to view'])
+    })
+
+    it('tells of an approval two days after the removal it told of', async () => {
+        await check({ removed: true })
+        twoDaysLater()
+        for (let i = 0; i < SEEN_COUNT; i++) await check({})
+        expect(announced()).toEqual([
+            '1 new [mod removed] actions, click to view',
+            '1 new [approved] actions, click to view',
+        ])
+    })
+
+    it.each([USER, OTHER])('only counts on the badge an older removal the first look of %s finds', async thing => {
+        await check({ removed: true, created: OLD }, thing)
+        expect(list('removed', thing)).toEqual([ID])
+        expect(unseen('removed', thing)).toBe(true)
+        expect(announced()).toEqual([])
+    })
+
+    it('tells of the approval of an older item whose removal a first look found', async () => {
+        await check({ removed: true, created: OLD })
+        for (let i = 0; i < SEEN_COUNT; i++) await check({ created: OLD })
+        expect(list('approved')).toEqual([ID])
+        expect(announced()).toEqual(['1 new [approved] actions, click to view'])
+    })
+
+    it('stays quiet about an older removal trimmed from its list and found again', async () => {
+        // Its record outlives the list's entry (fitStatusLists)
+        seed([], { ...STORED_ITEM, c: OLD })
+        expect(await checksUntilListed('removed', { removed: true, created: OLD })).toBeGreaterThanOrEqual(
+            MIN_CONFIRMATION,
+        )
+        expect(announced()).toEqual([])
+    })
+
+    it("doesn't flood an account added with older removals, and tells of the next one", async () => {
+        const names = ['t1_a', 't1_b', 't1_c', 't1_d', ID]
+        const authItem = name => ({ name, author: USER, body: 'text', created_utc: OLD, link_id: 't3_post' })
+        const itemLookup = Object.fromEntries(names.map(name => [name, authItem(name)]))
+        const read = removed =>
+            lookup(
+                names.map(name =>
+                    removed.includes(name)
+                        ? { ...authItem(name), author: '[deleted]', body: '[removed]' }
+                        : authItem(name),
+                ),
+                USER,
+                SUBSCRIBED_FROM_NA,
+                itemLookup,
+            )
+        await read(['t1_a', 't1_b', 't1_c', 't1_d'])
+        expect(list('removed').sort()).toEqual(['t1_a', 't1_b', 't1_c', 't1_d'])
+        expect(announced()).toEqual([])
+        for (let i = 0; i < MAX_CONFIRMATION; i++) await read(names)
+        expect(list('removed')).toContain(ID)
+        expect(announced()).toEqual(['1 new [mod removed] actions, click to view'])
     })
 })
 

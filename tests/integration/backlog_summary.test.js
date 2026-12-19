@@ -100,6 +100,33 @@ describe('maybeFireBacklogSummary', () => {
         expect(log[0].itemIds.sort()).toEqual(['t1_b', 't1_c', 't3_a'])
     })
 
+    it('leaves out an older item a notification of its own already told of', async () => {
+        const told = { ts: Date.now(), id: 'alice', title: 't', message: 'm', itemIds: ['t1_told'], source: 'recent' }
+        __resetStorage({}, { backlog_summary: { installedAt: Date.now() }, notification_log: [told] })
+        const storage = makeSyncStorage({
+            removed_u_alice: {
+                t1_told: { c: OLD_UTC(), u: true },
+                t3_backlog: { c: OLD_UTC(), u: true },
+            },
+        })
+
+        await maybeFireBacklogSummary(storage)
+
+        expect(notifySpy).toHaveBeenCalledTimes(1)
+        expect(notifySpy.mock.calls[0][1].message).toMatch(/^1 older removed\/locked/)
+        expect(__getLocalStorage().backlog_summary.initialNotifiedIds).toEqual(['t3_backlog'])
+    })
+
+    it('stays quiet when notifications of their own told of every older item', async () => {
+        const told = { ts: Date.now(), id: 'alice', title: 't', message: 'm', itemIds: ['t1_told'], source: 'recent' }
+        __resetStorage({}, { backlog_summary: { installedAt: Date.now() }, notification_log: [told] })
+
+        await maybeFireBacklogSummary(makeSyncStorage({ removed_u_alice: { t1_told: { c: OLD_UTC(), u: true } } }))
+
+        expect(notifySpy).not.toHaveBeenCalled()
+        expect(__getLocalStorage().backlog_summary.initialBacklogNotified).toBeFalsy()
+    })
+
     it('phase 1: stays quiet until backlog items exist', async () => {
         __resetStorage({}, { backlog_summary: { installedAt: Date.now() } })
 
