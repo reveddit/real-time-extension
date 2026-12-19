@@ -71,6 +71,13 @@ export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [COLLAPSED]: 'collapsed for others',
 }
 
+// The title of the extension's notifications
+export const PRODUCT_NAME = 'reveddit real-time'
+
+// "a", "a and b", "a, b and c"
+export const andList = (words: string[]) =>
+    words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}` : words.join('')
+
 export function detectIsNewReddit(): boolean {
     // Available before JS renders — new reddit sets device attribute on <html>
     if (document.documentElement.hasAttribute('device')) return true

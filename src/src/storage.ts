@@ -8,6 +8,7 @@ import {
     isPlaceholderText,
     setAlarm,
     ALARM_NAME,
+    andList,
 } from './common'
 import { oneAtATime, afterWrites } from './one-at-a-time'
 import browser from 'webextension-polyfill'
@@ -907,8 +908,7 @@ export const getTestNotificationMessage = (options: Record<string, any>): string
         Boolean,
     )
     if (!off.length) return 'If you see this, notifications are working.'
-    const which = off.length > 1 ? `${off.slice(0, -1).join(', ')} and ${off[off.length - 1]}` : off[0]
-    const note = `notifications for ${which} content are turned off in options.`
+    const note = `notifications for ${andList(off)} content are turned off in options.`
     return off.length === Object.keys(flags).length
         ? `If you see this, notifications are working, but ${note}`
         : `If you see this, notifications are working. Note: ${note}`

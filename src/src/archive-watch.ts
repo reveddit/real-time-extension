@@ -25,6 +25,7 @@ import {
     isRedditRemovalText,
     isRemovedInModView,
     isViewerBlockedItem,
+    PRODUCT_NAME,
     VIEWER_BLOCKED,
 } from './common'
 import { consoleOnly, dlog } from './diaglog'
@@ -648,7 +649,7 @@ const tell = async (person: WatchedPerson, removed: string[], stillWanted: () =>
     // Not waited for: the round goes on whatever the browser does with it
     void createNotification({
         notificationId: `${WATCH_NOTICE}${watch.name}`,
-        title: 'reveddit real-time',
+        title: PRODUCT_NAME,
         message: watchNoticeText(watch.name, posts, comments),
     })
 }

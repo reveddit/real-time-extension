@@ -82,6 +82,7 @@ import {
     setWarningBadge,
     getFullIDsFromURL,
     isOtherIdentity,
+    PRODUCT_NAME,
 } from './common'
 import browser from 'webextension-polyfill'
 
@@ -1327,7 +1328,7 @@ export const getUnseenBacklogItemIds = (storage: Record<string, any>): string[] 
 
 const announceBacklog = (count: string, typeText: string, itemIds: string[]) => {
     const id = 'backlog_summary'
-    const title = 'reveddit real-time'
+    const title = PRODUCT_NAME
     const message = `${count} ${typeText} posts or comments found in your history. Click to review.`
     // Kept apart from accounts' notifications, which are named for the account
     createNotification({ notificationId: `reveddit:${id}`, title, message })
