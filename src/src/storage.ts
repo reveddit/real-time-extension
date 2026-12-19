@@ -614,9 +614,10 @@ export const getSubscribedUsers_withSeenAndUnseenIDs = (
 }
 
 const getSubscribedUsers_withUnseenIDs = (callback: (users_withIDs: Record<string, any>) => void) => {
-    chrome.storage.sync.get(undefined as any, storage => {
+    // A failed read counts nothing, and a warning still shows
+    chrome.storage.sync.get(undefined as any, (storage = {}) => {
         const users_withIDs: Record<string, any> = {}
-        subscribedThings(storage.user_subscriptions).forEach(({ thing, isUser }) => {
+        subscribedThings(storage.user_subscriptions || {}).forEach(({ thing, isUser }) => {
             users_withIDs[notificationName(thing, isUser)] = getUnseenIDs_thing(thing, isUser, storage)
         })
         callback(users_withIDs)
