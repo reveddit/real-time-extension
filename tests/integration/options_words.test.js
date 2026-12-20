@@ -1,0 +1,222 @@
+// The words of the options page in every state it shows: plain, as all words
+// for people are, with no em-dash and no technical term. The popup's warnings
+// are held to the same (popup_warning_words.test.js). Read from the page as
+// drawn, its tooltips and what a screen reader says for a control included.
+
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { openPage } from '../mocks/extension-page.js'
+
+// A test that ends just after a render leaves React a task that reads window
+afterEach(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+})
+
+// A term people needn't know, or a status code like 429. The popup's warnings
+// hold no numbers, so their test refuses any from 100 to 599. This page counts
+// things ("Up to 100", "12,345 comments"), so here a code is one beside HTTP,
+// "error", "status" or "code", or first in brackets, as "(429 errors)" was in
+// the hint under the minutes between checks before 0.0.6.3
+const TECHNICAL =
+    /\b(HTTP|JSON|API|HTML)\b|\b[Rr]ate[- ]limit|\b[1-5]\d\d (errors?|status)\b|\b([Ee]rrors?|[Ss]tatus|[Cc]ode) [1-5]\d\d\b|\(\s*[1-5]\d\d\b/
+
+const NOW = Date.now()
+const MINUTE = 60 * 1000
+const COPIES_ON = { personal_archive: { on: true, profiles: true, days: 30 } }
+const WATCHING = { archive_watched: [{ name: 'someone_a', since: NOW - MINUTE }] }
+const VIEWER = { viewer_account: { name: 'second_example', token: 'tok', connectedAt: NOW - MINUTE } }
+
+// The background, answering each action as given, and nothing to the rest
+const answering = replies => () => {
+    chrome.runtime.sendMessage = (message, answer) => {
+        const reply = replies[message?.action]
+        if (answer) answer(reply)
+        return Promise.resolve(reply)
+    }
+}
+const ANSWERS = {
+    'get-diag-status': { lastCheck: Math.floor((NOW - 2 * MINUTE) / 1000), nextCheck: NOW + 3 * MINUTE },
+    'archive-usage': { ok: true, comments: 12345, posts: 1, bytes: 9.4 * 1024 * 1024 },
+    'run-check-now': { started: true },
+    'get-diag-log': { text: 'line 1\nline 2' },
+    'clear-diag-log': { ok: true },
+}
+
+const open = async ({ local = {}, load = answering(ANSWERS) } = {}) => {
+    const page = await openPage(
+        async () => {
+            await load()
+            return import('../../src/src/options.tsx')
+        },
+        {
+            options: { interval: 1 },
+            user_subscriptions: { alice_example: true },
+            other_subscriptions: { t1_abc: { t: 1 } },
+        },
+        local,
+    )
+    const { document, window } = page
+    const shows = words => vi.waitFor(() => expect(document.body.textContent).toContain(words))
+    await shows('Minutes between checks')
+    return {
+        ...page,
+        shows,
+        button: name => Array.from(document.querySelectorAll('button')).find(b => b.textContent === name),
+        // react tracks an input's value, so a change has to go round it
+        type: (input, value) => {
+            Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+            input.dispatchEvent(new window.Event('input', { bubbles: true }))
+        },
+        pressEnter: input => {
+            const event = new window.Event('keydown', { bubbles: true })
+            event.key = 'Enter'
+            input.dispatchEvent(event)
+        },
+    }
+}
+
+// Every word the page shows: its text, its tooltips, and what a screen reader
+// says for a control
+const wordsOf = document =>
+    [
+        document.body.textContent,
+        ...Array.from(document.querySelectorAll('[title], [aria-label], [placeholder], [alt]')).flatMap(element =>
+            ['title', 'aria-label', 'placeholder', 'alt'].map(name => element.getAttribute(name) || ''),
+        ),
+    ].join('\n')
+// What breaks the rule, each with the words around it
+const around = (words, at) => words.slice(Math.max(0, at - 50), at + 50).replace(/\s+/g, ' ')
+const breaks = document => {
+    const words = wordsOf(document)
+    const found = []
+    if (words.includes('—')) found.push(`an em-dash: ${around(words, words.indexOf('—'))}`)
+    const term = words.match(TECHNICAL)
+    if (term) found.push(`"${term[0]}": ${around(words, term.index)}`)
+    return found
+}
+
+// Each state, and words it shows, so the test knows the state was drawn
+const SIGN_IN_ENDED = {
+    same_account: "That's your main account.",
+    not_signed_in: 'The sign-in ended before an account signed in.',
+    unconfirmed: "Reddit didn't say which account signed in",
+    cancelled: 'Sign-in cancelled.',
+    timed_out: 'The sign-in took too long',
+    no_tab: "Couldn't open Reddit's login page.",
+}
+const STATES = [
+    ['a fresh install, with copies off', {}, 'Watching people needs copies of what you read.'],
+    ['copies on, with someone watched', { local: { ...COPIES_ON, ...WATCHING } }, '12,345 comments and 1 post'],
+    [
+        'every setting a remote switch can pause, paused',
+        {
+            local: {
+                ...COPIES_ON,
+                ...WATCHING,
+                dev_disable_collapse_check: true,
+                dev_disable_archive_watch: true,
+                dev_disable_archive_profiles: true,
+            },
+        },
+        'Paused for now while Reveddit looks into a change on Reddit.',
+    ],
+    ['a second account connected', { local: VIEWER }, 'Connected: u/second_example'],
+    [
+        'a second account Reddit signed out',
+        { local: { ...VIEWER, viewer_identity: { token: 'tok', result: 'signed_out' } } },
+        'Connect it again',
+    ],
+    [
+        'Reddit signed in to the second account itself',
+        { local: { ...VIEWER, last_logged_in_user: 'second_example' } },
+        'Connect a different account',
+    ],
+    ['a sign-in under way', { local: { viewer_connect: { t: NOW } } }, 'Cancel the sign-in'],
+    ...Object.entries(SIGN_IN_ENDED).map(([error, words]) => [
+        `a sign-in that ended with ${error}`,
+        { local: { viewer_connect_result: { ok: false, error, t: NOW } } },
+        words,
+    ]),
+    [
+        'a sign-in that worked',
+        { local: { ...VIEWER, viewer_connect_result: { ok: true, t: NOW } } },
+        'Connected, and your own login is back.',
+    ],
+    [
+        "checks that couldn't read your posts and comments since a good one",
+        {
+            load: answering({
+                ...ANSWERS,
+                'get-diag-status': { itemsFailingSince: NOW - 30 * MINUTE, itemsCheckedAt: NOW - 40 * MINUTE },
+            }),
+        },
+        'last good check',
+    ],
+    [
+        'checks that never read your posts and comments',
+        { load: answering({ ...ANSWERS, 'get-diag-status': { itemsFailingSince: NOW - 30 * MINUTE } }) },
+        'checks failing since',
+    ],
+    [
+        'a private window',
+        {
+            load: () => {
+                answering(ANSWERS)()
+                chrome.extension = { inIncognitoContext: true }
+            },
+        },
+        'Private and incognito windows keep no copies',
+    ],
+]
+
+describe("the options page's words", () => {
+    it.each(STATES)('are plain with %s', async (_, state, words) => {
+        const { document, shows } = await open(state)
+        await shows(words)
+        expect(breaks(document)).toEqual([])
+    })
+
+    it('are plain after each thing the page can be asked to do', async () => {
+        const { document, shows, button, type, pressEnter } = await open({ local: { ...COPIES_ON, ...WATCHING } })
+        globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
+        const interval = document.getElementById('interval')
+        type(interval, '0')
+        pressEnter(interval)
+        await shows('Not saved')
+        button('Turn off all notifications').click()
+        await shows('Notifications are off.')
+        button('Send a test notification').click()
+        await shows('Sent.')
+        button('Check now').click()
+        await shows('Check started.')
+        button('Copy the log').click()
+        await shows('Copied 2 lines.')
+        button('Clear the log').click()
+        await shows('Log cleared.')
+        button('Clear all copies').click()
+        button('Connect a second account').click()
+        expect(breaks(document)).toEqual([])
+    })
+
+    it('are plain where the background answers nothing', async () => {
+        const { document, shows, button } = await open({ load: answering({}) })
+        globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
+        button('Check now').click()
+        await shows("Couldn't start a check.")
+        button('Copy the log').click()
+        await shows("Couldn't read the log.")
+        expect(breaks(document)).toEqual([])
+    })
+
+    it('would catch the hint the minutes between checks had', () => {
+        expect(
+            'How often the extension checks Reddit for removed content. Increase this if Reddit rate-limits you (429 errors).',
+        ).toMatch(TECHNICAL)
+        for (const words of ['(429 errors)', 'error 403', '503 status', 'HTTP', 'JSON', 'rate limit']) {
+            expect(words).toMatch(TECHNICAL)
+        }
+    })
+
+    it("lets the page's own numbers through", () => {
+        expect('Up to 100. 12,345 comments and 1 post, about 9 MB. Keep each copy for 90 days').not.toMatch(TECHNICAL)
+    })
+})
