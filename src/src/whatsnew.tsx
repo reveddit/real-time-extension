@@ -255,7 +255,7 @@ function WhatsNew() {
         <li>
           You can watch people you choose: their newest posts and comments are read about 4 times a day, and
           you&apos;re told when moderators or Reddit remove one. Start from the popup on their profile, or right-click
-          a link to them and choose &quot;reveddit subscribe&quot;.
+          a link to them and choose &quot;reveddit watch&quot;.
         </li>
         <li>Ones Reddit removed itself show too, marked &quot;Removed by Reddit&quot;.</li>
         <li>

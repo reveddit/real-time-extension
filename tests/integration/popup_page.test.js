@@ -73,12 +73,12 @@ describe('the follow switch', () => {
         const options = { removal_status: { track: true }, lock_status: { track: true } }
         const { document, __getSyncStorage } = await openPopup({ sync: { options }, active: POST_URL })
         const text = () => document.body.textContent
-        await vi.waitFor(() => expect(text()).toContain('subscribe to post'))
+        await vi.waitFor(() => expect(text()).toContain('follow this post'))
 
-        const label = Array.from(document.querySelectorAll('span')).find(el => el.textContent === 'subscribe to post')
+        const label = Array.from(document.querySelectorAll('span')).find(el => el.textContent === 'follow this post')
         label.click()
 
-        await vi.waitFor(() => expect(text()).toContain('subscribed to post'))
+        await vi.waitFor(() => expect(text()).toContain('following this post'))
         expect(Object.keys(__getSyncStorage().other_subscriptions)).toEqual(['t3_abc123'])
     })
 
@@ -105,7 +105,7 @@ describe('the follow switch', () => {
         })
         await vi.waitFor(() => expect(askedForTab).toBe(true))
         answer()
-        await vi.waitFor(() => expect(document.body.textContent).toContain('subscribe to post'))
+        await vi.waitFor(() => expect(document.body.textContent).toContain('follow this post'))
         expect(wholeReads).toHaveLength(1)
     })
 })
@@ -327,12 +327,18 @@ describe('an account named other', () => {
             },
             local: { last_logged_in_user: 'other' },
         })
-        // Both rows read "other": the account's unseen count, then followed items' of all followed
+        // The account's row reads "other", its unseen count; followed items' row says what they are, unseen of all followed
         const rows = () =>
             Array.from(document.querySelectorAll('a'))
-                .filter(a => a.firstElementChild?.textContent === 'other')
-                .map(a => a.children[1].textContent)
-        await vi.waitFor(() => expect(rows()).toEqual(['2', '1 / 2']))
+                .filter(a => ['other', 'followed'].includes(a.firstElementChild?.textContent))
+                .map(a => [a.firstElementChild.textContent, a.children[1].textContent])
+        await vi.waitFor(() =>
+            expect(rows()).toEqual([
+                ['other', '2'],
+                ['followed', '1 / 2'],
+            ]),
+        )
+        expect(rows().length).toBe(2)
     })
 })
 
@@ -606,7 +612,7 @@ describe('the removals row', () => {
                 "and ones you read that Reddit's pages stopped showing",
         )
         const labels = Array.from(document.querySelectorAll('a')).map(a => a.firstElementChild?.textContent)
-        expect(labels.indexOf(LABEL)).toBe(labels.indexOf('other') + 1)
+        expect(labels.indexOf(LABEL)).toBe(labels.indexOf('followed') + 1)
         row(document).click()
         expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL('src/removals.html') })
         expect(window.close).toHaveBeenCalledTimes(1)
@@ -618,7 +624,7 @@ describe('the removals row', () => {
     ])('draws a count of %s as a row with nothing unseen: %s', async (count, same) => {
         const { document } = await openPopup({ active: POST_URL, local: ON, fakes: counting({ ok: true, count }) })
         await vi.waitFor(() => expect(pill(document)?.textContent).toBe(String(count)))
-        const otherPill = rowNamed(document, 'other').children[1]
+        const otherPill = rowNamed(document, 'followed').children[1]
         expect(otherPill.textContent).toBe('0 / 0')
         expect(pill(document).className === otherPill.className).toBe(same)
     })
@@ -630,7 +636,7 @@ describe('the removals row', () => {
     ])('shows none %s', async (_, local, answer, asks) => {
         const sent = []
         const { document } = await openPopup({ active: POST_URL, local, fakes: counting(answer, sent) })
-        await vi.waitFor(() => expect(rowNamed(document, 'other')).toBeDefined())
+        await vi.waitFor(() => expect(rowNamed(document, 'followed')).toBeDefined())
         await new Promise(resolve => setTimeout(resolve, 20))
         expect(row(document)).toBeUndefined()
         expect(sent.some(m => m.action === 'archive-new-removals')).toBe(asks)
@@ -638,7 +644,7 @@ describe('the removals row', () => {
 
     it('shows once the archive is turned on while the popup shows', async () => {
         const { document, storageChanged } = await openPopup({ active: POST_URL, fakes: counting({ ok: true, count: 0 }) })
-        await vi.waitFor(() => expect(rowNamed(document, 'other')).toBeDefined())
+        await vi.waitFor(() => expect(rowNamed(document, 'followed')).toBeDefined())
         expect(row(document)).toBeUndefined()
         storageChanged({ personal_archive: { newValue: { on: true, days: 30 } } }, 'local')
         await vi.waitFor(() => expect(pill(document)?.textContent).toBe('0'))

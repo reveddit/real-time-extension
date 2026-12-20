@@ -115,7 +115,7 @@ describe("the what's-new page", () => {
         const removals = [...page.document.querySelectorAll('a')].find(a => a.textContent === 'Removed posts and comments you read')
         expect(removals.getAttribute('href')).toBe('chrome-extension://fakeidsrc/removals.html')
         expect(text).toContain('You can watch people you choose: their newest posts and comments are read about 4 times a day')
-        expect(text).toContain('right-click a link to them and choose "reveddit subscribe".')
+        expect(text).toContain('right-click a link to them and choose "reveddit watch".')
         expect(text).toContain('Ones Reddit removed itself show too, marked "Removed by Reddit".')
         expect(text).toContain("In options, you can also keep what's listed on every profile page you open.")
         expect(text).not.toContain('already watches')

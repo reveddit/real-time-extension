@@ -131,7 +131,7 @@ export function ToggleSwitch({ type, checked, onToggle }: {
   return (
     <SwitchRow>
       <SwitchLabel active={checked} onClick={() => onToggle(!checked)}>
-        {checked ? 'subscribed' : 'subscribe'} to {type}
+        {checked ? 'following' : 'follow'} this {type}
       </SwitchLabel>
       <SwitchWrapper>
         <input
@@ -189,7 +189,18 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
         window.close()
       })
   }
-  return <ListRow label={thing} pill={totalStr ?? unseenCount} active={unseenCount > 0} url={url} onOpen={open} />
+  // Followed items are kept under the thing "other", the code's word: their row
+  // says what they are (12-19), apart from an account named "other"
+  return (
+    <ListRow
+      label={isUser ? thing : 'followed'}
+      title={isUser ? undefined : 'Posts and comments you follow'}
+      pill={totalStr ?? unseenCount}
+      active={unseenCount > 0}
+      url={url}
+      onOpen={open}
+    />
+  )
 }
 
 // The removals page's row (the user's ask, 12-09): the one place for the

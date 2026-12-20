@@ -222,7 +222,7 @@ test.describe('Reddit pages reached without a new document', () => {
             `<!doctype html><html><body><div id="header"></div><div class="content" role="main">` +
                 `<div class="commentarea"><div class="menuarea"></div>${thing(OTHERS, 'comment')}</div></div></body></html>`,
         )
-        await expect(page.locator('.buttons a')).toHaveText('subscribe-rev')
+        await expect(page.locator('.buttons a')).toHaveText('follow-rev')
     })
 
     test("old reddit's posts get a subscribe link, among the buttons under the title", async ({ context }) => {
@@ -233,7 +233,7 @@ test.describe('Reddit pages reached without a new document', () => {
                 `<div class="thing link" data-fullname="${POST}"><div class="entry"><div class="top-matter">` +
                 `<ul class="buttons"><li>comments</li></ul></div></div></div></div></body></html>`,
         )
-        await expect(page.locator('.top-matter .buttons a')).toHaveText('subscribe-rev')
+        await expect(page.locator('.top-matter .buttons a')).toHaveText('follow-rev')
     })
 
     test("old reddit's subscribe link from the extension's last run gives way to a working one", async ({ context }) => {
@@ -248,7 +248,7 @@ test.describe('Reddit pages reached without a new document', () => {
                 `${thing(OTHERS, 'comment').replace('<li>permalink</li>', dead)}</div></div></body></html>`,
         )
         const subscribe = page.locator('.buttons a:not(.rev-scan-comment-btn)')
-        await expect(subscribe).toHaveText('subscribe-rev')
+        await expect(subscribe).toHaveText('follow-rev')
         await expect(subscribe).toHaveCount(1)
     })
 

@@ -56,14 +56,14 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 ---
 
-## Content Script — Reddit Subscribe Button
+## Content Script — Reddit Follow Button
 
-- [ ] Old reddit: posts and comments have a `subscribe-rev` link
-- [ ] New reddit: comment rows on threads and profiles have a subscribe button, a bell icon whose tooltip reads "Get told if this is removed", and so does the end of a post's action row on threads and feeds
-- [ ] Click subscribe on someone else's comment and on a post → the link flips to `unsubscribe-rev`, or the bell fills in and its tooltip says "Stop following this", and each item is listed under the popup's "other" link
-- [ ] Click unsubscribe → it flips back and the item leaves the "other" list
+- [ ] Old reddit: posts and comments have a `follow-rev` link
+- [ ] New reddit: comment rows on threads and profiles have a follow button, a bell icon whose tooltip reads "Get told if this is removed", and so does the end of a post's action row on threads and feeds
+- [ ] Click follow on someone else's comment and on a post → the link flips to `unfollow-rev`, or the bell fills in and its tooltip says "Stop following this", and each item is counted in the popup's "followed" row
+- [ ] Click unfollow → it flips back and the item leaves the "followed" list
 - [ ] Your own comments get a disabled button whose tooltip says why
-- [ ] "hide subscribe" option removes them on both reddits, after a page reload
+- [ ] Options' "Show a bell under posts and comments, for following them" off removes them on both reddits, after a page reload
 
 ---
 
@@ -91,11 +91,12 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 ---
 
-## Other Subscriptions
+## Posts and comments you follow
 
-- [ ] From popup, click "other" link → other.html opens
-- [ ] On a Reddit post or comment page, turn on the popup's "subscribe to post" or "subscribe to comment" toggle, or right-click a link and choose "reveddit subscribe" → the item appears on other.html
-- [ ] Monitored "other" items appear in history when changes are detected
+- [ ] From the popup, click the "followed" row (its tooltip "Posts and comments you follow") → "Posts and comments you follow" opens; an account named "other" keeps its own row
+- [ ] On a Reddit post or comment page, turn on the popup's "follow this post" or "follow this comment" switch, or right-click a link to a post or comment and choose "reveddit follow" → the item appears on that page, "followed" and a date on it, with "unfollow"
+- [ ] Right-click a link to a person's profile: the menu offers "reveddit watch" alone, which opens the removals page's question to watch them; a link to a post on a profile offers both
+- [ ] Monitored followed items appear in history when changes are detected
 
 ---
 
@@ -157,4 +158,4 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] No console errors on popup, options, history, or welcome pages
 - [ ] Service worker stays active (check `chrome://extensions` → "Inspect")
 - [ ] Storage sync quota not exceeded with moderate subscriptions (~5 users)
-- [ ] Context menu "subscribe" entry appears on Reddit pages
+- [ ] Context menu "reveddit follow" and "reveddit watch" entries appear on Reddit links

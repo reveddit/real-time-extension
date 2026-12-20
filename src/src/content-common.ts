@@ -2,14 +2,15 @@ import { subscribeId, unsubscribeId, keepPageText } from './storage'
 import { setCurrentStateForId } from './monitoring'
 import { icon } from './dom-helpers'
 
-let UNSUBSCRIBE_TEXT = 'unsubscribe-rev'
-let SUBSCRIBE_TEXT = 'subscribe-rev'
+// "follow" for posts and comments everywhere, as the bell's tooltip says (12-19)
+let UNFOLLOW_TEXT = 'unfollow-rev'
+let FOLLOW_TEXT = 'follow-rev'
 
 // localhost is the dev builds' reveddit site (production builds never match it)
 const ON_REVEDDIT = !!location.hostname.match(/reveddit\.com$/) || location.hostname === 'localhost'
 if (ON_REVEDDIT) {
-    UNSUBSCRIBE_TEXT = 'unsubscribe'
-    SUBSCRIBE_TEXT = 'subscribe'
+    UNFOLLOW_TEXT = 'unfollow'
+    FOLLOW_TEXT = 'follow'
 }
 
 // On old reddit, tint the reveddit buttons light blue so they stand out from the
@@ -55,7 +56,7 @@ export const setTextAndFunction_subscribe = (
     commentBody?: string,
     postId?: string,
 ): HTMLElement => {
-    setLabel(element, SUBSCRIBE_TEXT)
+    setLabel(element, FOLLOW_TEXT)
     styleRevButton(element)
     clearDisabled(element)
     element.onclick = e => {
@@ -73,7 +74,7 @@ export const setTextAndFunction_subscribe = (
 // aria-disabled + swallowed click rather than the native disabled attribute, so the
 // title tooltip shows reliably cross-browser (and works on old reddit's <a>).
 export const setTextAndFunction_disabledOwn = (element: HTMLElement): HTMLElement => {
-    setLabel(element, SUBSCRIBE_TEXT)
+    setLabel(element, FOLLOW_TEXT)
     styleRevButton(element)
     element.title =
         'Tracking isn’t needed for your own comments. This extension already monitors your content and will notify you of removals.'
@@ -94,7 +95,7 @@ export const setTextAndFunction_unsubscribe = (
     postId?: string,
     own = false,
 ): HTMLElement => {
-    setLabel(element, UNSUBSCRIBE_TEXT, true)
+    setLabel(element, UNFOLLOW_TEXT, true)
     styleRevButton(element)
     clearDisabled(element)
     element.onclick = e => {

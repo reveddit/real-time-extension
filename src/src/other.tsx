@@ -130,10 +130,10 @@ function Other() {
   return (
     <Page>
       <PageHeader>
-        <h1>Other subscriptions</h1>
+        <h1>Posts and comments you follow</h1>
         <p>
-          Up to 100 items. When the list is full, the least-recently subscribed items are dropped.
-          Subscribing to a post only tracks the post itself, not its comments.
+          Up to 100. When the list is full, the ones followed longest ago are dropped. Following a post follows
+          the post itself, not its comments.
         </p>
         {viewAllHref && (
           <p>
@@ -147,11 +147,14 @@ function Other() {
       {loaded && rows.length === 0 && (
         <Card>
           <Empty>
-            <p>No &quot;other&quot; subscriptions yet. To subscribe:</p>
+            <p>None yet. To follow a post or comment:</p>
             <ul>
-              <li>Click the bell on new reddit, or &quot;subscribe-rev&quot; on old reddit, beneath any comment or post</li>
-              <li>Right-click a Reddit or reveddit link and choose &quot;reveddit subscribe&quot;</li>
-              <li>Open the reveddit extension popup on a Reddit page and toggle &quot;subscribe to comment/post&quot;</li>
+              <li>Click the bell under it on new Reddit, or &quot;follow-rev&quot; under it on old Reddit</li>
+              <li>Right-click a link to it on Reddit or reveddit and choose &quot;reveddit follow&quot;</li>
+              <li>
+                On its page, open the extension&apos;s popup and turn on &quot;follow this post&quot; or &quot;follow
+                this comment&quot;
+              </li>
             </ul>
           </Empty>
         </Card>
@@ -166,7 +169,7 @@ function Other() {
             </span>
           </CardHeader>
           <CardMeta>
-            <span title={row.formattedSubscribedFull}>subscribed {row.formattedSubscribed}</span>
+            <span title={row.formattedSubscribedFull}>followed {row.formattedSubscribed}</span>
             {row.formattedCreated && (
               <span title={row.formattedCreatedFull}>created {row.formattedCreated}</span>
             )}
@@ -186,7 +189,7 @@ function Other() {
               View on reveddit ↗
             </MutedLink>
             <Button variant="ghost" onClick={() => handleUnsubscribe(row.id)}>
-              unsubscribe
+              unfollow
             </Button>
           </CardActions>
         </Card>

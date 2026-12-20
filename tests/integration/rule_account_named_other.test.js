@@ -188,9 +188,12 @@ const openPopup = () =>
         SYNC,
         LOCAL,
     )
-// Its two rows that read "other": the account's, then followed items'
+// Its two rows for the thing "other": the account's, which reads "other", then
+// followed items', which reads "followed" (12-19)
 const otherRows = document =>
-    Array.from(document.querySelectorAll('a')).filter(a => a.firstElementChild?.textContent === 'other')
+    Array.from(document.querySelectorAll('a')).filter(a =>
+        ['other', 'followed'].includes(a.firstElementChild?.textContent),
+    )
 const clickPopupRow = async index => {
     const page = await openPopup()
     await vi.waitFor(() => expect(otherRows(page.document)).toHaveLength(2))

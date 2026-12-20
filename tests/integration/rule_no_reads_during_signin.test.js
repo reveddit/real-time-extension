@@ -181,10 +181,10 @@ const ROWS = [
         },
     },
     {
-        name: 'the link menu\'s "reveddit subscribe", in the background',
+        name: 'the link menu\'s "reveddit follow", in the background',
         drive: () =>
             fire('onMenuClicked', {
-                menuItemId: 'reveddit-subscribe',
+                menuItemId: 'reveddit-follow',
                 linkUrl: 'https://www.reddit.com/r/x/comments/abc/_/menu/',
             }),
     },

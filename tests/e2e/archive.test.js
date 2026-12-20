@@ -2094,7 +2094,7 @@ test.describe('the removals page', () => {
 // Watching a person (Step 4's "Watching"): the popup over their profile asks
 // itself while the archive is on (the user's ask, 12-09), and links to the
 // removals page's whole confirmation, which a person named in its address gets.
-// A user link's "reveddit subscribe" opens that page, which a test can't
+// A user link's "reveddit watch" opens that page, which a test can't
 // right-click (context_menu.test.js).
 test.describe('watching a person', () => {
     const PROFILE_URL = 'https://www.reddit.com/user/SomeOne/'

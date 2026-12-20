@@ -93,8 +93,8 @@
 
 /* --- Subscribe buttons --- */
 
-/* Light-blue pill shared by the reveddit comment-bar buttons (subscribe-rev,
-   unsubscribe-rev) so they read as one set, distinct from reddit's native gray
+/* Light-blue pill shared by the reveddit comment-bar buttons (follow-rev,
+   unfollow-rev) so they read as one set, distinct from reddit's native gray
    actions. */
 .rev-comment-action {
     cursor: pointer;
