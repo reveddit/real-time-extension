@@ -43,7 +43,14 @@ import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import { setRedditHTML, SPOILER_CLASS } from './dom-helpers'
-import { ARCHIVE_SETTINGS_KEY, CLEAN_CYCLE_KEY, RATE_LIMIT_LAST_HIT_KEY } from './storage'
+import {
+  ARCHIVE_SETTINGS_KEY,
+  CLEAN_CYCLE_KEY,
+  RATE_LIMIT_LAST_HIT_KEY,
+  getArchiveSettings,
+  setArchiveSettings,
+} from './storage'
+import { inIncognitoContext } from './viewer'
 import { ConfirmDialog } from './options-shared'
 import {
   ARCHIVE_FORGET,
@@ -578,6 +585,49 @@ const NameInput = styled.input`
   border: 1px solid var(--border);
   border-radius: ${tokens.radius.sm};
 `
+const NotifyBox = styled.label`
+  display: flex;
+  align-items: center;
+  gap: ${tokens.space.sm};
+  margin: 0 0 ${tokens.space.sm} 0;
+  cursor: pointer;
+`
+
+// Copies turned on where they're the subject, as the popup's card, History,
+// the what's-new page, the thread note and Options do (12-19). The page reads
+// again once they're on (useReadingAgain). Private windows keep none.
+const TurnItOn = () =>
+  inIncognitoContext() ? null : (
+    <Button variant="primary" onClick={() => setArchiveSettings({ on: true }).catch(() => {})}>
+      Turn it on
+    </Button>
+  )
+
+// Watched people's notifications: the same stored value as Options' "Notify
+// me of their removed posts and comments" (12-19), following a change there.
+// null until read.
+const useWatchNotify = () => {
+  const [notify, setNotify] = useState<boolean | null>(null)
+  const reread = useCallback(() => {
+    getArchiveSettings().then(
+      settings => setNotify(settings.watchNotify),
+      () => {},
+    )
+  }, [])
+  useEffect(() => {
+    reread()
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && ARCHIVE_SETTINGS_KEY in changes) reread()
+    }
+    chrome.storage.onChanged.addListener(onChanged)
+    return () => chrome.storage.onChanged.removeListener(onChanged)
+  }, [reread])
+  const change = (next: boolean) => {
+    setNotify(next)
+    setArchiveSettings({ watchNotify: next }).catch(reread)
+  }
+  return [notify, change] as const
+}
 
 // Read at once, and again whenever the page is shown again, the archive is
 // turned on, off or cleared, or Reddit limits reads or monitoring reads
@@ -615,6 +665,10 @@ function Removals() {
   const [typed, setTyped] = useState('')
   const [stopFrom, setStopFrom] = useState<HTMLElement | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const [watchNotify, setWatchNotify] = useWatchNotify()
+  // Options' "Manage ↗" for the people you watch links to #watched, there
+  // only once the page is drawn
+  const scrolledTo = useRef(false)
   // How many removals are shown, so a read again shows as many
   const wanted = useRef(REMOVALS_PAGE_SIZE)
   // Each read's number: an answer a later read overtook is dropped
@@ -669,6 +723,13 @@ function Removals() {
 
   const readAgain = useCallback(() => read(chosen, wanted.current), [read, chosen])
   useReadingAgain(readAgain)
+
+  useEffect(() => {
+    if (shown.state !== 'ready' || scrolledTo.current) return
+    scrolledTo.current = true
+    const id = window.location?.hash?.slice(1)
+    if (id) document.getElementById(id)?.scrollIntoView()
+  }, [shown.state])
 
   // A community chosen, or a person, or all of them: its address says so,
   // for a reload
@@ -800,11 +861,7 @@ function Removals() {
       confirmLabel="watch"
       {...(shown.state === 'off' && {
         note: 'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
-        action: (
-          <BlueLink href="/src/options.html#personal-archive" target="_blank">
-            Turn it on in options ↗
-          </BlueLink>
-        ),
+        action: <TurnItOn />,
       })}
       onConfirm={() => startWatching(watchAsk.name)}
       onCancel={() => setWatchAsk(null)}
@@ -849,9 +906,7 @@ function Removals() {
           <Lead>It&apos;s off now, and the copies kept before stay in this browser until you clear them.</Lead>
         )}
         <Lead>
-          <BlueLink href="/src/options.html#personal-archive" target="_blank">
-            Turn it on in options ↗
-          </BlueLink>
+          <TurnItOn />
         </Lead>
         {watchDialog}
       </Page>
@@ -880,8 +935,14 @@ function Removals() {
           checked first.
         </Lead>
       )}
-      <SectionHeader>People you watch</SectionHeader>
+      <SectionHeader id="watched">People you watch</SectionHeader>
       <Lead>Posts and comments of people you watch that moderators or Reddit removed. Kept only in this browser.</Lead>
+      {watchNotify !== null && (
+        <NotifyBox>
+          <input type="checkbox" checked={watchNotify} onChange={e => setWatchNotify(e.target.checked)} />
+          Notify me of their removed posts and comments
+        </NotifyBox>
+      )}
       {people.length === 0 ? (
         <Lead>No one yet.</Lead>
       ) : (
@@ -1379,9 +1440,7 @@ function ThreadView() {
               <Lead>It&apos;s off now, and the copies kept before stay in this browser until you clear them.</Lead>
             )}
             <Lead>
-              <BlueLink href="/src/options.html#personal-archive" target="_blank">
-                Turn it on in options ↗
-              </BlueLink>
+              <TurnItOn />
             </Lead>
           </>
         )}

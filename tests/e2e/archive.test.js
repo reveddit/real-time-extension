@@ -1715,17 +1715,40 @@ test.describe('the removals page', () => {
         await expect(fromNote.getByRole('heading', { name: 'r/pics' })).toBeVisible()
     })
 
-    test('offers the copies while off, and says none yet once on', async ({ worker, openPage }) => {
+    test('offers the copies while off with a button of its own, and says none yet once on', async ({
+        worker,
+        openPage,
+    }) => {
         const page = await openPage('removals.html')
         await expect(page.getByText(/^When moderators or Reddit remove a post or comment you read/)).toBeVisible()
-        await expect(page.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
-            'href',
-            '/src/options.html#personal-archive',
-        )
-        await turnOn(worker)
+        await page.getByRole('button', { name: 'Turn it on' }).click()
         await expect(
             page.getByText('None yet. When moderators or Reddit remove a post or comment you read, it shows here.'),
         ).toBeVisible()
+        await expect
+            .poll(() => worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive)))
+            .toMatchObject({ on: true })
+    })
+
+    // Options' "Manage ↗" for the people you watch links here (12-19)
+    test('lands on the people watched, its box their notifications, from a link that names them', async ({
+        worker,
+        context,
+        extensionId,
+    }) => {
+        await turnOn(worker)
+        const page = await context.newPage()
+        await page.setViewportSize({ width: 800, height: 220 })
+        await page.goto(`chrome-extension://${extensionId}/src/removals.html#watched`)
+        const heading = page.getByRole('heading', { name: 'People you watch' })
+        await expect(heading).toBeVisible()
+        await expect.poll(async () => (await heading.boundingBox()).y).toBeLessThan(40)
+        const box = page.getByLabel('Notify me of their removed posts and comments')
+        await expect(box).toBeChecked()
+        await box.uncheck()
+        await expect
+            .poll(() => worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive)))
+            .toMatchObject({ watchNotify: false })
     })
 
     test('opens quickly with 5,000 copies kept', async ({ worker, openPage }) => {
@@ -2207,10 +2230,7 @@ test.describe('watching a person', () => {
         await expect(dialog).toContainText(
             'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
         )
-        await expect(dialog.getByRole('link', { name: 'Turn it on in options ↗' })).toHaveAttribute(
-            'href',
-            '/src/options.html#personal-archive',
-        )
+        await expect(dialog.getByRole('button', { name: 'Turn it on' })).toBeVisible()
         await expect(dialog.getByRole('button', { name: 'watch', exact: true })).toHaveCount(0)
         expect(await watched(worker)).toBeUndefined()
     })

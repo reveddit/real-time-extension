@@ -49,7 +49,8 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] "Send a test notification" shows one; with a kind not notifying, or watched people's notifications off while copies are on, its message names them
 - [ ] "Minutes between checks": a whole number saves on Enter or on leaving the box, and checks follow it; 0, a fraction or words are refused with "Not saved: enter a whole number of minutes, 1 or more.", and the stored number stays
 - [ ] With copies off, "Notify me of their removed posts and comments" and "People you watch" are dimmed, with "Watching people needs copies of what you read." and "Turn it on", which turns copies on and undims them
-- [ ] "What's checked" lists your accounts and counts what you follow and the people you watch, each "Manage ↗" opening its page
+- [ ] "What's checked" lists your accounts and counts what you follow and the people you watch, each "Manage ↗" opening its page; the people's opens the removals page at "People you watch"
+- [ ] The removals page: with copies off, its own "Turn it on" turns them on, there and in a watch question (removals.html?watch=SomeOne); with copies on, "Notify me of their removed posts and comments" above the people watched changes Options' row of the same name, and the other way round
 - [ ] Theme: "Match your system", "Dark" and "Light" change this page at once, and the popup's
 - [ ] Troubleshooting: "Check now" says a check started, "Report a problem ↗" opens GitHub's form and leaves Options open, "Copy the log" copies, and its two choices apply to that copy only
 - [ ] A paused setting: run `chrome.storage.local.set({ dev_disable_collapse_check: true })` in the background's console, and "Collapsed for others" shows "Paused for now while Reveddit looks into a change on Reddit. It comes back by itself."; `false` takes it away

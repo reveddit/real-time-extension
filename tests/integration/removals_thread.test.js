@@ -548,8 +548,11 @@ describe('a thread as kept, from a card', () => {
         background.private = false
         background.on = false
         const off = await openView(threadAt('t1_a'))
-        await vi.waitFor(() => expect(off.link('Turn it on in options ↗')).toBeDefined())
+        // Its own button, as the removals page's (12-19)
+        await vi.waitFor(() => expect(off.buttons('Turn it on')).toHaveLength(1))
         expect(off.words()).toEqual([])
+        off.buttons('Turn it on')[0].click()
+        await vi.waitFor(() => expect(off.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
     })
 
     it('draws a thread of 3,000 comments a part at a time, the card’s own comment, deep in it, in the first', async () => {

@@ -489,14 +489,15 @@ describe('the removals page', () => {
     it.each([
         ['never turned on', {}, false],
         ['turned off with copies kept', { kept: true }, true],
-    ])('offers the copies with a link to options while off, %s', async (_, state, kept) => {
+    ])('offers the copies while off with a button of its own, as the other places do, %s', async (_, state, kept) => {
         Object.assign(background, { on: false, ...state })
-        const { text, document } = await openRemovals()
-        await vi.waitFor(() => expect(text()).toContain('Turn it on in options ↗'))
+        const { text, button, document, __getLocalStorage } = await openRemovals()
+        await vi.waitFor(() => expect(button('Turn it on')).toBeDefined())
         expect(text()).toContain('When moderators or Reddit remove a post or comment you read, your copy can show in its place')
         expect(text().includes('the copies kept before stay in this browser until you clear them')).toBe(kept)
-        const link = Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'Turn it on in options ↗')
-        expect(link.getAttribute('href')).toBe('/src/options.html#personal-archive')
+        expect(Array.from(document.querySelectorAll('a')).some(a => a.textContent.includes('in options'))).toBe(false)
+        button('Turn it on').click()
+        await vi.waitFor(() => expect(__getLocalStorage().personal_archive).toMatchObject({ on: true }))
     })
 
     it('says in a private window that private windows keep no copies, and shows none', async () => {
@@ -539,7 +540,7 @@ describe('the removals page', () => {
     ])('notes nothing %s', async (_, state) => {
         Object.assign(background, state)
         const { text, __getLocalStorage } = await openRemovals()
-        await vi.waitFor(() => expect(text()).toMatch(/Turn it on in options|Private windows keep no copies|couldn't read/))
+        await vi.waitFor(() => expect(text()).toMatch(/Turn it on|Private windows keep no copies|couldn't read/))
         await new Promise(resolve => setTimeout(resolve, 20))
         expect(__getLocalStorage().archive_removals_seen).toBeUndefined()
     })
@@ -877,19 +878,61 @@ describe('the people watched', () => {
         await vi.waitFor(() => expect(items()).toEqual(['u/AskAnswerer 0 removed · not read yet', 'all communities']))
     })
 
-    it('says the archive is off in the confirmation, linking to options, and watches no one', async () => {
+    it('says the archive is off in the confirmation, offering to turn it on, and watches no one', async () => {
         background.on = false
         const { dialog, answerDialog } = await openRemovals('?watch=AskAnswerer')
         await vi.waitFor(() => expect(dialog()).toBeDefined())
         expect(dialog().textContent).toContain(
             'Watching keeps their copies with yours, so it needs "Keep a private copy of posts and comments you read" on.',
         )
-        const link = Array.from(dialog().querySelectorAll('a')).find(a => a.textContent === 'Turn it on in options ↗')
-        expect(link.getAttribute('href')).toBe('/src/options.html#personal-archive')
-        expect(Array.from(dialog().querySelectorAll('button')).map(b => b.textContent)).toEqual(['cancel'])
+        expect(Array.from(dialog().querySelectorAll('button')).map(b => b.textContent)).toEqual([
+            'cancel',
+            'Turn it on',
+        ])
         answerDialog('cancel')
         await vi.waitFor(() => expect(dialog()).toBeUndefined())
         expect(asked.filter(m => m.op === 'start')).toEqual([])
+    })
+
+    it('turns the archive on from the confirmation, which then offers the watch', async () => {
+        background.on = false
+        const { dialog, answerDialog, storageChanged, __getLocalStorage } = await openRemovals('?watch=AskAnswerer')
+        await vi.waitFor(() => expect(dialog()).toBeDefined())
+        answerDialog('Turn it on')
+        await vi.waitFor(() => expect(__getLocalStorage().personal_archive).toMatchObject({ on: true }))
+        // The background answers as on, and the page is told of the change
+        background.on = true
+        storageChanged({ personal_archive: { newValue: __getLocalStorage().personal_archive } }, 'local')
+        await vi.waitFor(() =>
+            expect(Array.from(dialog()?.querySelectorAll('button') || []).map(b => b.textContent)).toEqual([
+                'cancel',
+                'watch',
+            ]),
+        )
+        answerDialog('watch')
+        await vi.waitFor(() =>
+            expect(asked.filter(m => m.op === 'start')).toEqual([expect.objectContaining({ name: 'AskAnswerer' })]),
+        )
+    })
+
+    // One stored value, shown here and in options' Notifications (12-19)
+    it('offers watched people’s notifications above them, following a change made in options', async () => {
+        const { document, storageChanged, __getLocalStorage } = await openRemovals()
+        const box = () =>
+            Array.from(document.querySelectorAll('label'))
+                .find(label => label.textContent.trim() === 'Notify me of their removed posts and comments')
+                ?.querySelector('input[type="checkbox"]')
+        await vi.waitFor(() => expect(box()).toBeDefined())
+        expect(document.getElementById('watched').textContent).toBe('People you watch')
+        expect(box().checked).toBe(true)
+        box().checked = !box().checked
+        box().click()
+        await vi.waitFor(() => expect(__getLocalStorage().personal_archive).toMatchObject({ watchNotify: false }))
+        expect(box().checked).toBe(false)
+        // Turned back on in options
+        __getLocalStorage().personal_archive.watchNotify = true
+        storageChanged({ personal_archive: { newValue: __getLocalStorage().personal_archive } }, 'local')
+        await vi.waitFor(() => expect(box().checked).toBe(true))
     })
 
     it('stops watching after asking, keeping the copies read on Reddit, and forgets their copies after asking', async () => {

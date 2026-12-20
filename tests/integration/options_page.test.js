@@ -335,7 +335,7 @@ describe('a paused setting', () => {
 
 describe("what's checked", () => {
     it('lists your accounts and counts what you follow and the people you watch', async () => {
-        const { text, link } = await open({
+        const { text, document } = await open({
             sync: {
                 user_subscriptions: { alice_example: true, bob_example: true },
                 other_subscriptions: { t1_abc: { t: 1 }, t3_def: { t: 2 }, t1_ghi: { t: 3 } },
@@ -351,7 +351,12 @@ describe("what's checked", () => {
         await vi.waitFor(() => expect(text()).toContain('u/alice_example, u/bob_example'))
         expect(text()).toMatch(/Posts and comments you follow.*Up to 100\. ?3 ?Manage ↗/)
         expect(text()).toMatch(/People you watch ?Watch someone.*Up to 10\. ?2 ?Manage ↗/)
-        expect(link('Manage ↗').getAttribute('href')).toBe('/src/other.html')
+        // Each to its list: the followed ones' page, and the removals page at the people watched
+        expect(
+            Array.from(document.querySelectorAll('a'))
+                .filter(a => a.textContent === 'Manage ↗')
+                .map(a => a.getAttribute('href')),
+        ).toEqual(['/src/other.html', '/src/removals.html#watched'])
     })
 
     it('says when no account is checked yet', async () => {
