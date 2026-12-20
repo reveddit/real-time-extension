@@ -344,6 +344,8 @@ describe('the test notification', () => {
         await vi.waitFor(() => expect(link()).toBeTruthy())
         vi.spyOn(chrome.notifications, 'create')
         link().click()
+        // After reading what's set to notify, watched people's included (12-19)
+        await vi.waitFor(() => expect(chrome.notifications.create).toHaveBeenCalled())
         expect(chrome.notifications.create.mock.calls[0][0]).toMatch(/^reveddit:test\|/)
     })
 })

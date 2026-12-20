@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react'
-import { BlueLink, Button, SectionHeader } from './ui/components'
+import { useContext, useEffect, useState } from 'react'
+import { Button } from './ui/components'
 import {
   ARCHIVE_DAYS,
   ARCHIVE_SETTINGS_KEY,
@@ -10,141 +10,201 @@ import {
 } from './storage'
 import { ARCHIVE_USAGE, ARCHIVE_CLEAR } from './archive-messages'
 import { inIncognitoContext } from './viewer'
-import { Note, Hint, DiagActions, Field, FieldStack, CheckField, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
+import {
+  Actions,
+  ActionNote,
+  ButtonLink,
+  Card,
+  ConfirmDialog,
+  Fold,
+  Group,
+  Note,
+  Row,
+  Saved,
+  SmallButton,
+  Switch,
+  Value,
+  sendMessageAny,
+  runtimeAny,
+} from './options-shared'
 
-// "12,345 comments and 67 posts kept, about 9 MB", from the totals the store
-// keeps (approximate), each kind counted apart and left out when there's none
+type ArchiveChanges = { on?: boolean; days?: number; profiles?: boolean; watchNotify?: boolean }
+
+// "12,345 comments and 67 posts, about 9 MB", from the totals the store keeps
+// (approximate), each kind counted apart and left out when there's none
 const counted = (count: number, kind: string) => `${count.toLocaleString('en-US')} ${count === 1 ? kind : `${kind}s`}`
 const usageLine = ({ comments, posts, bytes }: { comments: number; posts: number; bytes: number }) =>
   comments || posts
-    ? `${[comments && counted(comments, 'comment'), posts && counted(posts, 'post')].filter(Boolean).join(' and ')} kept, about ${
+    ? `${[comments && counted(comments, 'comment'), posts && counted(posts, 'post')].filter(Boolean).join(' and ')}, about ${
         bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${Math.round(bytes / 1024 / 1024)} MB`
       }`
-    : 'No posts or comments kept yet.'
+    : 'None yet'
 
-// The personal archive's controls (archive-*.ts). They're kept in this browser,
-// apart from the synced options: each writes the moment it changes, not with
-// the page's save, and follows a change made elsewhere, such as an invite.
-export function PersonalArchive() {
+// The personal archive's settings (archive-*.ts), kept in this browser apart
+// from the synced options. Each change shows at once, then is written; a
+// change made elsewhere, such as an invite's, shows as it lands.
+export function useArchiveSettings() {
   const [settings, setSettings] = useState<ArchiveSettings | null>(null)
-  const [usage, setUsage] = useState('')
-  const [confirmFrom, setConfirmFrom] = useState<HTMLElement | null>(null)
-  const [clearFailed, setClearFailed] = useState(false)
-
-  const loadUsage = () =>
-    sendMessageAny({ action: ARCHIVE_USAGE }, (resp: { ok?: boolean; comments: number; posts: number; bytes: number }) => {
-      void runtimeAny.lastError
-      setUsage(resp?.ok ? usageLine(resp) : '')
-    })
-
+  const { markSaved } = useContext(Saved)
   useEffect(() => {
     getArchiveSettings().then(setSettings, () => setSettings(archiveSettingsOf(undefined)))
-    loadUsage()
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area !== 'local' || !(ARCHIVE_SETTINGS_KEY in changes)) return
-      setSettings(archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].newValue))
-      loadUsage()
+      if (area === 'local' && ARCHIVE_SETTINGS_KEY in changes) {
+        setSettings(archiveSettingsOf(changes[ARCHIVE_SETTINGS_KEY].newValue))
+      }
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
-
-  // A link to this section (#personal-archive), as the what's-new page has,
-  // once the section is drawn
-  const drawn = !!settings
-  useEffect(() => {
-    if (drawn && window.location.hash === '#personal-archive') {
-      setTimeout(() => document.getElementById('personal-archive')?.scrollIntoView(), 0)
-    }
-  }, [drawn])
-
-  // Shown at once, then written: the write's storage event confirms it
-  const change = (changes: { on?: boolean; days?: number; profiles?: boolean; watchNotify?: boolean }) => {
+  // Saved under the id of the row whose control made it
+  const change = (id: string, changes: ArchiveChanges) => {
     setSettings(was => was && { ...was, ...changes })
-    setArchiveSettings(changes)
+    setArchiveSettings(changes).then(
+      () => markSaved(id),
+      () => getArchiveSettings().then(setSettings, () => {}),
+    )
   }
+  return [settings, change] as const
+}
 
-  if (!settings) return null
+// Why a row about watching can't apply while copies are off, and the button
+// that turns them on, which private windows can't
+export function CopiesNeeded({ change }: { change: (id: string, changes: ArchiveChanges) => void }) {
   return (
     <>
-      <SectionHeader id="personal-archive">Posts and comments you read</SectionHeader>
+      Watching people needs copies of what you read.
+      {!inIncognitoContext() && (
+        <SmallButton variant="secondary" onClick={() => change('copies', { on: true })}>
+          Turn it on
+        </SmallButton>
+      )}
+    </>
+  )
+}
+
+export function PersonalArchive({
+  settings,
+  change,
+  profilesPaused,
+}: {
+  settings: ArchiveSettings
+  change: (id: string, changes: ArchiveChanges) => void
+  profilesPaused: boolean
+}) {
+  const [usage, setUsage] = useState('')
+  const [confirmFrom, setConfirmFrom] = useState<HTMLElement | null>(null)
+  const [clearFailed, setClearFailed] = useState(false)
+
+  const loadUsage = () => {
+    sendMessageAny(
+      { action: ARCHIVE_USAGE },
+      (resp: { ok?: boolean; comments: number; posts: number; bytes: number }) => {
+        void runtimeAny.lastError
+        setUsage(resp?.ok ? usageLine(resp) : '')
+      },
+    )
+  }
+  // Again once copies are turned on or cleared, from here or elsewhere
+  useEffect(loadUsage, [settings.on, settings.resetAt])
+
+  return (
+    <Group
+      id="personal-archive"
+      title="Copies of what you read"
+      lead="A private copy of each post and comment you read, shown in its place if moderators or Reddit remove it."
+    >
       {inIncognitoContext() ? (
-        <Note>
-          Private and incognito windows keep no copies of the posts and comments you read. Change this from a normal
-          window.
-        </Note>
-      ) : (
-        <>
-          <FieldStack>
-            <CheckField
-              label="Keep a private copy of posts and comments you read (only in this browser)"
-              checked={settings.on}
-              onChange={on => change({ on })}
-            />
-            {settings.on && (
-              <CheckField
-                label="Keep posts and comments from every profile page I open"
-                checked={settings.profiles}
-                onChange={profiles => change({ profiles })}
-              />
-            )}
-            {settings.on && (
-              <CheckField
-                label="Tell me when someone I watch has a post or comment removed"
-                checked={settings.watchNotify}
-                onChange={watchNotify => change({ watchNotify })}
-              />
-            )}
-            <Field>
-              <label>
-                keep each copy for
-                <Hint>Ones moderators or Reddit removed have no time limit.</Hint>
-              </label>
-              <select value={settings.days} onChange={e => change({ days: Number(e.target.value) })}>
-                {ARCHIVE_DAYS.map(days => (
-                  <option key={days} value={days}>
-                    {days} days
-                  </option>
-                ))}
-              </select>
-            </Field>
-            {settings.on && (
-              <Field>
-                <label>removed after you read them</label>
-                <BlueLink target="_blank" href="/src/removals.html">
-                  see the ones moderators or Reddit removed ↗
-                </BlueLink>
-              </Field>
-            )}
-          </FieldStack>
+        <Card>
           <Note>
-            When Reddit no longer shows a post or comment you read, your copy shows in its place, marked as yours: on
-            threads, on a community&apos;s pages, and on profile pages when they&apos;re kept. To tell a moderator&apos;s
-            removal from its author&apos;s deletion, the extension reads that post&apos;s or comment&apos;s own page on
-            Reddit, a few per visit: as your second account if one is connected, otherwise with your Reddit login, or
-            signed out if you have none. It takes down the copy of one its author deleted. Until then, or if Reddit
-            doesn&apos;t say, the copy is marked as removed or deleted. For people you watch, it reads their newest posts
-            and comments about 4 times a day, signed in, and keeps them with the rest, shown only once moderators or
-            Reddit remove them. Copies never leave this browser, and private windows keep none. Reveddit.com pages open
-            in this browser can ask which of the removed comments they show you have copies of, and show one when you
-            click its button. Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use the
-            button below. A copy goes once you haven&apos;t seen it for the days chosen above. Ones moderators or Reddit
-            removed have no time limit, but once they fill about 50 MB, the oldest removal goes first. A watched
-            person&apos;s removed post or comment is checked weekly only for the days chosen above, so one they delete
-            after that may still show. If the disk gets nearly full, the browser may remove them.
+            Private and incognito windows keep no copies of the posts and comments you read. Change this from a normal
+            window.
           </Note>
-          {usage && <Note>{usage}</Note>}
-          {clearFailed && <Note>Clearing didn&apos;t finish. Try again.</Note>}
-          <DiagActions>
+        </Card>
+      ) : (
+        <Card>
+          <Row
+            id="copies"
+            label="Keep a private copy of posts and comments you read"
+            hint="Only in this browser. Private windows keep none."
+          >
+            <Switch id="copies" checked={settings.on} onChange={on => change('copies', { on })} />
+          </Row>
+          <Row
+            id="profiles"
+            label="Also keep the ones on every profile page you open"
+            hint="Otherwise copies come from threads and community pages, and from the profiles of people you watch."
+            dim={!settings.on}
+            paused={settings.on && settings.profiles && profilesPaused}
+          >
+            <Switch
+              id="profiles"
+              checked={settings.profiles}
+              disabled={!settings.on}
+              onChange={profiles => change('profiles', { profiles })}
+            />
+          </Row>
+          <Row
+            id="days"
+            label="Keep each copy for"
+            hint="Counted from when you last saw it. Ones moderators or Reddit removed have no time limit."
+          >
+            <select id="days" value={settings.days} onChange={e => change('days', { days: Number(e.target.value) })}>
+              {ARCHIVE_DAYS.map(days => (
+                <option key={days} value={days}>
+                  {days} days
+                </option>
+              ))}
+            </select>
+          </Row>
+          {usage && (
+            <Row label="Kept in this browser">
+              <Value>{usage}</Value>
+            </Row>
+          )}
+          <Actions>
+            <ButtonLink href="/src/removals.html" target="_blank">
+              See the removed ones ↗
+            </ButtonLink>
             <Button variant="secondary" onClick={e => setConfirmFrom(e.currentTarget)}>
-              clear saved posts and comments
+              Clear all copies
             </Button>
-          </DiagActions>
+            {clearFailed && <ActionNote role="status">Clearing didn&apos;t finish. Try again.</ActionNote>}
+          </Actions>
+          <Fold>
+            <summary>How copies work</summary>
+            <p>
+              When Reddit no longer shows a post or comment you read, your copy shows in its place, marked as yours: on
+              threads, on a community&apos;s pages, and on profile pages when they&apos;re kept.
+            </p>
+            <p>
+              To tell a moderator&apos;s removal from its author&apos;s deletion, the extension reads that post&apos;s
+              or comment&apos;s own page on Reddit, a few per visit: as your second account if one is connected,
+              otherwise with your Reddit login, or signed out if you have none. It takes down the copy of one its author
+              deleted. Until then, or if Reddit doesn&apos;t say, the copy is marked as removed or deleted.
+            </p>
+            <p>
+              For people you watch, it reads their newest posts and comments about 4 times a day, signed in, and keeps
+              them with the rest, shown only once moderators or Reddit remove them. A watched person&apos;s removed post
+              or comment is checked weekly only for the days chosen above, so one they delete after that may still show.
+            </p>
+            <p>
+              Copies never leave this browser, and private windows keep none. Reveddit.com pages open in this browser
+              can ask which of the removed comments they show you have copies of, and show one when you click its
+              button.
+            </p>
+            <p>
+              Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use the button above. A copy
+              goes once you haven&apos;t seen it for the days chosen above. Ones moderators or Reddit removed have no
+              time limit, but once they fill about 50 MB, the oldest removal goes first. If the disk gets nearly full,
+              the browser may remove them.
+            </p>
+          </Fold>
           <ConfirmDialog
             anchor={confirmFrom}
-            title="Clear saved posts and comments"
+            title="Clear all copies"
             text="This deletes every copy of a post or comment kept in this browser, those of people you watch included. It can't be undone."
-            confirmLabel="clear"
+            cancelLabel="Cancel"
+            confirmLabel="Clear"
             onConfirm={() => {
               setConfirmFrom(null)
               sendMessageAny({ action: ARCHIVE_CLEAR }, (resp: { ok?: boolean } | undefined) => {
@@ -155,8 +215,8 @@ export function PersonalArchive() {
             }}
             onCancel={() => setConfirmFrom(null)}
           />
-        </>
+        </Card>
       )}
-    </>
+    </Group>
   )
 }

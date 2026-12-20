@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
+import { BlueLink, Button, MessageBanner } from './ui/components'
 import {
   VIEWER_KEY,
   VIEWER_CONNECT_KEY,
@@ -10,7 +10,7 @@ import {
   inIncognitoContext,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
-import { Note, DiagActions, ConfirmDialog, sendMessageAny, runtimeAny } from './options-shared'
+import { Actions, Card, ConfirmDialog, Group, Note, sendMessageAny, runtimeAny } from './options-shared'
 
 // The second Reddit account (viewer.ts): connect it, cancel a sign-in, or
 // disconnect it. The popup's login-required warning links here
@@ -56,9 +56,6 @@ export function SecondAccount() {
     }
     load()
     chrome.storage.onChanged.addListener(onStorageChanged)
-    if (window.location.hash === '#second-account') {
-      setTimeout(() => document.getElementById('second-account')?.scrollIntoView(), 0)
-    }
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
 
@@ -71,89 +68,100 @@ export function SecondAccount() {
   }
 
   return (
-    <>
-      <SectionHeader id="second-account">Second account</SectionHeader>
-      <Note>
-        When Reddit asks for a login before it shows profiles, the extension checks your posts and comments
-        through a second Reddit account, the way other people see them. It only reads: it never posts, votes
-        or joins anything.
-      </Note>
-      {inIncognitoContext() ? (
-        // Only the normal windows' copy of the extension signs in (viewer.ts)
-        <Note>
-          {viewer ? `Connected: u/${viewer.name}. ` : ''}To connect or change the second account, open these options
-          in a normal window, not a private or incognito one.
-        </Note>
-      ) : connecting ? (
-        <>
-          <Note>Waiting for you to sign in on Reddit&apos;s page. Your other Reddit tabs are signed out until then.</Note>
-          <DiagActions>
-            <Button variant="secondary" onClick={() => send('viewer-connect-cancel')} disabled={busy}>cancel</Button>
-          </DiagActions>
-        </>
-      ) : viewer && !isSignedInViewer(viewer.name, signedIn) && !viewerSignedOut ? (
-        <>
+    <Group
+      id="second-account"
+      title="Second account"
+      lead="When Reddit asks for a login before it shows profiles, the extension checks your posts and comments through a second Reddit account, the way other people see them. It only reads: it never posts, votes or joins anything."
+    >
+      <Card>
+        {inIncognitoContext() ? (
+          // Only the normal windows' copy of the extension signs in (viewer.ts)
           <Note>
-            Connected: u/{viewer.name}
-            {viewer.connectedAt ? `, since ${new Date(viewer.connectedAt).toLocaleDateString()}` : ''}. Your posts
-            and comments are checked through it.
+            {viewer ? `Connected: u/${viewer.name}. ` : ''}To connect or change the second account, open these options
+            in a normal window, not a private or incognito one.
           </Note>
-          <DiagActions>
-            <Button variant="secondary" onClick={() => send('viewer-disconnect')} disabled={busy}>disconnect</Button>
-          </DiagActions>
-        </>
-      ) : (
-        <>
-          <Note>
-            {viewer && isSignedInViewer(viewer.name, signedIn) ? (
-              <>
-                u/{viewer.name} is connected, but it&apos;s also the account you&apos;re signed in to Reddit with,
-                so it can&apos;t check its own posts and comments. Connect a different account to check them.
-              </>
-            ) : viewer ? (
-              <>
-                u/{viewer.name} was signed out of Reddit, so your posts and comments aren&apos;t being checked.
-                Connect it again to pick up where it left off.
-              </>
-            ) : (
-              <>
-                Use an account that isn&apos;t your main one, isn&apos;t a moderator where you post, and that you
-                haven&apos;t blocked. You&apos;ll sign in on Reddit&apos;s own page.
-              </>
-            )}
-          </Note>
-          <DiagActions style={{ alignItems: 'center' }}>
-            <Button variant="primary" onClick={e => setConfirmFrom(e.currentTarget)} disabled={busy}>
-              {!viewer
-                ? 'connect a second account'
-                : isSignedInViewer(viewer.name, signedIn)
-                  ? 'connect a different account'
-                  : 'connect it again'}
-            </Button>
-            {viewer && (
-              <Button variant="secondary" onClick={() => send('viewer-disconnect')} disabled={busy}>
-                disconnect
+        ) : connecting ? (
+          <>
+            <Note>
+              Waiting for you to sign in on Reddit&apos;s page. Your other Reddit tabs are signed out until then.
+            </Note>
+            <Actions>
+              <Button variant="secondary" onClick={() => send('viewer-connect-cancel')} disabled={busy}>
+                Cancel the sign-in
               </Button>
-            )}
-            <BlueLink target="_blank" href={LOGIN_WALL_INFO_URL}>Why?</BlueLink>
-          </DiagActions>
-        </>
-      )}
+            </Actions>
+          </>
+        ) : viewer && !isSignedInViewer(viewer.name, signedIn) && !viewerSignedOut ? (
+          <>
+            <Note>
+              Connected: u/{viewer.name}
+              {viewer.connectedAt ? `, since ${new Date(viewer.connectedAt).toLocaleDateString()}` : ''}. Your posts and
+              comments are checked through it.
+            </Note>
+            <Actions>
+              <Button variant="secondary" onClick={() => send('viewer-disconnect')} disabled={busy}>
+                Disconnect
+              </Button>
+            </Actions>
+          </>
+        ) : (
+          <>
+            <Note>
+              {viewer && isSignedInViewer(viewer.name, signedIn) ? (
+                <>
+                  u/{viewer.name} is connected, but it&apos;s also the account you&apos;re signed in to Reddit with, so
+                  it can&apos;t check its own posts and comments. Connect a different account to check them.
+                </>
+              ) : viewer ? (
+                <>
+                  u/{viewer.name} was signed out of Reddit, so your posts and comments aren&apos;t being checked.
+                  Connect it again to pick up where it left off.
+                </>
+              ) : (
+                <>
+                  Use an account that isn&apos;t your main one, isn&apos;t a moderator where you post, and that you
+                  haven&apos;t blocked. You&apos;ll sign in on Reddit&apos;s own page.
+                </>
+              )}
+            </Note>
+            <Actions>
+              <Button variant="primary" onClick={e => setConfirmFrom(e.currentTarget)} disabled={busy}>
+                {!viewer
+                  ? 'Connect a second account'
+                  : isSignedInViewer(viewer.name, signedIn)
+                    ? 'Connect a different account'
+                    : 'Connect it again'}
+              </Button>
+              {viewer && (
+                <Button variant="secondary" onClick={() => send('viewer-disconnect')} disabled={busy}>
+                  Disconnect
+                </Button>
+              )}
+              <BlueLink target="_blank" href={LOGIN_WALL_INFO_URL}>
+                Why?
+              </BlueLink>
+            </Actions>
+          </>
+        )}
+        {result?.ok && viewer && (
+          <MessageBanner variant="success">✓ Connected, and your own login is back.</MessageBanner>
+        )}
+        {result && !result.ok && result.error && SIGN_IN_ENDED[result.error] && (
+          <MessageBanner variant="warning">{SIGN_IN_ENDED[result.error]}</MessageBanner>
+        )}
+      </Card>
       <ConfirmDialog
         anchor={confirmFrom}
         title="Connect a second account"
         text="You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in automatically when you finish."
-        confirmLabel="continue"
+        cancelLabel="Cancel"
+        confirmLabel="Continue"
         onConfirm={() => {
           setConfirmFrom(null)
           send('viewer-connect-start')
         }}
         onCancel={() => setConfirmFrom(null)}
       />
-      {result?.ok && viewer && <MessageBanner variant="success">✓ Connected, and your own login is back.</MessageBanner>}
-      {result && !result.ok && result.error && SIGN_IN_ENDED[result.error] && (
-        <MessageBanner variant="warning">{SIGN_IN_ENDED[result.error]}</MessageBanner>
-      )}
-    </>
+    </Group>
   )
 }

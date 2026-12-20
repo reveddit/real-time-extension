@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, ReactNode } from 'react'
 import styled from '@emotion/styled'
 import { css } from '@emotion/react'
 import browser from 'webextension-polyfill'
-import { goToOptions, getFullIDsFromURL, createNotification, isOtherIdentity } from './common'
+import { goToOptions, getFullIDsFromURL, isOtherIdentity } from './common'
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
 import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
 import { useDiagStatus } from './diag-status'
@@ -13,7 +13,7 @@ import {
   subscribeId,
   unsubscribeId,
   markEverythingAsSeen,
-  getTestNotificationMessage,
+  sendTestNotification,
   clearNewBadge,
 } from './storage'
 import { setCurrentStateForId } from './monitoring'
@@ -525,11 +525,7 @@ function Popup() {
   }
 
   const handleTestNotification = () => {
-    createNotification({
-      notificationId: 'reveddit:test',
-      title: 'Reveddit test notification',
-      message: getTestNotificationMessage((syncStorage || {}).options || {}),
-    })
+    sendTestNotification()
   }
 
   const switches: { id: string; type: string; subscribed: boolean }[] = []

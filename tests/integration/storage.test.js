@@ -26,7 +26,7 @@ import {
     getAllChanges,
     FOLLOWED_NOTIFICATION,
     getOptions,
-    saveOptions,
+    updateOptions,
     recordRateLimitHit,
     clearRateLimitBackoff,
     getRateLimitBackoffRemainingMs,
@@ -40,18 +40,6 @@ const subscribeIdP = (id) =>
     new Promise((resolve) => subscribeId(id, resolve))
 const unsubscribeIdP = (id) =>
     new Promise((resolve) => unsubscribeId(id, resolve))
-const saveOptionsP = (options) =>
-    new Promise((resolve) => saveOptions(options, resolve))
-// An options object as the options page builds it; the changes override
-const optionsToSave = (changes = {}) => ({
-    seen_count: 2,
-    interval: 1,
-    removal_status: { track: true, notify: true },
-    lock_status: { track: true, notify: true },
-    hide_subscribe: false,
-    highlight_own_profile_status: true,
-    ...changes,
-})
 
 // Helper: create a full storage init matching what initStorage would produce
 function makeStorageInit(overrides = {}) {
@@ -353,7 +341,7 @@ describe('rate-limit backoff', () => {
     })
 })
 
-describe('getOptions / saveOptions', () => {
+describe('getOptions / updateOptions', () => {
     beforeEach(() => __resetStorage(makeStorageInit()))
 
     it('retrieves current options', async () => {
@@ -364,26 +352,33 @@ describe('getOptions / saveOptions', () => {
         })
     })
 
-    it('saves options and persists', async () => {
-        await saveOptionsP(
-            optionsToSave({
-                seen_count: 3,
-                interval: 5,
-                removal_status: { track: true, notify: false },
-                lock_status: { track: false, notify: true },
-                hide_subscribe: true,
-                highlight_own_profile_status: false,
-            }),
-        )
-        const storage = __getSyncStorage()
-        expect(storage.options.seen_count).toBe(3)
-        expect(storage.options.interval).toBe(5)
-        expect(storage.options.removal_status.track).toBe(true)
-        expect(storage.options.removal_status.notify).toBe(false)
-        expect(storage.options.lock_status.track).toBe(false)
-        expect(storage.options.lock_status.notify).toBe(true)
-        expect(storage.options.hide_subscribe).toBe(true)
-        expect(storage.options.highlight_own_profile_status).toBe(false)
+    // The options page saves each change as it's made (12-19)
+    it('writes the fields given and keeps the rest as stored', async () => {
+        const before = __getSyncStorage().options
+        await updateOptions({ interval: 5, removal_status: { track: true, notify: false } })
+        expect(__getSyncStorage().options).toEqual({
+            ...before,
+            interval: 5,
+            removal_status: { track: true, notify: false },
+        })
+    })
+
+    it('lands two changes made at once', async () => {
+        await Promise.all([updateOptions({ interval: 3 }), updateOptions({ hide_subscribe: true })])
+        expect(__getSyncStorage().options).toMatchObject({ interval: 3, hide_subscribe: true, seen_count: 2 })
+    })
+
+    it('drops the retired client id and quarantined-content options', async () => {
+        __resetStorage({ options: { interval: 1, custom_clientid: 'mine', monitor_quarantined: true } })
+        await updateOptions({ interval: 2 })
+        expect(__getSyncStorage().options).toEqual({ interval: 2 })
+    })
+
+    it('rejects a write the browser refuses, leaving what was stored', async () => {
+        const before = __getSyncStorage().options
+        vi.spyOn(browserMock.storage.sync, 'set').mockRejectedValueOnce(new Error('QUOTA_BYTES_PER_ITEM quota exceeded'))
+        await expect(updateOptions({ interval: 9 })).rejects.toThrow('quota')
+        expect(__getSyncStorage().options).toEqual(before)
     })
 })
 

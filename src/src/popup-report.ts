@@ -5,8 +5,9 @@ const runtimeAny = chrome.runtime as any
 
 // Copies the diagnostic log (the options page's default copy, without the
 // username) and opens a new GitHub issue form that asks for it. The copy
-// comes first: the new tab takes focus and closes the popup.
-export const reportProblem = () => {
+// comes first: the new tab takes focus and closes the popup. The options
+// page, a tab of its own, stays open.
+export const reportProblem = (closeWindow = true) => {
     const open = (logCopied: boolean) => {
         let version = ''
         try {
@@ -16,7 +17,7 @@ export const reportProblem = () => {
         }
         const runningOn = [version, browserOfUserAgent(navigator.userAgent)].filter(Boolean).join(', ')
         chrome.tabs.create({ url: newIssueUrl({ runningOn, logCopied }) })
-        window.close()
+        if (closeWindow) window.close()
     }
     runtimeAny.sendMessage(
         { action: 'get-diag-log', includeUsername: false, maxChars: REPORT_LOG_MAX_CHARS },

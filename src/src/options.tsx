@@ -1,379 +1,597 @@
-import { useState, useEffect } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import styled from '@emotion/styled'
 import {
   getCollapseStatus,
   getOptions,
   INTERVAL_DEFAULT,
-  SEEN_COUNT_DEFAULT,
-  saveOptions,
+  MAX_OTHER_SUBSCRIPTIONS,
+  MAX_SUBSCRIPTIONS,
+  SavedOptions,
+  sendTestNotification,
   setArchiveSettings,
+  updateOptions,
 } from './storage'
-import { DiagStatus, formatDiagStatus } from './diag-status'
+import { MAX_WATCHED, WATCHED_KEY, watchedOf } from './archive-messages'
+import { useDiagStatus } from './diag-status'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
-import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
+import { Button } from './ui/components'
 import { tokens } from './ui/tokens'
-import { Note, Hint, DiagActions, Field, FieldStack, CheckField, sendMessageAny, runtimeAny } from './options-shared'
+import { reportProblem } from './popup-report'
+import { PAUSE_KEYS, readPauses } from './remote-pauses'
+import {
+  Actions,
+  ActionNote,
+  ButtonLink,
+  Card,
+  CardLead,
+  Count,
+  Group,
+  GroupNote,
+  NARROW,
+  Row,
+  Saved,
+  SavedLive,
+  Switch,
+  Value,
+  sendMessageAny,
+  runtimeAny,
+  useSavedMark,
+} from './options-shared'
+import { Sidebar } from './options-nav'
 import { SecondAccount } from './options-second-account'
-import { PersonalArchive } from './options-archive'
+import { CopiesNeeded, PersonalArchive, useArchiveSettings } from './options-archive'
 
-const Page = styled.div`
-  width: 380px;
-  min-height: 300px;
-  padding: ${tokens.space.lg};
-`
+// The options page, in a tab of its own: groups of settings beside a sidebar
+// that links to them, each change saved the moment it's made.
 
-const TopBar = styled.div`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: ${tokens.space.md};
-  margin-bottom: ${tokens.space.md};
-`
-
-const Title = styled.h1`
-  margin: 0;
-  font-size: 18px;
-`
-
-// && beats Field's "& > select" 90px width rule — these labels are longer.
-const ModeSelect = styled.select`
-  && {
-    width: auto;
-    min-width: 175px;
-    text-align: left;
+const Shell = styled.div`
+  max-width: 880px;
+  margin: 0 auto;
+  padding: ${tokens.space.xl} ${tokens.space.xl} 0;
+  ${NARROW} {
+    padding: ${tokens.space.md} ${tokens.space.md} 0;
   }
 `
 
-const LinkRow = styled.div`
-  font-size: 0.9em;
-  margin-top: ${tokens.space.xs};
-`
-
-const Footer = styled.div`
+const Header = styled.header`
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-top: ${tokens.space.lg};
-  padding-top: ${tokens.space.md};
-  border-top: 1px solid var(--border);
   gap: ${tokens.space.md};
+  margin-bottom: 28px;
+  & > img {
+    width: 36px;
+    height: 36px;
+  }
+  & h1 {
+    margin: 0;
+    font-size: 20px;
+  }
+  ${NARROW} {
+    margin-bottom: ${tokens.space.sm};
+  }
 `
 
-// The two stored booleans per type ({track, notify}) have three valid states;
-// the picker names them. track:false with notify:true is unreachable from this
-// UI and behaves as 'off' in monitoring, so it displays as 'off'.
+const HeaderSub = styled.div`
+  color: var(--text-secondary);
+  font-size: 13px;
+`
+
+// "last check 2:14 PM · next ~2:15 PM", from the line the popup shows too
+const HeaderStatus = styled.div`
+  margin-left: auto;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  &::first-letter {
+    text-transform: uppercase;
+  }
+  ${NARROW} {
+    display: none;
+  }
+`
+
+const Layout = styled.div`
+  display: grid;
+  grid-template-columns: 208px minmax(0, 640px);
+  gap: 32px;
+  align-items: start;
+  ${NARROW} {
+    display: block;
+  }
+`
+
+// Room below the last group, so a link into it brings its name to the top
+const Main = styled.main`
+  padding-bottom: 50vh;
+`
+
+const UndoBar = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: ${tokens.space.md};
+  padding: ${tokens.space.sm} ${tokens.space.md};
+  margin-bottom: ${tokens.space.md};
+  border-radius: ${tokens.radius.md};
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  font-size: 13px;
+`
+
+const NumberBox = styled.input`
+  && {
+    width: 64px;
+    text-align: center;
+  }
+`
+
+// The two stored booleans per kind ({track, notify}) have three valid states,
+// which the list names. track:false with notify:true can't be chosen here and
+// behaves as off in monitoring, so it shows as off.
 type TrackMode = 'off' | 'badge' | 'notify'
-const modeFromStatus = (s: { track?: boolean; notify?: boolean }): TrackMode =>
+type StatusKey = 'removal_status' | 'lock_status' | 'collapse_status'
+const modeFromStatus = (s: { track?: boolean; notify?: boolean } = {}): TrackMode =>
   !s.track ? 'off' : s.notify ? 'notify' : 'badge'
-const MODE_OPTIONS: { value: TrackMode; label: string }[] = [
-  { value: 'notify', label: 'badge + notifications' },
-  { value: 'badge', label: 'badge only' },
-  { value: 'off', label: 'off' },
+const statusFromMode = (mode: TrackMode) => ({ track: mode !== 'off', notify: mode === 'notify' })
+const MODES: { value: TrackMode; label: string }[] = [
+  { value: 'notify', label: 'Notify and count on the icon' },
+  { value: 'badge', label: 'Count on the icon only' },
+  { value: 'off', label: 'Off' },
+]
+const KINDS: { key: StatusKey; id: string; label: string; hint?: string }[] = [
+  { key: 'removal_status', id: 'removed', label: 'Removed' },
+  { key: 'lock_status', id: 'locked', label: 'Locked' },
+  {
+    key: 'collapse_status',
+    id: 'collapsed',
+    label: 'Collapsed for others',
+    hint: 'Your comments Reddit folds for everyone else while you see them open. New comments are checked once or twice, so one in a busy thread can be missed.',
+  },
+]
+// What each kind shows: collapsed follows removed until it's saved itself
+const statusOf = (options: Partial<SavedOptions>, key: StatusKey) =>
+  key === 'collapse_status' ? getCollapseStatus(options) : options[key] || {}
+
+const THEMES: { value: ThemeMode; label: string }[] = [
+  { value: 'auto', label: 'Match your system' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
 ]
 
+const sendQuietly = (message: Record<string, unknown>) => sendMessageAny(message, () => void runtimeAny.lastError)
+
+let version = ''
+try {
+  version = chrome.runtime.getManifest().version
+} catch {
+  /* ignored */
+}
+
 function Options() {
-  const [interval, setInterval_] = useState('')
-  const [seenCount, setSeenCount] = useState('')
-  const [removedMode, setRemovedMode] = useState<TrackMode>('off')
-  const [lockedMode, setLockedMode] = useState<TrackMode>('off')
-  const [collapsedMode, setCollapsedMode] = useState<TrackMode>('off')
-  const [hideSubscribe, setHideSubscribe] = useState(false)
-  const [highlightOwnProfileStatus, setHighlightOwnProfileStatus] = useState(true)
-  const [themeMode, setThemeModeState] = useState<ThemeMode>('auto')
-  const [error, setError] = useState('')
-  const [loaded, setLoaded] = useState(false)
-  const [diagIncludeUser, setDiagIncludeUser] = useState(false)
-  const [diagHideIds, setDiagHideIds] = useState(false)
-  const [diagStatus, setDiagStatus] = useState('')
-  const [diagBusy, setDiagBusy] = useState(false)
+  const savedMark = useSavedMark()
+  return (
+    <Saved.Provider value={savedMark}>
+      <OptionsPage />
+      <SavedLive />
+    </Saved.Provider>
+  )
+}
+
+function OptionsPage() {
+  const { markSaved } = useContext(Saved)
+  const [options, setOptions] = useState<Partial<SavedOptions> | null>(null)
+  const [archive, changeArchive] = useArchiveSettings()
+  const [accounts, setAccounts] = useState<string[]>([])
+  const [followed, setFollowed] = useState(0)
+  const [watched, setWatched] = useState(0)
+  const [theme, setTheme] = useState<ThemeMode>('auto')
+  const [pauses, setPauses] = useState({ collapse: false, watch: false, profiles: false })
+  const [intervalText, setIntervalText] = useState('')
+  const [intervalError, setIntervalError] = useState('')
+  // What "Turn off all notifications" changed, for its undo
+  const [undo, setUndo] = useState<{ statuses: Partial<SavedOptions>; watchNotify: boolean } | null>(null)
+  const [testSent, setTestSent] = useState(false)
+  const [diagNote, setDiagNote] = useState('')
+  const [logNote, setLogNote] = useState('')
+  const [includeUser, setIncludeUser] = useState(false)
+  const [hideIds, setHideIds] = useState(false)
+  const [logBusy, setLogBusy] = useState(false)
+  const status = useDiagStatus()
 
   useEffect(() => {
-    // On a fresh install this page can mount before the background's
-    // initStorage has written the defaults. Rendering that empty state would
-    // show every setting as off — and "save" would persist it. Stay on the
-    // loading screen until the options object exists, picking it up via
-    // onChanged when initStorage lands.
-    let optionsLoaded = false
-    const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'sync' && changes.options) tryLoadOptions()
-    }
-    const tryLoadOptions = () => {
-      getOptions(options => {
-        if (optionsLoaded || !options || !Object.keys(options).length) return
-        optionsLoaded = true
-        chrome.storage.onChanged.removeListener(onStorageChanged)
-        const opts = options
-        const removal = opts.removal_status || {}
-        const lock = opts.lock_status || {}
-        setInterval_(String(opts.interval ?? INTERVAL_DEFAULT))
-        setSeenCount(String(opts.seen_count || SEEN_COUNT_DEFAULT))
-        setRemovedMode(modeFromStatus(removal))
-        setLockedMode(modeFromStatus(lock))
-        setCollapsedMode(modeFromStatus(getCollapseStatus(opts)))
-        setHideSubscribe(!!opts.hide_subscribe)
-        setHighlightOwnProfileStatus(opts.highlight_own_profile_status !== false)
-        setLoaded(true)
+    // On a fresh install this page can open before the background has written
+    // the defaults, where every setting would show as off. It waits until the
+    // options exist, and follows changes made elsewhere after that.
+    const loadOptions = () =>
+      getOptions(stored => {
+        if (stored && Object.keys(stored).length) setOptions(stored)
       })
+    const loadLists = () =>
+      chrome.storage.sync.get(['user_subscriptions', 'other_subscriptions'], res => {
+        setAccounts(Object.keys(res?.user_subscriptions || {}))
+        setFollowed(Object.keys(res?.other_subscriptions || {}).length)
+      })
+    const loadLocal = () =>
+      chrome.storage.local.get([WATCHED_KEY, THEME_STORAGE_KEY], res => {
+        setWatched(watchedOf(res?.[WATCHED_KEY]).length)
+        setTheme((res?.[THEME_STORAGE_KEY] as ThemeMode) || 'auto')
+      })
+    const loadPauses = () => readPauses().then(setPauses, () => {})
+    const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'sync' && changes.options) loadOptions()
+      if (area === 'sync' && (changes.user_subscriptions || changes.other_subscriptions)) loadLists()
+      if (area === 'local' && (changes[WATCHED_KEY] || changes[THEME_STORAGE_KEY])) loadLocal()
+      if (area === 'local' && PAUSE_KEYS.some(key => key in changes)) loadPauses()
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
-    tryLoadOptions()
-    chrome.storage.local.get([THEME_STORAGE_KEY], res => {
-      setThemeModeState((res?.[THEME_STORAGE_KEY] as ThemeMode) || 'auto')
-    })
-    sendMessageAny({ action: 'get-diag-status' }, (resp: DiagStatus) => {
-      if (runtimeAny.lastError || !resp || resp.error) return
-      const line = formatDiagStatus(resp)
-      if (line) setDiagStatus(line)
-    })
+    loadOptions()
+    loadLists()
+    loadLocal()
+    loadPauses()
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
 
-  const copyDiagLog = () => {
-    setDiagBusy(true)
+  // The box shows what's stored, except while it's being typed in
+  const storedInterval = String(options?.interval ?? INTERVAL_DEFAULT)
+  const [typing, setTyping] = useState(false)
+  useEffect(() => {
+    if (!typing) setIntervalText(storedInterval)
+  }, [storedInterval, typing])
+
+  const loaded = !!options && !!archive
+  // Links into a group (#second-account, #personal-archive) land once it's there
+  useEffect(() => {
+    const id = window.location?.hash?.slice(1)
+    if (loaded && id) document.getElementById(id)?.scrollIntoView?.()
+  }, [loaded])
+
+  if (!options || !archive) return <Shell>Loading…</Shell>
+
+  // Written field by field; a refused write shows what's stored again
+  const save = (id: string, changes: Partial<SavedOptions>, after?: () => void) => {
+    setOptions(was => was && { ...was, ...changes })
+    updateOptions(changes).then(
+      () => {
+        markSaved(id)
+        after?.()
+      },
+      () => getOptions(stored => stored && setOptions(stored)),
+    )
+  }
+
+  const setMode = (key: StatusKey, id: string, mode: TrackMode) => {
+    setUndo(null)
+    const changes: Partial<SavedOptions> = { [key]: statusFromMode(mode) }
+    // Collapsed shows removed's setting until it has its own: keep what it showed
+    if (key === 'removal_status' && !options.collapse_status) changes.collapse_status = getCollapseStatus(options)
+    save(id, changes, () => sendQuietly({ action: 'update-badge' }))
+  }
+
+  const notifying = KINDS.filter(({ key }) => modeFromStatus(statusOf(options, key)) === 'notify')
+  const watchNotifies = archive.on && archive.watchNotify
+  // Off stays off: only notifying kinds drop to the count on the icon
+  const turnOffAll = () => {
+    const statuses: Partial<SavedOptions> = {}
+    const quiet: Partial<SavedOptions> = {}
+    for (const { key } of notifying) {
+      statuses[key] = statusFromMode('notify')
+      quiet[key] = statusFromMode('badge')
+    }
+    setUndo({ statuses, watchNotify: watchNotifies })
+    if (notifying.length) save('notifications', quiet, () => sendQuietly({ action: 'update-badge' }))
+    if (watchNotifies) changeArchive('watch-notify', { watchNotify: false })
+  }
+  const undoTurnOff = () => {
+    if (!undo) return
+    if (Object.keys(undo.statuses).length)
+      save('notifications', undo.statuses, () => sendQuietly({ action: 'update-badge' }))
+    if (undo.watchNotify) setArchiveSettings({ watchNotify: true }).catch(() => {})
+    setUndo(null)
+  }
+
+  const saveInterval = () => {
+    setTyping(false)
+    const text = intervalText.trim()
+    const minutes = Number(text)
+    if (!(Number.isInteger(minutes) && minutes > 0)) {
+      setIntervalError('Not saved: enter a whole number of minutes, 1 or more.')
+      setIntervalText(storedInterval)
+      return
+    }
+    setIntervalError('')
+    setIntervalText(String(minutes))
+    if (String(minutes) !== storedInterval) save('interval', { interval: minutes }, () => setAlarm(minutes))
+  }
+
+  const changeTheme = (mode: ThemeMode) => {
+    setTheme(mode)
+    setThemeMode(mode)
+    markSaved('theme')
+  }
+
+  const runCheckNow = () =>
+    sendMessageAny({ action: 'run-check-now' }, (resp: { started?: boolean; throttled?: boolean }) => {
+      if (runtimeAny.lastError || !resp) {
+        setDiagNote("Couldn't start a check. Try reopening this page.")
+        return
+      }
+      setDiagNote(
+        resp.throttled
+          ? 'A check you started already ran in the last minute.'
+          : 'Check started. Wait about 30 seconds, then copy the log.',
+      )
+    })
+
+  const copyLog = () => {
+    setLogBusy(true)
     sendMessageAny(
-      { action: 'get-diag-log', includeUsername: diagIncludeUser, hideIds: diagHideIds },
+      { action: 'get-diag-log', includeUsername: includeUser, hideIds },
       (resp: { text?: string; error?: string }) => {
-        setDiagBusy(false)
+        setLogBusy(false)
         if (runtimeAny.lastError || !resp || resp.error || typeof resp.text !== 'string') {
-          setDiagStatus('could not read the log, try reopening this page')
+          setLogNote("Couldn't read the log. Try reopening this page.")
           return
         }
         const text = resp.text
         navigator.clipboard.writeText(text).then(
-          () => setDiagStatus(`copied ${text.split('\n').length} lines to the clipboard`),
-          () => setDiagStatus('copy failed, clipboard unavailable'),
+          () => setLogNote(`Copied ${text.split('\n').length} lines.`),
+          () => setLogNote("Couldn't copy: the clipboard isn't available."),
         )
       },
     )
   }
 
-  const clearDiagLogClick = () => {
+  const clearLog = () =>
     sendMessageAny({ action: 'clear-diag-log' }, () => {
       if (runtimeAny.lastError) return
-      setDiagStatus('log cleared')
+      setLogNote('Log cleared.')
     })
-  }
-
-  const runCheckNow = () => {
-    sendMessageAny({ action: 'run-check-now' }, (resp: { started?: boolean; throttled?: boolean }) => {
-      if (runtimeAny.lastError || !resp) {
-        setDiagStatus('could not start a check, try reopening this page')
-        return
-      }
-      setDiagStatus(
-        resp.throttled
-          ? 'a manual check already ran in the last minute'
-          : 'check started, wait about 30 seconds, then copy the log',
-      )
-    })
-  }
-
-  const handleThemeChange = (mode: ThemeMode) => {
-    setThemeModeState(mode)
-    setThemeMode(mode)
-  }
-
-  const resetDefaults = () => {
-    setInterval_(String(INTERVAL_DEFAULT))
-    setSeenCount(String(SEEN_COUNT_DEFAULT))
-  }
-
-  const saveAndClose = () => {
-    const intervalNum = Number(interval)
-    const seenCountNum = Number(seenCount)
-
-    const refuse = (message: string) => {
-      setError(message)
-      setTimeout(() => setError(''), 2800)
-    }
-    if (!(Number.isInteger(intervalNum) && intervalNum > 0)) {
-      return refuse('"minutes between Reddit checks" must be a positive integer')
-    }
-    if (!(Number.isInteger(seenCountNum) && seenCountNum > 0)) {
-      return refuse('"same-status count before alert" must be a positive integer')
-    }
-
-    setError('')
-    saveOptions(
-      {
-        seen_count: seenCountNum,
-        interval: intervalNum,
-        removal_status: { track: removedMode !== 'off', notify: removedMode === 'notify' },
-        lock_status: { track: lockedMode !== 'off', notify: lockedMode === 'notify' },
-        collapse_status: { track: collapsedMode !== 'off', notify: collapsedMode === 'notify' },
-        hide_subscribe: hideSubscribe,
-        highlight_own_profile_status: highlightOwnProfileStatus,
-      },
-      () => {
-        setAlarm(intervalNum)
-        chrome.runtime.sendMessage({ action: 'update-badge' })
-        window.close()
-      },
-    )
-  }
-
-  if (!loaded) return <Page>Loading…</Page>
 
   return (
-    <Page>
-      <TopBar>
-        <Title>Options</Title>
-        <Button variant="primary" onClick={saveAndClose}>
-          save
-        </Button>
-      </TopBar>
+    <Shell>
+      <Header>
+        <img src="/icons/48.png" alt="" />
+        <div>
+          <h1>Reveddit Real-Time options</h1>
+          <HeaderSub>Changes save as you make them.</HeaderSub>
+        </div>
+        {status && <HeaderStatus>{status}</HeaderStatus>}
+      </Header>
+      <Layout>
+        <Sidebar version={version} />
+        <Main>
+          <Group id="notifications" title="Notifications" lead="What you're told about, and how.">
+            {undo && (
+              <UndoBar role="status">
+                Notifications are off. Counts on the icon stay.
+                <Button variant="secondary" onClick={undoTurnOff}>
+                  Undo
+                </Button>
+              </UndoBar>
+            )}
+            <Card>
+              <h3>Your posts and comments, and the ones you follow</h3>
+              {KINDS.map(({ key, id, label, hint }) => {
+                const mode = modeFromStatus(statusOf(options, key))
+                return (
+                  <Row
+                    key={id}
+                    id={id}
+                    label={label}
+                    hint={hint}
+                    paused={key === 'collapse_status' && mode !== 'off' && pauses.collapse}
+                    stack
+                  >
+                    <select id={id} value={mode} onChange={e => setMode(key, id, e.target.value as TrackMode)}>
+                      {MODES.map(m => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                )
+              })}
+            </Card>
+            <GroupNote>
+              Count on the icon only puts a number on the toolbar icon and a line on History, with no notification. Off
+              leaves it out entirely.
+            </GroupNote>
+            <Card>
+              <h3>People you watch</h3>
+              <Row
+                id="watch-notify"
+                label="Notify me of their removed posts and comments"
+                dim={!archive.on}
+                why={<CopiesNeeded change={changeArchive} />}
+                paused={archive.on && archive.watchNotify && pauses.watch}
+              >
+                <Switch
+                  id="watch-notify"
+                  checked={archive.watchNotify}
+                  disabled={!archive.on}
+                  onChange={watchNotify => {
+                    setUndo(null)
+                    changeArchive('watch-notify', { watchNotify })
+                  }}
+                />
+              </Row>
+            </Card>
+            <Actions>
+              <Button variant="secondary" onClick={turnOffAll} disabled={!notifying.length && !watchNotifies}>
+                Turn off all notifications
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  sendTestNotification().then(
+                    () => setTestSent(true),
+                    () => setTestSent(true),
+                  )
+                }
+              >
+                Send a test notification
+              </Button>
+              {testSent && (
+                <ActionNote role="status">
+                  Sent. If none shows, notifications may be off in your system&apos;s settings.
+                </ActionNote>
+              )}
+            </Actions>
+          </Group>
 
-      <SectionHeader>Subscriptions</SectionHeader>
-      <FieldStack>
-        <Field>
-          <label>other subscriptions</label>
-          <BlueLink target="_blank" href="/src/other.html">
-            manage ↗
-          </BlueLink>
-        </Field>
-      </FieldStack>
+          <Group id="whats-checked" title="What's checked" lead="Whose posts and comments are checked for removals.">
+            <Card>
+              <Row
+                label="Your accounts"
+                hint={`Each account you sign in to Reddit with is added, up to ${MAX_SUBSCRIPTIONS}.`}
+              >
+                <Value>{accounts.length ? accounts.map(name => `u/${name}`).join(', ') : 'None yet'}</Value>
+              </Row>
+              <Row
+                label="Posts and comments you follow"
+                hint={`Follow one from the popup on its page, or with the bell under it on Reddit. Up to ${MAX_OTHER_SUBSCRIPTIONS}.`}
+              >
+                <Count>{followed}</Count>
+                <ButtonLink href="/src/other.html" target="_blank">
+                  Manage ↗
+                </ButtonLink>
+              </Row>
+              <Row
+                label="People you watch"
+                hint={`Watch someone from the popup on their profile page. Up to ${MAX_WATCHED}.`}
+                dim={!archive.on}
+                why={<CopiesNeeded change={changeArchive} />}
+                paused={archive.on && watched > 0 && pauses.watch}
+              >
+                <Count>{watched}</Count>
+                <ButtonLink href="/src/removals.html#watched" target="_blank">
+                  Manage ↗
+                </ButtonLink>
+              </Row>
+            </Card>
+          </Group>
 
-      <SecondAccount />
+          <PersonalArchive settings={archive} change={changeArchive} profilesPaused={pauses.profiles} />
 
-      <PersonalArchive />
+          <SecondAccount />
 
-      <SectionHeader>Tracking &amp; notification</SectionHeader>
-      <FieldStack>
-        <Field>
-          <label>removed content</label>
-          <ModeSelect value={removedMode} onChange={e => setRemovedMode(e.target.value as TrackMode)}>
-            {MODE_OPTIONS.map(o => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </ModeSelect>
-        </Field>
-        <Field>
-          <label>locked content</label>
-          <ModeSelect value={lockedMode} onChange={e => setLockedMode(e.target.value as TrackMode)}>
-            {MODE_OPTIONS.map(o => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </ModeSelect>
-        </Field>
-        <Field>
-          <label>
-            your comments collapsed for others
-            <Hint>
-              Reddit can fold a comment of yours for everyone else while you see it open. New comments are checked once
-              or twice, and one in a busy thread can be missed.
-            </Hint>
-          </label>
-          <ModeSelect value={collapsedMode} onChange={e => setCollapsedMode(e.target.value as TrackMode)}>
-            {MODE_OPTIONS.map(o => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </ModeSelect>
-        </Field>
-      </FieldStack>
-      {[removedMode, lockedMode, collapsedMode].includes('notify') && (
-        <LinkRow>
-          <BlueLink
-            href="#"
-            onClick={e => {
-              e.preventDefault()
-              // A UI macro, not a setting: drops "badge + notifications" to
-              // "badge only". Never upgrades "off" — that would re-enable
-              // tracking the user turned off.
-              if (removedMode === 'notify') setRemovedMode('badge')
-              if (lockedMode === 'notify') setLockedMode('badge')
-              if (collapsedMode === 'notify') setCollapsedMode('badge')
-              // And watching's (options-archive.tsx), kept in this browser and
-              // written at once, as that section's controls are
-              setArchiveSettings({ watchNotify: false })
-            }}
+          <Group id="checking" title="Checking" lead="How often Reddit is checked.">
+            <Card>
+              <Row
+                id="interval"
+                label="Minutes between checks"
+                hint={`Default ${INTERVAL_DEFAULT}. The extension waits longer by itself when Reddit asks it to slow down.`}
+                error={intervalError}
+              >
+                <NumberBox
+                  id="interval"
+                  type="text"
+                  inputMode="numeric"
+                  value={intervalText}
+                  onChange={e => {
+                    setTyping(true)
+                    setIntervalText(e.target.value)
+                  }}
+                  onBlur={saveInterval}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') saveInterval()
+                  }}
+                />
+              </Row>
+            </Card>
+          </Group>
+
+          <Group id="on-reddit" title="On Reddit's pages" lead="What the extension adds to Reddit's own pages.">
+            <Card>
+              <Row
+                id="bell"
+                label="Show a bell under posts and comments, for following them"
+                hint='On old Reddit, a "follow-rev" link under each one does the same.'
+              >
+                <Switch
+                  id="bell"
+                  checked={!options.hide_subscribe}
+                  onChange={on => save('bell', { hide_subscribe: !on })}
+                />
+              </Row>
+              <Row
+                id="mark"
+                label="Mark your removed and locked posts and comments"
+                hint="Red for removed and gold for locked, on threads and on your profile."
+              >
+                <Switch
+                  id="mark"
+                  checked={options.highlight_own_profile_status !== false}
+                  onChange={on => save('mark', { highlight_own_profile_status: on })}
+                />
+              </Row>
+            </Card>
+          </Group>
+
+          <Group id="appearance" title="Appearance">
+            <Card>
+              <Row
+                id="theme"
+                label="Theme"
+                hint="For the extension's own pages, the popup included. The popup's theme button goes through the same three."
+              >
+                <select id="theme" value={theme} onChange={e => changeTheme(e.target.value as ThemeMode)}>
+                  {THEMES.map(t => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+            </Card>
+          </Group>
+
+          <Group
+            id="troubleshooting"
+            title="Troubleshooting"
+            lead="If removals seem to be missed, run a check, then send the log with a report."
           >
-            turn off all notifications
-          </BlueLink>
-        </LinkRow>
-      )}
-      <Note>"badge only" counts changes on the toolbar icon and in history, without showing system notifications.</Note>
-
-      <SectionHeader>Polling</SectionHeader>
-      <FieldStack>
-        <Field>
-          <label>
-            minutes between Reddit checks
-            <Hint>
-              How often the extension checks Reddit for removed content. Increase this if Reddit rate-limits you (429
-              errors).
-            </Hint>
-          </label>
-          <input type="text" value={interval} onChange={e => setInterval_(e.target.value)} />
-        </Field>
-        <Field>
-          <label>same-status count before alert</label>
-          <input type="text" value={seenCount} onChange={e => setSeenCount(e.target.value)} />
-        </Field>
-        <CheckField label="hide subscribe button" checked={hideSubscribe} onChange={setHideSubscribe} />
-        <CheckField
-          label="flag your removed/locked content on your own profile"
-          checked={highlightOwnProfileStatus}
-          onChange={setHighlightOwnProfileStatus}
-        />
-      </FieldStack>
-
-      <SectionHeader>Appearance</SectionHeader>
-      <FieldStack>
-        <Field>
-          <label>theme</label>
-          <select value={themeMode} onChange={e => handleThemeChange(e.target.value as ThemeMode)}>
-            <option value="auto">auto</option>
-            <option value="dark">dark</option>
-            <option value="light">light</option>
-          </select>
-        </Field>
-      </FieldStack>
-
-      <SectionHeader>Diagnostics</SectionHeader>
-      <Note>
-        If removal detection seems broken, run a check, then copy the log and include it in a GitHub issue or email. The
-        log stays on this device. Nothing is sent automatically. Your username is left out unless you include it. The
-        log lists the ids of your recent posts and comments, which let the developer check what happened to them, so
-        leave them in if you can. Hidden, each becomes a stand-in that can&apos;t be traced back, as long as your
-        username stays out too.
-      </Note>
-      <FieldStack>
-        <CheckField label="include username in copied log" checked={diagIncludeUser} onChange={setDiagIncludeUser} />
-        <CheckField label="hide post and comment ids" checked={diagHideIds} onChange={setDiagHideIds} />
-      </FieldStack>
-      <DiagActions>
-        <Button onClick={runCheckNow}>check now</Button>
-        <Button onClick={copyDiagLog} disabled={diagBusy}>
-          copy log
-        </Button>
-        <Button onClick={clearDiagLogClick}>clear log</Button>
-      </DiagActions>
-      {diagStatus && <Note>{diagStatus}</Note>}
-
-      {error && <MessageBanner variant="warning">{error}</MessageBanner>}
-
-      <Footer>
-        <BlueLink
-          href="#"
-          onClick={e => {
-            e.preventDefault()
-            resetDefaults()
-          }}
-        >
-          reset to defaults
-        </BlueLink>
-        <Button variant="primary" onClick={saveAndClose}>
-          save
-        </Button>
-      </Footer>
-    </Page>
+            <Card>
+              <Actions>
+                <Button variant="secondary" onClick={runCheckNow}>
+                  Check now
+                </Button>
+                <Button variant="secondary" onClick={() => reportProblem(false)}>
+                  Report a problem ↗
+                </Button>
+                {diagNote && <ActionNote role="status">{diagNote}</ActionNote>}
+              </Actions>
+              <h3>The log</h3>
+              <CardLead>
+                The log stays on this device, and nothing is sent by itself. It lists the ids of your recent posts and
+                comments, which let the developer check what happened to them, so leave them in if you can.
+              </CardLead>
+              <Row id="include-user" label="Include your username" hint="For this copy only.">
+                <Switch id="include-user" checked={includeUser} onChange={setIncludeUser} />
+              </Row>
+              <Row
+                id="hide-ids"
+                label="Hide post and comment ids"
+                hint="Each becomes a stand-in that can't be traced back, as long as your username stays out too."
+              >
+                <Switch id="hide-ids" checked={hideIds} onChange={setHideIds} />
+              </Row>
+              <Actions>
+                <Button variant="secondary" onClick={copyLog} disabled={logBusy}>
+                  Copy the log
+                </Button>
+                <Button variant="secondary" onClick={clearLog}>
+                  Clear the log
+                </Button>
+                {logNote && <ActionNote role="status">{logNote}</ActionNote>}
+              </Actions>
+            </Card>
+          </Group>
+        </Main>
+      </Layout>
+    </Shell>
   )
 }
 

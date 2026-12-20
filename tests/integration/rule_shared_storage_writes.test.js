@@ -665,8 +665,8 @@ describe('two writes of one object at once both survive', () => {
 })
 
 // So a row above can only fail for the overlap: each change shows once the
-// two writers run one after the other. The options are saved whole by the
-// options page alone (saveOptions), so none of these writers may write them.
+// two writers run one after the other. The options are written by the
+// options page alone (updateOptions), so none of these writers may write them.
 describe('the same two writes one after the other', () => {
     it.each(overlaps)('$name', async row => {
         const context = await startRow(row)
@@ -831,7 +831,7 @@ describe('what a content script writes, the background makes', () => {
         __resetStorage(SYNC, {})
         const written = keysWritten([...SYNC_AREAS(), ...LOCAL_AREAS()])
         for (const [write, args] of [
-            ['saveOptions', [{}]],
+            ['updateOptions', [{}]],
             ['constructor', []],
             ['subscribeId', ['options']],
             ['subscribeUser', ['two words']],

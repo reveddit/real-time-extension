@@ -354,52 +354,85 @@ test.describe('Background: a reddit tab finishing a load', () => {
 })
 
 test.describe('Options page', () => {
-    test('renders all settings with default values', async ({ openPage }) => {
+    const GROUPS = [
+        'Notifications',
+        "What's checked",
+        'Copies of what you read',
+        'Second account',
+        'Checking',
+        "On Reddit's pages",
+        'Appearance',
+        'Troubleshooting',
+    ]
+    const stored = (worker, key) =>
+        worker.evaluate(key => chrome.storage.sync.get('options').then(r => r.options[key]), key)
+
+    test('shows its groups beside a sidebar, and saves each change at once', async ({ worker, openPage, installed }) => {
+        await installed()
         const page = await openPage('options.html')
+        await expect(page.getByRole('heading', { name: 'Reveddit Real-Time options' })).toBeVisible({ timeout: 10000 })
+        const nav = page.getByRole('navigation', { name: 'Option groups' })
+        for (const name of GROUPS) await expect(nav.getByRole('link', { name, exact: true })).toBeVisible()
 
-        // Wait for async storage load to complete (Subscriptions heading appears)
-        await expect(page.locator('h2', { hasText: 'Subscriptions' }).first()).toBeVisible({ timeout: 10000 })
+        // Three choices per kind, notifying by default
+        const KINDS = ['Removed', 'Locked', 'Collapsed for others']
+        for (const name of KINDS) await expect(page.getByLabel(name, { exact: true })).toHaveValue('notify')
+        await page.getByLabel('Locked', { exact: true }).selectOption('off')
+        await expect.poll(() => stored(worker, 'lock_status')).toEqual({ track: false, notify: false })
+        await expect(page.getByText('✓ Saved')).toBeVisible()
 
-        // Tracking & Notification header
-        await expect(page.locator('h2', { hasText: 'Tracking & notification' })).toBeVisible()
+        // Turning every notification off applies at once, leaves off alone, and undoes
+        await page.getByRole('button', { name: 'Turn off all notifications' }).click()
+        await expect(page.getByLabel('Removed', { exact: true })).toHaveValue('badge')
+        await expect(page.getByLabel('Locked', { exact: true })).toHaveValue('off')
+        await expect.poll(() => stored(worker, 'removal_status')).toEqual({ track: true, notify: false })
+        await page.getByRole('button', { name: 'Undo' }).click()
+        await expect(page.getByLabel('Removed', { exact: true })).toHaveValue('notify')
+        await expect.poll(() => stored(worker, 'removal_status')).toEqual({ track: true, notify: true })
 
-        // Tracking section should have a three-state picker per type,
-        // defaulting to badge + notifications
-        await expect(page.getByText('removed content', { exact: true })).toBeVisible()
-        await expect(page.getByText('locked content', { exact: true })).toBeVisible()
-        await expect(page.getByText('your comments collapsed for others')).toBeVisible()
-        const pickers = page.locator('select').filter({ hasText: 'badge + notifications' })
-        await expect(pickers).toHaveCount(3)
-        // No reload needed: the page stays on its loading screen until the
-        // background's install-time initStorage has written the defaults.
-        for (const picker of await pickers.all()) await expect(picker).toHaveValue('notify')
-        // "turn off all notifications" macro drops every picker to badge only,
-        // then hides itself
-        const turnOffAll = page.getByText('turn off all notifications')
-        await expect(turnOffAll).toBeVisible()
-        await turnOffAll.click()
-        for (const picker of await pickers.all()) await expect(picker).toHaveValue('badge')
-        await expect(turnOffAll).not.toBeVisible()
+        // A click on a setting's words changes it
+        await page.getByText('Mark your removed and locked posts and comments', { exact: true }).click()
+        await expect.poll(() => stored(worker, 'highlight_own_profile_status')).toBe(false)
 
-        // Polling section with interval input
-        await expect(page.locator('h2', { hasText: 'Polling' })).toBeVisible()
-        await expect(page.locator('text=minutes between Reddit checks')).toBeVisible()
+        // Minutes between checks: saved on Enter, and the checks follow
+        const minutes = page.getByLabel('Minutes between checks')
+        await minutes.fill('0')
+        await minutes.press('Enter')
+        await expect(page.getByText('Not saved: enter a whole number of minutes, 1 or more.')).toBeVisible()
+        await minutes.fill('4')
+        await minutes.press('Enter')
+        await expect.poll(() => stored(worker, 'interval')).toBe(4)
+        await expect
+            .poll(() => worker.evaluate(() => chrome.alarms.getAll().then(alarms => alarms[0]?.periodInMinutes)))
+            .toBe(4)
 
-        // Appearance section
-        await expect(page.locator('h2', { hasText: 'Appearance' })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'save', exact: true })).toHaveCount(0)
+        await expect(page.getByText('reset to defaults')).toHaveCount(0)
+    })
 
-        // Save button
-        await expect(page.getByRole('button', { name: 'save' }).first()).toBeVisible()
-
-        // Reset link
-        await expect(page.locator('text=reset to defaults')).toBeVisible()
+    test('a narrow window shows the groups as a row of links, and a link into one lands below it', async ({
+        context,
+        extensionId,
+    }) => {
+        const page = await context.newPage()
+        await page.setViewportSize({ width: 420, height: 800 })
+        await page.goto(`chrome-extension://${extensionId}/src/options.html#second-account`)
+        const heading = page.getByRole('heading', { name: 'Second account', exact: true })
+        await expect(heading).toBeVisible({ timeout: 10000 })
+        const nav = page.getByRole('navigation', { name: 'Option groups' })
+        await expect(nav.getByRole('link', { name: 'Second account' })).toHaveAttribute('aria-current', 'true')
+        const links = await nav.boundingBox()
+        const landed = await heading.boundingBox()
+        expect(links.height).toBeLessThan(80)
+        expect(landed.y).toBeGreaterThanOrEqual(links.y + links.height)
+        expect(landed.y).toBeLessThan(links.y + links.height + 80)
     })
 })
 
-test.describe('Options page: diagnostics', () => {
+test.describe('Options page: troubleshooting', () => {
     test('copying the log keeps post and comment ids unless asked to hide them', async ({ openPage }) => {
         const page = await openPage('options.html')
-        await expect(page.locator('h2', { hasText: 'Diagnostics' })).toBeVisible({ timeout: 10000 })
+        await expect(page.getByRole('heading', { name: 'Troubleshooting' })).toBeVisible({ timeout: 10000 })
         await page.evaluate(() => {
             navigator.clipboard.writeText = async text => {
                 window.__copied = text
@@ -407,13 +440,11 @@ test.describe('Options page: diagnostics', () => {
         })
         const copied = async () => {
             await page.evaluate(() => (window.__copied = undefined))
-            await page.getByRole('button', { name: 'copy log' }).click()
+            await page.getByRole('button', { name: 'Copy the log' }).click()
             await expect.poll(() => page.evaluate(() => typeof window.__copied)).toBe('string')
             return page.evaluate(() => window.__copied)
         }
-        const hide = page
-            .locator('label', { hasText: 'hide post and comment ids' })
-            .locator('xpath=following-sibling::input[1]')
+        const hide = page.getByLabel('Hide post and comment ids')
         await expect(hide).not.toBeChecked()
         expect(await copied()).not.toContain('ids: hidden')
         await hide.check()

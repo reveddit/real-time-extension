@@ -8,6 +8,7 @@ import {
     setAlarm,
     ALARM_NAME,
     andList,
+    createNotification,
     PRODUCT_NAME,
 } from './common'
 import { oneAtATime, afterWrites } from './one-at-a-time'
@@ -789,16 +790,23 @@ export const restoreCheckAlarm = async (): Promise<void> => {
     if (!alarm) await setAlarmFromOptions()
 }
 
-// Every option under its stored name, so the options page can't leave one out:
-// saveOptions replaces the whole stored object, so one left out would be lost.
-// A new default in getStorageInit is one the page has to save too.
-type SavedOptions = ReturnType<typeof getStorageInit>['options'] & {
+// The options under their stored names, the ones the defaults leave unset too
+export type SavedOptions = ReturnType<typeof getStorageInit>['options'] & {
     hide_subscribe: boolean
 }
+// Retired, and dropped from the stored options when they're next written
+const RETIRED_OPTIONS = ['custom_clientid', 'monitor_quarantined']
 
-export const saveOptions = (options: SavedOptions, callback: () => void) => {
-    chrome.storage.sync.set({ options }, callback)
-}
+// The options page saves each change the moment it's made: the fields given,
+// the rest as stored. One write at a time, so two changes made quickly both
+// land. A write the browser refuses rejects, and the page shows what's stored.
+export const updateOptions = (changes: Partial<SavedOptions>): Promise<void> =>
+    oneAtATime('options', async () => {
+        const { options } = (await browser.storage.sync.get('options')) as Record<string, any>
+        const next: Record<string, any> = { ...options, ...changes }
+        for (const key of RETIRED_OPTIONS) delete next[key]
+        await browser.storage.sync.set({ options: next })
+    })
 
 // --- Rate-limit backoff (shared across the monitoring alarm) ---
 // Reddit returns 403/429 when too many requests come from one client in a short
@@ -902,16 +910,34 @@ export const getRateLimitBackoffRemainingMs = (): Promise<number> =>
 // Message for the popup's "send a test notification" link: confirms the
 // system-level pipeline works, and flags any notification types turned off in
 // options so a quiet extension isn't mistaken for a broken one.
-export const getTestNotificationMessage = (options: Record<string, any>): string => {
+// watched: whether watched people's removals notify, undefined while copies
+// are off, since then no one is watched
+export const getTestNotificationMessage = (options: Record<string, any>, watched?: boolean): string => {
     const flags = getNotifyFlags(options)
     const off = [flags.removal ? '' : 'removed', flags.lock ? '' : 'locked', flags.collapse ? '' : 'collapsed'].filter(
         Boolean,
     )
-    if (!off.length) return 'If you see this, notifications are working.'
-    const note = `notifications for ${andList(off)} content are turned off in options.`
-    return off.length === Object.keys(flags).length
+    const kinds = [off.length ? `${andList(off)} content` : '', watched === false ? 'people you watch' : ''].filter(
+        Boolean,
+    )
+    if (!kinds.length) return 'If you see this, notifications are working.'
+    const note = `notifications for ${kinds.join(' and for ')} are turned off in options.`
+    return off.length === Object.keys(flags).length && watched !== true
         ? `If you see this, notifications are working, but ${note}`
         : `If you see this, notifications are working. Note: ${note}`
+}
+
+// The test notification, from the popup or the options page
+export const sendTestNotification = async (): Promise<void> => {
+    const [{ options }, archive] = await Promise.all([
+        browser.storage.sync.get('options') as Promise<Record<string, any>>,
+        getArchiveSettings(),
+    ])
+    await createNotification({
+        notificationId: 'reveddit:test',
+        title: 'Reveddit test notification',
+        message: getTestNotificationMessage(options || {}, archive.on ? archive.watchNotify : undefined),
+    })
 }
 
 // NEW on the toolbar icon once an update brings a release announced by it

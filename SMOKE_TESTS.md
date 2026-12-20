@@ -28,7 +28,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 - [ ] Click extension icon → popup opens
 - [ ] Subscribed user is listed
-- [ ] "options" link opens options page
+- [ ] The gear opens Options in a tab of its own
 - [ ] "mark all as seen" link works
 - [ ] Badge count shows correctly (or is empty when no unseen changes)
 - [ ] With a warning up and changes unseen (e.g. sign out of Reddit), the icon shows the count and a !, as 3!, in yellow; its tooltip names both, and the popup's warning is first, under the status line
@@ -38,14 +38,20 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 ## Options Page
 
-- [ ] All checkboxes render with correct defaults
-- [ ] Change "minutes between Reddit checks" → save → reopen → value persists
-- [ ] Change the removed, locked and "your comments collapsed for others" pickers (off / badge only / badge + notifications) → save → verify persistence
-- [ ] "turn off all notifications" link sets every picker to badge only, leaves "off" pickers alone, and hides itself
-- [ ] With every picker on "badge only": detection updates badge and history, no notification appears (including the install-time backlog notice)
-- [ ] "hide subscribe" toggle works
-- [ ] "reset to defaults" restores only "minutes between Reddit checks" and "same-status count before alert"
-- [ ] Invalid interval value shows error
+- [ ] The popup's gear, the toolbar menu's Options and the extensions page's "Extension options" each open Options in a tab of its own; one already open comes forward
+- [ ] Wide window: the sidebar's eight groups stay in view while the page scrolls, the highlight following; a sidebar link brings its group's name to the top
+- [ ] Window under 760 pixels wide: the groups are a row of links at the top that scrolls sideways and stays there; options.html#second-account lands just below it, "Second account" highlighted
+- [ ] Every change saves at once, with "✓ Saved" beside its name for a moment; close the tab and reopen it, and the change is there. No save button
+- [ ] Removed, Locked and "Collapsed for others" each offer "Notify and count on the icon", "Count on the icon only" and "Off"
+- [ ] "Turn off all notifications" drops each notifying choice to "Count on the icon only" and turns watched people's notifications off, leaves "Off" alone, and shows "Notifications are off. Counts on the icon stay." with Undo, which puts them back
+- [ ] With every choice on "Count on the icon only": detection updates badge and history, no notification appears (including the install-time backlog notice)
+- [ ] "Send a test notification" shows one; with a kind not notifying, or watched people's notifications off while copies are on, its message names them
+- [ ] "Minutes between checks": a whole number saves on Enter or on leaving the box, and checks follow it; 0, a fraction or words are refused with "Not saved: enter a whole number of minutes, 1 or more.", and the stored number stays
+- [ ] With copies off, "Notify me of their removed posts and comments" and "People you watch" are dimmed, with "Watching people needs copies of what you read." and "Turn it on", which turns copies on and undims them
+- [ ] "What's checked" lists your accounts and counts what you follow and the people you watch, each "Manage ↗" opening its page
+- [ ] Theme: "Match your system", "Dark" and "Light" change this page at once, and the popup's
+- [ ] Troubleshooting: "Check now" says a check started, "Report a problem ↗" opens GitHub's form and leaves Options open, "Copy the log" copies, and its two choices apply to that copy only
+- [ ] A paused setting: run `chrome.storage.local.set({ dev_disable_collapse_check: true })` in the background's console, and "Collapsed for others" shows "Paused for now while Reveddit looks into a change on Reddit. It comes back by itself."; `false` takes it away
 
 ---
 

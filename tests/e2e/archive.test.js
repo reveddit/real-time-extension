@@ -656,29 +656,28 @@ test.describe('the personal archive', () => {
         const page = await openPage('options.html')
         const settings = () =>
             worker.evaluate(() => chrome.storage.local.get('personal_archive').then(r => r.personal_archive))
-        // The page's rows don't tie a label to its control, so each is found by its row
-        const row = label => page.locator('label', { hasText: label }).locator('..')
-        const box = row('Keep a private copy of posts and comments you read').locator('input[type="checkbox"]')
+        // Each control by the words tied to it (12-19)
+        const box = page.getByLabel('Keep a private copy of posts and comments you read')
         await expect(box).not.toBeChecked()
         await box.check()
         await expect.poll(settings).toMatchObject({ on: true, days: 30 })
-        await row('keep each copy for').locator('select').selectOption('7')
+        await page.getByLabel('Keep each copy for').selectOption('7')
         await expect.poll(settings).toMatchObject({ on: true, days: 7 })
         // Profile pages only by a choice of the person's, off until then (Step 4)
-        const profiles = row('Keep posts and comments from every profile page I open').locator('input[type="checkbox"]')
+        const profiles = page.getByLabel('Also keep the ones on every profile page you open')
         await expect(profiles).not.toBeChecked()
         await profiles.check()
         await expect.poll(settings).toMatchObject({ on: true, days: 7, profiles: true })
-        // Not with the page's save, which writes the synced options whole
+        // Kept in this browser, apart from the synced options
         expect(await worker.evaluate(() => chrome.storage.sync.get('options').then(r => r.options))).toEqual(options)
-        await expect(page.getByText('No posts or comments kept yet.')).toBeVisible()
-        await page.getByRole('button', { name: 'clear saved posts and comments' }).click()
-        const dialog = page.getByRole('dialog', { name: 'Clear saved posts and comments' })
+        await expect(page.locator('#personal-archive').getByText('None yet', { exact: true })).toBeVisible()
+        await page.getByRole('button', { name: 'Clear all copies' }).click()
+        const dialog = page.getByRole('dialog', { name: 'Clear all copies' })
         await expect(dialog).toBeVisible()
-        await dialog.getByRole('button', { name: 'cancel' }).click()
+        await dialog.getByRole('button', { name: 'Cancel' }).click()
         expect((await settings()).resetAt).toBe(0)
-        await page.getByRole('button', { name: 'clear saved posts and comments' }).click()
-        await dialog.getByRole('button', { name: 'clear', exact: true }).click()
+        await page.getByRole('button', { name: 'Clear all copies' }).click()
+        await dialog.getByRole('button', { name: 'Clear', exact: true }).click()
         await expect.poll(async () => (await settings()).resetAt).toBeGreaterThan(0)
     })
 
@@ -1697,7 +1696,7 @@ test.describe('the removals page', () => {
         const options = await openPage('options.html')
         const [fromOptions] = await Promise.all([
             context.waitForEvent('page'),
-            options.getByRole('link', { name: 'see the ones moderators or Reddit removed ↗' }).click(),
+            options.getByRole('link', { name: 'See the removed ones ↗' }).click(),
         ])
         await expect(fromOptions).toHaveURL(at)
         // A thread that no longer shows a comment read on it

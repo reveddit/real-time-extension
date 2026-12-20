@@ -29,6 +29,7 @@ import {
 } from '../../src/src/common.ts'
 import {
     getTestNotificationMessage,
+    sendTestNotification,
     updateBadgeUnseenCount,
     getObjectNamesForThing,
     NEW_BADGE,
@@ -439,6 +440,50 @@ describe('getTestNotificationMessage', () => {
             lock_status: { track: false },
         })
         expect(msg).toContain('but notifications for removed, locked and collapsed content are turned off')
+    })
+
+    // 12-19: the people you watch are named too, while copies are on (O8)
+    it('names people you watch when theirs are off', () => {
+        const on = { track: true, notify: true }
+        const all = { removal_status: on, lock_status: on, collapse_status: on }
+        expect(getTestNotificationMessage(all, false)).toBe(
+            'If you see this, notifications are working. Note: notifications for people you watch are turned off in options.',
+        )
+        expect(getTestNotificationMessage(all, true)).toBe(base)
+        expect(getTestNotificationMessage(all)).toBe(base)
+        expect(getTestNotificationMessage({ ...all, lock_status: { track: true, notify: false } }, false)).toContain(
+            'Note: notifications for locked content and for people you watch are turned off',
+        )
+    })
+
+    it('says "but" only when nothing at all notifies', () => {
+        const quiet = { track: true, notify: false }
+        const all = { removal_status: quiet, lock_status: quiet, collapse_status: quiet }
+        expect(getTestNotificationMessage(all, false)).toBe(
+            'If you see this, notifications are working, but notifications for removed, locked and collapsed content and for people you watch are turned off in options.',
+        )
+        expect(getTestNotificationMessage(all, true)).toContain(
+            'working. Note: notifications for removed, locked and collapsed content are turned off',
+        )
+    })
+})
+
+describe('sendTestNotification', () => {
+    it("reads the options and watching's setting, from the popup or the options page", async () => {
+        __resetStorage(
+            { options: { removal_status: { track: true, notify: true }, lock_status: { track: true, notify: true } } },
+            { personal_archive: { on: true, watchNotify: false } },
+        )
+        const create = vi.spyOn(chrome.notifications, 'create')
+        await sendTestNotification()
+        expect(create).toHaveBeenCalledWith(
+            expect.stringMatching(/^reveddit:test\|/),
+            expect.objectContaining({
+                title: 'Reveddit test notification',
+                message: expect.stringContaining('notifications for people you watch are turned off'),
+            }),
+            expect.anything(),
+        )
     })
 })
 

@@ -1,4 +1,4 @@
-import { MECHANISM_ARCHIVE_PROFILES, MECHANISM_ARCHIVE_WATCH, MECHANISM_COLLAPSE_CHECK } from './news'
+import { MECHANISM_ARCHIVE_PROFILES, MECHANISM_ARCHIVE_WATCH, MECHANISM_COLLAPSE_CHECK, NEWS_CACHE_KEY } from './news'
 import { isMechanismDisabled } from './request-gates'
 
 // The remote switches (news.ts) that pause all of what a setting on the
@@ -19,3 +19,20 @@ export const isArchiveWatchOff = () =>
 // Keeping and judging what profile pages list (archive-background.ts)
 export const isArchiveProfilesOff = () =>
     isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false)
+
+// For the options page: each pause, and the local keys whose change can end or
+// start one (the cached feed and the dev keys)
+export const readPauses = async () => {
+    const [collapse, watch, profiles] = await Promise.all([
+        isCollapseCheckOff(),
+        isArchiveWatchOff(),
+        isArchiveProfilesOff(),
+    ])
+    return { collapse, watch, profiles }
+}
+export const PAUSE_KEYS = [
+    NEWS_CACHE_KEY,
+    DEV_DISABLE_COLLAPSE_CHECK_KEY,
+    DEV_DISABLE_ARCHIVE_WATCH_KEY,
+    DEV_DISABLE_ARCHIVE_PROFILES_KEY,
+]
