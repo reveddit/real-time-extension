@@ -309,7 +309,7 @@ const WARNINGS: Record<string, Warning> = {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
   },
   profile_publicly_empty: {
-    text: '⚠ Your profile appears empty to logged-out users — possibly a shadowban. Removal alerts are paused. You can appeal at reddit.com/appeals.',
+    text: '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. You can appeal at reddit.com/appeals.',
   },
   login_required: {
     text: (
@@ -332,7 +332,7 @@ const WARNINGS: Record<string, Warning> = {
   // www.reddit.com tab's reads often get past
   public_view_unavailable: {
     text: tabOpen =>
-      "⚠ Removal monitoring is paused — Reddit's public view isn't loading. " +
+      "⚠ Removal monitoring is paused because Reddit's public view isn't loading. " +
       (tabOpen
         ? 'Keeping your www.reddit.com tab open usually restores it within a few checks.'
         : 'Opening a www.reddit.com tab usually restores it. If it keeps up, connect a second Reddit account.'),
@@ -340,7 +340,7 @@ const WARNINGS: Record<string, Warning> = {
     fallback: CONNECT_SECOND,
     lasting: {
       text:
-        "⚠ Removal monitoring is paused — Reddit's public view isn't loading, even with your www.reddit.com tab open. " +
+        "⚠ Removal monitoring is paused because Reddit's public view isn't loading, even with your www.reddit.com tab open. " +
         'To keep checking your posts and comments, connect a second Reddit account.',
       button: CONNECT_SECOND,
     },
@@ -388,6 +388,8 @@ const WARNINGS: Record<string, Warning> = {
     fallback: CONNECT_SECOND,
   },
 }
+// Every warning the popup can show, for a test of their words
+export const WARNING_STATUSES = Object.keys(WARNINGS)
 
 export function ErrorNotice({
   errorStatus,

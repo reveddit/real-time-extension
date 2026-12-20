@@ -53,7 +53,7 @@ export type FilterValue = FilterOption[]
 export type SortValue = 'observed' | 'delta' | 'created'
 
 const variantFromAction = (action: string): ChangeRow['actionVariant'] => {
-  if (action === 'mod removed') return 'removed'
+  if (action === 'removed') return 'removed'
   if (action === 'user deleted') return 'deleted'
   if (action === 'approved') return 'approved'
   if (action === 'locked') return 'locked'

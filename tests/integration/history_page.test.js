@@ -76,6 +76,22 @@ describe('the history page', () => {
         const bodies = () => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
         await vi.waitFor(() => expect(bodies()).toEqual(['words I follow', 'words of mine']))
     })
+
+    // The extension can't tell a moderator's removal from Reddit's filters or admins (the user, 12-19)
+    it('calls a removal removed, without saying who removed it', async () => {
+        const { document } = await openHistory(
+            { user_subscriptions: { alice: true }, changes_u_alice: [{ i: 't1_gone', o: 1, g: REMOVED, n: 0 }] },
+            { items_u_alice: { t1_gone: { t: 'words of mine', c: 0, p: 't3_post' } } },
+        )
+        await vi.waitFor(() => expect(document.querySelector('.md-body')?.textContent.trim()).toBe('words of mine'))
+        const labels = Array.from(document.querySelectorAll('label')).map(label => label.textContent.trim())
+        expect(labels[0]).toBe('removed')
+        const badge = Array.from(document.querySelectorAll('span, div')).find(
+            element => element.textContent === 'removed' && !element.closest('label'),
+        )
+        expect(badge).toBeTruthy()
+        expect(document.body.textContent).not.toMatch(/mod removed|moderator/i)
+    })
 })
 
 // The post-install landing page (?welcome=1) offers the personal archive too
@@ -92,6 +108,18 @@ describe('the welcome banner', () => {
             local,
         )
     const invite = document => document.querySelector('.archive-invite')
+
+    // The archive's invite names moderators or Reddit, from Reddit's own notices on what people read
+    it('says what it tells of, without saying who removed content', async () => {
+        const { document } = await openWelcome()
+        const told = () =>
+            Array.from(document.querySelectorAll('p')).find(p => p.textContent.includes("You'll be notified"))
+        await vi.waitFor(() => expect(told()).toBeTruthy())
+        expect(told().textContent.replace(/\s+/g, ' ').trim()).toBe(
+            "reveddit real-time is now watching your Reddit comments and posts. You'll be notified whenever content " +
+                'is removed, reapproved, locked, unlocked, or collapsed for others.',
+        )
+    })
 
     it('offers the archive, and turns it on with one click', async () => {
         const page = await openWelcome()

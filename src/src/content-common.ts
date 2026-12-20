@@ -76,7 +76,7 @@ export const setTextAndFunction_disabledOwn = (element: HTMLElement): HTMLElemen
     setLabel(element, SUBSCRIBE_TEXT)
     styleRevButton(element)
     element.title =
-        'Tracking isn’t needed for your own comments — this extension already monitors your content and will notify you of removals.'
+        'Tracking isn’t needed for your own comments. This extension already monitors your content and will notify you of removals.'
     element.setAttribute('aria-disabled', 'true')
     element.style.opacity = '0.5'
     element.style.cursor = 'not-allowed'

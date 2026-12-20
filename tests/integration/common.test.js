@@ -313,11 +313,11 @@ describe('ChangeForStorage', () => {
         const change = new ChangeForStorage({ id: 't1_x', observed_utc: 5000, change_type: 1 })
         expect(change.getID()).toBe('t1_x')
         expect(change.getObservedUTC()).toBe(5000)
-        expect(change.getChangeType()).toBe('mod removed')
+        expect(change.getChangeType()).toBe('removed')
     })
 
     it('maps all change type labels', () => {
-        expect(new ChangeForStorage({ change_type: 1 }).getChangeType()).toBe('mod removed')
+        expect(new ChangeForStorage({ change_type: 1 }).getChangeType()).toBe('removed')
         expect(new ChangeForStorage({ change_type: 2 }).getChangeType()).toBe('approved')
         expect(new ChangeForStorage({ change_type: 3 }).getChangeType()).toBe('locked')
         expect(new ChangeForStorage({ change_type: 4 }).getChangeType()).toBe('unlocked')

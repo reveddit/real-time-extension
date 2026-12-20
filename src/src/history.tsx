@@ -279,7 +279,7 @@ function History() {
         <Controls>
           <ControlGroup>
             <ControlLabel>filter</ControlLabel>
-            {([['removed', 'mod removed'], ['deleted', 'user deleted'], ['locked', 'locked'], ['unlocked', 'unlocked'], ['collapsed', 'collapsed'], ['approved', 'approved'], ['edited', 'edited']] as const).map(([value, label]) => (
+            {([['removed', 'removed'], ['deleted', 'user deleted'], ['locked', 'locked'], ['unlocked', 'unlocked'], ['collapsed', 'collapsed'], ['approved', 'approved'], ['edited', 'edited']] as const).map(([value, label]) => (
               <label key={value}>
                 <input type="checkbox" checked={filter.includes(value)} onChange={e => {
                   setFilter(e.target.checked ? [...filter, value] : filter.filter(f => f !== value))

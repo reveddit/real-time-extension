@@ -93,7 +93,7 @@ export function FullWelcomeBanner({
       <Heading currentUser={currentUser} warning={warning} />
       <p>
         reveddit real-time is now watching your Reddit comments and posts. You'll be notified whenever content is
-        removed by moderators, reapproved, locked, unlocked, or collapsed for others.
+        removed, reapproved, locked, unlocked, or collapsed for others.
       </p>
       <ul>
         <li>
@@ -128,7 +128,7 @@ export function SlimWelcomeBanner({ currentUser, warning }: { currentUser: strin
       <Heading currentUser={currentUser} warning={warning} />
       <p>
         No removed or changed content has been observed yet. You'll be notified when any of your comments or posts are
-        removed by moderators.
+        removed.
       </p>
       <p>
         The extension's toolbar icon will display a count of removed items you haven't viewed. Pin the extension to your

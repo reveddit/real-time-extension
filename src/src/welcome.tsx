@@ -183,7 +183,7 @@ function Welcome() {
         <Title>Welcome to reveddit real-time</Title>
         <Subtitle>
           This extension monitors your Reddit comments and posts in real time,
-          notifying you when content is removed by moderators.
+          notifying you when content is removed.
         </Subtitle>
       </Header>
 
@@ -200,7 +200,7 @@ function Welcome() {
               {' '}or <BlueLink href="https://old.reddit.com" target="_blank" rel="noreferrer">old.reddit.com</BlueLink>
             </li>
             <li>Log in to your Reddit account</li>
-            <li>We'll detect you automatically — no click needed.</li>
+            <li>We'll detect you automatically, no click needed.</li>
           </ol>
         </InstructionsCard>
       )}

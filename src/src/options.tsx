@@ -136,13 +136,13 @@ function Options() {
       (resp: { text?: string; error?: string }) => {
         setDiagBusy(false)
         if (runtimeAny.lastError || !resp || resp.error || typeof resp.text !== 'string') {
-          setDiagStatus('could not read the log — try reopening this page')
+          setDiagStatus('could not read the log, try reopening this page')
           return
         }
         const text = resp.text
         navigator.clipboard.writeText(text).then(
           () => setDiagStatus(`copied ${text.split('\n').length} lines to the clipboard`),
-          () => setDiagStatus('copy failed — clipboard unavailable'),
+          () => setDiagStatus('copy failed, clipboard unavailable'),
         )
       },
     )
@@ -158,13 +158,13 @@ function Options() {
   const runCheckNow = () => {
     sendMessageAny({ action: 'run-check-now' }, (resp: { started?: boolean; throttled?: boolean }) => {
       if (runtimeAny.lastError || !resp) {
-        setDiagStatus('could not start a check — try reopening this page')
+        setDiagStatus('could not start a check, try reopening this page')
         return
       }
       setDiagStatus(
         resp.throttled
           ? 'a manual check already ran in the last minute'
-          : 'check started — wait about 30 seconds, then copy the log',
+          : 'check started, wait about 30 seconds, then copy the log',
       )
     })
   }
@@ -339,7 +339,7 @@ function Options() {
       <SectionHeader>Diagnostics</SectionHeader>
       <Note>
         If removal detection seems broken, run a check, then copy the log and include it in a GitHub issue or email. The
-        log stays on this device — nothing is sent automatically. Your username is left out unless you include it. The
+        log stays on this device. Nothing is sent automatically. Your username is left out unless you include it. The
         log lists the ids of your recent posts and comments, which let the developer check what happened to them, so
         leave them in if you can. Hidden, each becomes a stand-in that can&apos;t be traced back, as long as your
         username stays out too.
