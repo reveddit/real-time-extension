@@ -1,6 +1,22 @@
-import { ViewerAccount, fetchJsonAsViewer, installViewerHeaderRule, checkViewerIdentity } from './viewer'
+import {
+    ViewerAccount,
+    fetchJsonAsViewer,
+    fetchHtmlAsViewer,
+    installViewerHeaderRule,
+    checkViewerIdentity,
+    hasViewerLoginCookie,
+    isViewerRequestUrl,
+    viewerAccountId,
+} from './viewer'
 import { dlog, dlogSummary } from './diaglog'
 import { fullnameValue } from './parse_html/new'
+import { ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/profile-cards'
+import { isBlockPageByWords } from './logged-in-fetch'
+import { CAPABILITY_REST_KEY, MECHANISM_VIEWER_PAGES } from './news'
+import { DEV_VIEWER_PAGES_KEY, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
+import { checksOlderToo, OLDER_TOO_KEY, VIEWER_PAGES_KEY } from './own-pages-pace'
+import { OLDER_PAGES_MS } from './read-pace'
+import { oneAtATime } from './one-at-a-time'
 import { isViewerBlockedItem, isUserDeletedComment, isRemovedByCategory, isRemovedItem } from './common'
 import { setWarningBadge } from './storage'
 import browser from 'webextension-polyfill'
@@ -17,15 +33,39 @@ import {
     recordAbsentVerifyOutcome,
     recordPaginationOutcome,
     recordWwwDetectOutcome,
+    recordUnreadableTabOutcome,
     notePublicProfileUnavailable,
     authSaysPostRemoved,
     isYoungPost,
-    isCovered,
     publiclyInvisibleReason,
     recordViewerThreadOutcome,
+    AuthItemMeta,
+    Bands,
+    inBand,
+    isCovered,
+    OlderRead,
+    ProfileReading,
+    ownReading,
+    recordViewerPaginationOutcome,
+    withOlderPages,
 } from './lookup-status'
-import { noteRateLimited, readLocal, isFresh } from './request-gates'
-import { isConfirmingRemoval } from './page-verify'
+import {
+    noteRateLimited,
+    readLocal,
+    isFresh,
+    isRestActive,
+    isRateLimitedNow,
+    failedStatus,
+    noteCapabilityRefused,
+    noteCapabilityWorked,
+    postponeCapabilityRest,
+} from './request-gates'
+import {
+    fetchAndClassifyItemPage,
+    isAbsentUnverifiedUnknown,
+    isConfirmingRemoval,
+    isLiveFromBeforeRemoval,
+} from './page-verify'
 
 // The second account's view of the user's own items (viewer.ts): what other
 // logged-in people see, for when reddit asks for a login before it shows
@@ -42,6 +82,8 @@ import { isConfirmingRemoval } from './page-verify'
 // A few thread reads per cycle, verdicts cached, like the public view's page
 // checks. Items in NSFW, quarantined and private subreddits follow the public
 // view's rules (_public_view), whatever the second account can see.
+// While Reddit refuses its JSON, the same from its profile pages and items'
+// own pages (step 8 of PLAN-IF-JSON-CLOSES-2026-12.md, below).
 const VIEWER_VERDICTS_KEY = 'viewer_item_verdicts'
 
 const VIEWER_LISTING_PAGES = 3
@@ -184,16 +226,17 @@ interface ViewerEntry {
     l?: 1
 }
 
-const readViewerVerdicts = () => readLocal<Record<string, ViewerEntry>>(VIEWER_VERDICTS_KEY, {})
-
-// After both listings come back as the edge's block page in both cache modes,
-// the second account rests half an hour, as the logged-out view's refused
-// routes rest (noteRefusal): every cycle would otherwise send reddit the same
-// refused requests from that account. Resting cycles count as failed lookups,
-// so the warning stays up. Kept per connected account (its token).
+// After Reddit refuses its profile pages outright while its JSON rests, or
+// its JSON with its pages off (refusedOutright, below), the second account
+// rests half an hour, as the logged-out view's refused routes rest
+// (noteRefusal): every cycle would otherwise send reddit the same refused
+// requests from that account. Meanwhile the logged-out view checks the items
+// in its place (requests.ts lookupItemsByID), and those checks count as failed
+// lookups of the second account, so its warning comes up as before. Kept per
+// connected account (its token).
 const VIEWER_REST_KEY = 'viewer_rest'
 
-const VIEWER_BLOCK_REST_MS = 30 * 60 * 1000
+export const VIEWER_BLOCK_REST_MS = 30 * 60 * 1000
 
 // Kept as when the rest began, which must be in the past: a rest begun while
 // the clock ran ahead then doesn't outlast its half hour once the clock is put
@@ -215,14 +258,57 @@ export const viewerRestUntil = async (viewer: ViewerAccount): Promise<number> =>
     }
 }
 
-const restViewer = async (viewer: ViewerAccount) => {
+const restViewer = async (viewer: ViewerAccount, reason: string) => {
     const t = Date.now()
     await browser.storage.local.set({ [VIEWER_REST_KEY]: { token: viewer.token, t } }).catch(() => null)
+    // The logged-out view checks meanwhile: the popup's line on older ones
+    // is about the second account's pages
+    await updatePagesState(viewer, state => void delete state.beyond)
     dlog(
         'feed',
-        `[reveddit] second account: block pages on both listings; resting until ${new Date(t + VIEWER_BLOCK_REST_MS).toISOString()}`,
+        `[reveddit] second account: Reddit refused its listings (${reason}); resting until ` +
+            `${new Date(t + VIEWER_BLOCK_REST_MS).toISOString()}, the logged-out view checking meanwhile`,
     )
 }
+
+// A refusal of the second account's JSON: the edge's block page in both cache
+// modes, a page in place of the JSON (a challenge), or a 403 that came with
+// JSON. Both listings missing (404) is one only when the control profile is
+// missing too.
+const isRefusal = (answer: { status?: number; error?: string }): boolean =>
+    answer.error === BLOCK_PAGE_ERROR || answer.error === 'a page in place of JSON' || answer.status === 403
+
+// How the second account reads one item: through its thread's JSON (jsonItems),
+// or its own page while its JSON rests (pageItems), each with a cache of its
+// own. read gives a verdict, and with stop why no item should be read after
+// it this check, or 'limited' on a 429, which reads nothing. spent: what the
+// reads so far count against VIEWER_THREAD_READS_PER_CYCLE.
+interface ItemReads {
+    key: string
+    what: string
+    read: (id: string, postId: string, meta: AuthItemMeta) => Promise<{ v: ViewerVerdict; stop?: string } | 'limited'>
+    spent: (read: number) => number
+}
+const jsonItems = (viewer: ViewerAccount): ItemReads => ({
+    key: VIEWER_VERDICTS_KEY,
+    what: 'thread reads',
+    read: async (id, postId) => {
+        const r = await fetchJsonAsViewer(threadItemUrl(id, postId), viewer)
+        if (r.status === 429) {
+            noteRateLimited(new Error('www.reddit.com request failed: 429'))
+            return 'limited'
+        }
+        // Paced like an unreadable answer, so the next cycle goes on to the
+        // items after this one instead of asking for it again. A page in
+        // place of the JSON (a challenge) stops the reads like the block page,
+        // since the next would get the same.
+        if (r.blocked || (r.status === 200 && !r.ok)) {
+            return { v: 'unknown', stop: r.blocked ? 'a block page' : 'a page in place of JSON' }
+        }
+        return { v: viewerVerdictOf(id, postId, r.ok ? r.json : undefined) }
+    },
+    spent: read => read,
+})
 
 // Each item through its own thread, as the second account: cached verdicts
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
@@ -231,14 +317,18 @@ const restViewer = async (viewer: ViewerAccount) => {
 // view's does for a missing item (absentLiveTtl: sooner for young items, when
 // removals happen), and ends when an item read live while listed drops out of
 // the listing, which is how a removal shows. A 'removed' isn't reused while
-// monitoring counts it (isConfirmingRemoval).
+// monitoring counts it (isConfirmingRemoval), nor a 'live' from before a
+// removal the other view recorded since this one last took over
+// (isLiveFromBeforeRemoval, restBegan).
 const readViewerThreads = async (
     viewer: ViewerAccount,
     ids: string[],
     authItemsMeta: AuthItemsMeta,
     listed: Map<string, any>,
+    restBegan: number,
+    how: ItemReads = jsonItems(viewer),
 ): Promise<{ verdicts: Record<string, ViewerVerdict>; read: number; resolved: number; pending: number }> => {
-    const cache = await readViewerVerdicts()
+    const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
     const verdicts: Record<string, ViewerVerdict> = {}
     const now = Date.now()
     const ttl = (id: string, entry: ViewerEntry) =>
@@ -249,7 +339,13 @@ const readViewerThreads = async (
               : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
     const due = ids.filter(id => {
         const entry = cache[id]
-        if (entry && isFresh(Number(entry.t), ttl(id, entry), now) && !isConfirmingRemoval(entry, authItemsMeta[id])) {
+        const meta = authItemsMeta[id]
+        if (
+            entry &&
+            isFresh(Number(entry.t), ttl(id, entry), now) &&
+            !isConfirmingRemoval(entry, meta) &&
+            !isLiveFromBeforeRemoval(entry, meta, restBegan)
+        ) {
             if (entry.v !== 'unknown') {
                 verdicts[id] = entry.v
             }
@@ -263,7 +359,7 @@ const readViewerThreads = async (
     // What each read said, for the log
     const said: ViewerVerdict[] = []
     for (const id of due) {
-        if (read >= VIEWER_THREAD_READS_PER_CYCLE) {
+        if (how.spent(read) >= VIEWER_THREAD_READS_PER_CYCLE) {
             break
         }
         const postId = id.startsWith('t3_') ? id : authItemsMeta[id]?.link_id
@@ -274,30 +370,23 @@ const readViewerThreads = async (
             await new Promise(r => setTimeout(r, _viewerTiming.delayMs))
         }
         read++
-        const r = await fetchJsonAsViewer(threadItemUrl(id, postId), viewer)
-        if (r.status === 429) {
-            noteRateLimited(new Error('www.reddit.com request failed: 429'))
+        const answer = await how.read(id, postId, authItemsMeta[id] || {})
+        if (answer === 'limited') {
             note = ', stopped on a 429'
             // Rate limited isn't refused: no count toward the warning
             read--
             break
         }
-        if (r.blocked || (r.status === 200 && !r.ok)) {
-            // Paced like an unreadable answer, so the next cycle goes on to
-            // the items after this one instead of asking for it again. A page
-            // in place of the JSON (a challenge) stops the reads like the block
-            // page, since the next would get the same.
-            cache[id] = { v: 'unknown', t: Date.now() }
-            said.push('unknown')
-            note = r.blocked ? ', stopped on a block page' : ', stopped on a page in place of JSON'
-            break
-        }
-        const v = viewerVerdictOf(id, postId, r.ok ? r.json : undefined)
+        const { v, stop } = answer
         said.push(v)
-        cache[id] = { v, t: Date.now(), ...(listed.has(id) && { l: 1 as const }) }
+        cache[id] = { v, t: Date.now(), ...(!stop && listed.has(id) && { l: 1 as const }) }
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
+        }
+        if (stop) {
+            note = `, stopped on ${stop}`
+            break
         }
     }
     if (read) {
@@ -305,70 +394,257 @@ const readViewerThreads = async (
             .filter(([, entry]) => isFresh(Number(entry?.t), VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0, Date.now()))
             .sort((a, b) => b[1].t - a[1].t)
             .slice(0, VIEWER_VERDICTS_MAX)
-        await browser.storage.local.set({ [VIEWER_VERDICTS_KEY]: Object.fromEntries(kept) }).catch(() => null)
+        await browser.storage.local.set({ [how.key]: Object.fromEntries(kept) }).catch(() => null)
     }
     dlogSummary(
         'verify',
-        `[reveddit] second account: ${read} thread reads of ${due.length} due (` +
+        `[reveddit] second account: ${read} ${how.what} of ${due.length} due (` +
             (['live', 'removed', 'unknown'] as const).map(v => `${said.filter(s => s === v).length} ${v}`).join(', ') +
             `)${note}`,
     )
     return { verdicts, read, resolved, pending: ids.filter(id => !verdicts[id]).length }
 }
 
-export const lookupItemsByID_fromViewer = async (
-    ids: string[],
-    username: string,
-    authItemsMeta: AuthItemsMeta,
-    viewer: ViewerAccount,
-) => {
-    const rest = await viewerRestUntil(viewer)
-    if (rest > Date.now()) {
-        const reason = `resting after block pages until ${new Date(rest).toISOString()}`
-        await recordViewerOutcome(false, reason)
-        throw new Error(`second-account lookup skipped: ${reason}`)
+// --- Its own profile pages while its JSON rests (step 8) ---
+//
+// While Reddit refuses the second account's JSON, its profile pages and items'
+// own pages give what its listings and threads did, read as it with
+// fetchHtmlAsViewer through the card reader and its walker
+// (parse_html/profile-cards.ts), only on www.reddit.com, where its cookies'
+// rule reaches (viewer.ts markerPattern, header-rules.ts for Firefox). Its
+// JSON's refusal of every listing walked (with the control profile's for
+// 404s, as isRefusal and refusedOutright have it) starts its rest of its own,
+// viewer_json: 15 minutes, then twice as long each time, up to a week
+// (request-gates.ts). As each runs out a check tries its JSON once, as the own
+// list's switch does (own-pages.ts tryOwnJson): a good answer ends the rest
+// and the check goes on with it; a refusal starts the next rest; anything else
+// tries again in half an hour. A try that doesn't end the rest goes on with
+// the pages in the same check. Its pages refused too, it rests as before
+// (restViewer), the logged-out view checking meanwhile. Each check reads the
+// first page of each tab it needs, as its JSON's first pages were read; the
+// older ones at most every 10 minutes, as the logged-out view's
+// (read-pace.ts OLDER_PAGES_MS), never in a check that tried the JSON, so no
+// check reads more than its JSON's lookup could. What a read of the older
+// pages listed serves the checks till the next (lookup-status.ts
+// withOlderPages). Its saved cookies are never renewed, so an older batch may
+// be refused when first pages aren't (as the logged-out ones were without a
+// fresh token_v2, 11-15): that only ends the walk, and the next read of them
+// is 10 minutes on. Who reads each page is checked (readerOf): signed out or
+// another account, it's no read of the account's, and the account is signed
+// out, as when its me.json names nobody (checkViewerIdentity).
+
+// The remote option (news.ts MECHANISM_VIEWER_PAGES) and its dev override,
+// which wins (own-pages.ts pagesMode):
+//   chrome.storage.local.set({ dev_viewer_pages: 'on' })  // or 'off', 'auto'
+//   chrome.storage.local.remove('dev_viewer_pages')       // the remote option decides
+export { DEV_VIEWER_PAGES_KEY }
+
+// Where a lookup reads the second account's view: its JSON as before, its
+// pages while its JSON rests, or its JSON once as a rest runs out (a try).
+// 'off' reads the JSON whatever rests; 'on' reads the pages whatever answers.
+type ViewerRoute = 'json' | 'pages' | 'try'
+const viewerRoute = async (): Promise<{ route: ViewerRoute; off: boolean }> => {
+    const mode = await pagesMode(DEV_VIEWER_PAGES_KEY, MECHANISM_VIEWER_PAGES)
+    if (mode !== 'auto') return { route: mode === 'on' ? 'pages' : 'json', off: mode === 'off' }
+    const rest = (await readLocal<Record<string, any>>(CAPABILITY_REST_KEY, {})).viewer_json
+    return { route: !rest ? 'json' : isRestActive(rest, Date.now()) ? 'pages' : 'try', off: false }
+}
+
+// While Reddit refuses the second account's JSON, the personal archive's
+// watch reads pass it over, as during a rest, as watching reads JSON (step 10
+// of the plan), and its checks of kept copies read its pages while they work
+// (archive-check.ts workingViewer)
+export const isViewerJsonRefused = async (): Promise<boolean> =>
+    !!(await readLocal<Record<string, any>>(CAPABILITY_REST_KEY, {})).viewer_json
+
+// What the second account's pages keep, for one connected account (its
+// token): which of its views checked last, its JSON or its pages, and since
+// when, as a view's cached 'live' from before it last took over may be from
+// before a removal the other recorded (page-verify.ts
+// isLiveFromBeforeRemoval); the last read of the older pages that nothing
+// stopped, for the person it's of; when one was last asked for; and why the
+// last was stopped, for the log. With the person's choice to check older
+// ones too (own-pages-pace.ts OLDER_TOO_KEY): where each tab's next turn
+// further down starts (deeper), the tabs whose next turn is from the top, as
+// their last went further down (deeper.top), and since when the last turn
+// there was refused (deeperRefused). beyond: the last read of the first three
+// pages left items asked about below them, for the popup's line.
+export { VIEWER_PAGES_KEY }
+const VIEWER_PAGE_VERDICTS_KEY = 'viewer_page_verdicts'
+type DeeperFrom = WalkFrom & { below: number }
+interface ViewerPagesState {
+    token: string
+    view: 'json' | 'pages'
+    since: number
+    older?: OlderRead & { user: string }
+    olderTried?: number
+    olderStopped?: string
+    deeper?: { user: string; comments?: DeeperFrom; submitted?: DeeperFrom; top?: Tab[] }
+    deeperRefused?: number
+    beyond?: { user: string; t: number }
+}
+const readPagesState = async (viewer: ViewerAccount): Promise<ViewerPagesState> => {
+    const stored = await readLocal<ViewerPagesState | null>(VIEWER_PAGES_KEY, null)
+    return stored?.token === viewer.token ? stored : { token: viewer.token, view: 'json', since: 0 }
+}
+// Each change in its turn, read again, as checks can overlap
+const updatePagesState = (viewer: ViewerAccount, update: (state: ViewerPagesState) => void) =>
+    oneAtATime(VIEWER_PAGES_KEY, async () => {
+        const state = await readPagesState(viewer)
+        const before = JSON.stringify(state)
+        update(state)
+        if (JSON.stringify(state) !== before) await browser.storage.local.set({ [VIEWER_PAGES_KEY]: state })
+        return state
+    }).catch(() => null)
+// The view a lookup checked with, and since when it has: from now where it
+// differs from the last
+const noteView = async (viewer: ViewerAccount, view: 'json' | 'pages'): Promise<number> => {
+    const state = await updatePagesState(viewer, state => {
+        if (state.view !== view) Object.assign(state, { view, since: Date.now() })
+        // Its JSON reaches 300 a tab: nothing further down to go by
+        if (view === 'json') {
+            delete state.deeper
+            delete state.deeperRefused
+            delete state.beyond
+        }
+    })
+    return state?.since || 0
+}
+
+// Its pages through the page fetcher the person's own pages use (own-pages.ts
+// pageFetcher), as it, with its marker and cookies: reads counts the pages
+// asked for. A redirect that lands without its marker was answered with no
+// cookies, so as nobody: it's no read of the account's ('redirect').
+const viewerPageFetcher = (viewer: ViewerAccount) => {
+    let reads = 0
+    const fetcher = pageFetcher(async url => {
+        reads++
+        const answer = await fetchHtmlAsViewer(url, viewer, isBlockPageByWords)
+        const unmarked = !!answer.url && !isViewerRequestUrl(answer.url, viewer.token)
+        return {
+            blocked: answer.blocked,
+            status: answer.status,
+            landed: answer.url,
+            type: answer.type,
+            html: answer.html,
+            ...(unmarked && { refused: 'redirect' }),
+        }
+    })
+    return { ...fetcher, reads: () => reads }
+}
+
+// A page read's refusal of the account's pages, as isRefusal's of its JSON:
+// the block page, a page in place of the profile (a login page, a challenge,
+// an answer that is no page, one that can't be read, or one a redirect left
+// unmarked) or a 403. A 404 only with the control profile's (refusedOutright
+// below); a 401 or a 410 never.
+const PAGE_REFUSALS = new Set([
+    'block page',
+    'login wall',
+    'challenge page',
+    'not HTML',
+    'unreadable',
+    'redirect',
+    '403',
+])
+
+// Items read on their own pages, as the logged-out view reads its missing
+// items (page-verify.ts fetchAndClassifyItemPage) but as the second account,
+// whose moderator's view says nothing unless marked: removed or held is
+// removed, live is live. A refusal that would refuse every read stops them
+// (ITEM_STOPS); a page gone, or gated as a community's 403, says nothing of
+// the item. The reads count by the pages asked for, a comment's partial and
+// its page each, so none reads more than its JSON's ten.
+const ITEM_STOPS = new Set(['block page', 'login wall', 'challenge page', 'not HTML'])
+const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
+    const { fetchHtml, refusal, reads } = viewerPageFetcher(viewer)
+    const scaffold = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
+    return {
+        key: VIEWER_PAGE_VERDICTS_KEY,
+        what: 'page reads',
+        read: async (id, _postId, meta) => {
+            try {
+                const verdict = await fetchAndClassifyItemPage(id, meta, fetchHtml, scaffold, true)
+                const v = verdict === 'held' ? 'removed' : verdict
+                // A 429 on a comment's partial, which its page read past
+                return (await isRateLimitedNow()) ? { v, stop: 'a 429' } : { v }
+            } catch (err) {
+                if (failedStatus(err) === 429) {
+                    if (!(await isRateLimitedNow())) noteRateLimited(err)
+                    return 'limited'
+                }
+                const why = refusal()
+                return ITEM_STOPS.has(why) ? { v: 'unknown', stop: `a ${why}` } : { v: 'unknown' }
+            }
+        },
+        spent: () => reads(),
     }
-    // Chrome and Edge: the rule carrying its cookies dates from the worker's
-    // start, and a cookie may have expired since. Made again, it leaves it out.
-    await installViewerHeaderRule()
+}
+
+// The listings a lookup reads, as walk reads them: a listing no item needs
+// isn't walked, as it has nothing to decide and its failing would stop every
+// check. Both listings missing is the shadowban signature, though, so a walked
+// listing's 404 sends for the other too. A 429 on any enters the shared
+// backoff and throws.
+type Tab = 'comments' | 'submitted'
+const UNWALKED: ViewerListing = { items: new Map(), floor: 0 }
+const rateLimited = (): never => {
+    noteRateLimited(new Error('www.reddit.com request failed: 429'))
+    throw new Error('www.reddit.com request failed: 429')
+}
+const walkNeeded = async <L extends ViewerListing>(ids: string[], walk: (tab: Tab) => Promise<L>) => {
+    const has = (prefix: string) => ids.some(id => id.startsWith(prefix) && Number.isFinite(fullnameValue(id)))
+    let comments: L | ViewerListing = has('t1_') ? await walk('comments') : UNWALKED
+    if (comments.status === 429) rateLimited()
+    const posts: L | ViewerListing = has('t3_') || comments.status === 404 ? await walk('submitted') : UNWALKED
+    if (posts.status === 404 && comments === UNWALKED) comments = await walk('comments')
+    const walked = [comments, posts].filter(listing => listing !== UNWALKED) as L[]
+    if (walked.some(listing => listing.status === 429)) rateLimited()
+    return { comments, posts, walked }
+}
+
+const signedOut = (): never => {
+    dlog('feed', '[reveddit] the second account is signed out; it can be connected again in options')
+    setWarningBadge(VIEWER_SIGNED_OUT)
+    throw new Error(VIEWER_SIGNED_OUT)
+}
+
+// The items a lookup's listings give, and how far down each reaches
+type Reading = ProfileReading<{ items: Map<string, any>; coverage: { t1: number; t3: number } }>
+
+// A listing walked and what refused it, for the log and for refusedOutright
+interface Walked {
+    listing: ViewerListing
+    // why it failed, '' when it didn't
+    error: string
+    refused: boolean
+}
+
+// The second account's listings as JSON (walkListing), as before: a failed
+// lookup counts and throws. Every listing refusing outright starts the rest of
+// its JSON (viewer_json), whose pages check from the next check, or with
+// 'off', rests the account as before (restViewer). A try that doesn't end the
+// rest gives null: the pages read in the same check. A good answer ends a rest.
+const readJsonListings = async (
+    viewer: ViewerAccount,
+    username: string,
+    ids: string[],
+    route: 'json' | 'try',
+    off: boolean,
+): Promise<Reading | null> => {
     // A 429 there enters the shared backoff like any other
     const identity = await checkViewerIdentity(viewer).catch(err => {
         noteRateLimited(err)
         throw err
     })
-    if (identity === 'signed_out') {
-        dlog('feed', '[reveddit] the second account is signed out; it can be connected again in options')
-        setWarningBadge(VIEWER_SIGNED_OUT)
-        throw new Error(VIEWER_SIGNED_OUT)
-    }
-    const needed = (prefix: string) =>
-        ids
-            .filter(id => id.startsWith(prefix))
-            .map(fullnameValue)
-            .filter(Number.isFinite)
-    const rateLimited = (): never => {
-        noteRateLimited(new Error('www.reddit.com request failed: 429'))
-        throw new Error('www.reddit.com request failed: 429')
-    }
-    // A listing no item needs isn't walked: it has nothing to decide, and its
-    // failing would stop every check. Both listings missing is the shadowban
-    // signature, though, so a walked listing's 404 sends for the other too.
-    const unwalked: ViewerListing = { items: new Map(), floor: 0 }
-    const walk = (tab: 'comments' | 'submitted') =>
-        readViewerListing(viewer, username, tab, needed(tab === 'comments' ? 't1_' : 't3_'))
-    let comments = needed('t1_').length ? await walk('comments') : unwalked
-    if (comments.status === 429) {
-        rateLimited()
-    }
-    const posts = needed('t3_').length || comments.status === 404 ? await walk('submitted') : unwalked
-    if (posts.status === 404 && comments === unwalked) {
-        comments = await walk('comments')
-    }
-    const walked = [comments, posts].filter(listing => listing !== unwalked)
+    if (identity === 'signed_out') signedOut()
+    const { comments, posts, walked } = await walkNeeded(ids, tab =>
+        readViewerListing(viewer, username, tab, needed(ids, tab)),
+    )
     const failed = walked.filter(listing => listing.error)
-    if (failed.some(listing => listing.status === 429)) {
-        rateLimited()
-    }
+    // Every listing walked refused, or missing as the control profile is too
+    let refusedOutright = failed.length > 0 && failed.length === walked.length && failed.every(isRefusal)
+    let controlMissing = false
     if (failed.length === 2 && failed.every(listing => listing.status === 404) && ids.length) {
         // Both listings missing: logged in or out, the account doesn't exist for
         // others, which is how a sitewide shadowban looks, while a profile known
@@ -381,44 +657,322 @@ export const lookupItemsByID_fromViewer = async (
             rateLimited()
         }
         if (control.ok) {
+            await noteCapabilityWorked('viewer_json')
             await recordViewerOutcome(true)
             return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
         }
+        // Missing too: Reddit refuses the second account's JSON, whatever
+        // the profile is
+        controlMissing = refusedOutright = control.status === 404
     }
     if (failed.length) {
         const reason = failed.map(listing => listing.error).join('; ')
+        const told = controlMissing ? `${reason}, and the control profile's too` : reason
+        if (route === 'try') {
+            if (refusedOutright) await noteCapabilityRefused('viewer_json', told)
+            else await postponeCapabilityRest('viewer_json', UNCLEAR_TRY_AGAIN_MS)
+            dlog('feed', `[reveddit] second account: its JSON tried again: ${told}; its profile pages check meanwhile`)
+            return null
+        }
         await recordViewerOutcome(false, reason)
-        // Refused outright: every listing walked got the block page in both
-        // cache modes, or a page in place of the JSON (a challenge)
-        if (
-            failed.length === walked.length &&
-            failed.every(listing => listing.error === BLOCK_PAGE_ERROR || listing.error === 'a page in place of JSON')
-        ) {
-            await restViewer(viewer)
+        if (refusedOutright && off) {
+            await restViewer(viewer, told)
+        } else if (refusedOutright) {
+            await noteCapabilityRefused('viewer_json', told)
+            dlog(
+                'feed',
+                `[reveddit] second account: Reddit refused its JSON (${told}); its profile pages check from the next check`,
+            )
         }
         throw new Error(`second-account lookup failed: ${reason}`)
     }
+    await noteCapabilityWorked('viewer_json')
+    return ownReading({
+        items: new Map([...comments.items, ...posts.items]),
+        coverage: { t1: comments.floor, t3: posts.floor },
+    })
+}
+
+// The ids of a kind an item asks about, as values
+const needed = (ids: string[], tab: Tab) =>
+    ids
+        .filter(id => id.startsWith(tab === 'comments' ? 't1_' : 't3_'))
+        .map(fullnameValue)
+        .filter(Number.isFinite)
+
+// The second account's listings from its profile pages, in what its JSON's
+// would give. tried: this check tried its JSON already, so it reads no older
+// pages. A failed lookup counts and throws; its pages refused outright rest
+// the account as before (restViewer), the logged-out view checking meanwhile.
+// Older pages every 10 minutes, at most three a tab: the first three, or with
+// the person's choice to check older ones too, the first three every other
+// turn, as the newest matter most (decisions 4 and 6, the owner, 12-19), and
+// between them the first page and the next two batches past where the last
+// turn further down got to, from the first three's end again once one reaches
+// the tab's end or the oldest item asked about. A turn further down that's
+// refused starts the one after the next from the first three's end.
+const readPageListings = async (
+    viewer: ViewerAccount,
+    username: string,
+    ids: string[],
+    tried: boolean,
+): Promise<Reading> => {
+    // Its login cookie expired: signed out, with nothing asked, as before
+    if (!(await hasViewerLoginCookie(viewer))) {
+        await checkViewerIdentity(viewer)
+        signedOut()
+    }
+    const now = Date.now()
+    const user = username.toLowerCase()
+    const state = await readPagesState(viewer)
+    const olderDue = !tried && !isFresh(state.olderTried || 0, OLDER_PAGES_MS, now)
+    const olderToo = checksOlderToo(await readLocal(OLDER_TOO_KEY, false))
+    const deeper = olderToo && state.deeper?.user === user ? state.deeper : undefined
+    const { fetchHtml, refusal } = viewerPageFetcher(viewer)
+    let askedOlder = false
+    const refusals: Partial<Record<Tab, string>> = {}
+    // Per tab: an item asked about lies below its first page; its turn
+    // further down this check, from where it began; and what's still below
+    // the pages this check read, where it could go on
+    const below: Partial<Record<Tab, boolean>> = {}
+    const bands: Partial<Record<Tab, { walk: ProfileWalk; from: DeeperFrom }>> = {}
+    const onward: Partial<Record<Tab, DeeperFrom>> = {}
+    const walk = async (tab: Tab): Promise<ProfileWalk> => {
+        const need = needed(ids, tab)
+        const lower = (walked: ViewerListing) => need.length > 0 && Math.min(...need) < walked.floor
+        // Its last turn went further down: this one is from the top
+        const fromTop = !!deeper?.top?.includes(tab)
+        const from = olderDue && !fromTop ? deeper?.[tab] : undefined
+        // On past the first page while an item asked about lies below it
+        const goOn = (walked: ViewerListing) => {
+            const go = lower(walked)
+            if (go) below[tab] = true
+            if (go && olderDue && !from) askedOlder = true
+            return go && olderDue && !from
+        }
+        const listing = await walkProfilePages(
+            fetchHtml,
+            username,
+            tab,
+            goOn,
+            olderDue && !from ? VIEWER_LISTING_PAGES : 1,
+        )
+        refusals[tab] = refusal()
+        const top = olderDue && !from && !listing.error && !listing.stopped
+        if (top && listing.next && listing.reader && lower(listing)) {
+            onward[tab] = { url: listing.next, reader: listing.reader, below: listing.floor }
+        }
+        // A turn further down: the batches after the last turn's, as many as
+        // the first page leaves of the tab's three
+        if (from && !listing.error && below[tab]) {
+            askedOlder = true
+            const band = await walkProfilePages(fetchHtml, username, tab, lower, VIEWER_LISTING_PAGES - 1, from)
+            if (band.status === 429) rateLimited()
+            bands[tab] = { walk: band, from }
+            if (!band.stopped && band.next && lower(band)) {
+                onward[tab] = { url: band.next, reader: from.reader, below: band.floor }
+            }
+        }
+        return listing
+    }
+    const { comments, posts, walked } = await walkNeeded(ids, walk)
+    // Who read each page: another account's, or one signed out, is no read of
+    // the account's, and says it's signed out; one that can't say is a refusal
+    const id = await viewerAccountId(viewer)
+    const tabOf = (listing: ViewerListing): Tab => (listing === comments ? 'comments' : 'submitted')
+    const reads: Walked[] = []
+    for (const listing of walked) {
+        const who = listing.error ? undefined : readerOf(listing, viewer.name, id)
+        if (who === 'signed out' || who === 'another account') {
+            await checkViewerIdentity(viewer, who)
+            signedOut()
+        }
+        const why = who === 'unknown' ? 'unreadable' : refusals[tabOf(listing)] || ''
+        const error = who === 'unknown' ? `${tabOf(listing)} page unreadable: no reader named` : listing.error || ''
+        reads.push({ listing, error, refused: PAGE_REFUSALS.has(why) || /unreadable/.test(error) })
+    }
+    const failed = reads.filter(read => read.error)
+    let refusedOutright = failed.length > 0 && failed.length === reads.length && failed.every(read => read.refused)
+    let controlMissing = false
+    if (failed.length === 2 && failed.every(read => read.listing.status === 404) && ids.length) {
+        // As its JSON's: the account missing for others while a profile known
+        // to exist loads is the shadowban signature
+        const control = await walkProfilePages(fetchHtml, PROFILE_CONTROL_USER, 'comments', () => false, 1)
+        if (control.status === 429) rateLimited()
+        // Loaded as the account, never as nobody
+        const who = control.error ? undefined : readerOf(control, viewer.name, id)
+        if (who === 'signed out' || who === 'another account') {
+            await checkViewerIdentity(viewer, who)
+            signedOut()
+        }
+        if (who === 'same') {
+            await recordViewerOutcome(true)
+            return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
+        }
+        controlMissing = refusedOutright = control.status === 404
+    }
+    if (failed.length) {
+        const reason = failed.map(read => read.error).join('; ')
+        await recordViewerOutcome(false, reason)
+        if (refusedOutright) {
+            await restViewer(viewer, controlMissing ? `${reason}, and the control profile's too` : reason)
+        }
+        throw new Error(`second-account lookup failed: ${reason}`)
+    }
+    if (reads.length) await checkViewerIdentity(viewer, 'same')
+    // A read of the older pages that nothing stopped serves the checks till the next
+    const bandOf = (tab: Tab) => bands[tab]
+    const stopped = [
+        ...walked.map(listing => (listing as ProfileWalk).stopped),
+        ...TABS.map(tab => bandOf(tab)?.walk.stopped),
+    ].filter(Boolean) as string[]
+    const fresh = askedOlder && !stopped.length
+    // What each turn further down covers: from its floor up to where it began
+    const reach: Bands = {}
+    for (const tab of TABS) {
+        const band = bandOf(tab)
+        if (band && !band.walk.stopped) reach[kindOf(tab)] = [band.walk.floor, band.from.below]
+    }
+    const bandStopped = TABS.some(tab => bandOf(tab)?.walk.stopped)
+    const bandRead = TABS.some(tab => bandOf(tab) && !bandOf(tab)!.walk.stopped)
+    if (askedOlder || (olderDue && (state.beyond || state.deeper))) {
+        const why = stopped.join('; ')
+        if (askedOlder && why && why !== state.olderStopped) {
+            dlog('feed', `[reveddit] second account: its older pages stopped: ${why}`)
+        } else if (askedOlder && !why && state.olderStopped) {
+            dlog('feed', '[reveddit] second account: its older pages read again')
+        }
+        await updatePagesState(viewer, s => {
+            if (askedOlder) {
+                s.olderTried = now
+                if (why) s.olderStopped = why
+                else delete s.olderStopped
+            }
+            if (fresh) {
+                s.older = {
+                    user,
+                    t: now,
+                    ids: [
+                        ...[...comments.items.keys(), ...posts.items.keys()].filter(
+                            name => !reach[name.startsWith('t3_') ? 't3' : 't1'],
+                        ),
+                        ...TABS.flatMap(tab => [...(bandOf(tab)?.walk.items.keys() || [])]),
+                    ],
+                    coverage: { t1: comments.floor, t3: posts.floor },
+                    ...(Object.keys(reach).length && { bands: reach }),
+                }
+            }
+            // The popup's line: items asked about below the first three pages
+            const tops = TABS.filter(tab => !bandOf(tab) && (tab === 'comments' ? comments : posts) !== UNWALKED)
+            const beyond = TABS.some(tab => onward[tab] || bandOf(tab))
+            if (beyond) s.beyond = { user, t: now }
+            else if (tops.length && !stopped.length) delete s.beyond
+            // Further down every other turn, with the person's choice: where
+            // each tab's next turn further down starts, and which tabs' next
+            // turn is from the top
+            if (!olderToo) {
+                delete s.deeper
+                delete s.deeperRefused
+                return
+            }
+            const next: NonNullable<ViewerPagesState['deeper']> = { user }
+            const top: Tab[] = []
+            for (const tab of TABS) {
+                if (bandOf(tab)) {
+                    // Gone further down: the next turn from the top, and the
+                    // one after on from where this one got to
+                    top.push(tab)
+                    if (onward[tab]) next[tab] = onward[tab]
+                } else if (onward[tab]) {
+                    // From the top: the turn after goes on from the place
+                    // further down kept, or from where this one got to
+                    next[tab] = (deeper?.top?.includes(tab) && deeper[tab]) || onward[tab]
+                }
+            }
+            if (top.length) next.top = top
+            if (next.comments || next.submitted) s.deeper = next
+            else delete s.deeper
+            if (bandStopped) s.deeperRefused = s.deeperRefused || now
+            else if (bandRead) delete s.deeperRefused
+        })
+    }
+    // Older pages unread this check, as the logged-out view counts them
+    // (recordPaginationOutcome): an item asked about lies past the first page,
+    // and neither this check nor the last 10 minutes read them; or, checking
+    // older ones too, the last turn further down was refused
+    const kept = state.older?.user === user && isFresh(state.older.t, OLDER_PAGES_MS, now) ? state.older : undefined
+    const refusedDeeper = olderToo && (bandStopped || (!!state.deeperRefused && !bandRead))
+    const needOlder = TABS.some(tab => below[tab])
+    await recordViewerPaginationOutcome(viewer, (needOlder && !fresh && !kept) || refusedDeeper)
+    const listing = {
+        items: new Map<string, any>([
+            ...comments.items,
+            ...posts.items,
+            ...TABS.flatMap(tab => (fresh && bandOf(tab) ? [...bandOf(tab)!.walk.items] : [])),
+        ]),
+        coverage: { t1: comments.floor, t3: posts.floor },
+    }
+    if (fresh && Object.keys(reach).length) {
+        // This check's turn further down, read now: its items listed
+        return {
+            profile: listing,
+            keptOnly: new Set(),
+            covers: id => isCovered(id, listing.coverage) || inBand(id, reach),
+        }
+    }
+    return fresh || !kept ? ownReading(listing) : withOlderPages(listing, kept, username)
+}
+
+const TABS: Tab[] = ['comments', 'submitted']
+const kindOf = (tab: Tab): 't1' | 't3' => (tab === 'comments' ? 't1' : 't3')
+
+// restBegan: when its latest rest began, 0 if it hasn't rested (requests.ts)
+export const lookupItemsByID_fromViewer = async (
+    ids: string[],
+    username: string,
+    authItemsMeta: AuthItemsMeta,
+    viewer: ViewerAccount,
+    restBegan = 0,
+) => {
+    // Chrome and Edge: the rule carrying its cookies dates from the worker's
+    // start, and a cookie may have expired since. Made again, it leaves it out.
+    await installViewerHeaderRule()
+    const { route, off } = await viewerRoute()
+    const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off)
+    const reading = json || (await readPageListings(viewer, username, ids, route === 'try'))
+    const onPages = !json
     await recordViewerOutcome(true)
+    // Its JSON reads its listings 300 a tab: its pages' older ones say nothing
+    if (!onPages) await recordViewerPaginationOutcome(viewer, false)
     // The logged-out view's own warnings outlive a pass until that view
-    // recovers; it isn't used while a second account checks, so they end here.
-    // So does a missing-profile reading: another account sees the profile. The
-    // thread reads below keep their own streak.
+    // recovers. It isn't used while a second account checks, so they end here,
+    // the unreadable tabs' too, and so does a missing-profile reading: another
+    // account sees the profile. In a rest, that view's checks count afresh
+    // (requests.ts lookupItemsByID). The thread reads below keep their own
+    // streak.
     await recordAbsentVerifyOutcome(true)
     await recordPaginationOutcome(false)
     await recordWwwDetectOutcome(true)
+    await recordUnreadableTabOutcome(undefined)
     await notePublicProfileUnavailable(null)
+    // Since this view took over: a 'live' it cached before then is read again
+    // for an item recorded removed since (isLiveFromBeforeRemoval)
+    const since = await noteView(viewer, onPages ? 'pages' : 'json')
 
     // An item the second account gets as [unavailable] (one of the accounts
     // blocked the other) says nothing about how others see it, and would read
     // as removed. It's left to its thread, which can't decide it either, so it
     // gets no verdict, and cycles of nothing else count toward the warning.
-    const all = [...comments.items, ...posts.items]
-    const listed = new Map(all.filter(([, item]) => !isViewerBlockedItem(item)))
-    if (listed.size < all.length) {
-        dlog('feed', `[reveddit] second account: ${all.length - listed.size} listed items read [unavailable] (a block)`)
+    // A card in a community it moderates shows a removed item too, so it's
+    // left to its own page, where only a mark of removal decides (pageItems).
+    const all = [...reading.profile.items]
+    const listed = new Map(all.filter(([, item]) => !isViewerBlockedItem(item) && !item.moderated))
+    const blocked = all.filter(([, item]) => isViewerBlockedItem(item)).length
+    if (blocked) {
+        dlog('feed', `[reveddit] second account: ${blocked} listed items read [unavailable] (a block)`)
     }
     const meta = (id: string) => authItemsMeta[id] || {}
-    const covered = (id: string) => isCovered(id, { t1: comments.floor, t3: posts.floor })
+    const covered = reading.covers
     const authSaysRemoved = (id: string) => authSaysPostRemoved(id, meta(id))
     const young = (id: string) => isYoungPost(meta(id))
     // Missing items first, each a possible removal; then listed posts a
@@ -440,6 +994,8 @@ export const lookupItemsByID_fromViewer = async (
         ],
         authItemsMeta,
         listed,
+        Math.max(restBegan, since),
+        onPages ? await pageItems(viewer) : jsonItems(viewer),
     )
     await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
     const verdicts = threads.verdicts
@@ -457,6 +1013,17 @@ export const lookupItemsByID_fromViewer = async (
         }
         const item = listed.get(id)
         const verdict = verdicts[id]
+        if (
+            reading.keptOnly.has(id) &&
+            (m.known_removed || m.confirming) &&
+            !authSaysRemoved(id) &&
+            (verdict || 'live') === 'live'
+        ) {
+            // Only the last read of the older pages lists it, which may be from
+            // before its removal: no news, as the logged-out view has it
+            // (requests.ts lookupItemsByID_fromPublicProfile)
+            continue
+        }
         if (authSaysRemoved(id) || (item && showsRemoved(id, item)) || verdict === 'removed') {
             results.push(syntheticRemoved)
         } else if (item) {
@@ -486,10 +1053,11 @@ export const lookupItemsByID_fromViewer = async (
         }
         // Not read this cycle, unreadable, or older than the part walked: no news
     }
+    const { t1, t3 } = reading.profile.coverage
     dlog(
         'feed',
         `[reveddit] second-account lookup: ${ids.length} requested, ${results.length} returned, ` +
-            `${listed.size} listed (floor t1 ${comments.floor}, t3 ${posts.floor})`,
+            `${listed.size} listed (floor t1 ${t1}, t3 ${t3})${onPages ? ', from its profile pages' : ''}`,
     )
     return results
 }

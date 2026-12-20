@@ -124,7 +124,7 @@ export const fullnameValue = (fullname: string): number => parseInt(fullname.spl
 
 // An attribute's value, own properties only, since a configured name like
 // 'constructor' would otherwise read Object's
-const ownAttr = (attrs: Record<string, string>, name: string): string | undefined =>
+export const ownAttr = (attrs: Record<string, string>, name: string): string | undefined =>
     Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : undefined
 
 // Whether an element carries this id under any of the attribute names the
@@ -213,6 +213,19 @@ export const parseProfileHtml = (html: string, typePrefix: string, owner?: strin
             })
         }
     }
+    return {
+        ids,
+        rows,
+        cursor: pageCursor(html),
+        emptyState: EMPTY_STATE_REGEX.test(html),
+        hidden: HIDDEN_STATE_REGEX.test(html),
+        hasItems: ids.length > 0,
+    }
+}
+
+// Where a tab's next batch starts, null at its end: the last load-more
+// observer's cursor, or with none, the last load-after partial's after=
+export const pageCursor = (html: string): string | null => {
     let cursors = [...html.matchAll(CURSOR_REGEX)].map(m => m[1])
     if (!cursors.length) {
         cursors = [...html.matchAll(LOAD_AFTER_REGEX)].flatMap(m => {
@@ -223,14 +236,7 @@ export const parseProfileHtml = (html: string, typePrefix: string, owner?: strin
             }
         })
     }
-    return {
-        ids,
-        rows,
-        cursor: cursors.length ? cursors[cursors.length - 1] : null,
-        emptyState: EMPTY_STATE_REGEX.test(html),
-        hidden: HIDDEN_STATE_REGEX.test(html),
-        hasItems: ids.length > 0,
-    }
+    return cursors.length ? cursors[cursors.length - 1] : null
 }
 
 // ---------------------------------------------------------------------------
@@ -317,7 +323,7 @@ const slotText = (html: string, slots: string[]): string => {
 
 // The markup from `from` (just past an element's start tag) to its matching
 // end tag, counting nested elements of the same name
-const elementInner = (html: string, from: number, tag: string): string => {
+export const elementInner = (html: string, from: number, tag: string): string => {
     const tagRegex = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi')
     tagRegex.lastIndex = from
     let depth = 1
@@ -550,12 +556,12 @@ export const readCollapses = (
 // A bare attribute (is-comment-deleted), or any attribute by its name,
 // outside any quoted value
 const QUOTED_VALUE_REGEX = /"[^"]*"/g
-const hasBareAttr = (tagAttrs: string, name: string): boolean =>
+export const hasBareAttr = (tagAttrs: string, name: string): boolean =>
     new RegExp(`(?:^|\\s)${name.replace(/[^\w-]/g, '')}(?=[\\s=/]|$)`, 'i').test(
         tagAttrs.replace(QUOTED_VALUE_REGEX, '""'),
     )
 // HTML's attribute names have no case: thingId, postId
-const lowercaseAttrs = (tagAttrs: string): Record<string, string> => {
+export const lowercaseAttrs = (tagAttrs: string): Record<string, string> => {
     const attrs: Record<string, string> = {}
     for (const [name, value] of Object.entries(parseAttrs(tagAttrs))) attrs[name.toLowerCase()] = value
     return attrs
@@ -583,7 +589,7 @@ const NAMED_ENTITIES: Record<string, string> = {
     quot: '"',
     apos: "'",
 }
-const decodeEntities = (text: string) =>
+export const decodeEntities = (text: string) =>
     text.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (entity, hex, decimal, name) => {
         if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? entity
         const code = hex ? parseInt(hex, 16) : parseInt(decimal, 10)
@@ -784,12 +790,15 @@ interface OwnPostRead {
     // Reddit's title stand-in, old reddit's "[removed]" or its admin_takedown
     // box, or a moderator's mark that means removed
     goneMark: boolean
+    // Read from old reddit's markup
+    old?: true
 }
-const squashText = (markup: string) =>
+export const squashText = (markup: string) =>
     decodeEntities(markup.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, ' '))
         .replace(/\s+/g, ' ')
         .trim()
-const classesOf = (tagAttrs: string) => decodeEntities(ownAttr(lowercaseAttrs(tagAttrs), 'class') || '').split(/\s+/)
+export const classesOf = (tagAttrs: string) =>
+    decodeEntities(ownAttr(lowercaseAttrs(tagAttrs), 'class') || '').split(/\s+/)
 // The rule on new reddit's markup: its title, its author, whether the author
 // is gone, and whether Reddit's banner is on it
 const newRedditPostVerdict = (title: string, author: string, authorGone: boolean, banner: boolean): CheckVerdict => {
@@ -877,13 +886,24 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
                 boxWords === '[removed]' ||
                 takedown ||
                 marked)
-        return { verdict, edited: oldRedditPostEdit(own), titled: isRedditRemovalText(title), marked, goneMark }
+        return {
+            verdict,
+            edited: oldRedditPostEdit(own),
+            titled: isRedditRemovalText(title),
+            marked,
+            goneMark,
+            old: true,
+        }
     }
     return undefined
 }
 const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
 // Whether a page was served for the post: its own element is on it
 export const postPageServed = (html: string, postId: string): boolean => !!ownPostOf(html, postId)
+// Whether the post's page came in old reddit's markup, which www sends an
+// account set to old reddit and which shows an author their own removed post
+// as any other (own-pages.ts, review 2's M3)
+export const isOldPostPage = (html: string, postId: string): boolean => !!ownPostOf(html, postId)?.old
 // The verdict, and with 'reddit' the edit the page shows of the post's text
 // and whether Reddit's title marks it (titled)
 export interface OwnPostPage {
@@ -891,11 +911,14 @@ export interface OwnPostPage {
     edited?: number
     titled?: boolean
 }
-export const readOwnPostPage = (html: string, postId: string, watched = false): OwnPostPage => {
+// asAuthor: the page is read as the post's author in their own profile's
+// community, which they moderate by owning it (own-pages.ts), so its
+// moderator's view says nothing of the post and the author's rule applies
+export const readOwnPostPage = (html: string, postId: string, watched = false, asAuthor = false): OwnPostPage => {
     const read = ownPostOf(html, postId)
     if (!read) return { verdict: 'unknown' }
     if (watched && read.goneMark) return { verdict: 'deleted' }
-    if (!isModeratorView(html)) {
+    if (asAuthor || !isModeratorView(html)) {
         return read.verdict === 'reddit'
             ? { verdict: 'reddit', edited: read.edited, titled: read.titled }
             : { verdict: read.verdict }
@@ -998,7 +1021,7 @@ export const describePageForDiag = (html: string): string => {
     )
 }
 
-const decodeCursorValue = (cursor: string): number | null => {
+export const decodeCursorValue = (cursor: string): number | null => {
     try {
         const value = fullnameValue(atob(cursor))
         return Number.isFinite(value) ? value : null
@@ -1027,9 +1050,11 @@ interface TabResult {
 // small empty fragment that can end a profile (no items, no cursor, not a
 // whole page). Anything else counts against the route.
 const EMPTY_FRAGMENT_MAX_BYTES = 4096
+// Small enough, and no whole page, to be that fragment
+export const isEndFragment = (h: string): boolean => !/<html\b/i.test(h) && h.length < EMPTY_FRAGMENT_MAX_BYTES
 const isPartialPageFor = (typePrefix: string, owner: string) => (h: string) => {
     const p = parseProfileHtml(h, typePrefix, owner)
-    return p.hasItems || (p.cursor === null && !/<html\b/i.test(h) && h.length < EMPTY_FRAGMENT_MAX_BYTES)
+    return p.hasItems || (p.cursor === null && isEndFragment(h))
 }
 
 // Adds a page's items to its tab's. The floor is the smallest id value actually

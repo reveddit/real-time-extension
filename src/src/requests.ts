@@ -1,4 +1,4 @@
-import { FetchHtml, PublicProfileData, fullnameValue, getPublicProfileItems } from './parse_html/new'
+import { FetchHtml, PublicProfileData, getPublicProfileItems } from './parse_html/new'
 import browser from 'webextension-polyfill'
 import { dlog } from './diaglog'
 import { getRemoteMechanism, MECHANISM_OLDER_PAGES_PACE, MECHANISM_OLDER_PAGES_LEARN } from './news'
@@ -19,11 +19,17 @@ import {
     recordPaginationOutcome,
     recordAbsentVerifyOutcome,
     authSaysPostRemoved,
-    isCovered,
     publicViewUncheckedReason,
     notePublicViewUnchecked,
     viewerCheckedLast,
+    viewerRestingFor,
     VIEWER_THREAD_FAILURES_KEY,
+    recordViewerOutcome,
+    keepViewerWarning,
+    OlderRead,
+    ProfileReading,
+    ownReading,
+    withOlderPages,
 } from './lookup-status'
 import { getWwwHtmlFetcher, httpFailure, judgePage, WwwHtmlFetcher } from './www-fetcher'
 import { notePublicViewUnreadable, notePublicViewLoginWall, endPublicViewLoginWall } from './public-cookies'
@@ -36,7 +42,7 @@ import {
     verifyFeedAbsentItems,
 } from './page-verify'
 import { lookupOtherItemsByID_authed } from './followed-lookup'
-import { lookupItemsByID_fromViewer } from './viewer-lookup'
+import { lookupItemsByID_fromViewer, viewerRestUntil, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
 
 const PROFILE_CONTROL_KEY = 'public_profile_control'
 
@@ -80,7 +86,7 @@ interface OlderPages {
     user: string
     // The last read that nothing stopped: when, every item it listed, and how
     // far down it got. It lists none of a tab that couldn't be read then.
-    read?: { t: number; ids: string[]; coverage: { t1: number; t3: number } }
+    read?: OlderRead
     // When a check last asked for an older page, read or not, and how many such
     // tries have failed since that read, a 429 counting as two
     tried?: number
@@ -95,57 +101,6 @@ export const makeOlderPagesDue = async () => {
     if (stored) await browser.storage.local.set({ [OLDER_PAGES_KEY]: { ...stored, tried: 0 } }).catch(() => {})
 }
 
-// The profile as a check judges items by it
-interface ProfileReading {
-    profile: PublicProfileData
-    // The items only an earlier read of the older pages lists
-    keptOnly: ReadonlySet<string>
-    // Whether an item would be listed, if the public could see it
-    covers: (id: string) => boolean
-}
-
-const ownReading = (profile: PublicProfileData): ProfileReading => ({
-    profile,
-    keptOnly: new Set(),
-    covers: id => isCovered(id, profile.coverage),
-})
-
-// A check's first pages, with the items past them from the last read of the
-// older pages, and that read's coverage where it went further. A tab the
-// check couldn't read (floor Infinity) leaves its items unjudged, and a kind
-// the last read listed none of (an empty or hidden tab) has nothing to go by.
-// Nor does that read cover an item newer than all it lists: one that newer
-// ones have pushed past the first page since was in reach of neither.
-const withOlderPages = (
-    profile: PublicProfileData,
-    older: NonNullable<OlderPages['read']>,
-    author: string,
-): ProfileReading => {
-    const items = new Map(profile.items)
-    const coverage = { ...profile.coverage }
-    const keptOnly = new Set<string>()
-    const newest = { t1: 0, t3: 0 }
-    for (const kind of ['t1', 't3'] as const) {
-        const floor = profile.coverage[kind]
-        const kept = older.ids.filter(id => id.startsWith(`${kind}_`))
-        if (floor === Infinity || !kept.length) continue
-        coverage[kind] = Math.min(floor, older.coverage[kind])
-        newest[kind] = Math.max(...kept.map(fullnameValue))
-        for (const id of kept) {
-            if (fullnameValue(id) >= floor) continue
-            items.set(id, { name: id, author })
-            keptOnly.add(id)
-        }
-    }
-    return {
-        profile: { ...profile, items, coverage },
-        keptOnly,
-        covers: id =>
-            isCovered(id, profile.coverage) ||
-            (isCovered(id, coverage) && fullnameValue(id) <= newest[id.startsWith('t3_') ? 't3' : 't1']),
-    }
-}
-
 // now: when the check began. countNow: reddit's count, as the check's own
 // answers give it. The news feed's olderPagesPace switch, 'off', reads the
 // older pages on every check and keeps nothing of them.
@@ -155,7 +110,7 @@ const readPublicProfile = async (
     ids: string[],
     now: number,
     countNow: () => RateCount | undefined,
-): Promise<ProfileReading & { unread: boolean; olderPages: string }> => {
+): Promise<ProfileReading<PublicProfileData> & { unread: boolean; olderPages: string }> => {
     const user = username.toLowerCase()
     const paced = (await getRemoteMechanism(MECHANISM_OLDER_PAGES_PACE).catch(() => 'auto')) !== 'off'
     const stored = paced ? await readLocal<OlderPages | null>(OLDER_PAGES_KEY, null) : null
@@ -215,10 +170,13 @@ const readPublicProfile = async (
 // logged-out www.reddit.com profile. Present → not removed. Missing within the
 // paginated coverage window → removed. Missing below the window → status unknown,
 // omitted entirely so the caller neither alerts nor resets removal counts.
+// restBegan: when the resting second account's rest began, for the item
+// pages read in its place (page-verify.ts isLiveFromBeforeRemoval)
 export const lookupItemsByID_fromPublicProfile = async (
     ids: string[],
     username: string,
     authItemsMeta: AuthItemsMeta = {},
+    restBegan = 0,
 ) => {
     const start = Date.now()
     const fetcher = await getWwwHtmlFetcher()
@@ -279,12 +237,16 @@ export const lookupItemsByID_fromPublicProfile = async (
         // subreddit is publicly empty by design, not shadowbanned: fall through
         // so the classification loop reads those (readLookupResult) instead
         // of parking the account behind a permanent banner. An id with
-        // no meta could be visible, so it keeps the shadowban reading.
-        const anyPubliclyVisibleClass = ids.some(id => !publiclyInvisibleReason(authItemsMeta[id]))
+        // no meta could be visible, so it keeps the shadowban reading. A
+        // comment read on a profile page, whose class doesn't show there,
+        // says nothing either way (review 2's M8).
+        const anyPubliclyVisibleClass = ids.some(
+            id => !publiclyInvisibleReason(authItemsMeta[id]) && !authItemsMeta[id]?.class_unknown,
+        )
         if (!anyPubliclyVisibleClass) {
             dlog(
                 'feed',
-                `[reveddit] public profile for ${username} is empty, but every item is NSFW, quarantined or private; not treated as a shadowban`,
+                `[reveddit] public profile for ${username} is empty, but every item is NSFW, quarantined or private, or a comment read on a profile page that can't show which; not treated as a shadowban`,
             )
         } else {
             // The whole profile is publicly empty while the authenticated view has
@@ -301,6 +263,7 @@ export const lookupItemsByID_fromPublicProfile = async (
         authItemsMeta,
         fetchHtml,
         mayReadOwnPage,
+        restBegan,
     )
     // Feed-absent items within coverage can be profile-hidden rather than
     // removed — verify against their own pages before concluding anything.
@@ -332,7 +295,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     }
     const absentVerdicts =
         absentToVerify.length && !rateLimited
-            ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml, mayReadOwnPage)
+            ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml, mayReadOwnPage, restBegan)
             : {}
     if (!absentToVerify.length) {
         // Nothing absent needs a page verdict (or verification is off), so the
@@ -509,8 +472,12 @@ export const lookupItemsByID_fromPublicProfile = async (
 
 // A user's items are compared against the logged-out www.reddit.com profile.
 // With a second account connected (viewer.ts), it checks the user's items
-// instead, and the logged-out view isn't tried. Followed items have no profile
-// to compare, so api/info says (followed-lookup.ts).
+// instead, from its profile pages while Reddit refuses its JSON, and the
+// logged-out view isn't tried, except while the second account rests after
+// Reddit refused its pages too, or its JSON with its pages off
+// (viewer-lookup.ts restViewer).
+// Followed items have no profile to compare, so api/info says
+// (followed-lookup.ts).
 export const lookupItemsByID = (ids: string | string[], username = '', authItemsMeta: AuthItemsMeta = {}) => {
     const idsArray = (Array.isArray(ids) ? ids : String(ids).split(',')).filter(x => x)
     if (!idsArray.length) {
@@ -520,6 +487,7 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
             // about (recordViewerThreadOutcome). No view checked, so the pass
             // keeps warnings by the usual rule (lookupWarningToKeep).
             viewerCheckedLast.delete(username.toLowerCase())
+            viewerRestingFor.delete(username.toLowerCase())
             return browser.storage.local
                 .remove(VIEWER_THREAD_FAILURES_KEY)
                 .catch(() => null)
@@ -541,7 +509,7 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
                 throw authedError
             })
     }
-    return getViewer().then(viewer => {
+    return getViewer().then(async viewer => {
         // Signed in to the browser as the second account itself: its view of
         // its own items is the author's, where removals look live. The
         // logged-out view checks them while it can; when it can't, the popup
@@ -553,16 +521,38 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
             dlog('feed', '[reveddit] the second account is the one signed in, so the logged-out view checks its items')
             viewer = null
         }
-        viewerCheckedLast.set(username.toLowerCase(), !!viewer)
+        // Resting after Reddit refused it (viewer-lookup.ts restViewer): the
+        // logged-out view checks in its place until the rest ends. Each such check is still one the
+        // second account failed, so its warning comes up as it did, and stays
+        // in place of the logged-out view's own (keepViewerWarning).
+        const restUntil = viewer ? await viewerRestUntil(viewer) : 0
+        const resting = restUntil > Date.now() ? viewer : null
+        // Each view's cached 'live' from before the latest rest began may be
+        // from before a removal the other view recorded since
+        // (isLiveFromBeforeRemoval). With no rest, it's 0, and nothing changes.
+        const restBegan = restUntil && restUntil - VIEWER_BLOCK_REST_MS
+        if (resting) {
+            await recordViewerOutcome(
+                false,
+                `resting until ${new Date(restUntil).toISOString()}; the logged-out view checks meanwhile`,
+            )
+            viewer = null
+        }
+        const user = username.toLowerCase()
+        viewerCheckedLast.set(user, !!viewer)
+        if (resting) viewerRestingFor.add(user)
+        else viewerRestingFor.delete(user)
         return viewer
-            ? lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, viewer).then(result => {
+            ? lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, viewer, restBegan).then(result => {
                   clearRateLimitBackoff()
                   return result
               })
-            : lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta).then(result => {
-                  clearRateLimitBackoff()
-                  return result
-              })
+            : lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta, restBegan)
+                  .then(result => {
+                      clearRateLimitBackoff()
+                      return result
+                  })
+                  .finally(() => resting && keepViewerWarning(resting))
     })
 }
 

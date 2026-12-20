@@ -237,6 +237,65 @@ describe('a removal monitoring is counting', () => {
     })
 })
 
+// A second account's rest switches views and back, and the view that comes
+// back may hold a 'live' from before a removal the other view recorded
+describe('an item recorded removed, with a live cached before a rest', () => {
+    const ago = minutes => Date.now() - minutes * 60 * 1000
+    // As monitoring marks a removal it recorded at a time
+    const recorded = (ids, at) =>
+        Object.fromEntries(
+            ids.map(id => [
+                id,
+                { ...meta([id])[id], known_removed: true, removal_recorded_utc: at && Math.floor(at / 1000) },
+            ]),
+        )
+    const cached = (v, at = ago(50)) => {
+        __getLocalStorage()[CACHE_KEY] = { t1_a: { v, t: at } }
+    }
+    // Checking in place of a second account whose rest began five minutes ago
+    const verify = (at, fetchHtml, restBegan = ago(5)) =>
+        verifyFeedAbsentItems(['t1_a'], recorded(['t1_a'], at), fetchHtml, undefined, restBegan)
+
+    it('is read again when its removal was recorded since, and the new verdict is reused', async () => {
+        cached('live')
+        const fetchHtml = vi.fn(async () => removedPage('t1_a'))
+        expect(await verify(ago(20), fetchHtml)).toEqual({ t1_a: 'removed' })
+        expect(fetchHtml).toHaveBeenCalled()
+        expect(__getLocalStorage()[CACHE_KEY].t1_a.v).toBe('removed')
+        const again = vi.fn(async () => removedPage('t1_a'))
+        expect(await verify(ago(20), again)).toEqual({ t1_a: 'removed' })
+        expect(again).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['with no rest, as with no second account', ago(50), ago(20), 0],
+        ['cached since the rest began', ago(2), ago(1), ago(5)],
+        ['cached since its removal was recorded', ago(50), ago(60), ago(5)],
+        ['while removals go untracked', ago(50), undefined, ago(5)],
+        ['with its removal dated ahead of the clock', ago(50), ago(-60), ago(5)],
+    ])('is reused %s', async (_, cachedAt, removedAt, restBegan) => {
+        cached('live', cachedAt)
+        const fetchHtml = vi.fn(async () => removedPage('t1_a'))
+        expect(await verify(removedAt, fetchHtml, restBegan)).toEqual({ t1_a: 'live' })
+        expect(fetchHtml).not.toHaveBeenCalled()
+    })
+
+    it('cached in the same second its removal was recorded, it counts as from before, and is read again', async () => {
+        const second = Math.floor(ago(20) / 1000) * 1000
+        cached('live', second + 500)
+        const fetchHtml = vi.fn(async () => removedPage('t1_a'))
+        expect(await verify(second + 700, fetchHtml)).toEqual({ t1_a: 'removed' })
+        expect(fetchHtml).toHaveBeenCalled()
+    })
+
+    it('only a live: a removed from before is reused as ever', async () => {
+        cached('removed')
+        const fetchHtml = vi.fn(async () => livePage('t1_a'))
+        expect(await verify(ago(20), fetchHtml)).toEqual({ t1_a: 'removed' })
+        expect(fetchHtml).not.toHaveBeenCalled()
+    })
+})
+
 describe('absent_verify_unavailable badge (F4)', () => {
     it('sets the badge after 5 consecutive fetching cycles that resolve nothing', async () => {
         for (let i = 1; i <= 5; i++) {

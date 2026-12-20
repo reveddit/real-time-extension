@@ -32,10 +32,7 @@ import {
     unsubscribeId,
     PAGE_WRITE,
 } from '../../src/src/storage'
-import {
-    _checkForChanges_thing_byId,
-    getUnseenBacklogItemIds,
-} from '../../src/src/monitoring'
+import { _checkForChanges_thing_byId, getUnseenBacklogItemIds, checkForChanges } from '../../src/src/monitoring'
 import { handleBridgeFetch } from '../../src/src/bridge'
 import { lookupItemsByID } from '../../src/src/requests'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
@@ -515,6 +512,35 @@ const rows = [
             await new Promise(resolve => unsubscribeId(MINE, resolve))
             expect(Object.keys(__getSyncStorage()[followed.removed])).toEqual([FOLLOWED])
             expect(__getSyncStorage()[mine.removed]).toEqual(SYNC[mine.removed])
+        },
+    ],
+
+    // What monitoring's check keeps of the account's own list for when Reddit
+    // refuses its JSON (own-pages.ts), by the account's name
+    [
+        "the account's own list, kept from its check, goes under the account's name, and followed items' stay as they were",
+        async () => {
+            fill([cookie('reddit_session', 'S1')])
+            const mineListed = [MINE, MINE2].map((name, i) => ({
+                kind: 't1',
+                data: { ...authorsView(name), created_utc: NOW - 600 - i, permalink: `/r/x/comments/post/_/${name}/` },
+            }))
+            vi.stubGlobal('fetch', async url => {
+                const { pathname } = new URL(url)
+                if (pathname === '/api/me.json') return json(200, { kind: 't2', data: { name: ACCOUNT } })
+                if (pathname === '/user/me.json') return json(200, { kind: 'Listing', data: { children: mineListed } })
+                return blockPage()
+            })
+            const sync = __getSyncStorage()
+            delete sync.last_check
+            await checkForChanges()
+            await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000 })
+            expect(__getLocalStorage().own_list_u_other.items.map(item => item.name)).toEqual([MINE, MINE2])
+            expect(Object.keys(__getLocalStorage()).filter(name => name.startsWith('own_list_u_'))).toEqual([
+                'own_list_u_other',
+            ])
+            expect(__getLocalStorage()[FOLLOWED_RECORDS]).toEqual(LOCAL[FOLLOWED_RECORDS])
+            for (const key of Object.values(followed)) expect(__getSyncStorage()[key]).toEqual(SYNC[key])
         },
     ],
 

@@ -41,14 +41,14 @@ const ANSWERS = {
     'clear-diag-log': { ok: true },
 }
 
-const open = async ({ local = {}, load = answering(ANSWERS) } = {}) => {
+const open = async ({ options = { interval: 1 }, local = {}, load = answering(ANSWERS) } = {}) => {
     const page = await openPage(
         async () => {
             await load()
             return import('../../src/src/options.tsx')
         },
         {
-            options: { interval: 1 },
+            options,
             user_subscriptions: { alice_example: true },
             other_subscriptions: { t1_abc: { t: 1 } },
         },
@@ -115,11 +115,35 @@ const STATES = [
                 dev_disable_collapse_check: true,
                 dev_disable_archive_watch: true,
                 dev_disable_archive_profiles: true,
+                // The backup's two choices, on, while the pages are never read
+                ...VIEWER,
+                own_pages_every_check: true,
+                viewer_pages_older_too: true,
+                dev_own_list_pages: 'off',
+                dev_viewer_pages: 'off',
             },
         },
         'Paused for now while Reveddit looks into a change on Reddit.',
     ],
     ['a second account connected', { local: VIEWER }, 'Connected: u/second_example'],
+    [
+        'Reddit not answering the usual way, for your posts and comments and for the second account',
+        {
+            local: {
+                ...VIEWER,
+                own_list_on_pages: { since: NOW - 10 * MINUTE },
+                viewer_pages: { token: 'tok', view: 'pages', since: NOW - 5 * MINUTE },
+                own_pages_every_check: true,
+                viewer_pages_older_too: true,
+            },
+        },
+        'Reading your profile pages since',
+    ],
+    [
+        'checks 5 minutes or more apart, where picking up new ones at every check changes nothing',
+        { options: { interval: 10 } },
+        'Your checks are 5 minutes or more apart',
+    ],
     [
         'a second account Reddit signed out',
         { local: { ...VIEWER, viewer_identity: { token: 'tok', result: 'signed_out' } } },
@@ -149,12 +173,12 @@ const STATES = [
                 'get-diag-status': { itemsFailingSince: NOW - 30 * MINUTE, itemsCheckedAt: NOW - 40 * MINUTE },
             }),
         },
-        'last good check',
+        '⚠ Last check',
     ],
     [
         'checks that never read your posts and comments',
         { load: answering({ ...ANSWERS, 'get-diag-status': { itemsFailingSince: NOW - 30 * MINUTE } }) },
-        'checks failing since',
+        '⚠ Checks failing since',
     ],
     [
         'a private window',
@@ -176,7 +200,22 @@ describe("the options page's words", () => {
     })
 
     it('are plain after each thing the page can be asked to do', async () => {
-        const { document, shows, button, type, pressEnter } = await open({ local: { ...COPIES_ON, ...WATCHING } })
+        const { document, shows, button, type, pressEnter } = await open({
+            local: { ...COPIES_ON, ...WATCHING },
+            load: () => {
+                answering(ANSWERS)()
+                // linkedom draws no layout and has no modal dialogs
+                Object.assign(globalThis.window.HTMLElement.prototype, {
+                    getBoundingClientRect: () => ({ top: 0, height: 0 }),
+                    showModal() {
+                        this.open = true
+                    },
+                    close() {
+                        this.open = false
+                    },
+                })
+            },
+        })
         globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
         const interval = document.getElementById('interval')
         type(interval, '0')
@@ -192,8 +231,12 @@ describe("the options page's words", () => {
         await shows('Copied 2 lines.')
         button('Clear the log').click()
         await shows('Log cleared.')
+        // Each confirmation, open
         button('Clear all copies').click()
         button('Connect a second account').click()
+        await vi.waitFor(() =>
+            expect(Array.from(document.querySelectorAll('dialog')).filter(dialog => dialog.open)).toHaveLength(2),
+        )
         expect(breaks(document)).toEqual([])
     })
 

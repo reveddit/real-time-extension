@@ -11,6 +11,9 @@ import {
     buildCommentPartialUrl,
     describePageForDiag,
     solveChallenge,
+    isModeratorView,
+    readOwnComment,
+    readOwnPostPage,
 } from './parse_html/new'
 import browser from 'webextension-polyfill'
 import { getMsSinceLastRateLimitHit } from './storage'
@@ -85,15 +88,40 @@ const postVerdictTtl = (e: PostVerdictEntry): number =>
 export const isConfirmingRemoval = (entry: { v: string } | undefined, meta: AuthItemMeta | undefined): boolean =>
     !!meta?.confirming && (entry?.v === 'removed' || entry?.v === 'held')
 
+// The other way round: a second account's rest switches views and back
+// (requests.ts lookupItemsByID), and the view that comes back may hold a
+// 'live' cached before a removal the other view recorded meanwhile. Such a
+// 'live', from before both the removal was recorded and the rest began
+// (restBegan, 0 when the second account hasn't rested), isn't reused: the item
+// is read again, as with nothing cached, and what that read says is reused as
+// any verdict is. Without a rest, nothing changes. Nor while removals go
+// untracked, when nothing records an approval, nor for a removal recorded
+// while the clock ran ahead, until the clock reaches it.
+export const isLiveFromBeforeRemoval = (
+    entry: { v: string; t: number } | undefined,
+    meta: AuthItemMeta | undefined,
+    restBegan: number,
+): boolean => {
+    const recorded = Number(meta?.known_removed && meta.removal_recorded_utc) * 1000
+    return (
+        entry?.v === 'live' &&
+        recorded > 0 &&
+        recorded <= Date.now() &&
+        Number(entry.t) < Math.min(recorded + 1000, restBegan)
+    )
+}
+
 // The page verdicts, and the posts owed one that got none this cycle (paced
 // after an 'unknown', undecided, or past the cycle's reads). mayRead is asked
 // before each page, here and for the absent items: read-pace.ts's ownPagePace.
+// restBegan: when a resting second account's rest began (isLiveFromBeforeRemoval).
 export const verifyFeedPresentPosts = async (
     ids: string[],
     presentIds: Set<string>,
     authItemsMeta: AuthItemsMeta,
     fetchHtml: FetchHtml,
     mayRead: () => boolean = () => true,
+    restBegan = 0,
 ): Promise<{ verdicts: Record<string, PostPageStatus>; owed: Set<string> }> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
@@ -121,7 +149,12 @@ export const verifyFeedPresentPosts = async (
             continue
         }
         needed.push(id)
-        if (cached && !isStalePostVerdict(id, cached) && !isConfirmingRemoval(cached, m)) {
+        if (
+            cached &&
+            !isStalePostVerdict(id, cached) &&
+            !isConfirmingRemoval(cached, m) &&
+            !isLiveFromBeforeRemoval(cached, m, restBegan)
+        ) {
             if (isFresh(cached.t, postVerdictTtl(cached), nowMs)) {
                 // A recent 'unknown' is paced, not returned: callers treat a
                 // missing verdict as unresolved
@@ -246,12 +279,16 @@ export const isAbsentVerificationDisabled = () =>
 
 // An item's own logged-out page, classified: for feed-absent items of either
 // kind, and for young feed-present posts (verifyFeedPresentPosts). scaffoldAbsence
-// is what a comment's thread page without the comment reads as.
-const fetchAndClassifyItemPage = async (
+// is what a comment's thread page without the comment reads as. signedIn: the
+// second account reads it (viewer-lookup.ts), which may moderate there, and a
+// moderator's view shows a removed item whole: only a mark that means removed
+// decides there, and anything else says nothing (parse_html/new.ts K2).
+export const fetchAndClassifyItemPage = async (
     id: string,
     meta: AuthItemMeta,
     fetchHtml: FetchHtml,
     scaffoldAbsence: 'removed' | 'unknown' = 'removed',
+    signedIn = false,
 ): Promise<PostPageStatus> => {
     // URLs reddit answers without a redirect. A background fetch loses its
     // solved challenge on one and gets a new challenge (2026-10-17), so
@@ -275,8 +312,13 @@ const fetchAndClassifyItemPage = async (
     } else {
         return 'unknown'
     }
-    const classify = (html: string): PostPageStatus =>
-        id.startsWith('t3_') ? classifyPostPage(html, id).status : classifyCommentPage(html, id, scaffoldAbsence)
+    const classify = (html: string): PostPageStatus => {
+        if (signedIn && isModeratorView(html)) {
+            const read = id.startsWith('t3_') ? readOwnPostPage(html, id) : readOwnComment(html, id)
+            return read.verdict === 'removed' ? 'removed' : 'unknown'
+        }
+        return id.startsWith('t3_') ? classifyPostPage(html, id).status : classifyCommentPage(html, id, scaffoldAbsence)
+    }
     // A page that doesn't decide this item is a route the fetcher should move
     // off (see FetchHtml). Judged on the page itself: a thread served without
     // the comment is a real answer, even while the remote valve
@@ -294,7 +336,7 @@ const fetchAndClassifyItemPage = async (
         if (partialUrl) {
             try {
                 const partial = await fetchHtml(partialUrl, readable)
-                const verdict = classifyCommentPage(partial, id, scaffoldAbsence)
+                const verdict = classify(partial)
                 if (verdict !== 'unknown') {
                     return verdict
                 }
@@ -343,6 +385,7 @@ export const verifyFeedAbsentItems = async (
     authItemsMeta: AuthItemsMeta,
     fetchHtml: FetchHtml,
     mayRead: () => boolean = () => true,
+    restBegan = 0,
 ): Promise<Record<string, PostPageStatus>> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
@@ -351,7 +394,13 @@ export const verifyFeedAbsentItems = async (
     let recentUnknownSkipped = 0
     for (const id of ids) {
         const cached = cache[id]
-        if (cached && !isStalePostVerdict(id, cached) && !isConfirmingRemoval(cached, authItemsMeta[id])) {
+        const meta = authItemsMeta[id]
+        if (
+            cached &&
+            !isStalePostVerdict(id, cached) &&
+            !isConfirmingRemoval(cached, meta) &&
+            !isLiveFromBeforeRemoval(cached, meta, restBegan)
+        ) {
             const ttl =
                 cached.v === 'live'
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)

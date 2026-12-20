@@ -23,7 +23,9 @@ const permalinkOf = (post, id) => `/r/${SUBREDDIT}/comments/${post.slice(3)}/com
 // layout every saved card had, cardView, unless told another, in a
 // community's feed unless context names another (a profile's, Step 4, whose
 // value nothing reads); slim draws a pinned post's slim card, its text slot
-// three divs down (save 31).
+// three divs down (save 31). menu, where given, draws its overflow menu with
+// those attributes (has-post-removal on the author's own removed post, the
+// saves of 12-19).
 // A post's text as new reddit draws it (Phase 0, saves 27 to 31 and 37 to 46b):
 // a text-body element holding the rtjson box, which on a card on a page of
 // posts sits inside a link to the thread. text null draws the slot alone.
@@ -54,6 +56,7 @@ export const postElement = (
         subreddit = SUBREDDIT,
         authorDeleted = false,
         attributes = '',
+        menu,
     } = {},
 ) =>
     `<shreddit-post id="${id}" author="${author}" permalink="/r/${subreddit}/comments/${id.slice(3)}/a_title/" ` +
@@ -67,6 +70,9 @@ export const postElement = (
     (slim ? ' is-slim-card stickied highlighted' : '') +
     (attributes ? ` ${attributes}` : '') +
     `>` +
+    (menu === undefined
+        ? ''
+        : `<shreddit-post-overflow-menu post-id="${id}" author-name="${author}"${menu ? ` ${menu}` : ''}></shreddit-post-overflow-menu>`) +
     `<h1 slot="title">${title}</h1>` +
     (text === undefined
         ? ''
@@ -345,11 +351,16 @@ export const packedThread = (comments, { post = POST } = {}) =>
 // subreddit is its community, type the community's data-subreddit-type, and
 // title its thread's title in the line above it, as a community's comment
 // page lists it (oldListing). html, where given, is a live comment's words
-// box as old reddit draws it, in place of text's paragraph.
+// box as old reddit draws it, in place of text's paragraph. authorId is its
+// data-author-fullname, locked old reddit's class for a lock, written with
+// an entity as spam is, and nsfw the stamp of a comment in an NSFW thread.
 export const oldComment = (
     id,
     {
         author = 'someone',
+        authorId,
+        locked = false,
+        nsfw = false,
         text,
         replies = '',
         post = POST,
@@ -373,8 +384,9 @@ export const oldComment = (
     const live = kind === 'live' || takedown
     const words = text ?? (takedown ? '[ Removed by Reddit ]' : 'Words')
     return (
-        `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed${spam ? '&#32;spam' : ''}` : 'collapsed deleted'} comment "` +
+        `<div class=" thing ${live ? `id-${id}${stickied ? ' stickied' : ''} noncollapsed${spam ? '&#32;spam' : ''}${locked ? '&#32;locked' : ''}` : 'collapsed deleted'} comment "` +
         (live ? ` id="thing_${id}" data-fullname="${id}" data-author="${author}"` : '') +
+        (live && authorId ? ` data-author-fullname="${authorId}"` : '') +
         (canBan ? ' data-can-ban="true"' : '') +
         ` data-type="comment" data-subreddit="${subreddit}"` +
         (type ? ` data-subreddit-type="${type}"` : '') +
@@ -392,6 +404,7 @@ export const oldComment = (
             : '') +
         (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
         ` <time datetime="${created}" class="live-timestamp">1 hour ago</time>` +
+        (nsfw ? ' <span class="nsfw-stamp stamp"><acronym title="Adult content: Not Safe For Work">NSFW</acronym></span>' : '') +
         (edited
             ? `<time class="edited-timestamp" title="last edited 1 hour ago"${edited === true ? '' : ` datetime="${edited}"`}>*</time>`
             : '') +
@@ -421,10 +434,16 @@ const oldScores = (score, vote) => {
 // own removal (item 7). Without author, an account deleted since; deleted
 // draws a post removed and then deleted: class deleted, and no fullname or
 // author, its id only in its permalink. type is its community's type.
+// authorId is its data-author-fullname; nsfw, locked and stickied are old
+// reddit's marks for those, as a listing draws them.
 export const oldPost = (
     post,
     {
         author = 'op',
+        authorId,
+        nsfw = false,
+        locked = false,
+        stickied = false,
         title,
         created,
         url,
@@ -439,14 +458,15 @@ export const oldPost = (
         type = 'public',
     } = {},
 ) =>
-    `<div class=" thing id-${post} link self${deleted ? ' deleted' : ''}" data-promoted="${promoted}"` +
+    `<div class=" thing id-${post}${stickied ? ' stickied' : ''}${nsfw ? ' over18' : ''}${locked ? ' locked' : ''} link self${deleted ? ' deleted' : ''}" data-promoted="${promoted}"` +
     (deleted ? '' : ` data-fullname="${post}"`) +
     ` data-permalink="/r/${subreddit}/comments/${post.slice(3)}/a_title/"` +
     (author && !deleted ? ` data-author="${author}"` : '') +
+    (authorId && !deleted ? ` data-author-fullname="${authorId}"` : '') +
     (created ? ` data-timestamp="${created}"` : '') +
     (url ? ` data-url="${url}"` : '') +
     (score !== undefined ? ` data-score="${score}"` : '') +
-    ` data-subreddit="${subreddit}" data-subreddit-type="${type}" data-nsfw="false">` +
+    ` data-subreddit="${subreddit}" data-subreddit-type="${type}" data-nsfw="${nsfw}">` +
     `<div class="entry unvoted"><div class="top-matter">` +
     (title !== undefined
         ? `<p class="title"><a class="title may-blank" href="/r/${subreddit}/comments/${post.slice(3)}/a_title/">${title}</a></p>`
@@ -549,12 +569,16 @@ export const oldPostsPage = (things, { rendered } = {}) =>
 // words in a box whose id is "-post-rtjson-content", nothing before the dash,
 // and its action row, which carries its score, a moderation-verdict that's
 // empty unless verdict gives one, and its overflow menu naming its author
-// (author-name). words false draws the box empty. Names, ids and words are
-// made up.
+// (author-name, and author-id where authorId gives one). words false draws the
+// box empty. reader is the reading account's id, its user-id, and locked
+// marks its badges as a thread page marks a locked comment's. Names, ids and
+// words are made up.
 export const profileComment = (
     id,
     {
         author = 'someone',
+        authorId,
+        reader = 't2_x',
         post = POST,
         subreddit = SUBREDDIT,
         title = 'A title',
@@ -564,25 +588,26 @@ export const profileComment = (
         score = 1,
         scoreHidden = false,
         verdict = '',
+        locked = false,
     } = {},
 ) => {
     const permalink = `/r/${subreddit}/comments/${post.slice(3)}/comment/${id.slice(3)}/?context=3`
     const ts = created.replace(/\.(\d{3})\d*\+0000$/, '.$1Z')
     const hover = (href, inner) => `<faceplate-hovercard><a href="${href}">${inner}</a></faceplate-hovercard>`
     return (
-        `<shreddit-profile-comment comment-id="${id}" href="${permalink}" user-id="t2_x">` +
+        `<shreddit-profile-comment comment-id="${id}" href="${permalink}" user-id="${reader}">` +
         `<div><a aria-label="${title}" href="${permalink}"></a><div><div>` +
         `<div><faceplate-tracker>${hover(`/r/${subreddit}/`, '<span avatar></span>')}</faceplate-tracker>` +
         `<div><faceplate-tracker>${hover(`/r/${subreddit}/`, `r/${subreddit}`)}</faceplate-tracker><span>•</span>` +
         `<h2><a href="/r/${subreddit}/comments/${post.slice(3)}/a_title/" target="_self">${title}</a></h2></div></div>` +
         `<shreddit-stop-propagation><div><span id="comment-author-meta-${id}">${hover(`/user/${author}/`, author)}</span>` +
         `<faceplate-timeago short ts="${ts}"><time>1h</time></faceplate-timeago>` +
-        `<shreddit-comment-badges thing-id="${id}"></shreddit-comment-badges></div></shreddit-stop-propagation></div>` +
+        `<shreddit-comment-badges thing-id="${id}"${locked ? ' locked' : ''}></shreddit-comment-badges></div></shreddit-stop-propagation></div>` +
         `<div><div><div id="-post-rtjson-content" dir="auto">${html ?? `<p>${text}</p>`}</div></div></div>` +
         `<faceplate-perfmark></faceplate-perfmark>` +
         `<div><shreddit-comment-action-row slot="actionRow" comment-id="${id}" permalink="${permalink}" score="${score}"` +
         ` moderation-verdict="${verdict}"${scoreHidden ? ' is-score-hidden' : ''}>` +
-        `<shreddit-overflow-menu slot="overflow" author-name="${author}" comment-id="${id}" post-id="${post}"` +
+        `<shreddit-overflow-menu slot="overflow" author-name="${author}"${authorId ? ` author-id="${authorId}"` : ''} comment-id="${id}" post-id="${post}"` +
         ` comment-created-timestamp="${ts}" permalink="${permalink}"></shreddit-overflow-menu>` +
         `</shreddit-comment-action-row></div></div></div></shreddit-profile-comment>`
     )

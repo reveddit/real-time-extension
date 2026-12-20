@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
 import styled from '@emotion/styled'
+import browser from 'webextension-polyfill'
 import {
   getCollapseStatus,
   getOptions,
@@ -12,7 +13,21 @@ import {
   updateOptions,
 } from './storage'
 import { MAX_WATCHED, WATCHED_KEY, watchedOf } from './archive-messages'
-import { useDiagStatus } from './diag-status'
+import { clock, useDiagStatus } from './diag-status'
+import { StatusLineText } from './ui/status-line'
+import {
+  checksOlderToo,
+  EVERY_CHECK_KEY,
+  OLDER_TOO_HINT,
+  OLDER_TOO_KEY,
+  ownPagesPaceText,
+  refreshChoiceMatters,
+  refreshesEveryCheck,
+  VIEWER_PAGES_KEY,
+} from './own-pages-pace'
+import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
+import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
+import { VIEWER_KEY } from './viewer'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { Button } from './ui/components'
@@ -77,15 +92,13 @@ const HeaderSub = styled.div`
   font-size: 13px;
 `
 
-// "last check 2:14 PM · next ~2:15 PM", from the line the popup shows too
+// "Last check 2:14 PM · next ~2:15 PM", from the line the popup shows too, with
+// a ⚠ before it while checks can't read your posts and comments
 const HeaderStatus = styled.div`
   margin-left: auto;
   text-align: right;
   font-size: 12.5px;
   color: var(--text-secondary);
-  &::first-letter {
-    text-transform: uppercase;
-  }
   ${NARROW} {
     display: none;
   }
@@ -118,6 +131,60 @@ const UndoBar = styled.div`
   border: 1px solid var(--border-light);
   font-size: 13px;
 `
+
+// In the card for when Reddit stops answering the usual way, each choice under
+// its situation, with a chip saying whether that situation holds now
+const Situation = styled.div`
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: ${tokens.space.sm};
+`
+
+const SituationHead = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: ${tokens.space.sm};
+  font-size: 13px;
+  color: var(--text-secondary);
+`
+
+// ok: the usual way; pages: through the profile pages; none: no second account
+const Chip = styled.span<{ state: 'ok' | 'pages' | 'none' }>`
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: ${tokens.radius.pill};
+  font-size: 12px;
+  border: 1px solid ${p => (p.state === 'pages' ? 'var(--locked-border)' : 'var(--border)')};
+  color: ${p => (p.state === 'pages' ? 'var(--text-primary)' : 'var(--text-secondary)')};
+  background: ${p => (p.state === 'pages' ? 'var(--locked-bg)' : 'var(--bg-primary)')};
+  &::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: ${p =>
+      p.state === 'pages' ? 'var(--locked-border)' : p.state === 'ok' ? 'var(--approved-border)' : 'var(--text-muted)'};
+  }
+`
+
+const SmallLink = styled(ButtonLink)`
+  padding: 3px 10px;
+  font-size: 12px;
+`
+
+// The sidebar's dot beside Checking while either situation holds
+const NOT_THE_USUAL_WAY = "Reddit isn't answering the usual way"
+
+// What the backup keeps in this browser (own-pages.ts, viewer-lookup.ts): since
+// when the person's own list comes from the profile pages, and which view the
+// connected second account checked with last, for its token
+type OwnPagesOn = { since?: unknown } | null
+type ViewerPagesState = { token?: unknown; view?: unknown; since?: unknown } | null
+const sinceOf = (state: { since?: unknown } | null) => (typeof state?.since === 'number' ? state.since : 0)
+const tokenOf = (viewer: unknown) => String((viewer as { token?: unknown } | null)?.token || '')
 
 const NumberBox = styled.input`
   && {
@@ -186,7 +253,20 @@ function OptionsPage() {
   const [followed, setFollowed] = useState(0)
   const [watched, setWatched] = useState(0)
   const [theme, setTheme] = useState<ThemeMode>('auto')
-  const [pauses, setPauses] = useState({ collapse: false, watch: false, profiles: false })
+  const [pauses, setPauses] = useState({
+    collapse: false,
+    watch: false,
+    profiles: false,
+    ownPages: false,
+    viewerPages: false,
+  })
+  // The backup's two choices, kept in this browser (own-pages-pace.ts), and
+  // what says whether the situation each applies in holds now
+  const [everyCheck, setEveryCheck] = useState(false)
+  const [olderToo, setOlderToo] = useState(false)
+  const [ownPages, setOwnPages] = useState<OwnPagesOn>(null)
+  const [viewerToken, setViewerToken] = useState('')
+  const [viewerPages, setViewerPages] = useState<ViewerPagesState>(null)
   const [intervalText, setIntervalText] = useState('')
   const [intervalError, setIntervalError] = useState('')
   // What "Turn off all notifications" changed, for its undo
@@ -217,17 +297,47 @@ function OptionsPage() {
         setWatched(watchedOf(res?.[WATCHED_KEY]).length)
         setTheme((res?.[THEME_STORAGE_KEY] as ThemeMode) || 'auto')
       })
-    const loadPauses = () => readPauses().then(setPauses, () => {})
+    const loadBackup = () =>
+      chrome.storage.local.get(
+        [EVERY_CHECK_KEY, OLDER_TOO_KEY, OWN_PAGES_ON_KEY, VIEWER_KEY, VIEWER_PAGES_KEY],
+        res => {
+          setEveryCheck(refreshesEveryCheck(res?.[EVERY_CHECK_KEY]))
+          setOlderToo(checksOlderToo(res?.[OLDER_TOO_KEY]))
+          setOwnPages(res?.[OWN_PAGES_ON_KEY] || null)
+          setViewerToken(tokenOf(res?.[VIEWER_KEY]))
+          setViewerPages(res?.[VIEWER_PAGES_KEY] || null)
+        },
+      )
+    // The two pages modes are read as the checks read them: 'off' never reads
+    // the pages, so a choice about them can't apply
+    const loadPauses = () =>
+      Promise.all([
+        readPauses(),
+        pagesMode(DEV_OWN_LIST_PAGES_KEY, MECHANISM_OWN_LIST_PAGES),
+        pagesMode(DEV_VIEWER_PAGES_KEY, MECHANISM_VIEWER_PAGES),
+      ]).then(
+        ([paused, own, viewer]) => setPauses({ ...paused, ownPages: own === 'off', viewerPages: viewer === 'off' }),
+        () => {},
+      )
+    const pauseKeys = [...PAUSE_KEYS, DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY]
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area === 'sync' && changes.options) loadOptions()
       if (area === 'sync' && (changes.user_subscriptions || changes.other_subscriptions)) loadLists()
       if (area === 'local' && (changes[WATCHED_KEY] || changes[THEME_STORAGE_KEY])) loadLocal()
-      if (area === 'local' && PAUSE_KEYS.some(key => key in changes)) loadPauses()
+      if (area === 'local' && pauseKeys.some(key => key in changes)) loadPauses()
+      // The popup's lines change the two choices too, and checks the situations
+      if (area !== 'local') return
+      if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
+      if (changes[OLDER_TOO_KEY]) setOlderToo(checksOlderToo(changes[OLDER_TOO_KEY].newValue))
+      if (changes[OWN_PAGES_ON_KEY]) setOwnPages(changes[OWN_PAGES_ON_KEY].newValue || null)
+      if (changes[VIEWER_KEY]) setViewerToken(tokenOf(changes[VIEWER_KEY].newValue))
+      if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
     loadOptions()
     loadLists()
     loadLocal()
+    loadBackup()
     loadPauses()
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
@@ -304,6 +414,25 @@ function OptionsPage() {
     if (String(minutes) !== storedInterval) save('interval', { interval: minutes }, () => setAlarm(minutes))
   }
 
+  // The backup's choices: shown at once, then written whole to this browser's
+  // storage, as the popup's lines write them; shown as they were if the
+  // browser refuses the write
+  const changeLocalChoice = (id: string, key: string, on: boolean, show: (on: boolean) => void) => {
+    show(on)
+    browser.storage.local.set({ [key]: on }).then(
+      () => markSaved(id),
+      () => show(!on),
+    )
+  }
+  // As the checks go by the interval stored, so does what the card says of it
+  const paceOptions = { interval: Number(storedInterval) }
+  const paceMatters = refreshChoiceMatters(paceOptions)
+  const pace = ownPagesPaceText(paceOptions, everyCheck)
+  const now = Date.now()
+  const ownSince = sinceOf(ownPages)
+  const viewerOnPages = !!viewerToken && viewerPages?.token === viewerToken && viewerPages?.view === 'pages'
+  const viewerSince = viewerOnPages ? sinceOf(viewerPages) : 0
+
   const changeTheme = (mode: ThemeMode) => {
     setTheme(mode)
     setThemeMode(mode)
@@ -356,10 +485,14 @@ function OptionsPage() {
           <h1>Reveddit Real-Time options</h1>
           <HeaderSub>Changes save as you make them.</HeaderSub>
         </div>
-        {status && <HeaderStatus>{status}</HeaderStatus>}
+        {status?.text && (
+          <HeaderStatus>
+            <StatusLineText line={{ ...status, text: status.text.charAt(0).toUpperCase() + status.text.slice(1) }} />
+          </HeaderStatus>
+        )}
       </Header>
       <Layout>
-        <Sidebar version={version} />
+        <Sidebar version={version} alerts={ownPages || viewerOnPages ? { checking: NOT_THE_USUAL_WAY } : undefined} />
         <Main>
           <Group id="notifications" title="Notifications" lead="What you're told about, and how.">
             {undo && (
@@ -477,7 +610,11 @@ function OptionsPage() {
 
           <SecondAccount />
 
-          <Group id="checking" title="Checking" lead="How often Reddit is checked.">
+          <Group
+            id="checking"
+            title="Checking"
+            lead="How often Reddit is checked, and what happens when Reddit changes how it answers."
+          >
             <Card>
               <Row
                 id="interval"
@@ -500,6 +637,70 @@ function OptionsPage() {
                   }}
                 />
               </Row>
+            </Card>
+            <Card>
+              <h3>When Reddit stops answering the usual way</h3>
+              <CardLead>
+                Sometimes Reddit stops answering the extension the usual way. Checks then go on by reading your profile
+                pages, which downloads more. These choices apply only while that lasts.
+              </CardLead>
+              <Situation>
+                <SituationHead>
+                  <span>Your posts and comments</span>
+                  <Chip state={ownPages ? 'pages' : 'ok'}>
+                    {!ownPages
+                      ? 'Checked the usual way'
+                      : `Checked through your profile page${ownSince ? ` since ${clock(ownSince, now)}` : ''}`}
+                  </Chip>
+                </SituationHead>
+                <Row
+                  id="every-check"
+                  label="Pick up new posts and comments within a check or two"
+                  hint={paceMatters ? `${pace.now} ${pace.cost}` : undefined}
+                  dim={!paceMatters}
+                  why={pace.now}
+                  paused={everyCheck && pauses.ownPages}
+                >
+                  <Switch
+                    id="every-check"
+                    checked={everyCheck}
+                    disabled={!paceMatters}
+                    onChange={on => changeLocalChoice('every-check', EVERY_CHECK_KEY, on, setEveryCheck)}
+                  />
+                </Row>
+              </Situation>
+              <Situation>
+                <SituationHead>
+                  <span>Second account</span>
+                  <Chip state={!viewerToken ? 'none' : viewerOnPages ? 'pages' : 'ok'}>
+                    {!viewerToken
+                      ? 'Not connected'
+                      : viewerOnPages
+                        ? `Reading your profile pages${viewerSince ? ` since ${clock(viewerSince, now)}` : ''}`
+                        : 'Reads the usual way'}
+                  </Chip>
+                </SituationHead>
+                <Row
+                  id="older-too"
+                  label="Check older posts and comments too"
+                  hint={OLDER_TOO_HINT}
+                  dim={!viewerToken}
+                  why={
+                    <>
+                      Needs a second account.
+                      <SmallLink href="#second-account">Connect one</SmallLink>
+                    </>
+                  }
+                  paused={olderToo && pauses.viewerPages}
+                >
+                  <Switch
+                    id="older-too"
+                    checked={olderToo}
+                    disabled={!viewerToken}
+                    onChange={on => changeLocalChoice('older-too', OLDER_TOO_KEY, on, setOlderToo)}
+                  />
+                </Row>
+              </Situation>
             </Card>
           </Group>
 

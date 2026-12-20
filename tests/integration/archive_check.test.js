@@ -1208,6 +1208,14 @@ describe('the background’s check', () => {
                     await browserMock.storage.local.set({ viewer_rest: { token: TOKEN, t: Date.now() } })
                 },
             ],
+            [
+                'Reddit refuses its JSON and its own lookups rest it',
+                async () => {
+                    await connect()
+                    await refuseItsJson()
+                    await browserMock.storage.local.set({ viewer_rest: { token: TOKEN, t: Date.now() } })
+                },
+            ],
         ])('passes over a second account when %s, to the person’s login', async (_, setUp) => {
             await keepComments([record('t1_a')])
             pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
@@ -1215,6 +1223,68 @@ describe('the background’s check', () => {
             signIn()
             expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
             expect(reads()).toEqual([['login', 't1_a']])
+        })
+
+        // While Reddit refuses its JSON, its profile pages stand in for it in
+        // monitoring's lookups (viewer-lookup.ts, step 8), and a check reads
+        // pages, so it reads as the second account while those work, keeping
+        // its reads off the person's own login (decision 3, the owner, 12-19).
+        // Watching reads JSON, and passes it over (archive_watch_round.test.js).
+        const refuseItsJson = () =>
+            browserMock.storage.local.set({
+                capability_rest: { viewer_json: { refusals: 1, until: Date.now() + 15 * 60 * 1000, since: Date.now() } },
+            })
+        describe('while Reddit refuses its JSON', () => {
+            it('reads as the second account once its pages said who it is within the half hour, asking Reddit nothing first', async () => {
+                await keepComments([record('t1_a'), record('t1_b')])
+                pages = { t1_a: commentPage('t1_a', { kind: 'removed' }), t1_b: commentPage('t1_b') }
+                await connect()
+                await refuseItsJson()
+                signIn()
+                expect(await check(['t1_a', 't1_b'])).toMatchObject({
+                    ok: true,
+                    verdicts: { t1_a: 'removed', t1_b: 'live' },
+                })
+                // A page read each, as with its JSON working: none more, and no me.json
+                expect(reads()).toEqual([
+                    ['viewer', 't1_a'],
+                    ['viewer', 't1_b'],
+                ])
+                expect(requests.some(r => /\/api\/me\.json/.test(r.url))).toBe(false)
+                expect(requests.every(r => r.credentials === 'omit')).toBe(true)
+            })
+
+            it.each([
+                ['no page has said who it is', null, 0],
+                ['its pages last said who it is over half an hour ago', 'ok', 30 * 60 * 1000 + 1],
+                ['its pages last gave no clear answer who reads them', 'unknown', 0],
+            ])('passes it over to the person’s login when %s, asking Reddit nothing', async (_, identity, ago) => {
+                await keepComments([record('t1_a')])
+                pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+                await connect({}, null)
+                if (identity) {
+                    await browserMock.storage.local.set({
+                        [VIEWER_IDENTITY_KEY]: { token: TOKEN, result: identity, t: Date.now() - ago },
+                    })
+                }
+                await refuseItsJson()
+                signIn()
+                expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+                expect(reads()).toEqual([['login', 't1_a']])
+            })
+
+            it('passes it over for a fresh answer about another account it once was', async () => {
+                await keepComments([record('t1_a')])
+                pages = { t1_a: commentPage('t1_a', { kind: 'removed' }) }
+                await connect({}, null)
+                await browserMock.storage.local.set({
+                    [VIEWER_IDENTITY_KEY]: { token: 'ef'.repeat(16), result: 'ok', t: Date.now() },
+                })
+                await refuseItsJson()
+                signIn()
+                expect(await check(['t1_a'])).toMatchObject({ ok: true, verdicts: { t1_a: 'removed' } })
+                expect(reads()).toEqual([['login', 't1_a']])
+            })
         })
 
         // Held low 55: as monitoring's lookup does, at most every half hour

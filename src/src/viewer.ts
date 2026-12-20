@@ -25,7 +25,8 @@ import browser from 'webextension-polyfill'
 import { dlogSummary } from './diaglog'
 import { isBlockPage, LOGGED_IN_CACHE_MODES, requestKind, withDeadline } from './logged-in-fetch'
 import { getRemoteLoginCookies } from './news'
-import { readLocal, isFresh } from './request-gates'
+import { readLocal, isFresh, forgetCapabilityRest } from './request-gates'
+import type { Reader } from './parse_html/profile-cards'
 
 export const VIEWER_KEY = 'viewer_account'
 export const VIEWER_CONNECT_KEY = 'viewer_connect'
@@ -386,6 +387,9 @@ export const finishViewerConnect = (
         }
         await browser.storage.local.set({ [VIEWER_KEY]: account })
         await forgetViewerWarnings()
+        await forgetLoggedOutCounts()
+        // A rest of the last account's JSON says nothing of this one's
+        await forgetCapabilityRest('viewer_json')
         await clearRedditCookies()
         await restoreCookies(pending.main)
         await browser.storage.local.remove(VIEWER_CONNECT_KEY)
@@ -434,6 +438,7 @@ export const isLoginTab = async (tabId: number): Promise<boolean> => (await read
 export const disconnectViewer = async () => {
     await browser.storage.local.remove([VIEWER_KEY, VIEWER_CONNECT_RESULT_KEY, VIEWER_IDENTITY_KEY])
     await forgetViewerWarnings()
+    await forgetCapabilityRest('viewer_json')
     dlogSummary('ui', '[reveddit] second account disconnected')
     await installViewerHeaderRule()
 }
@@ -452,6 +457,23 @@ const forgetViewerWarnings = async () => {
         /* ignored */
     }
 }
+
+// The logged-out view's failures in a row (lookup-status.ts), which describe
+// the checks before a second account connected. A good lookup through it ends
+// them (viewer-lookup.ts). One that never gets one would carry them into its
+// rests, where the logged-out view checks in its place (requests.ts
+// lookupItemsByID), so they end as it connects too. Not when it disconnects:
+// the logged-out view takes over then, with what it counted in those rests.
+// Named here, as lookup-status.ts imports this file.
+const LOGGED_OUT_COUNT_KEYS = [
+    'www_detect_consecutive_failures',
+    'www_detect_tab_failures',
+    'comments_tab_unreadable_consecutive',
+    'posts_tab_unreadable_consecutive',
+    'absent_verify_consecutive_failures',
+    'profile_pagination_consecutive_shortfalls',
+]
+const forgetLoggedOutCounts = () => browser.storage.local.remove(LOGGED_OUT_COUNT_KEYS).catch(() => {})
 
 // declarativeNetRequest, for its session rules: Chrome and Edge builds only.
 // Firefox exposes the API without the permission, and its methods then return
@@ -613,13 +635,16 @@ export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount, kindOf = '
     )
 
 // A page as the second account, for a check of an item's own page
-// (archive-check.ts): made as fetchJsonAsViewer is, but an HTML page's own 403
-// isn't JSON either, so isBlock tells the edge's block page
+// (archive-check.ts), or its profile pages and items' own pages while its
+// JSON rests (viewer-lookup.ts): made as fetchJsonAsViewer is, but an HTML
+// page's own 403 isn't JSON either, so isBlock tells the edge's block page
 // (logged-in-fetch.ts isBlockPageByWords). The words come with a 2xx answer,
-// where it landed with any (a login page's address, after a redirect).
-// once: one request, with no retry in the other cache mode (collapse-check.ts).
+// as does its content type, where it landed with any (a login page's address,
+// after a redirect). once: one request, with no retry in the other cache mode
+// (collapse-check.ts).
 export interface ViewerHtml extends ViewerAnswer {
     html?: string
+    type?: string
     url?: string
 }
 export const fetchHtmlAsViewer = (
@@ -636,7 +661,15 @@ export const fetchHtmlAsViewer = (
                 if (await isBlock(response)) return { ok: false, status: response.status, blocked: true }
                 const landed = response.redirected ? { url: response.url } : {}
                 if (!response.ok) return { ok: false, status: response.status, blocked: false, ...landed }
-                return { ok: true, status: response.status, blocked: false, html: await response.text(), ...landed }
+                const type = response.headers?.get?.('content-type') || ''
+                return {
+                    ok: true,
+                    status: response.status,
+                    blocked: false,
+                    html: await response.text(),
+                    type,
+                    ...landed,
+                }
             }),
         () => true,
         '',
@@ -696,26 +729,42 @@ const inModes = async <T extends ViewerAnswer>(
     return second
 }
 
+// Whether the second account still holds an unexpired login cookie: once it
+// has expired the account is signed out, though reddit may answer that with a
+// block page rather than a me.json with no user
+export const hasViewerLoginCookie = async (viewer: ViewerAccount): Promise<boolean> => {
+    const loginNames = await getRemoteLoginCookies()
+    return viewer.cookies.some(c => loginNames.includes(c.name) && !isExpired(c))
+}
+
 // Whether the second account is still signed in, from its /api/me.json:
 // 'ok', 'signed_out' (an answer with no user, or another user) or 'unknown'
 // (no clean answer). 'ok' is remembered for half an hour, and so is 'unknown',
 // so a me.json reddit refuses isn't asked again every cycle. A 429 throws, for
-// the shared backoff.
+// the shared backoff. While its JSON rests, its profile page says who reads it
+// (fromPage, parse_html/profile-cards.ts readerOf): by its name, else by its
+// account id, which is kept from its me.json while that answers
+// (viewerAccountId). Signed out or another account, it's signed out.
 export const VIEWER_IDENTITY_KEY = 'viewer_identity'
-const IDENTITY_TTL_MS = 30 * 60 * 1000
+export const VIEWER_IDENTITY_TTL_MS = 30 * 60 * 1000
 type ViewerIdentity = 'ok' | 'signed_out' | 'unknown'
-export const checkViewerIdentity = async (viewer: ViewerAccount): Promise<ViewerIdentity> => {
-    // Once its login cookie has expired the account is signed out, though
-    // reddit may answer that with a block page rather than a me.json with no user
-    const loginNames = await getRemoteLoginCookies()
-    if (!viewer.cookies.some(c => loginNames.includes(c.name) && !isExpired(c))) {
+export const checkViewerIdentity = async (viewer: ViewerAccount, fromPage?: Reader): Promise<ViewerIdentity> => {
+    if (!(await hasViewerLoginCookie(viewer))) {
         return rememberIdentity(viewer, 'signed_out')
     }
     const stored: any = await readLocal(VIEWER_IDENTITY_KEY, null)
+    const id = stored?.token === viewer.token ? stored.id : undefined
+    if (fromPage) {
+        return rememberIdentity(
+            viewer,
+            fromPage === 'same' ? 'ok' : fromPage === 'unknown' ? 'unknown' : 'signed_out',
+            id,
+        )
+    }
     if (
         stored?.token === viewer.token &&
         (stored?.result === 'ok' || stored?.result === 'unknown') &&
-        isFresh(Number(stored?.t), IDENTITY_TTL_MS, Date.now())
+        isFresh(Number(stored?.t), VIEWER_IDENTITY_TTL_MS, Date.now())
     ) {
         return stored.result
     }
@@ -724,18 +773,30 @@ export const checkViewerIdentity = async (viewer: ViewerAccount): Promise<Viewer
         throw new Error('www.reddit.com request failed: 429')
     }
     const name = r.json?.data?.name
-    return rememberIdentity(
-        viewer,
+    const result =
         !r.ok || !r.json || typeof r.json !== 'object'
             ? 'unknown'
             : typeof name === 'string' && name.toLowerCase() === viewer.name.toLowerCase()
               ? 'ok'
-              : 'signed_out',
-    )
+              : 'signed_out'
+    const ownId = r.json?.data?.id
+    const named = result === 'ok' && typeof ownId === 'string' && ACCOUNT_ID.test(ownId)
+    return rememberIdentity(viewer, result, named ? `t2_${ownId}` : id)
 }
-const rememberIdentity = async (viewer: ViewerAccount, result: ViewerIdentity): Promise<ViewerIdentity> => {
+// me.json's id, an account's t2_ id without the prefix
+const ACCOUNT_ID = /^[a-z0-9]+$/
+const rememberIdentity = async (
+    viewer: ViewerAccount,
+    result: ViewerIdentity,
+    id?: string,
+): Promise<ViewerIdentity> => {
     await browser.storage.local
-        .set({ [VIEWER_IDENTITY_KEY]: { token: viewer.token, result, t: Date.now() } })
+        .set({ [VIEWER_IDENTITY_KEY]: { token: viewer.token, result, t: Date.now(), ...(id && { id }) } })
         .catch(() => null)
     return result
+}
+// The second account's own id (t2_…), as its me.json last gave it, '' if none
+export const viewerAccountId = async (viewer: ViewerAccount): Promise<string> => {
+    const stored: any = await readLocal(VIEWER_IDENTITY_KEY, null)
+    return stored?.token === viewer.token && typeof stored.id === 'string' ? stored.id : ''
 }

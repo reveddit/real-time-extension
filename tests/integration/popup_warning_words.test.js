@@ -1,5 +1,6 @@
 // The words of every warning the popup can show (popup-notices.tsx): plain,
-// as all words for people are, with no em-dash and no technical term
+// as all words for people are, with no em-dash and no technical term. So are
+// the quiet lines it shows while Reddit isn't answering the usual way.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -8,11 +9,26 @@ import { describe, it, expect } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { ErrorNotice, WARNING_STATUSES } from '../../src/src/popup-notices'
+import { ErrorNotice, OlderPagesNotice, OwnPagesNotice, WARNING_STATUSES } from '../../src/src/popup-notices'
+import {
+    OLDER_LINE_OFF,
+    OLDER_LINE_ON,
+    OLDER_TOO_HINT,
+    OLDER_TOO_OFF_BUTTON,
+    OLDER_TOO_ON_BUTTON,
+    OWN_PAGES_LINE,
+    ownPagesPaceText,
+    refreshWords,
+} from '../../src/src/own-pages-pace'
 
-// Its words alone, without the markup around them
+// An element's words alone, without the markup around them
+const wordsOf = element =>
+    renderToStaticMarkup(element)
+        // The styles that come inline with it, then its tags
+        .replace(/<style[^>]*>[\s\S]*?<\/style>/g, ' ')
+        .replace(/<[^>]*>/g, ' ')
 const shown = (errorStatus, props) =>
-    renderToStaticMarkup(
+    wordsOf(
         createElement(ErrorNotice, {
             errorStatus,
             viewerName: '',
@@ -25,9 +41,6 @@ const shown = (errorStatus, props) =>
             ...props,
         }),
     )
-        // The styles that come inline with it, then its tags
-        .replace(/<style[^>]*>[\s\S]*?<\/style>/g, ' ')
-        .replace(/<[^>]*>/g, ' ')
 // A term people needn't know, or a status code like 403
 const TECHNICAL = /\b(HTTP|JSON|API|HTML)\b|\b[1-5]\d\d\b/
 
@@ -57,5 +70,50 @@ describe("the popup's warnings", () => {
 
     it('would catch the term the blocked-request warning had', () => {
         expect("⚠ Reddit blocked the extension's last request (HTTP 403). It keeps retrying.").toMatch(TECHNICAL)
+    })
+
+    // The backup's (PLAN-IF-JSON-CLOSES-2026-12.md): one of the person's own
+    // profile tabs failing, and the second account refused its older pages
+    it.each(['own_comments_tab_failing', 'own_posts_tab_failing', 'viewer_pagination_unavailable'])(
+        '%s is among them, so held to the same words',
+        status => expect(STATUSES).toContain(status),
+    )
+})
+
+// While Reddit isn't answering the usual way, the popup's quiet lines say how
+// the checks go on through the profile pages (popup-notices.tsx
+// OwnPagesNotice, OlderPagesNotice), with the words the options page's two
+// choices use too (own-pages-pace.ts). They aren't warnings, so no ⚠. A day's
+// download in MB is no status code.
+describe("the popup's quiet lines about the profile pages", () => {
+    const AMOUNT = /\b\d+ MB\b/g
+    const plain = text => {
+        expect(text).not.toContain('⚠')
+        expect(text).not.toContain('—')
+        expect(text.replace(AMOUNT, ' ')).not.toMatch(TECHNICAL)
+    }
+
+    it.each([1, 2, 3, 4, 5, 10].flatMap(interval => [false, true].map(everyCheck => [interval, everyCheck])))(
+        'at checks %i minutes apart, a check every time chosen %s: plain, with no ⚠',
+        (interval, everyCheck) => {
+            const options = { interval }
+            const pace = ownPagesPaceText(options, everyCheck)
+            plain(wordsOf(createElement(OwnPagesNotice, { options, everyCheck, onEveryCheck() {} })))
+            for (const text of [OWN_PAGES_LINE, refreshWords(options, everyCheck), pace.now, pace.cost || ''])
+                plain(text)
+        },
+    )
+
+    it('the line on older ones, either way, and the choice it offers: plain, with no ⚠', () => {
+        for (const olderToo of [false, true])
+            plain(wordsOf(createElement(OlderPagesNotice, { olderToo, onOlderToo() {} })))
+        for (const text of [OLDER_LINE_OFF, OLDER_LINE_ON, OLDER_TOO_ON_BUTTON, OLDER_TOO_OFF_BUTTON, OLDER_TOO_HINT]) {
+            plain(text)
+        }
+    })
+
+    it("would catch a status code, though not a day's download", () => {
+        expect('and downloads about 290 MB a day instead of about 58 MB.'.replace(AMOUNT, ' ')).not.toMatch(TECHNICAL)
+        expect('Reddit refused the page (403).'.replace(AMOUNT, ' ')).toMatch(TECHNICAL)
     })
 })

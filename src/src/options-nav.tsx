@@ -182,6 +182,20 @@ const Links = styled.ul`
   }
 `
 
+// Beside a group's name while something there needs a look, with its words
+// for a screen reader and on hover
+const Dot = styled.span`
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--locked-border);
+  flex: none;
+  ${NARROW} {
+    margin-left: 0;
+  }
+`
+
 const Foot = styled.div`
   margin-top: ${tokens.space.lg};
   padding-top: ${tokens.space.md};
@@ -227,7 +241,8 @@ const useGroupInView = () => {
   return [inView, setInView] as const
 }
 
-export function Sidebar({ version }: { version: string }) {
+// alerts: the groups to mark with a dot, each with the words it stands for
+export function Sidebar({ version, alerts = {} }: { version: string; alerts?: Record<string, string> }) {
   const [inView, setInView] = useGroupInView()
   const links = useRef<HTMLUListElement>(null)
   // In a narrow window the links scroll sideways: keep the current one in sight
@@ -246,6 +261,7 @@ export function Sidebar({ version }: { version: string }) {
             >
               {group.icon}
               <span>{group.name}</span>
+              {alerts[group.id] && <Dot role="img" aria-label={alerts[group.id]} title={alerts[group.id]} />}
             </a>
           </li>
         ))}

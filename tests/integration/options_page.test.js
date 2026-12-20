@@ -532,3 +532,233 @@ describe('copies of what you read', () => {
         await vi.waitFor(() => expect(text()).toContain(`Kept in this browser${line}`))
     })
 })
+
+// The backup (PLAN-IF-JSON-CLOSES-2026-12.md): while Reddit stops answering the
+// extension the usual way, checks go on through the profile pages, and two
+// choices apply. They share a card in Checking, each under its situation with
+// a chip saying whether that holds now, and a choice that can't apply is
+// dimmed with the reason (decided 12-19). Each is kept in this browser and
+// written the moment it changes, as the popup's lines write them, never in the
+// synced options.
+describe('when Reddit stops answering the usual way', () => {
+    const EVERY = 'Pick up new posts and comments within a check or two'
+    const OLDER = 'Check older posts and comments too'
+    const BELL = 'Show a bell under posts and comments, for following them'
+    const VIEWER = { viewer_account: { name: 'second_example', token: 'tok', connectedAt: 1 } }
+    const PAUSED = 'Paused for now while Reveddit looks into a change on Reddit. It comes back by itself.'
+    const MINUTE = 60 * 1000
+    const refusingWrites = async () => {
+        const { default: browser } = await import('../mocks/webextension-polyfill.js')
+        browser.storage.local.set = async () => {
+            throw new Error('QUOTA_BYTES quota exceeded')
+        }
+    }
+    // Once what the page reads from this browser at its start is in
+    const settled = () => new Promise(resolve => setTimeout(resolve, 20))
+
+    it('puts both choices in one card in Checking, each under its situation', async () => {
+        const { document, rowOf } = await open()
+        const every = rowOf(EVERY).parentElement
+        const older = rowOf(OLDER).parentElement
+        expect(every.textContent).toMatch(/^Your posts and comments/)
+        expect(older.textContent).toMatch(/^Second account/)
+        expect(every.parentElement).toBe(older.parentElement)
+        expect(every.parentElement.textContent).toMatch(/^When Reddit stops answering the usual way/)
+        expect(document.getElementById('checking').contains(every)).toBe(true)
+    })
+
+    it('offers new posts and comments within a check or two below 5 minutes apart, off, saying what each way costs, kept in this browser as it changes', async () => {
+        const { control, rowOf, flip, __getSyncStorage, __getLocalStorage } = await open()
+        await settled()
+        expect(control(EVERY).checked).toBe(false)
+        expect(control(EVERY).disabled).toBe(false)
+        const words = () => rowOf(EVERY).textContent.replace(/\s+/g, ' ')
+        expect(words()).toContain(
+            'New ones join the list about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
+        )
+        expect(words()).toContain('and downloads about 290 MB a day instead of about 58 MB.')
+        flip(control(EVERY))
+        await vi.waitFor(() => expect(__getLocalStorage().own_pages_every_check).toBe(true))
+        // Said as it is now, and saved
+        await vi.waitFor(() => expect(words()).toContain('new ones join the list within a check or two'))
+        await vi.waitFor(() => expect(words()).toContain('✓ Saved'))
+        // Another change writes only its own field
+        flip(control(BELL))
+        await vi.waitFor(() => expect(__getSyncStorage().options).toHaveProperty('hide_subscribe', true))
+        expect(__getSyncStorage().options).not.toHaveProperty('own_pages_every_check')
+    })
+
+    it('dims it at 5 minutes or more apart, saying why, and leaves what was chosen as it is', async () => {
+        const { control, rowOf, flip, __getSyncStorage, __getLocalStorage } = await open({
+            options: { interval: 5 },
+            local: { own_pages_every_check: true },
+        })
+        await vi.waitFor(() => expect(control(EVERY).checked).toBe(true))
+        expect(control(EVERY).disabled).toBe(true)
+        expect(rowOf(EVERY).textContent).toContain(
+            'Your checks are 5 minutes or more apart, so new posts and comments join your list within a check or two.',
+        )
+        expect(rowOf(EVERY).textContent).not.toContain('MB a day')
+        flip(control(BELL))
+        await vi.waitFor(() => expect(__getSyncStorage().options).toHaveProperty('hide_subscribe', true))
+        expect(__getLocalStorage().own_pages_every_check).toBe(true)
+        expect(__getSyncStorage().options).not.toHaveProperty('own_pages_every_check')
+    })
+
+    it('follows the minutes between checks as they are saved', async () => {
+        const { control, rowOf, type, pressEnter } = await open({ options: { interval: 10 } })
+        expect(control(EVERY).disabled).toBe(true)
+        type(control('Minutes between checks'), '2')
+        pressEnter(control('Minutes between checks'))
+        await vi.waitFor(() => expect(control(EVERY).disabled).toBe(false))
+        expect(rowOf(EVERY).textContent).toContain('downloads about 140 MB a day instead of about 48 MB')
+    })
+
+    it("shows what's chosen in this browser, not an option of that name in the synced options", async () => {
+        const chosen = await open({ local: { own_pages_every_check: true } })
+        await vi.waitFor(() => expect(chosen.control(EVERY).checked).toBe(true))
+        // Where a draft before kept it
+        const synced = await open({ options: { interval: 1, own_pages_every_check: true } })
+        await settled()
+        expect(synced.control(EVERY).checked).toBe(false)
+    })
+
+    it("follows the popup's choice made while it's open", async () => {
+        const { control, storageChanged } = await open()
+        await settled()
+        expect(control(EVERY).checked).toBe(false)
+        storageChanged({ own_pages_every_check: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(control(EVERY).checked).toBe(true))
+        storageChanged({ own_pages_every_check: { oldValue: true } }, 'local')
+        await vi.waitFor(() => expect(control(EVERY).checked).toBe(false))
+    })
+
+    it('shows it as it was where the browser refuses the write', async () => {
+        const { control, flip, __getLocalStorage } = await open({ load: refusingWrites })
+        await settled()
+        flip(control(EVERY))
+        await vi.waitFor(() => expect(control(EVERY).checked).toBe(false))
+        expect(__getLocalStorage().own_pages_every_check).toBeUndefined()
+    })
+
+    it.each([1, 10])(
+        'offers older ones too at %s minutes apart with a second account, off, saying what it does, kept in this browser as it changes',
+        async interval => {
+            const { control, rowOf, flip, __getSyncStorage, __getLocalStorage } = await open({
+                options: { interval },
+                local: VIEWER,
+            })
+            await vi.waitFor(() => expect(control(OLDER).disabled).toBe(false))
+            expect(control(OLDER).checked).toBe(false)
+            expect(rowOf(OLDER).textContent).toContain(
+                'Older ones are checked in turns, less often than newer ones, with no more reads from Reddit at any check.',
+            )
+            flip(control(OLDER))
+            await vi.waitFor(() => expect(__getLocalStorage().viewer_pages_older_too).toBe(true))
+            expect(__getSyncStorage().options).toEqual({ interval })
+        },
+    )
+
+    it('dims older ones with no second account, linking to where one is connected', async () => {
+        const { control, rowOf, link } = await open()
+        await settled()
+        expect(control(OLDER).disabled).toBe(true)
+        expect(rowOf(OLDER).textContent).toContain('Needs a second account.')
+        expect(link('Connect one').getAttribute('href')).toBe('#second-account')
+    })
+
+    it("shows older ones as chosen in this browser, and follows the popup's choice made while it's open", async () => {
+        const chosen = await open({ local: { ...VIEWER, viewer_pages_older_too: true } })
+        await vi.waitFor(() => expect(chosen.control(OLDER).checked).toBe(true))
+        const { control, storageChanged } = await open({ local: VIEWER })
+        await settled()
+        expect(control(OLDER).checked).toBe(false)
+        storageChanged({ viewer_pages_older_too: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(control(OLDER).checked).toBe(true))
+        storageChanged({ viewer_pages_older_too: { oldValue: true, newValue: false } }, 'local')
+        await vi.waitFor(() => expect(control(OLDER).checked).toBe(false))
+    })
+
+    it('shows older ones as they were where the browser refuses the write', async () => {
+        const { control, flip, __getLocalStorage } = await open({ local: VIEWER, load: refusingWrites })
+        await vi.waitFor(() => expect(control(OLDER).disabled).toBe(false))
+        flip(control(OLDER))
+        await vi.waitFor(() => expect(control(OLDER).checked).toBe(false))
+        expect(__getLocalStorage().viewer_pages_older_too).toBeUndefined()
+    })
+
+    it('says whether each situation holds now, with a dot beside Checking while one does', async () => {
+        const { document, text, storageChanged } = await open({
+            local: {
+                ...VIEWER,
+                own_list_on_pages: { since: Date.now() - 10 * MINUTE },
+                viewer_pages: { token: 'tok', view: 'pages', since: Date.now() - 5 * MINUTE },
+            },
+        })
+        const dot = () => document.querySelector('nav a[href="#checking"] [role="img"]')
+        await vi.waitFor(() => expect(text()).toContain('Checked through your profile page since '))
+        expect(text()).toContain('Reading your profile pages since ')
+        expect(dot().getAttribute('aria-label')).toBe("Reddit isn't answering the usual way")
+        storageChanged({ own_list_on_pages: { oldValue: { since: 1 } } }, 'local')
+        storageChanged({ viewer_pages: { newValue: { token: 'tok', view: 'json', since: Date.now() } } }, 'local')
+        await vi.waitFor(() => expect(text()).toContain('Checked the usual way'))
+        expect(text()).toContain('Reads the usual way')
+        expect(dot()).toBeNull()
+    })
+
+    it("says the second account isn't connected, and goes by the connected one's pages alone", async () => {
+        const none = await open({ local: { viewer_pages: { token: 'tok', view: 'pages', since: 1 } } })
+        await vi.waitFor(() => expect(none.text()).toContain('Not connected'))
+        expect(none.text()).not.toContain('Reading your profile pages')
+        // Another account's, from before this one was connected
+        const other = await open({ local: { ...VIEWER, viewer_pages: { token: 'old', view: 'pages', since: 1 } } })
+        await vi.waitFor(() => expect(other.text()).toContain('Reads the usual way'))
+        expect(other.document.querySelector('nav a[href="#checking"] [role="img"]')).toBeNull()
+    })
+
+    it('says a choice that is on is paused while a remote switch keeps the pages from being read', async () => {
+        const { rowOf } = await open({
+            local: {
+                ...VIEWER,
+                own_pages_every_check: true,
+                viewer_pages_older_too: true,
+                dev_own_list_pages: 'off',
+                news_cache: { feed: { options: { mechanisms: { viewerPages: 'off' } } } },
+            },
+        })
+        await vi.waitFor(() => expect(rowOf(EVERY).textContent).toContain(PAUSED))
+        await vi.waitFor(() => expect(rowOf(OLDER).textContent).toContain(PAUSED))
+    })
+
+    it('says nothing of a pause under a choice that is off', async () => {
+        const { text } = await open({ local: { ...VIEWER, dev_own_list_pages: 'off', dev_viewer_pages: 'off' } })
+        await new Promise(resolve => setTimeout(resolve, 30))
+        expect(text()).not.toContain(PAUSED)
+    })
+})
+
+// The status line in the header, as the popup's (diag-status.ts)
+describe('the status line', () => {
+    it('puts a ⚠ before the last check that read your posts and comments, with what it means', async () => {
+        const now = Date.now()
+        const earlier = now - 60 * 1000
+        const { document } = await open({
+            load: () => {
+                chrome.runtime.sendMessage = (message, answer) => {
+                    const reply =
+                        message?.action === 'get-diag-status'
+                            ? { lastCheck: now / 1000, itemsCheckedAt: earlier, itemsFailingSince: earlier + 1000 }
+                            : undefined
+                    if (answer) answer(reply)
+                    return Promise.resolve(reply)
+                }
+            },
+        })
+        const line = () =>
+            Array.from(document.querySelectorAll('span')).find(span => span.textContent.startsWith('⚠ Last check'))
+        await vi.waitFor(() => expect(line()).toBeTruthy())
+        expect(line().getAttribute('title')).toMatch(
+            /^Checks since .+ couldn't read your posts and comments\. The extension keeps trying\.$/,
+        )
+    })
+})

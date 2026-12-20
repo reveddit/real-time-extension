@@ -39,13 +39,14 @@ import {
     fetchJsonAsViewer,
     getViewer,
     hasRedditLoginCookie,
+    hasViewerLoginCookie,
     installViewerHeaderRule,
-    isExpired,
     isViewerConnecting,
     VIEWER_IDENTITY_KEY,
+    VIEWER_IDENTITY_TTL_MS,
     ViewerAccount,
 } from './viewer'
-import { FetchJson, viewerRestUntil } from './viewer-lookup'
+import { FetchJson, isViewerJsonRefused, viewerRestUntil } from './viewer-lookup'
 import { extraReadsWait, failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
 import {
     fetchJsonLoggedIn,
@@ -57,7 +58,6 @@ import {
 } from './logged-in-fetch'
 import { isCycleInFlight, LOGIN_SEEN_KEY } from './monitoring'
 import { isLoginWallMessage, isLoginWallPage, loginWallLanding } from './login-wall-config'
-import { getRemoteLoginCookies } from './news'
 import { dlog } from './diaglog'
 import { CheckVerdict } from './archive-messages'
 
@@ -282,16 +282,32 @@ const noteGated = async (subreddit: string) => {
 // someone else passing it over. 'limited' after a 429 there, which rests every
 // read of Reddit's, as any 429 does, and is an extra read's where extra says
 // the read it's asked for is one (request-gates.ts extraReadsWait).
-const workingViewer = async (extra: boolean): Promise<ViewerAccount | null | 'limited'> => {
+// While Reddit refuses its JSON (viewer-lookup.ts isViewerJsonRefused):
+// watching, which reads JSON, passes it over; the checks of kept copies, which
+// read pages, use it while its pages work (decision 3, the owner, 12-19), as
+// monitoring's lookups read its profile pages then, keeping those reads off
+// the person's own login. Reddit isn't asked who it is then, which would be a
+// read of its JSON: a page of monitoring's in the last half hour must have
+// said it's the account (viewer-lookup.ts readPageListings), else it's passed
+// over as before.
+const workingViewer = async (extra: boolean, reads: 'pages' | 'json'): Promise<ViewerAccount | null | 'limited'> => {
     const viewer = await getViewer()
     if (!viewer) return null
-    const loginNames = await getRemoteLoginCookies()
-    if (!viewer.cookies.some(c => loginNames.includes(c.name) && !isExpired(c))) return null
+    if (!(await hasViewerLoginCookie(viewer))) return null
     const identity: any = await readLocal(VIEWER_IDENTITY_KEY, null)
     if (identity?.token === viewer.token && identity?.result === 'signed_out') return null
     const resting = await readRest(CHECK_REST_VIEWER_KEY)
     if (resting?.token === viewer.token && isResting(resting)) return null
     if ((await viewerRestUntil(viewer)) > Date.now()) return null
+    if (await isViewerJsonRefused()) {
+        const seen =
+            identity?.token === viewer.token &&
+            identity?.result === 'ok' &&
+            isFresh(Number(identity?.t), VIEWER_IDENTITY_TTL_MS, Date.now())
+        if (reads === 'json' || !seen) return null
+        await installViewerHeaderRule().catch(() => {})
+        return viewer
+    }
     await installViewerHeaderRule().catch(() => {})
     try {
         return (await checkViewerIdentity(viewer)) === 'signed_out' ? null : viewer
@@ -322,7 +338,7 @@ const readerFor = async (
 ): Promise<Reader | CheckStop> => {
     const login = await hasBrowserLogin()
     if (!(login && (await isGated(subreddit)))) {
-        const viewer = await workingViewer(extra)
+        const viewer = await workingViewer(extra, 'pages')
         if (viewer === 'limited') return 'resting'
         if (viewer) return { as: 'viewer', fetchHtml: asViewer(viewer), viewer }
     }
@@ -350,7 +366,7 @@ export interface WatchReader {
 export const watchReader = async (): Promise<WatchReader | 'signed_out' | 'resting'> => {
     if (!(await hasBrowserLogin())) return 'signed_out'
     // Every watch read is an extra read
-    const viewer = await workingViewer(true)
+    const viewer = await workingViewer(true, 'json')
     if (viewer === 'limited') return 'resting'
     if (viewer) {
         return {

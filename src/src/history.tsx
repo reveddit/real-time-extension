@@ -10,6 +10,7 @@ import { ChangeForStorage } from './common'
 import { mountPage } from './ui/global'
 import { Page, MessageBanner } from './ui/components'
 import { useDiagStatus } from './diag-status'
+import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { isViewerConnecting } from './viewer'
@@ -274,7 +275,11 @@ function History() {
           setTimeout(() => logSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 50)
         }}>notification log</NotifLogLink>
       </TitleBar>
-      {diagStatus && <StatusLine>{diagStatus}</StatusLine>}
+      {diagStatus?.text && (
+        <StatusLine>
+          <StatusLineText line={diagStatus} />
+        </StatusLine>
+      )}
       <PageHeader>
         <Controls>
           <ControlGroup>

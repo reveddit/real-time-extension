@@ -31,7 +31,10 @@ import { clearArchive, closeArchiveStore, keepComments, showCopies } from '../..
 import { _checkPace } from '../../src/src/archive-check'
 import { WATCH_ALARM, watchRound } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
-import { commentPage } from '../reddit-markup.js'
+import { GOOD, noteOwnListAnswer, readOwnPages } from '../../src/src/own-pages'
+import { lookupItemsByID } from '../../src/src/requests'
+import { toStoredCookie } from '../../src/src/viewer'
+import { commentPage, profileComment, profileFeed } from '../reddit-markup.js'
 
 // The cycle, whose misses are the record
 vi.mock('../../src/src/monitoring', async importOriginal => ({ ...(await importOriginal()), checkForChanges: vi.fn() }))
@@ -430,6 +433,193 @@ describe('what repeats while it finds no login writes to the saved log no more o
         }
         expect(looked()).toBeGreaterThan(0)
         expect((await savedLines()).length).toBeLessThanOrEqual(oneLook * CYCLES)
+    })
+})
+
+// Monitoring's check counts what Reddit said to its read of the person's own
+// list (own-pages.ts), every check, and a refusal can go on for days. The
+// saved log gets a line when a count starts, when its reason changes and when
+// it ends: a few lines in all, not one a check.
+describe("the own list's refused checks, counted every check", () => {
+    it('write a line when a count starts, when its reason changes and when it ends', async () => {
+        signedIn()
+        for (let i = 0; i < 3 * CYCLES; i++) await noteOwnListAnswer({ refused: '403' })
+        expect(await savedLines()).toEqual(['[reveddit] own list refused (403); refused checks in a row: 1'])
+        // A check whose answer says nothing, such as an outage's, writes nothing
+        for (let i = 0; i < CYCLES; i++) await noteOwnListAnswer(null)
+        for (let i = 0; i < CYCLES; i++) await noteOwnListAnswer({ refused: 'not JSON' })
+        for (let i = 0; i < 3 * CYCLES; i++) await noteOwnListAnswer(GOOD)
+        expect(await savedLines()).toEqual([
+            '[reveddit] own list refused (403); refused checks in a row: 1',
+            `[reveddit] own list refused (not JSON); refused checks in a row: ${3 * CYCLES + 1}`,
+            `[reveddit] own list: a good answer after ${4 * CYCLES} refused checks in a row`,
+        ])
+    })
+})
+
+// While the person's own list comes from their profile pages (own-pages.ts
+// readOwnPages), a page Reddit refuses can be refused at every check for days.
+// The saved log gets a line when the refusals start, when their reason
+// changes and when a read comes back.
+// Checks at the cycle's pace, a minute apart at the interval a new install
+// has. A tab whose reads have failed 5 times in a row is asked again every 5
+// minutes from then, not at every check (own-pages.ts; the owner, 12-19).
+const everyCycle = () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const t = nextStart()
+    let n = 0
+    return () => vi.setSystemTime(t + n++ * INTERVAL_DEFAULT * 60 * 1000)
+}
+// Of the checks from the first that fail, those that ask a failing tab: the
+// first 5, then every fifth
+const askedOf = checks => Math.min(checks, 5) + Math.max(0, Math.floor((checks - 5) / 5))
+
+describe("the own pages' refused reads, every check", () => {
+    it('write a line when they start, when their reason changes and when a read comes back', async () => {
+        const tick = everyCycle()
+        try {
+            signedIn()
+            __resetStorage(
+                { options: {}, user_subscriptions: {}, other_subscriptions: {} },
+                { last_logged_in_user: 'alice' },
+            )
+            let answer = () => res(403, '<html>forbidden</html>', 'text/html')
+            vi.stubGlobal('fetch', async () => answer())
+            const check = () => {
+                tick()
+                return readOwnPages({
+                    user: 'alice',
+                    reads: 0,
+                    counting: new Set(),
+                    records: {},
+                    stillGo: async () => true,
+                })
+            }
+            for (let i = 0; i < 3 * CYCLES; i++) await check()
+            answer = () => res(404, '')
+            for (let i = 0; i < CYCLES; i++) await check()
+            // The person's own tab, read as them, and empty
+            answer = () =>
+                res(
+                    200,
+                    '<html><body><shreddit-app user-logged-in="true" logged-in-user-id="t2_a1">' +
+                        '<shreddit-app-attrs logged-in-username="alice"></shreddit-app-attrs>' +
+                        '<shreddit-feed><div id="empty-feed-content"></div></shreddit-feed></shreddit-app></body></html>',
+                    'text/html',
+                )
+            for (let i = 0; i < 3 * CYCLES; i++) await check()
+            // A check that asks neither tab, both paced, counts no failure
+            const refused = askedOf(3 * CYCLES)
+            const failed = askedOf(4 * CYCLES)
+            expect((await savedLines()).filter(line => /own pages( refused|: read again)/.test(line))).toEqual([
+                '[reveddit] own pages refused (403); failed checks in a row: 1',
+                `[reveddit] own pages refused (404); failed checks in a row: ${refused + 1}`,
+                `[reveddit] own pages: read again after ${failed} failed checks in a row`,
+            ])
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})
+
+// One of those tabs refused at every check while the other is read: the
+// other kind goes on being checked, and the saved log gets a line as the
+// tab's failures start, as its warning comes, and as it's read again
+// (lookup-status.ts recordOwnTabOutcome)
+describe('one own tab refused at every check while the other is read', () => {
+    it('writes a line as its failures start, as its warning comes, and as it is read again', async () => {
+        signedIn()
+        __resetStorage(
+            { options: {}, user_subscriptions: {}, other_subscriptions: {} },
+            { last_logged_in_user: 'alice' },
+        )
+        const empty = () =>
+            res(
+                200,
+                '<html><body><shreddit-app user-logged-in="true" logged-in-user-id="t2_a1">' +
+                    '<shreddit-app-attrs logged-in-username="alice"></shreddit-app-attrs>' +
+                    '<shreddit-feed><div id="empty-feed-content"></div></shreddit-feed></shreddit-app></body></html>',
+                'text/html',
+            )
+        let comments = () => res(403, '<html>forbidden</html>', 'text/html')
+        vi.stubGlobal('fetch', async url => (String(url).includes('/comments/') ? comments() : empty()))
+        const tick = everyCycle()
+        try {
+            const check = () => {
+                tick()
+                return readOwnPages({
+                    user: 'alice',
+                    reads: 0,
+                    counting: new Set(),
+                    records: {},
+                    stillGo: async () => true,
+                })
+            }
+            for (let i = 0; i < 3 * CYCLES; i++) await check()
+            comments = empty
+            for (let i = 0; i < CYCLES; i++) await check()
+            expect((await savedLines()).filter(line => line.includes('own pages: the comments tab'))).toEqual([
+                '[reveddit] own pages: the comments tab failed (403); failed reads of it in a row: 1',
+                '[reveddit] own pages: the comments tab failed (403); failed reads of it in a row: 5',
+                `[reveddit] own pages: the comments tab read again after ${askedOf(3 * CYCLES)} failed reads in a row`,
+            ])
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})
+
+// While Reddit refuses the second account's JSON, its older pages are read
+// every 10 minutes (viewer-lookup.ts), and its saved cookies may have them
+// refused for days. The saved log gets a line as the refusals start, as their
+// reason changes, and as they're read again.
+describe("the second account's older pages refused at each read of them", () => {
+    it('write a line as the refusals start and as they are read again', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        try {
+            const t = nextStart()
+            vi.setSystemTime(t)
+            const viewer = {
+                name: 'bob',
+                token: 'ef'.repeat(16),
+                cookies: [toStoredCookie(cookie('reddit_session', 'B1'))],
+            }
+            __resetStorage(
+                { options: {}, user_subscriptions: {}, other_subscriptions: {} },
+                {
+                    [VIEWER_KEY]: { ...viewer, connectedAt: 1 },
+                    capability_rest: { viewer_json: { refusals: 9, until: t + 7 * 24 * 3600 * 1000, since: t } },
+                },
+            )
+            const card = profileComment('t1_new', { author: 'alice', reader: 't2_b1' })
+            const first = res(
+                200,
+                '<html><body><shreddit-app user-logged-in="true" logged-in-user-id="t2_b1">' +
+                    '<shreddit-app-attrs logged-in-username="bob"></shreddit-app-attrs>' +
+                    `${profileFeed([card], { after: btoa('t1_new') })}</shreddit-app></body></html>`,
+                'text/html',
+            )
+            let batch = () => res(403, 'network security', 'text/html')
+            vi.stubGlobal('fetch', async url =>
+                String(url).includes('/svc/shreddit/profiles/') ? batch() : first.clone(),
+            )
+            const meta = { t1_new: { link_id: 't3_abc123' }, t1_0ld: { link_id: 't3_abc123' } }
+            for (let m = 0; m < 6 * CYCLES; m++) {
+                vi.setSystemTime(t + m * 60 * 1000)
+                await lookupItemsByID(['t1_new', 't1_0ld'], 'alice', meta)
+            }
+            batch = () => res(200, '<faceplate-batch></faceplate-batch>', 'text/html')
+            for (let m = 6 * CYCLES; m < 8 * CYCLES; m++) {
+                vi.setSystemTime(t + m * 60 * 1000)
+                await lookupItemsByID(['t1_new', 't1_0ld'], 'alice', meta)
+            }
+            expect((await savedLines()).filter(line => line.includes('its older pages'))).toEqual([
+                '[reveddit] second account: its older pages stopped: www.reddit.com refused the page: block page',
+                '[reveddit] second account: its older pages read again',
+            ])
+        } finally {
+            vi.useRealTimers()
+        }
     })
 })
 

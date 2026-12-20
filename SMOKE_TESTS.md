@@ -54,6 +54,8 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Theme: "Match your system", "Dark" and "Light" change this page at once, and the popup's
 - [ ] Troubleshooting: "Check now" says a check started, "Report a problem ↗" opens GitHub's form and leaves Options open, "Copy the log" copies, and its two choices apply to that copy only
 - [ ] A paused setting: run `chrome.storage.local.set({ dev_disable_collapse_check: true })` in the background's console, and "Collapsed for others" shows "Paused for now while Reveddit looks into a change on Reddit. It comes back by itself."; `false` takes it away
+- [ ] Checking's card "When Reddit stops answering the usual way": "Your posts and comments" says "Checked the usual way" and "Second account" says "Not connected" or "Reads the usual way"; with no second account, "Check older posts and comments too" is dimmed with "Needs a second account." and "Connect one", which lands on the second account. At 5 minutes or more between checks, "Pick up new posts and comments within a check or two" is dimmed with why; under 5, its hint gives the minutes and MB a day each way. Both switches change the popup's lines, and the other way round
+- [ ] While Reddit isn't answering the usual way (`chrome.storage.local.set({ dev_own_list_pages: 'on' })` in the background's console, then a check): the first line says "Checked through your profile page since" a time, in yellow, and a dot shows beside "Checking" in the sidebar; `chrome.storage.local.remove('dev_own_list_pages')` and a check take both away. With a choice on, `'off'` instead shows the paused line under it
 
 ---
 
