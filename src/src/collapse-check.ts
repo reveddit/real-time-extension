@@ -12,16 +12,14 @@
 import browser from 'webextension-polyfill'
 import { isComment, RedditItem } from './common'
 import { dlog } from './diaglog'
-import { MECHANISM_COLLAPSE_CHECK } from './news'
 import { oneAtATime } from './one-at-a-time'
 import { isRateLimitError } from './parse_html/common'
 import { buildNewestPartialUrl, CollapseRead, FetchHtml, readCollapses } from './parse_html/new'
-import { extraReadsWait, failedStatus, isMechanismDisabled, readLocal } from './request-gates'
+import { isCollapseCheckOff as isOff } from './remote-pauses'
+import { extraReadsWait, failedStatus, readLocal } from './request-gates'
 import { getCollapseStatus } from './storage'
 
 export const COLLAPSE_CHECKS_KEY = 'collapse_checks'
-// chrome.storage.local.set({ dev_disable_collapse_check: true })  // or false
-const DEV_DISABLE_COLLAPSE_CHECK_KEY = 'dev_disable_collapse_check'
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
@@ -152,8 +150,6 @@ const pageOf = (item: RedditItem): { url: string; at: string } | null => {
     const url = buildNewestPartialUrl(String(item.permalink || ''), at)
     return url ? { url, at } : null
 }
-
-const isOff = () => isMechanismDisabled(DEV_DISABLE_COLLAPSE_CHECK_KEY, MECHANISM_COLLAPSE_CHECK, false)
 
 // Whether this check may leave out its login check for a thread page
 export const isThreadReadDue = async (user: string, options: Record<string, any>): Promise<boolean> => {

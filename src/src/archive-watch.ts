@@ -32,8 +32,8 @@ import { consoleOnly, dlog } from './diaglog'
 import { BLOCK_PAGE_ERROR, FetchJson, ViewerListing, walkListing } from './viewer-lookup'
 import { isViewerConnecting } from './viewer'
 import { isCycleInFlight } from './monitoring'
-import { MECHANISM_ARCHIVE_WATCH } from './news'
-import { extraCap, extraReadsWait, isFresh, isMechanismDisabled, noteRateLimited, readLocal } from './request-gates'
+import { isArchiveWatchOff as isOff } from './remote-pauses'
+import { extraCap, extraReadsWait, isFresh, noteRateLimited, readLocal } from './request-gates'
 import { messageRedditTabs } from './www-fetcher'
 import {
     ARCHIVE_CHANGED,
@@ -496,7 +496,6 @@ const LONGEST_WAIT_MS = 6 * HOUR_MS
 const EARLY_MS = MINUTE_MS
 // Reads in a row that can't be judged, which pause the person
 const UNJUDGED_PAUSE = 4
-const DEV_DISABLE_ARCHIVE_WATCH_KEY = 'dev_disable_archive_watch'
 
 // Chrome's incognito copy, whose storage is this one's: it sets no alarm and
 // reads no one
@@ -872,8 +871,6 @@ export const watchRound = async (): Promise<void> => {
         rounding = false
     }
 }
-
-const isOff = () => isMechanismDisabled(DEV_DISABLE_ARCHIVE_WATCH_KEY, MECHANISM_ARCHIVE_WATCH, false)
 
 const round = async () => {
     const now = Date.now()

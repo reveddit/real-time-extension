@@ -21,12 +21,8 @@ import { getFullIDsFromPath, getFullIDsFromURL, isOtherIdentity, isTitleStandIn 
 import { messageRedditTabs } from './www-fetcher'
 import { workerSession, isFresh } from './logged-in-fetch'
 import { extraReadsWait, extrasHalved, isMechanismDisabled, readLocal } from './request-gates'
-import {
-    MECHANISM_ARCHIVE_FILL,
-    MECHANISM_ARCHIVE_CHECK,
-    MECHANISM_ARCHIVE_LISTING,
-    MECHANISM_ARCHIVE_PROFILES,
-} from './news'
+import { MECHANISM_ARCHIVE_FILL, MECHANISM_ARCHIVE_CHECK, MECHANISM_ARCHIVE_LISTING } from './news'
+import { isArchiveProfilesOff } from './remote-pauses'
 import { dlog } from './diaglog'
 import {
     ARCHIVE_SETTINGS_KEY,
@@ -179,7 +175,6 @@ export const ASKED_PER_MINUTE = 60
 const DEV_DISABLE_ARCHIVE_FILL_KEY = 'dev_disable_archive_fill'
 const DEV_DISABLE_ARCHIVE_CHECK_KEY = 'dev_disable_archive_check'
 const DEV_DISABLE_ARCHIVE_LISTING_KEY = 'dev_disable_archive_listing'
-const DEV_DISABLE_ARCHIVE_PROFILES_KEY = 'dev_disable_archive_profiles'
 const PRUNED_AT_KEY = 'personal_archive_pruned_at'
 const ROOM_MADE_KEY = 'personal_archive_room_made'
 const PRUNE_WRITES_KEY = 'personal_archive_prune_writes'
@@ -1549,7 +1544,7 @@ const isMe = async (name: string) => {
 // remote switch off
 const profileKept = async (owner: string, settingsNow: ArchiveSettings) => {
     if (!settingsNow.on || (await isMe(owner))) return false
-    if (await isMechanismDisabled(DEV_DISABLE_ARCHIVE_PROFILES_KEY, MECHANISM_ARCHIVE_PROFILES, false)) return false
+    if (await isArchiveProfilesOff()) return false
     const watched = watchedNamed(await readWatched(), owner)
     return !watched?.paused && (settingsNow.profiles || !!watched)
 }
