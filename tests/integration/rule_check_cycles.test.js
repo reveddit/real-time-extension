@@ -33,6 +33,7 @@ import { _wwwRouteTiming } from '../../src/src/www-fetcher'
 import { watchRound } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { commentPage } from '../reddit-markup.js'
+import { OWN_LIST_REFUSALS_KEY } from '../../src/src/own-pages'
 
 const { checks, nextCheck } = vi.hoisted(() => ({ checks: [], nextCheck: { arm: null } }))
 
@@ -320,6 +321,13 @@ const phases = [
         arm: () => holdRead('rate_limit_until'),
     },
     {
+        // Whether the person's own list comes as JSON or from their profile
+        // pages, or a page decides (own-pages.ts ownListRoute), which a check
+        // asks once it's marked running
+        name: 'its choice of where the own list comes from',
+        arm: () => holdRead(OWN_LIST_REFUSALS_KEY),
+    },
+    {
         name: 'its jitter',
         onlyFor: trigger => trigger.jitters,
         // 9 s, past an install's 3 s
@@ -416,6 +424,11 @@ const failures = [
     {
         name: 'its read of the synced data fails',
         arm: () => failSyncedRead(),
+    },
+    {
+        // Taken as the JSON, as before
+        name: 'its choice of where the own list comes from fails to read storage',
+        arm: () => failRead(OWN_LIST_REFUSALS_KEY),
     },
 ]
 

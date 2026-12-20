@@ -31,6 +31,7 @@ import { keepComments, showCopies } from '../../src/src/archive-store'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { WATCH_ALARM } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
+import { CAPABILITY_REST_KEY } from '../../src/src/news'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -162,6 +163,18 @@ const ROWS = [
     {
         name: 'the monitoring alarm',
         drive: () => fire('onAlarm', { name: ALARM_NAME }),
+        check: async () => expect(await savedLog()).toContain(SKIPPED),
+    },
+    {
+        // Reddit refusing the person's own list as JSON: the check reads their
+        // profile pages in its place (own-pages.ts)
+        name: 'the monitoring alarm, while the own list comes from the profile pages',
+        drive: () => {
+            __getLocalStorage()[CAPABILITY_REST_KEY] = {
+                own_json: { refusals: 1, until: Date.now() + 60 * 60 * 1000, since: Date.now() },
+            }
+            fire('onAlarm', { name: ALARM_NAME })
+        },
         check: async () => expect(await savedLog()).toContain(SKIPPED),
     },
     {

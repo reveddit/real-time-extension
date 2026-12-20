@@ -41,9 +41,18 @@ export interface AuthItemMeta {
     // cached 'removed' or 'held' isn't reused: its page is read again, and a
     // read that decides nothing is cached as 'unknown', paced like any other
     confirming?: boolean
+    // For a recorded removal, when it was recorded, or a later change to the
+    // item such as a lock (its record's o, in seconds). A cached 'live' from
+    // before then knows nothing of the removal (page-verify.ts
+    // isLiveFromBeforeRemoval). Unknown while removals go untracked.
+    removal_recorded_utc?: number
     // Who the author's own view says wrote it: whoever the browser is signed
     // in as, even when login detection fell back to the cached username
     author?: string
+    // A comment read on the person's own profile page, where nothing shows
+    // whether it's NSFW, quarantined or private (own-pages.ts jsonItem): it
+    // says nothing of whether an empty profile means a shadowban
+    class_unknown?: boolean
 }
 
 export type AuthItemsMeta = Record<string, AuthItemMeta>
@@ -78,6 +87,86 @@ export const isYoungPost = (meta: AuthItemMeta | undefined): boolean =>
 export const isCovered = (id: string, coverage: { t1: number; t3: number }): boolean => {
     const value = fullnameValue(id)
     return Number.isFinite(value) && value >= (id.startsWith('t3_') ? coverage.t3 : coverage.t1)
+}
+
+// What a read of a profile's older pages listed, kept for the checks after it:
+// when, every item it listed, and how far down each tab it got (requests.ts
+// for the logged-out view, viewer-lookup.ts for the second account's pages).
+// bands: of a kind read further down in turns (the second account's pages,
+// the person's choice), the values of the ids it covered, from where it got
+// down to up to where it began, the ids being only its own.
+export type Bands = { t1?: [number, number]; t3?: [number, number] }
+export interface OlderRead {
+    t: number
+    ids: string[]
+    coverage: { t1: number; t3: number }
+    bands?: Bands
+}
+
+// Whether a read further down a tab covers an item (OlderRead's bands)
+export const inBand = (id: string, bands: Bands | undefined): boolean => {
+    const band = bands?.[id.startsWith('t3_') ? 't3' : 't1']
+    const value = fullnameValue(id)
+    return !!band && Number.isFinite(value) && value >= band[0] && value < band[1]
+}
+
+// A profile's listing as a check judges items by it: its items, how far down
+// it reaches, the items only an earlier read of the older pages lists, and
+// whether an item would be listed, if the view could see it
+interface Listed {
+    items: Map<string, any>
+    coverage: { t1: number; t3: number }
+}
+export interface ProfileReading<P extends Listed> {
+    profile: P
+    keptOnly: ReadonlySet<string>
+    covers: (id: string) => boolean
+}
+
+export const ownReading = <P extends Listed>(profile: P): ProfileReading<P> => ({
+    profile,
+    keptOnly: new Set(),
+    covers: id => isCovered(id, profile.coverage),
+})
+
+// A check's first pages, with the items past them from the last read of the
+// older pages, and that read's coverage where it went further. A tab the
+// check couldn't read (floor Infinity) leaves its items unjudged, and a kind
+// the last read listed none of (an empty or hidden tab) has nothing to go by.
+// Nor does that read cover an item newer than all it lists: one that newer
+// ones have pushed past the first page since was in reach of neither.
+export const withOlderPages = <P extends Listed>(profile: P, older: OlderRead, author: string): ProfileReading<P> => {
+    const items = new Map(profile.items)
+    const coverage = { ...profile.coverage }
+    const keptOnly = new Set<string>()
+    const newest = { t1: 0, t3: 0 }
+    // A read further down covers just where it went, from where it began, so
+    // an item newer than all it lists is in it if it lies below that start
+    const bands: Bands = {}
+    for (const kind of ['t1', 't3'] as const) {
+        const floor = profile.coverage[kind]
+        const kept = older.ids.filter(id => id.startsWith(`${kind}_`))
+        const band = older.bands?.[kind]
+        if (floor === Infinity || (!kept.length && !band)) continue
+        if (band) bands[kind] = band
+        else {
+            coverage[kind] = Math.min(floor, older.coverage[kind])
+            newest[kind] = Math.max(...kept.map(fullnameValue))
+        }
+        for (const id of kept) {
+            if (fullnameValue(id) >= floor) continue
+            items.set(id, { name: id, author })
+            keptOnly.add(id)
+        }
+    }
+    return {
+        profile: { ...profile, items, coverage },
+        keptOnly,
+        covers: id =>
+            isCovered(id, profile.coverage) ||
+            inBand(id, bands) ||
+            (isCovered(id, coverage) && fullnameValue(id) <= newest[id.startsWith('t3_') ? 't3' : 't1']),
+    }
 }
 
 // Why the public view can't judge an item, '' when it can
@@ -392,6 +481,50 @@ const unreadableTabWarning = async (): Promise<string | null> => {
     return null
 }
 
+// The person's own profile tabs, read with their login while Reddit refuses
+// their list as JSON (own-pages.ts): reads of one tab in a row that failed.
+// The other kind goes on being checked, and so do this kind's items already
+// on the list, but its new ones aren't picked up, which its warning says once
+// it keeps failing (the owner, 12-19). Kept at the end of a pass like the
+// unreadable tabs' warnings. The saved log gets a line as the failures start,
+// as the warning comes, and as the tab is read again.
+const OWN_TAB_FAILING = {
+    comments: { key: 'own_comments_tab_failures', warning: 'own_comments_tab_failing' },
+    submitted: { key: 'own_posts_tab_failures', warning: 'own_posts_tab_failing' },
+} as const
+
+export const recordOwnTabOutcome = async (tab: 'comments' | 'submitted', ok: boolean, why = '') => {
+    const { key, warning } = OWN_TAB_FAILING[tab]
+    const before = ok ? Number(await readLocal(key, 0)) : 0
+    await recordStreak(
+        key,
+        ok,
+        n =>
+            void (
+                (n === 1 || n === STREAK_WARN_AT) &&
+                dlog('feed', `[reveddit] own pages: the ${tab} tab failed (${why}); failed reads of it in a row: ${n}`)
+            ),
+        () => setWarningBadge(warning),
+    )
+    if (before) dlog('feed', `[reveddit] own pages: the ${tab} tab read again after ${before} failed reads in a row`)
+}
+
+// Whether a tab's warning is up, its reads having failed STREAK_WARN_AT times
+// in a row or more: it's asked again at the 5-minute pace from then on
+// (own-pages.ts, the owner, 12-19)
+export const ownTabWarned = (tab: 'comments' | 'submitted'): Promise<boolean> => isStreakLong(OWN_TAB_FAILING[tab].key)
+
+// Back on the JSON, what the tabs counted says nothing
+export const endOwnTabStreaks = () =>
+    browser.storage.local.remove(Object.values(OWN_TAB_FAILING).map(tab => tab.key)).catch(() => {})
+
+const ownTabWarning = async (): Promise<string | null> => {
+    for (const tab of ['comments', 'submitted'] as const) {
+        if (await isStreakLong(OWN_TAB_FAILING[tab].key)) return OWN_TAB_FAILING[tab].warning
+    }
+    return null
+}
+
 // The items the last lookup couldn't judge because nobody logged out can see
 // them (publicViewUncheckedReason), for the copied log's header. Written when
 // the set changes, else every half hour, so the header's time says how
@@ -477,6 +610,20 @@ export const recordViewerOutcome = (ok: boolean, reason = '') =>
         () => setWarningBadge(VIEWER_UNAVAILABLE),
     )
 
+// While the second account rests after Reddit refused its JSON, the logged-out
+// view checks in its place (requests.ts lookupItemsByID). The second account's
+// warning, once its lookups' or its thread reads' failures say so, stays up in
+// place of any the logged-out view raises meanwhile, as it did when resting
+// checks read nothing.
+const viewerWarningDue = async (viewer: ViewerAccount): Promise<boolean> =>
+    (await isStreakLong(VIEWER_FAILURES_KEY)) || (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT
+
+export const keepViewerWarning = async (viewer: ViewerAccount) => {
+    if (await viewerWarningDue(viewer)) {
+        setWarningBadge(VIEWER_UNAVAILABLE)
+    }
+}
+
 // Consecutive cycles whose thread reads as the second account all came back
 // without a verdict (block pages, unreadable answers), warned about like the
 // logged-out view's page checks (recordAbsentVerifyOutcome): a removed comment
@@ -522,30 +669,87 @@ export const recordViewerThreadOutcome = async (
     }
 }
 
+// Lookups in a row through the second account's profile pages (viewer-
+// lookup.ts readPageListings) that left the items past its first pages
+// unread: Reddit refused its older pages, and no read of them in the last 10
+// minutes served; with the person's choice to read further down in turns,
+// also while the last turn further down was refused. As the logged-out
+// view's pagination warning (decision 2, the owner, 12-19), with connecting
+// it again as the advice. Its lookups on its JSON end it. Kept per connected
+// account (its token), so another starts afresh. The saved log gets a line as
+// the warning comes, once: its older pages' own lines say as their refusals
+// start and as they're read again (viewer-lookup.ts).
+export const VIEWER_PAGINATION_UNAVAILABLE = 'viewer_pagination_unavailable'
+export const VIEWER_PAGINATION_KEY = 'viewer_pagination_consecutive_shortfalls'
+
+const viewerPaginationShortfalls = async (viewer: ViewerAccount): Promise<number> => {
+    const stored: any = await readLocal(VIEWER_PAGINATION_KEY, null)
+    return stored?.token === viewer.token ? Number(stored.failures) || 0 : 0
+}
+
+export const recordViewerPaginationOutcome = async (viewer: ViewerAccount, unread: boolean) => {
+    try {
+        const before = await viewerPaginationShortfalls(viewer)
+        if (!unread) {
+            if (before) await browser.storage.local.remove(VIEWER_PAGINATION_KEY)
+            return
+        }
+        const failures = before + 1
+        await browser.storage.local.set({ [VIEWER_PAGINATION_KEY]: { token: viewer.token, failures } })
+        if (failures === STREAK_WARN_AT) {
+            dlogSummary(
+                'feed',
+                `[reveddit] second account: the profile's older pages went unread in ${failures} lookups in a row; its warning is up`,
+            )
+        }
+        if (failures >= STREAK_WARN_AT) {
+            setWarningBadge(VIEWER_PAGINATION_UNAVAILABLE)
+        }
+    } catch {
+        /* ignored */
+    }
+}
+
 // Which view last checked each user's items (lookupItemsByID),
 // so the pass's end keeps that view's warnings (lookupWarningToKeep)
 export const viewerCheckedLast = new Map<string, boolean>()
+
+// The users whose items the logged-out view last checked in place of a
+// resting second account (keepViewerWarning)
+export const viewerRestingFor = new Set<string>()
 
 // Warnings about part of the check. A cycle that read nothing takes over from
 // them (recordCheckOutcome), and the next pass puts back the one still true.
 const PARTIAL_WARNINGS = new Set<string>([
     VIEWER_UNAVAILABLE,
+    VIEWER_PAGINATION_UNAVAILABLE,
     ABSENT_VERIFY_UNAVAILABLE,
     PROFILE_PAGINATION_UNAVAILABLE,
     TAB_UNREADABLE.t1.warning,
     TAB_UNREADABLE.t3.warning,
+    OWN_TAB_FAILING.comments.warning,
+    OWN_TAB_FAILING.submitted.warning,
 ])
 
 // The warning a processed monitoring pass keeps, though a pass otherwise
 // clears error_status: the outage of a check a pass completes without, which
 // only that check's own recovery ends. With a second account checking, that's
 // its thread reads; in the logged-out view, an unreadable tab, page checks
-// and pagination.
-export const lookupWarningToKeep = async (username: string): Promise<string | null> => {
+// and pagination. When the logged-out view checked in place of a resting
+// second account, that account's own warning comes first (keepViewerWarning).
+// After the view's, one of the person's own tabs failing on the pages.
+export const lookupWarningToKeep = async (username: string): Promise<string | null> =>
+    (await viewWarningToKeep(username)) ?? (await ownTabWarning())
+
+const viewWarningToKeep = async (username: string): Promise<string | null> => {
     const viewer = await getViewer()
     const viaViewer = viewerCheckedLast.get(username.toLowerCase()) ?? !isSignedInViewer(viewer?.name || '', username)
     if (viewer && viaViewer) {
-        return (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT ? VIEWER_UNAVAILABLE : null
+        if ((await viewerThreadFailures(viewer)) >= STREAK_WARN_AT) return VIEWER_UNAVAILABLE
+        return (await viewerPaginationShortfalls(viewer)) >= STREAK_WARN_AT ? VIEWER_PAGINATION_UNAVAILABLE : null
+    }
+    if (viewer && viewerRestingFor.has(username.toLowerCase()) && (await viewerWarningDue(viewer))) {
+        return VIEWER_UNAVAILABLE
     }
     const tabWarning = await unreadableTabWarning()
     if (tabWarning) {

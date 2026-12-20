@@ -40,8 +40,10 @@ export const recordLoginDetectOutcome = (indeterminate: boolean) =>
     )
 
 // The logged-in user's own listing, read with their login, which is put back
-// first if the browser lost it
-export const lookupItemsByLoggedInUserWithAuth = () =>
+// first if the browser lost it. flag: what a failed read's status sets off, a
+// 429's backoff and a 403's warning; the JSON tried from the profile pages
+// (own-pages.ts tryOwnJson) keeps the backoff and no warning.
+export const lookupItemsByLoggedInUserWithAuth = (flag: (error: Error) => void = flagIfRateLimited) =>
     rehydrateStoredRedditCookies().then(() => {
         const url = `https://www.reddit.com/user/me.json${OWN_LISTING_QUERY}`
         // The body too: one that stalls would hold up the cycle
@@ -65,7 +67,7 @@ export const lookupItemsByLoggedInUserWithAuth = () =>
                     throw new Error('Invalid data format from www.reddit.com')
                 }),
         ).catch(error => {
-            flagIfRateLimited(error)
+            flag(error)
             throw error
         })
     })

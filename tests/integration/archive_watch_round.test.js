@@ -374,6 +374,22 @@ describe('a round', () => {
         expect(await local(VIEWER_IDENTITY_KEY)).toMatchObject({ token: TOKEN, result: 'signed_out' })
     })
 
+    // Watching reads its JSON, unlike a check of a kept copy, which reads its
+    // pages then (archive_check.test.js; decision 3, the owner, 12-19)
+    it('reads with the person’s login while Reddit refuses the second account’s JSON, though its pages said who it is', async () => {
+        signIn()
+        await connect()
+        await browserMock.storage.local.set({
+            capability_rest: { viewer_json: { refusals: 1, until: Date.now() + 15 * MINUTE, since: Date.now() } },
+        })
+        await watching([{ name: 'someone', since: Date.now() - DAY, blockReadAt: Date.now() }])
+        await watchRound()
+        expect(reads()).toEqual([
+            ['login', 'someone/comments'],
+            ['login', 'someone/submitted'],
+        ])
+    })
+
     it('reads with the person’s login while the second account rests, and no one while the login rests too', async () => {
         signIn()
         await connect()

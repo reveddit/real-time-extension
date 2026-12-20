@@ -272,6 +272,30 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
         )
     })
 
+    // While Reddit refuses the person's own list as JSON, one of their own
+    // profile tabs keeps failing and the other is read (own-pages.ts, the
+    // owner's decision of 12-19): which kind's new ones aren't picked up, and
+    // what's still checked, with nothing to open or connect
+    it.each([
+        ['own_comments_tab_failing', 'comments', 'posts'],
+        ['own_posts_tab_failing', 'posts', 'comments'],
+    ])("%s: names the kind whose new ones aren't picked up, plainly, and offers nothing", async (status, what, other) => {
+        const document = await warning(status, { tabs: [WWW_TAB] })
+        await vi.waitFor(async () =>
+            expect((await warningIn(document)).text).toBe(
+                `⚠ The extension can't read the ${what} on your Reddit profile page right now, so new ${what} aren't ` +
+                    `being picked up. Your ${other}, and ${what} already on your list, are still checked. ` +
+                    'If it keeps up, use “report a problem” below.',
+            ),
+        )
+        expect((await warningIn(document)).buttons).toEqual([])
+        expect((await warningIn(document)).text).not.toMatch(/JSON|API|HTML|—/)
+        // Neither while signed in to Reddit as a second account, as it offers none
+        const viewer_account = { name: 'Someone', token: 'ab'.repeat(16), cookies: [], connectedAt: Date.now() }
+        const { document: asViewer } = await openPopup({ local: { ...local(status), viewer_account } })
+        await vi.waitFor(async () => expect((await warningIn(asViewer)).text).toContain(`new ${what} aren't`))
+    })
+
     // Reddit signed in to the second account itself has that account's items
     // checked logged out, so connecting a second account would lead nowhere
     it.each([
@@ -747,6 +771,41 @@ describe('a warning about checks', () => {
         await vi.waitFor(() => expect(warning() && news()).toBeTruthy())
         expect(all().indexOf(warning())).toBeLessThan(all().indexOf(news()))
     })
+
+    // While Reddit refuses its usual answers (PLAN-IF-JSON-CLOSES-2026-12.md),
+    // the backup's own warnings come first too, and its quiet lines about the
+    // profile pages, which aren't warnings, after them
+    it.each([
+        'own_comments_tab_failing',
+        'own_posts_tab_failing',
+        'viewer_pagination_unavailable',
+        'viewer_unavailable',
+    ])('%s comes first, above the quiet lines about the profile pages', async error_status => {
+        const token = 'ab'.repeat(16)
+        const local = {
+            error_status,
+            last_logged_in_user: 'someone',
+            own_list_on_pages: { since: 1 },
+            viewer_account: { name: 'Second', token, cookies: [], connectedAt: 1 },
+            viewer_pages: { token, view: 'pages', since: 1, beyond: { user: 'someone', t: 1 } },
+        }
+        const { document } = await openPopup({ sync: { options: { interval: 1 } }, local })
+        const all = () => Array.from(document.querySelectorAll('*'))
+        const startingWith = words =>
+            all()
+                .filter(element => element.textContent.startsWith(words))
+                .at(-1)
+        const warning = () => startingWith('⚠')
+        const pagesLine = () =>
+            startingWith('Your posts and comments are being checked through your Reddit profile page')
+        const olderLine = () => startingWith("Some of your older posts and comments aren't being checked right now.")
+        await vi.waitFor(() => expect(warning() && pagesLine() && olderLine()).toBeTruthy())
+        expect(all().indexOf(warning())).toBeLessThan(all().indexOf(pagesLine()))
+        expect(all().indexOf(warning())).toBeLessThan(all().indexOf(olderLine()))
+        // Neither quiet line is a warning
+        expect(pagesLine().textContent).not.toContain('⚠')
+        expect(olderLine().textContent).not.toContain('⚠')
+    })
 })
 
 // The personal archive is off until the person turns it on: the popup asks
@@ -940,5 +999,332 @@ describe('the update notice', () => {
         const { document } = await openPopup({ local, fakes: installed('development') })
         await settled()
         expect(notice(document)).toBeUndefined()
+    })
+})
+
+// Steps 5 and 7 of PLAN-IF-JSON-CLOSES-2026-12.md: while Reddit refuses the
+// person's own list as JSON, one quiet line says the checks go through their
+// profile page and how often new ones are picked up, with no warning and no
+// badge; its info icon says what that costs and offers the faster choice
+// (decisions 5 and 7, 12-19)
+describe('the line while your posts and comments are checked through your profile page', () => {
+    const LINE =
+        "Your posts and comments are being checked through your Reddit profile page, because Reddit isn't answering the usual way."
+    const ON_PAGES = { own_list_on_pages: { since: 1 }, last_logged_in_user: 'someone' }
+    // The innermost element whose words start with the line's
+    const line = document =>
+        [...document.querySelectorAll('div')].filter(div => div.textContent.startsWith(LINE)).at(-1)
+    const info = document => line(document)?.querySelector('button')
+    const open = async (options, local = ON_PAGES) => {
+        const page = await openPopup({ sync: { options: { interval: 1, ...options } }, local })
+        await vi.waitFor(() => expect(line(page.document)).toBeTruthy())
+        return page
+    }
+
+    it('says how often new ones are picked up, about every 5 minutes by default, with no warning', async () => {
+        const { document } = await open({})
+        expect(line(document).textContent).toBe(`${LINE} New ones are picked up about every 5 minutes. ⓘ`)
+        expect((await warningIn(document)).text).toBeUndefined()
+        expect(document.body.textContent).not.toMatch(/JSON|API|HTML|—/)
+    })
+
+    it('its info says what the pace costs a removal right after posting, offers every check, and what that costs', async () => {
+        const { document, window, __getSyncStorage, __getLocalStorage } = await open({})
+        expect(info(document).getAttribute('aria-expanded')).toBe('false')
+        // Its hover gives the words that say what the pace means
+        expect(info(document).getAttribute('title')).toBe(
+            'Removals of posts and comments already on your list are still noticed at every check. ' +
+                'New ones join the list about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
+        )
+        info(document).click()
+        await vi.waitFor(() => expect(info(document).getAttribute('aria-expanded')).toBe('true'))
+        const text = line(document).textContent
+        expect(text).toContain('a removal right after you post can take up to about 6 minutes to show')
+        expect(text).toContain('Pick up new ones within a check or two')
+        expect(text).toContain(
+            'Picking up new ones within a check or two reads more from Reddit, as many pages a check as before Reddit stopped ' +
+                'answering the usual way, and downloads about 290 MB a day instead of about 58 MB.',
+        )
+        expect(text).not.toMatch(/JSON|API|HTML|—/)
+        // Chosen here, kept in this browser, and the synced options left to the options page
+        const box = line(document).querySelector('input[type="checkbox"]')
+        expect(box.checked).toBe(false)
+        // A tick, as a browser makes one: the box checked, then its click
+        box.checked = true
+        box.dispatchEvent(new window.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(__getLocalStorage().own_pages_every_check).toBe(true))
+        expect(__getSyncStorage().options).toEqual({ interval: 1 })
+        await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up within a check or two.'))
+    })
+
+    it('changes the box at once, before the browser has written it', async () => {
+        let written
+        const { document, window, __getLocalStorage } = await openPopup({
+            sync: { options: { interval: 1 } },
+            local: ON_PAGES,
+            fakes: async () => {
+                const { default: browser } = await import('../mocks/webextension-polyfill.js')
+                const set = browser.storage.local.set.bind(browser.storage.local)
+                browser.storage.local.set = values => new Promise(resolve => (written = () => resolve(set(values))))
+            },
+        })
+        await vi.waitFor(() => expect(line(document)).toBeTruthy())
+        info(document).click()
+        await vi.waitFor(() => expect(line(document).querySelector('input[type="checkbox"]')).toBeTruthy())
+        const box = () => line(document).querySelector('input[type="checkbox"]')
+        box().checked = true
+        box().dispatchEvent(new window.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(written).toBeTypeOf('function'))
+        expect(box().checked).toBe(true)
+        expect(line(document).textContent).toContain('New ones are picked up within a check or two.')
+        written()
+        await vi.waitFor(() => expect(__getLocalStorage().own_pages_every_check).toBe(true))
+        expect(box().checked).toBe(true)
+    })
+
+    it('changes the box at once, and back where the browser refuses the write', async () => {
+        const { document, window, __getLocalStorage } = await openPopup({
+            sync: { options: { interval: 1 } },
+            local: ON_PAGES,
+            fakes: async () => {
+                const { default: browser } = await import('../mocks/webextension-polyfill.js')
+                browser.storage.local.set = async () => {
+                    throw new Error('QUOTA_BYTES quota exceeded')
+                }
+            },
+        })
+        await vi.waitFor(() => expect(line(document)).toBeTruthy())
+        info(document).click()
+        await vi.waitFor(() => expect(line(document).querySelector('input[type="checkbox"]')).toBeTruthy())
+        const box = () => line(document).querySelector('input[type="checkbox"]')
+        box().checked = true
+        box().dispatchEvent(new window.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(box().checked).toBe(false))
+        expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.')
+        expect(__getLocalStorage().own_pages_every_check).toBeUndefined()
+    })
+
+    it('says within a check or two once that is chosen, with its cost at the interval chosen', async () => {
+        const { document } = await open({ interval: 2 }, { ...ON_PAGES, own_pages_every_check: true })
+        expect(line(document).textContent).toContain('New ones are picked up within a check or two.')
+        info(document).click()
+        await vi.waitFor(() =>
+            expect(line(document).textContent).toContain('new ones join the list within a check or two'),
+        )
+        // Checks 2 minutes apart: every check against every 6 minutes
+        expect(line(document).textContent).toContain('downloads about 140 MB a day instead of about 48 MB')
+        expect(line(document).querySelector('input[type="checkbox"]').checked).toBe(true)
+    })
+
+    // One kind can wait a check past its refresh while the other's comes
+    // first (review 2's M5), so the longest a new one waits is a check more
+    it('at checks 2 minutes apart, says about every 6 minutes, and up to about 8 for a removal right after posting', async () => {
+        const { document } = await open({ interval: 2 })
+        expect(line(document).textContent).toContain('New ones are picked up about every 6 minutes.')
+        expect(info(document).getAttribute('title')).toContain(
+            'New ones join the list about every 6 minutes, so a removal right after you post can take up to about 8 minutes to show.',
+        )
+    })
+
+    it('says within a check or two, with no choice, when checks are 5 minutes or more apart', async () => {
+        const { document } = await open({ interval: 5 })
+        expect(line(document).textContent).toContain('New ones are picked up within a check or two.')
+        info(document).click()
+        await vi.waitFor(() =>
+            expect(line(document).textContent).toContain(
+                'Your checks are 5 minutes or more apart, so new posts and comments join your list within a check or two.',
+            ),
+        )
+        expect(line(document).querySelector('input')).toBeNull()
+    })
+
+    it('follows a choice made on the options page while open, and takes none from the synced options', async () => {
+        // An option of that name in the synced options, where a draft before kept it, chooses nothing
+        const { document, storageChanged } = await open({ own_pages_every_check: true })
+        expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.')
+        storageChanged({ own_pages_every_check: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up within a check or two.'))
+        storageChanged({ own_pages_every_check: { oldValue: true } }, 'local')
+        await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.'))
+    })
+
+    it('shows no line while the list comes as before, and follows a switch while open', async () => {
+        const { document, storageChanged } = await openPopup({
+            sync: { options: { interval: 1 } },
+            local: { last_logged_in_user: 'someone' },
+        })
+        await vi.waitFor(() => expect(document.body.textContent).toContain('mark all as seen'))
+        expect(line(document)).toBeUndefined()
+        storageChanged({ own_list_on_pages: { newValue: { since: 2 } } }, 'local')
+        await vi.waitFor(() => expect(line(document)).toBeTruthy())
+        storageChanged({ own_list_on_pages: { oldValue: { since: 2 } } }, 'local')
+        await vi.waitFor(() => expect(line(document)).toBeUndefined())
+    })
+})
+
+// The status line under the brand (diag-status.ts): a ⚠ from the first check
+// that read none of the person's items, with words for its hover and screen
+// readers (the owner, 12-19)
+describe('the status line', () => {
+    // The popup's own clock: the time, and the day when it isn't today
+    const noon = Date.now()
+    const time = ms => {
+        const at = new Date(ms)
+        const clock = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        return at.toDateString() === new Date().toDateString()
+            ? clock
+            : `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock}`
+    }
+    const answering = status => () => {
+        chrome.runtime.sendMessage = (message, callback) =>
+            message?.action === 'get-diag-status' ? callback?.(status) : callback?.()
+    }
+    const statusLine = document =>
+        [...document.querySelectorAll('span')].find(span => /^(⚠ )?(last check|checks failing)/.test(span.textContent))
+
+    it('puts a ⚠ before the last check that read your posts and comments, with what it means', async () => {
+        const earlier = noon - 3 * 3600 * 1000
+        const { document } = await openPopup({
+            fakes: answering({ lastCheck: noon / 1000, itemsCheckedAt: earlier, itemsFailingSince: earlier + 60000 }),
+        })
+        await vi.waitFor(() => expect(statusLine(document)).toBeTruthy())
+        const words = `Checks since ${time(earlier)} couldn't read your posts and comments. The extension keeps trying.`
+        expect(statusLine(document).textContent).toBe(`⚠ last check ${time(earlier)}`)
+        expect(statusLine(document).getAttribute('title')).toBe(words)
+        expect(statusLine(document).querySelector('[role="img"]').getAttribute('aria-label')).toBe(words)
+    })
+
+    it('has no ⚠ while checks read them', async () => {
+        const { document } = await openPopup({ fakes: answering({ lastCheck: noon / 1000, itemsCheckedAt: noon }) })
+        await vi.waitFor(() => expect(statusLine(document)).toBeTruthy())
+        expect(statusLine(document).textContent).toBe(`last check ${time(noon)}`)
+        expect(statusLine(document).hasAttribute('title')).toBe(false)
+        expect(statusLine(document).querySelector('[role="img"]')).toBeNull()
+    })
+})
+
+// While Reddit refuses the second account's usual way and it checks through
+// the person's profile pages, it reads three pages a tab. Decision 2 (the
+// owner, 12-19): a warning when Reddit keeps refusing it those pages, as the
+// logged-out view's on a profile's older pages, with connecting it again as
+// the advice. Decisions 4 and 6: a plain line, no warning, when the person
+// has posts or comments older than those pages reach, with a button that has
+// those checked too, in turns, kept in this browser.
+describe("the second account's reads of your profile pages", () => {
+    const TOKEN = 'ab'.repeat(16)
+    const viewer_account = { name: 'Second', token: TOKEN, cookies: [], connectedAt: 1 }
+    const OFF = "Some of your older posts and comments aren't being checked right now."
+    const ON = 'Your older posts and comments are checked too, less often than newer ones.'
+    const reading = (changes = {}) => ({
+        token: TOKEN,
+        view: 'pages',
+        since: 1,
+        beyond: { user: 'someone', t: 1 },
+        ...changes,
+    })
+    const base = { last_logged_in_user: 'Someone', viewer_account }
+    // The innermost element whose words start with the line's, either way
+    const line = document =>
+        [...document.querySelectorAll('div')]
+            .filter(div => div.textContent.startsWith(OFF) || div.textContent.startsWith(ON))
+            .at(-1)
+    const button = document => line(document)?.querySelector('button')
+    const shown = async (local, more = {}) => {
+        const page = await openPopup({ local: { ...base, ...local }, ...more })
+        await vi.waitFor(() => expect(line(page.document)).toBeTruthy())
+        return page
+    }
+
+    it('warns as Reddit keeps refusing it the older pages, with connecting it again as the advice', async () => {
+        const { document } = await openPopup({
+            local: { ...base, error_status: 'viewer_pagination_unavailable', viewer_pages: reading() },
+        })
+        await vi.waitFor(async () =>
+            expect((await warningIn(document)).text).toBe(
+                "⚠ Reddit isn't letting your second account read the older pages of your profile, so removals of your " +
+                    "older posts and comments can't be checked right now. If it keeps up, connect the second account again.",
+            ),
+        )
+        expect((await warningIn(document)).buttons).toEqual([['Connect it again', 'primary']])
+        expect((await warningIn(document)).text).not.toMatch(/JSON|API|HTML|—/)
+        // To the options page's second-account section
+        const connect = [...document.querySelectorAll('button')].find(b => b.textContent === 'Connect it again')
+        connect.click()
+        expect(chrome.tabs.create).toHaveBeenCalledWith({
+            url: expect.stringContaining('src/options.html#second-account'),
+        })
+    })
+
+    it("says plainly, with no warning, when older ones past what it reads aren't checked, and offers to check them too", async () => {
+        const { document } = await shown({ viewer_pages: reading() })
+        expect(line(document).textContent).toBe(`${OFF}Check older ones too`)
+        expect(button(document).textContent).toBe('Check older ones too')
+        expect(line(document).textContent).not.toContain('⚠')
+        expect((await warningIn(document)).text).toBeUndefined()
+        expect(line(document).textContent).not.toMatch(/JSON|API|HTML|—/)
+    })
+
+    it('its button chooses it in this browser, the line saying so, and a second click stops it', async () => {
+        const { document, __getLocalStorage, __getSyncStorage } = await shown({ viewer_pages: reading() })
+        button(document).click()
+        await vi.waitFor(() => expect(__getLocalStorage().viewer_pages_older_too).toBe(true))
+        await vi.waitFor(() => expect(line(document).textContent).toBe(`${ON}Stop checking older ones`))
+        expect(__getSyncStorage().options || {}).not.toHaveProperty('viewer_pages_older_too')
+        button(document).click()
+        await vi.waitFor(() => expect(__getLocalStorage().viewer_pages_older_too).toBe(false))
+        await vi.waitFor(() => expect(line(document).textContent).toBe(`${OFF}Check older ones too`))
+    })
+
+    it('shows what was chosen, and changes back where the browser refuses the write', async () => {
+        const chosen = await shown({ viewer_pages: reading(), viewer_pages_older_too: true })
+        expect(line(chosen.document).textContent).toBe(`${ON}Stop checking older ones`)
+        let refuse
+        const refused = await shown(
+            { viewer_pages: reading() },
+            {
+                fakes: async () => {
+                    const { default: browser } = await import('../mocks/webextension-polyfill.js')
+                    const set = browser.storage.local.set.bind(browser.storage.local)
+                    // The choice's write held till the test refuses it, the others as usual
+                    browser.storage.local.set = values =>
+                        'viewer_pages_older_too' in values
+                            ? new Promise((_, reject) => {
+                                  refuse = () => reject(new Error('QUOTA_BYTES quota exceeded'))
+                              })
+                            : set(values)
+                },
+            },
+        )
+        button(refused.document).click()
+        // At once, before the browser answers
+        await vi.waitFor(() => expect(line(refused.document).textContent).toBe(`${ON}Stop checking older ones`))
+        expect(refuse).toBeTypeOf('function')
+        refuse()
+        await vi.waitFor(() => expect(line(refused.document).textContent).toBe(`${OFF}Check older ones too`))
+        expect(refused.__getLocalStorage().viewer_pages_older_too).toBeUndefined()
+    })
+
+    it.each([
+        ['no second account connected', { viewer_account: undefined, viewer_pages: reading() }],
+        ["another account's reads", { viewer_pages: reading({ token: 'cd'.repeat(16) }) }],
+        ['its usual way back', { viewer_pages: reading({ view: 'json' }) }],
+        ['every item asked about within the pages it reads', { viewer_pages: reading({ beyond: undefined }) }],
+        ["another person's items past them", { viewer_pages: reading({ beyond: { user: 'other', t: 1 } }) }],
+    ])('shows no line with %s', async (_, local) => {
+        const { document } = await openPopup({ local: { ...base, ...local } })
+        await vi.waitFor(() => expect(document.body.textContent).toContain('mark all as seen'))
+        expect(line(document)).toBeUndefined()
+    })
+
+    it('follows its reads and the options page while open', async () => {
+        const { document, storageChanged } = await openPopup({ local: base })
+        await vi.waitFor(() => expect(document.body.textContent).toContain('mark all as seen'))
+        expect(line(document)).toBeUndefined()
+        storageChanged({ viewer_pages: { newValue: reading() } }, 'local')
+        await vi.waitFor(() => expect(line(document).textContent).toBe(`${OFF}Check older ones too`))
+        storageChanged({ viewer_pages_older_too: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(line(document).textContent).toBe(`${ON}Stop checking older ones`))
+        storageChanged({ viewer_pages: { newValue: reading({ view: 'json' }) } }, 'local')
+        await vi.waitFor(() => expect(line(document)).toBeUndefined())
     })
 })

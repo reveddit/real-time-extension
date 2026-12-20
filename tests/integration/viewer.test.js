@@ -8,7 +8,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 
 import {
     startViewerConnect,
@@ -37,7 +37,7 @@ import {
     VIEWER_RULE_ID,
 } from '../../src/src/viewer'
 import { storeRedditCookies } from '../../src/src/reddit-cookies'
-import { lookupItemsByID } from '../../src/src/requests'
+import { lookupItemsByID, getThreadFetcher } from '../../src/src/requests'
 import { _viewerTiming } from '../../src/src/viewer-lookup'
 import {
     lookupWarningToKeep,
@@ -45,10 +45,18 @@ import {
     VIEWER_SIGNED_OUT,
     VIEWER_UNAVAILABLE,
     PROFILE_PUBLICLY_EMPTY,
+    getItemsCheckStatus,
+    recordWwwDetectOutcome,
+    recordUnreadableTabOutcome,
+    recordAbsentVerifyOutcome,
+    recordPaginationOutcome,
 } from '../../src/src/lookup-status'
 import { checkForChanges } from '../../src/src/monitoring'
-import { json, untilAborted, blockPage, refusing } from '../mocks/responses.js'
+import { getUserInit } from '../../src/src/storage'
+import { json, res, untilAborted, blockPage, refusing } from '../mocks/responses.js'
 import { cookie, jar, cookieKey as key, fill, cookiesApi } from '../mocks/cookies.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl } from '../mocks/public-profile.js'
+import { APPROVED } from '../../src/src/common'
 
 const TOKEN = 'ab'.repeat(16)
 const LOGIN_TAB = 42
@@ -237,6 +245,47 @@ describe('connecting a second account', () => {
         __getLocalStorage().error_status = 'login_required'
         await disconnectViewer()
         expect(__getLocalStorage().error_status).toBe('login_required')
+    })
+
+    // The logged-out view's counts say nothing of a second account, which a
+    // rest would hand them to (requests.ts lookupItemsByID). Each is written
+    // here by lookup-status.ts's own function, so a count renamed there can't
+    // be missed.
+    it.each([
+        [
+            'the profile lookup failing with a www.reddit.com tab open',
+            () => recordWwwDetectOutcome(false, { withTab: true }),
+        ],
+        ['the comments tab unreadable', () => recordUnreadableTabOutcome('t1')],
+        ['the posts tab unreadable', () => recordUnreadableTabOutcome('t3')],
+        ['page checks resolving nothing', () => recordAbsentVerifyOutcome(false)],
+        ["the profile's older pages unread", () => recordPaginationOutcome(true)],
+    ])(
+        "a second account connecting ends the logged-out view's count of %s, and leaves its warning to the next check",
+        async (_, fail) => {
+            for (let i = 0; i < 4; i++) await fail()
+            const counts = Object.keys(__getLocalStorage()).filter(name => !name.startsWith('diag_'))
+            expect(counts).not.toEqual([])
+            __getLocalStorage().error_status = 'profile_comments_unreadable'
+            await startViewerConnect('alice')
+            signInAs(SECOND)
+            await finishViewerConnect(async () => 'bob')
+            expect(__getLocalStorage()[VIEWER_KEY]).toMatchObject({ name: 'bob' })
+            for (const name of counts) expect(__getLocalStorage()).not.toHaveProperty(name)
+            expect(__getLocalStorage().error_status).toBe('profile_comments_unreadable')
+        },
+    )
+
+    it("a sign-in that connects nobody, and a second account disconnecting, leave the logged-out view's counts", async () => {
+        __getLocalStorage().comments_tab_unreadable_consecutive = 3
+        __getLocalStorage().www_detect_consecutive_failures = 2
+        await startViewerConnect('alice')
+        signInAs(MAIN)
+        await finishViewerConnect(async () => 'alice')
+        expect(__getLocalStorage()[VIEWER_CONNECT_RESULT_KEY]).toMatchObject({ ok: false, error: 'same_account' })
+        await disconnectViewer()
+        expect(__getLocalStorage().comments_tab_unreadable_consecutive).toBe(3)
+        expect(__getLocalStorage().www_detect_consecutive_failures).toBe(2)
     })
 
     it("signing in to the user's own account again connects nothing", async () => {
@@ -502,7 +551,30 @@ describe('checking the user’s items through the second account', () => {
             throw new Error(`unexpected request: ${url}`)
         }))
     const lookup = (ids, meta = {}) => lookupItemsByID(ids, 'alice', meta)
+    // Its profile pages off, as the remote option viewerPages 'off' has them:
+    // a refusal of its JSON rests the account, the logged-out view checking
+    // meanwhile, as step 6 built it. With them on, step 8's tests below.
+    const pagesOff = () => (__getLocalStorage().dev_viewer_pages = 'off')
     const meta = ids => Object.fromEntries(ids.map(id => [id, { link_id: 't3_post1', created_utc: 1 }]))
+    // The second account's requests from routes, as answer serves them, and the
+    // logged-out view's own (no marker, no cookies) from loggedOutRoutes
+    const answerBoth = (routes, loggedOutRoutes) =>
+        (globalThis.fetch = vi.fn(async (url, init) => {
+            expect(init.credentials).toBe('omit')
+            const viewers = url.includes('rv_viewer=')
+            if (viewers) expect(url).toContain(`rv_viewer=${TOKEN}`)
+            for (const [part, response] of viewers ? routes : loggedOutRoutes) {
+                if (url.includes(part)) return typeof response === 'function' ? response(url) : response
+            }
+            throw new Error(`unexpected request: ${url}`)
+        }))
+    const asViewer = () => globalThis.fetch.mock.calls.filter(([url]) => url.includes('rv_viewer='))
+    const loggedOut = () => globalThis.fetch.mock.calls.filter(([url]) => !url.includes('rv_viewer='))
+    // alice's profile as the logged-out view reads it, with t1_live on it
+    const LOGGED_OUT = [
+        ['/user/alice/comments/', () => res(200, thingIdEl('t1_live'))],
+        ['/user/alice/submitted/', () => res(200, emptyStatePage('posts'))],
+    ]
 
     it('makes the header rule again before each lookup, so a cookie that has expired since stays off', async () => {
         const savedDnr = globalThis.chrome.declarativeNetRequest
@@ -586,6 +658,7 @@ describe('checking the user’s items through the second account', () => {
     it('challenge pages in place of the JSON: the listings rest the account, thread reads stop, no mode is learned', async () => {
         connect()
         __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        pagesOff()
         answer([['/user/alice/comments.json', CHALLENGE]])
         await expect(lookup(['t1_live'])).rejects.toThrow('a page in place of JSON')
         expect(__getLocalStorage().viewer_rest).toMatchObject({ token: TOKEN })
@@ -653,6 +726,8 @@ describe('checking the user’s items through the second account', () => {
         __getLocalStorage().profile_pagination_consecutive_shortfalls = 6
         __getLocalStorage().www_detect_consecutive_failures = 7
         __getLocalStorage().www_detect_tab_failures = 3
+        __getLocalStorage().comments_tab_unreadable_consecutive = 7
+        __getLocalStorage().posts_tab_unreadable_consecutive = 6
         // and an earlier missing-profile reading, which the bridge would keep acting on
         __getLocalStorage().public_profile_unavailable = { user: 'alice', t: Date.now() }
         answer([
@@ -664,6 +739,8 @@ describe('checking the user’s items through the second account', () => {
         expect(__getLocalStorage().profile_pagination_consecutive_shortfalls).toBeUndefined()
         expect(__getLocalStorage().www_detect_consecutive_failures).toBeUndefined()
         expect(__getLocalStorage().www_detect_tab_failures).toBeUndefined()
+        expect(__getLocalStorage().comments_tab_unreadable_consecutive).toBeUndefined()
+        expect(__getLocalStorage().posts_tab_unreadable_consecutive).toBeUndefined()
         expect(__getLocalStorage().public_profile_unavailable).toBeUndefined()
     })
 
@@ -973,6 +1050,110 @@ describe('checking the user’s items through the second account', () => {
         })
     })
 
+    // After a rest, the second account may hold a 'live' from before a removal
+    // the logged-out view recorded meanwhile
+    describe('an item recorded removed, with a live cached before a rest', () => {
+        const threadReads = () =>
+            globalThis.fetch.mock.calls.filter(c => new URL(c[0]).pathname.startsWith('/comments/'))
+        const ago = minutes => Date.now() - minutes * 60 * 1000
+        // As monitoring marks a removal it recorded at a time
+        const recorded = (ids, at) =>
+            Object.fromEntries(
+                ids.map(id => [
+                    id,
+                    { ...meta([id])[id], known_removed: true, removal_recorded_utc: at && Math.floor(at / 1000) },
+                ]),
+            )
+        // By default the second account's rest began 40 minutes ago, and is over
+        const setUp = (restBegan = ago(40)) => {
+            connect()
+            __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+            if (restBegan) __getLocalStorage().viewer_rest = { token: TOKEN, t: restBegan }
+            answer([
+                ['/user/alice/comments.json', listing([])],
+                ['/comments/', thread(null)],
+            ])
+        }
+        const cachedLive = (ids, at = ago(50)) => {
+            __getLocalStorage().viewer_item_verdicts = Object.fromEntries(ids.map(id => [id, { v: 'live', t: at }]))
+        }
+
+        it('is read on its thread when its removal was recorded since, and the new verdict is kept', async () => {
+            setUp()
+            cachedLive(['t1_gone'])
+            const [result] = await lookup(['t1_gone'], recorded(['t1_gone'], ago(45)))
+            expect(threadReads()).toHaveLength(1)
+            expect(result.data).toMatchObject({ body: '[removed]' })
+            expect(__getLocalStorage().viewer_item_verdicts.t1_gone.v).toBe('removed')
+        })
+
+        it.each([
+            ['with no rest', 0, ago(50), ago(45)],
+            ['cached since the rest began', ago(40), ago(5), ago(3)],
+            ['cached since its removal was recorded', ago(40), ago(50), ago(55)],
+            ['while removals go untracked', ago(40), ago(50), undefined],
+            ['with its removal dated ahead of the clock', ago(40), ago(50), ago(-60)],
+        ])('is reused %s', async (_, restBegan, cachedAt, removedAt) => {
+            setUp(restBegan)
+            cachedLive(['t1_gone'], cachedAt)
+            const [result] = await lookup(['t1_gone'], recorded(['t1_gone'], removedAt))
+            expect(threadReads()).toHaveLength(0)
+            expect(result.data).toMatchObject({ name: 't1_gone', is_robot_indexable: true })
+        })
+
+        it('stays inside the reads of a cycle', async () => {
+            setUp()
+            const ids = Array.from({ length: 12 }, (_, i) => `t1_c${i}`)
+            cachedLive(ids)
+            await lookup(ids, recorded(ids, ago(45)))
+            expect(threadReads()).toHaveLength(10)
+        })
+
+        it('in a rest, the logged-out view reads one cached before the rest began, not one cached since', async () => {
+            // Resting for 20 minutes. t1_hid1, a day old and in a community
+            // hidden from the profile, had its removal recorded 5 minutes ago.
+            setUp(ago(20))
+            const day = Math.floor(Date.now() / 1000) - 86400
+            const items = {
+                t1_live: { link_id: 't3_abc123', created_utc: day },
+                t1_hid1: {
+                    link_id: 't3_abc123',
+                    created_utc: day,
+                    permalink: '/r/hiddensub/comments/abc123/t/hid1/',
+                    known_removed: true,
+                    removal_recorded_utc: Math.floor(ago(5) / 1000),
+                },
+            }
+            const pageReads = []
+            answerBoth(
+                [],
+                [
+                    ...LOGGED_OUT,
+                    [
+                        'hid1',
+                        () => {
+                            pageReads.push('logged out')
+                            return res(200, commentsPage(commentEl('t1_other1', 'someone'), 't1_hid1'))
+                        },
+                    ],
+                ],
+            )
+            const live = at => {
+                __getLocalStorage().www_absent_item_verdicts = { t1_hid1: { v: 'live', t: at } }
+            }
+            // Cached before the rest began: read again
+            live(ago(25))
+            await lookup(['t1_live', 't1_hid1'], items)
+            expect(pageReads).toEqual(['logged out'])
+            // Cached in this rest, before the removal was recorded: reused
+            const inRest = ago(10)
+            live(inRest)
+            await lookup(['t1_live', 't1_hid1'], items)
+            expect(pageReads).toEqual(['logged out'])
+            expect(__getLocalStorage().www_absent_item_verdicts.t1_hid1).toEqual({ v: 'live', t: inRest })
+        })
+    })
+
     it("a signed-out second account says so at once, and doesn't fall back to the logged-out view", async () => {
         connect()
         answer([['/api/me.json', json(200, {})]])
@@ -995,28 +1176,541 @@ describe('checking the user’s items through the second account', () => {
         expect(globalThis.fetch).not.toHaveBeenCalled()
     })
 
-    it('refused listings rest the second account half an hour, and the warning comes up all the same', async () => {
+    it('refused listings rest the second account half an hour, the logged-out view checking meanwhile, and the warning comes up all the same', async () => {
         connect()
         __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
-        answer([['.json', blockPage()]])
+        pagesOff()
+        answerBoth([['.json', blockPage()]], LOGGED_OUT)
         await expect(lookup(['t1_live'])).rejects.toThrow('second-account lookup failed: block page')
         // the block page is retried once in the other cache mode
-        expect(globalThis.fetch.mock.calls.slice(0, 2).map(c => c[1].cache)).toEqual(['default', 'no-cache'])
-        const sent = globalThis.fetch.mock.calls.length
+        expect(asViewer().map(c => c[1].cache)).toEqual(['default', 'no-cache'])
+        expect(loggedOut()).toEqual([])
+        expect(__getLocalStorage().viewer_rest).toMatchObject({ token: TOKEN })
+        const sent = asViewer().length
         for (let i = 2; i <= 5; i++) {
-            await expect(lookup(['t1_live'])).rejects.toThrow('second-account lookup skipped: resting')
+            const results = await lookup(['t1_live'], meta(['t1_live']))
+            expect(results.map(r => r.data.name)).toEqual(['t1_live'])
             expect(__getLocalStorage().error_status).toBe(i < 5 ? undefined : VIEWER_UNAVAILABLE)
         }
-        expect(globalThis.fetch.mock.calls).toHaveLength(sent)
+        expect(asViewer()).toHaveLength(sent)
+        expect(loggedOut().length).toBeGreaterThan(0)
+        // A pass keeps the second account's warning, not the logged-out view's rule
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+        // and a thread read goes the way the items were checked, signed out
+        const reads = globalThis.fetch.mock.calls.length
+        await (await getThreadFetcher('alice'))('https://www.reddit.com/r/pics/comments/post1/t/live/').catch(() => {})
+        expect(globalThis.fetch.mock.calls.slice(reads).map(([url]) => url)).toEqual([
+            expect.not.stringContaining('rv_viewer='),
+        ])
         // Once the rest is over, it asks again
         __getLocalStorage().viewer_rest.t = Date.now() - 31 * 60 * 1000
+        const readOut = loggedOut().length
         await expect(lookup(['t1_live'])).rejects.toThrow('second-account lookup failed: block page')
-        expect(globalThis.fetch.mock.calls.length).toBeGreaterThan(sent)
+        expect(asViewer().length).toBeGreaterThan(sent)
+        expect(loggedOut()).toHaveLength(readOut)
         // A rest begun while the clock ran ahead doesn't hold once it's put right
         __getLocalStorage().viewer_rest = { token: TOKEN, t: Date.now() + 24 * 3600 * 1000 }
-        const before = globalThis.fetch.mock.calls.length
+        const before = asViewer().length
         await expect(lookup(['t1_live'])).rejects.toThrow('second-account lookup failed: block page')
-        expect(globalThis.fetch.mock.calls.length).toBeGreaterThan(before)
+        expect(asViewer().length).toBeGreaterThan(before)
+    })
+
+    it("while it rests, the second account's warning stays up in place of the logged-out view's own", async () => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().viewer_rest = { token: TOKEN, t: Date.now() }
+        __getLocalStorage().viewer_lookup_consecutive_failures = 4
+        // The logged-out view failing too, its own warning due at its next failure
+        __getLocalStorage().www_detect_consecutive_failures = 4
+        answerBoth([], [['/user/alice/', () => res(500, '')]])
+        await expect(lookup(['t1_live'], meta(['t1_live']))).rejects.toThrow('www profile lookup invalid')
+        expect(asViewer()).toEqual([])
+        expect(__getLocalStorage().www_detect_consecutive_failures).toBe(5)
+        expect(__getLocalStorage().error_status).toBe(VIEWER_UNAVAILABLE)
+    })
+
+    it("a warning that came from the second account's thread reads stays up through its rest too", async () => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().viewer_rest = { token: TOKEN, t: Date.now() }
+        // Its listings were refused once; its thread reads had failed five checks before
+        __getLocalStorage().viewer_lookup_consecutive_failures = 1
+        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 5 }
+        __getLocalStorage().error_status = VIEWER_UNAVAILABLE
+        __getLocalStorage().www_detect_consecutive_failures = 4
+        answerBoth([], [['/user/alice/', () => res(500, '')]])
+        await expect(lookup(['t1_live'], meta(['t1_live']))).rejects.toThrow('www profile lookup invalid')
+        expect(__getLocalStorage().error_status).toBe(VIEWER_UNAVAILABLE)
+        answerBoth([], LOGGED_OUT)
+        await lookup(['t1_live'], meta(['t1_live']))
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+    })
+
+    it("a lookup the logged-out view makes for another reason ends the resting mark, so the pass keeps that view's warnings", async () => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().viewer_rest = { token: TOKEN, t: Date.now() }
+        __getLocalStorage().viewer_lookup_consecutive_failures = 4
+        answerBoth([], LOGGED_OUT)
+        await lookup(['t1_live'], meta(['t1_live']))
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+        // Still resting, but the second account wrote these, so the logged-out view checks them for that
+        await lookupItemsByID(['t1_live'], 'alice', { t1_live: { author: 'Bob', link_id: 't3_post1', created_utc: 1 } })
+        __getLocalStorage().absent_verify_consecutive_failures = 7
+        expect(await lookupWarningToKeep('alice')).toBe(ABSENT_VERIFY_UNAVAILABLE)
+    })
+
+    // Reddit's other ways of refusing the second account's JSON (step 6 of
+    // PLAN-IF-JSON-CLOSES-2026-12.md): a 403 that comes with JSON, and both
+    // listings missing when the control profile is missing too
+    it.each([
+        ['a 403 that comes with JSON', [['/user/alice/', json(403, { message: 'Forbidden', error: 403 })]]],
+        [
+            'both listings missing, and the control profile too',
+            [
+                ['/user/alice/', json(404, { message: 'Not Found', error: 404 })],
+                ['/user/reddit/comments.json', json(404, { message: 'Not Found', error: 404 })],
+            ],
+        ],
+    ])('%s rests the second account: that lookup fails, and the logged-out view checks the next', async (_, routes) => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        pagesOff()
+        answerBoth(routes, LOGGED_OUT)
+        await expect(lookup(['t1_live'])).rejects.toThrow('second-account lookup failed: request failed: 40')
+        expect(loggedOut()).toEqual([])
+        expect(__getLocalStorage().viewer_rest).toMatchObject({ token: TOKEN })
+        const sent = asViewer().length
+        expect((await lookup(['t1_live'], meta(['t1_live']))).map(r => r.data.name)).toEqual(['t1_live'])
+        expect(asViewer()).toHaveLength(sent)
+        expect(loggedOut().length).toBeGreaterThan(0)
+    })
+
+    it.each([
+        ['a 401', [['/user/alice/', json(401, { message: 'Unauthorized', error: 401 })]]],
+        ['a 500', [['/user/alice/', json(500, {})]]],
+        [
+            'no answer',
+            [
+                [
+                    '/user/alice/',
+                    () => {
+                        throw new TypeError('Failed to fetch')
+                    },
+                ],
+            ],
+        ],
+        [
+            'one listing refused while the other answers',
+            [
+                ['/user/alice/comments.json', json(403, { message: 'Forbidden', error: 403 })],
+                ['/user/alice/submitted.json', listing([])],
+            ],
+        ],
+        [
+            'both listings missing while the control profile is refused',
+            [
+                ['/user/alice/', json(404, { message: 'Not Found', error: 404 })],
+                ['/user/reddit/comments.json', blockPage()],
+            ],
+        ],
+    ])("%s doesn't rest the second account: the next lookup asks it again, as before", async (_, routes) => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        answerBoth(routes, LOGGED_OUT)
+        const ids = ['t1_live', 't3_mine']
+        await expect(lookup(ids)).rejects.toThrow('second-account lookup failed')
+        expect(__getLocalStorage().viewer_rest).toBeUndefined()
+        const sent = asViewer().length
+        await expect(lookup(ids)).rejects.toThrow('second-account lookup failed')
+        expect(asViewer().length).toBeGreaterThan(sent)
+        expect(loggedOut()).toEqual([])
+    })
+
+    // Whole checks, as the cycle runs them (monitoring.ts): the person's own
+    // list through their login, then their items through the second account
+    it("the second account's JSON refused, its pages off: the signed-out view checks from the next check on, until the rest ends", async () => {
+        connect()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().last_logged_in_user = 'alice'
+        pagesOff()
+        const sync = __getSyncStorage()
+        Object.assign(sync, {
+            options: {
+                removal_status: { track: true },
+                lock_status: { track: true },
+                collapse_status: { track: false },
+            },
+            user_subscriptions: {},
+            other_subscriptions: {},
+            ...structuredClone(getUserInit('alice')),
+        })
+        globalThis.chrome.cookies = { getAll: (query, callback) => callback([]) }
+        const own = {
+            name: 't1_live',
+            author: 'alice',
+            author_fullname: 't2_alice1',
+            body: 'hi',
+            link_id: 't3_post1',
+            created_utc: Math.floor(Date.now() / 1000) - 600,
+            permalink: '/r/pics/comments/post1/t/live/',
+        }
+        let refused = true
+        globalThis.fetch = vi.fn(async (url, init) => {
+            const { pathname } = new URL(url)
+            if (url.includes('rv_viewer=')) {
+                expect(init.credentials).toBe('omit')
+                return refused ? json(403, { message: 'Forbidden', error: 403 }) : listing([comment('t1_live')])
+            }
+            if (pathname === '/api/me.json') return json(200, { data: { name: 'alice' } })
+            if (pathname === '/user/me.json') return json(200, { data: { children: [{ kind: 't1', data: own }] } })
+            if (pathname.startsWith('/user/alice/comments/')) return res(200, thingIdEl('t1_live'))
+            if (pathname.startsWith('/user/alice/submitted/')) return res(200, emptyStatePage('posts'))
+            return blockPage()
+        })
+        const check = async () => {
+            delete sync.last_check
+            const viewerBefore = asViewer().length
+            const outBefore = loggedOut().filter(([url]) => url.includes('/user/alice/comments/')).length
+            await checkForChanges()
+            await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000 })
+            return {
+                asViewer: asViewer().length - viewerBefore,
+                loggedOut: loggedOut().filter(([url]) => url.includes('/user/alice/comments/')).length - outBefore,
+            }
+        }
+        // The check that meets the refusal stops there, as before
+        expect(await check()).toEqual({ asViewer: 1, loggedOut: 0 })
+        expect((await getItemsCheckStatus()).itemsFailingSince).toBeGreaterThan(0)
+        expect(__getLocalStorage().viewer_rest).toMatchObject({ token: TOKEN })
+        // From the next check, the logged-out view checks the items, until the rest ends
+        for (let i = 0; i < 3; i++) {
+            expect(await check()).toEqual({ asViewer: 0, loggedOut: 1 })
+            expect((await getItemsCheckStatus()).itemsFailingSince).toBe(0)
+        }
+        // The rest over, the second account checks again
+        __getLocalStorage().viewer_rest.t = Date.now() - 31 * 60 * 1000
+        refused = false
+        expect(await check()).toEqual({ asViewer: 1, loggedOut: 0 })
+        expect(__getLocalStorage().viewer_lookup_consecutive_failures).toBeUndefined()
+    })
+
+    // Conflict 1 of the step 6 build (json-backup-build/BUILD.md): counts the
+    // logged-out view kept from before a second account worked brought that
+    // view's "connect a second account" warning up in checks 2 to 4 of a rest,
+    // before the second account's own warning at check 5. They end at the
+    // second account's good lookups and as it connects, so in a rest the
+    // logged-out view counts afresh.
+    describe("the logged-out view's counts, in a rest", () => {
+        const NOW = Math.floor(Date.now() / 1000)
+        const own = (name, extra = {}) => ({
+            name,
+            author: 'alice',
+            author_fullname: 't2_alice1',
+            body: 'hi',
+            title: 't',
+            link_id: 't3_p1',
+            created_utc: NOW - 72 * 3600,
+            permalink: `/r/pics/comments/p1/t/${name.slice(3)}/`,
+            ...extra,
+        })
+        const C = own('t1_c1')
+        const P = own('t3_p1', { link_id: undefined, permalink: '/r/pics/comments/p1/t/' })
+        // A comments tab this version can't read, as the posts tab was on 2026-11-17
+        const UNREADABLE = '<html><body><shreddit-post id="t3_x1" author="someone"></shreddit-post></body></html>'
+        let refused
+        beforeEach(() => {
+            __getLocalStorage().last_logged_in_user = 'alice'
+            pagesOff()
+            Object.assign(__getSyncStorage(), {
+                options: {
+                    removal_status: { track: true },
+                    lock_status: { track: true },
+                    collapse_status: { track: false },
+                },
+                user_subscriptions: {},
+                other_subscriptions: {},
+                ...structuredClone(getUserInit('alice')),
+            })
+            globalThis.chrome.cookies = { getAll: (query, callback) => callback([]) }
+            refused = false
+            globalThis.fetch = vi.fn(async (url, init) => {
+                const { pathname } = new URL(url)
+                if (url.includes('rv_viewer=')) {
+                    expect(init.credentials).toBe('omit')
+                    if (refused) return json(403, { message: 'Forbidden', error: 403 })
+                    if (pathname === '/user/alice/comments.json') return listing([{ ...C }])
+                    if (pathname === '/user/alice/submitted.json') return listing([{ ...P }])
+                    throw new Error(`unexpected request: ${url}`)
+                }
+                if (pathname === '/api/me.json') return json(200, { data: { name: 'alice' } })
+                if (pathname === '/user/me.json') {
+                    return json(200, {
+                        data: {
+                            children: [
+                                { kind: 't1', data: { ...C } },
+                                { kind: 't3', data: { ...P } },
+                            ],
+                        },
+                    })
+                }
+                if (pathname.startsWith('/user/alice/comments/')) return res(200, UNREADABLE)
+                if (pathname.startsWith('/user/alice/submitted/')) return res(200, thingIdEl('t3_p1'))
+                return blockPage()
+            })
+        })
+        const check = async () => {
+            const sync = __getSyncStorage()
+            delete sync.last_check
+            await checkForChanges()
+            await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000 })
+        }
+
+        it.each([
+            [
+                "after the second account's good lookup",
+                async () => {
+                    connect()
+                    __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+                    await check()
+                    expect(asViewer()).toHaveLength(2)
+                },
+            ],
+            [
+                'as a second account connects, before it has a good lookup',
+                async () => {
+                    await startViewerConnect('alice')
+                    SECOND.forEach(c => jar.set(key(c), { ...c }))
+                    await finishViewerConnect(async () => 'bob')
+                    const { token } = __getLocalStorage()[VIEWER_KEY]
+                    __getLocalStorage().viewer_identity = { token, result: 'ok', t: Date.now() }
+                },
+            ],
+        ])("end %s, so in its rest the second account's warning comes up first", async (_, begin) => {
+            // Left from the logged-out view's checks: the comments tab
+            // unreadable seven in a row, and its warning
+            __getLocalStorage().comments_tab_unreadable_consecutive = 7
+            __getLocalStorage().error_status = 'profile_comments_unreadable'
+            await begin()
+            const left = __getLocalStorage().comments_tab_unreadable_consecutive
+            // Reddit refuses the second account's JSON: check 1 meets it and
+            // rests the account, and the logged-out view checks from check 2
+            refused = true
+            const warnings = []
+            for (let i = 1; i <= 6; i++) {
+                await check()
+                warnings.push(__getLocalStorage().error_status)
+            }
+            expect(__getLocalStorage().viewer_rest).toBeDefined()
+            expect(warnings.slice(1)).toEqual([undefined, undefined, undefined, VIEWER_UNAVAILABLE, VIEWER_UNAVAILABLE])
+            // That view counts afresh: five unreadable comments tabs by check 6
+            expect(left).toBeUndefined()
+            expect(__getLocalStorage().comments_tab_unreadable_consecutive).toBe(5)
+        })
+    })
+
+    // Each view keeps what it last read of an item, a 'live' for hours. A rest
+    // switches views and later back, and the view that comes back knows nothing
+    // of a removal the other recorded meanwhile.
+    describe('a removal one view recorded, when the other view checks again', () => {
+        const NOW = Math.floor(Date.now() / 1000)
+        const mine = (name, extra) => ({
+            ...comment(name),
+            author_fullname: 't2_alice1',
+            link_id: 't3_abc123',
+            created_utc: NOW - 86400,
+            ...extra,
+        })
+        // t1_live is on both views' lists. t1_hid1, a day old, is in a community
+        // hidden from alice's profile, so neither lists it, and each view reads
+        // it on its own page.
+        const LIVE = mine('t1_live', { permalink: '/r/pics/comments/abc123/t/live/' })
+        const HID = mine('t1_hid1', { permalink: '/r/hiddensub/comments/abc123/t/hid1/' })
+        const hidden = (url, pathname, viewers, state, reads) => {
+            if (viewers) {
+                if (pathname === '/user/alice/comments.json') return listing([LIVE])
+                if (pathname.endsWith('/_/hid1.json')) {
+                    reads.push('second account')
+                    return thread(state.removed ? null : comment('t1_hid1'), 't3_abc123')
+                }
+                return null
+            }
+            if (pathname.startsWith('/user/alice/comments/')) return res(200, thingIdEl('t1_live'))
+            if (pathname.startsWith('/user/alice/submitted/')) return res(200, emptyStatePage('posts'))
+            if (url.includes('hid1')) {
+                reads.push('logged out')
+                const shown = state.removed ? commentEl('t1_other1', 'someone') : commentEl('t1_hid1', 'alice')
+                return res(200, commentsPage(shown, 't1_hid1'))
+            }
+            return null
+        }
+        // Monitoring alice's own items, each check from start to end, a minute
+        // after the last. state: whether Reddit refuses the second account's
+        // JSON, and whether moderators removed the item. reads: each read of
+        // the item itself.
+        const monitored = (own, routes) => {
+            vi.useFakeTimers({ toFake: ['Date'] })
+            connect()
+            __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+            __getLocalStorage().last_logged_in_user = 'alice'
+            pagesOff()
+            const sync = __getSyncStorage()
+            Object.assign(sync, {
+                options: {
+                    removal_status: { track: true, notify: true },
+                    lock_status: { track: true },
+                    collapse_status: { track: false },
+                },
+                user_subscriptions: {},
+                other_subscriptions: {},
+                ...structuredClone(getUserInit('alice')),
+            })
+            globalThis.chrome.cookies = { getAll: (query, callback) => callback([]) }
+            const state = { refused: false, removed: false }
+            const reads = []
+            globalThis.fetch = vi.fn(async (url, init) => {
+                const { pathname } = new URL(url)
+                const viewers = url.includes('rv_viewer=')
+                if (viewers) expect(init.credentials).toBe('omit')
+                if (viewers && state.refused && pathname.startsWith('/user/alice/')) {
+                    return json(403, { message: 'Forbidden', error: 403 })
+                }
+                if (viewers && pathname === '/api/me.json') return json(200, { data: { name: 'bob' } })
+                if (!viewers && pathname === '/api/me.json') return json(200, { data: { name: 'alice' } })
+                if (!viewers && pathname === '/user/me.json') {
+                    return json(200, { data: { children: own.map(data => ({ kind: data.name.slice(0, 2), data })) } })
+                }
+                const answer = routes(url, pathname, viewers, state, reads)
+                if (answer) return answer
+                if (viewers) throw new Error(`unexpected request: ${url}`)
+                return blockPage()
+            })
+            const check = async () => {
+                vi.setSystemTime(Date.now() + 60 * 1000)
+                delete sync.last_check
+                await checkForChanges()
+                await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000 })
+            }
+            const recorded = id => id in (sync.removed_u_alice || {})
+            const approvals = id => (sync.changes_u_alice || []).filter(c => c.i === id && c.g === APPROVED).length
+            // Half an hour on, the rest is over, and Reddit answers the second account again
+            const endRest = () => {
+                vi.setSystemTime(Date.now() + 30 * 60 * 1000)
+                state.refused = false
+            }
+            return { state, reads, check, recorded, approvals, endRest }
+        }
+
+        it('the second account, back from a rest, reads again what the logged-out view recorded removed meanwhile', async () => {
+            const { state, reads, check, recorded, approvals, endRest } = monitored([LIVE, HID], hidden)
+            // The second account reads t1_hid1 live on its thread, and keeps that
+            await check()
+            expect(reads).toEqual(['second account'])
+            expect(__getLocalStorage().viewer_item_verdicts.t1_hid1.v).toBe('live')
+            // Moderators remove it, and Reddit refuses the second account's JSON
+            state.removed = state.refused = true
+            await check()
+            expect(__getLocalStorage().viewer_rest).toMatchObject({ token: TOKEN })
+            // In the rest, the logged-out view reads its page, and records the removal
+            for (let i = 0; i < 8 && !recorded('t1_hid1'); i++) await check()
+            expect(recorded('t1_hid1')).toBe(true)
+            expect(reads.filter(r => r === 'second account')).toHaveLength(1)
+            // The rest over, the second account's live from before is read
+            // again, once, and approves nothing
+            endRest()
+            reads.length = 0
+            await check()
+            await check()
+            expect(reads).toEqual(['second account'])
+            expect(__getLocalStorage().viewer_item_verdicts.t1_hid1.v).toBe('removed')
+            expect(recorded('t1_hid1')).toBe(true)
+            expect(approvals('t1_hid1')).toBe(0)
+        })
+
+        it('the logged-out view, in a later rest, reads again what the second account recorded removed', async () => {
+            const { state, reads, check, recorded, approvals, endRest } = monitored([LIVE, HID], hidden)
+            // Reddit refuses the second account's JSON. In the rest, the
+            // logged-out view reads t1_hid1 live on its page, and keeps that.
+            state.refused = true
+            await check()
+            await check()
+            expect(reads).toEqual(['logged out'])
+            expect(__getLocalStorage().www_absent_item_verdicts.t1_hid1.v).toBe('live')
+            // The rest over, moderators remove it, and the second account records that
+            endRest()
+            state.removed = true
+            for (let i = 0; i < 8 && !recorded('t1_hid1'); i++) await check()
+            expect(recorded('t1_hid1')).toBe(true)
+            // Refused again. In this rest, the logged-out view's live from the
+            // last one is read again, once, and approves nothing.
+            state.refused = true
+            reads.length = 0
+            for (let i = 0; i < 3; i++) await check()
+            expect(reads).toEqual(['logged out'])
+            expect(__getLocalStorage().www_absent_item_verdicts.t1_hid1.v).toBe('removed')
+            expect(recorded('t1_hid1')).toBe(true)
+            expect(approvals('t1_hid1')).toBe(0)
+        })
+
+        it('nor does the logged-out view approve a post it still lists once removed, as held and spam-filtered ones are', async () => {
+            // Two hours old, and the author's own view doesn't show the removal yet
+            const POST = {
+                name: 't3_pst111',
+                author: 'alice',
+                author_fullname: 't2_alice1',
+                title: 't',
+                is_robot_indexable: true,
+                created_utc: NOW - 7200,
+                permalink: '/r/somesub/comments/pst111/t/',
+            }
+            const page = banner =>
+                res(
+                    200,
+                    `<html><body><shreddit-post id="t3_pst111" author="alice" post-title="t" subreddit-name="somesub">` +
+                        `${banner}</shreddit-post></body></html>`,
+                )
+            const { state, reads, check, recorded, approvals, endRest } = monitored(
+                [POST],
+                (url, pathname, viewers, state, reads) => {
+                    if (viewers) {
+                        if (pathname === '/user/alice/submitted.json') return listing(state.removed ? [] : [POST])
+                        if (pathname === '/comments/pst111.json') {
+                            reads.push('second account')
+                            const shown = state.removed ? { ...POST, removed_by_category: 'reddit' } : POST
+                            return json(200, [{ data: { children: [{ data: shown }] } }, { data: { children: [] } }])
+                        }
+                        return null
+                    }
+                    if (pathname.startsWith('/user/alice/submitted/')) return res(200, thingIdEl('t3_pst111'))
+                    if (pathname.startsWith('/user/alice/comments/')) return res(200, emptyStatePage('comments'))
+                    if (url.includes('pst111')) {
+                        reads.push('logged out')
+                        return page(
+                            state.removed
+                                ? '<div slot="post-removed-banner">Removed by Reddit’s spam filters.</div>'
+                                : '',
+                        )
+                    }
+                    return null
+                },
+            )
+            state.refused = true
+            await check()
+            await check()
+            expect(reads).toEqual(['logged out'])
+            expect(__getLocalStorage().www_post_page_verdicts.t3_pst111.v).toBe('live')
+            endRest()
+            state.removed = true
+            for (let i = 0; i < 8 && !recorded('t3_pst111'); i++) await check()
+            expect(recorded('t3_pst111')).toBe(true)
+            state.refused = true
+            reads.length = 0
+            for (let i = 0; i < 3; i++) await check()
+            expect(reads).toEqual(['logged out'])
+            expect(__getLocalStorage().www_post_page_verdicts.t3_pst111.v).toBe('removed')
+            expect(recorded('t3_pst111')).toBe(true)
+            expect(approvals('t3_pst111')).toBe(0)
+        })
     })
 
     it('a rest dated ahead by a clock since put right is dropped, so it never begins one of its own', async () => {

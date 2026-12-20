@@ -238,6 +238,42 @@ describe('a post whose removal monitoring is counting', () => {
         expect(fetchHtml).toHaveBeenCalledTimes(1)
     })
 
+    it('recorded removed since its page was cached live before a rest began, is read again in it', async () => {
+        const REMOVED = page('<div slot="post-removed-banner">Removed by the moderators.</div>')
+        const ago = minutes => Date.now() - minutes * 60 * 1000
+        const recorded = at => young({ known_removed: true, removal_recorded_utc: at && Math.floor(at / 1000) })
+        const cachedLive = (at = ago(50)) =>
+            __resetStorage({}, { www_post_page_verdicts: { [POST]: { v: 'live', t: at, k: 2 } } })
+        // In place of a second account whose rest began five minutes ago
+        const verifyIn = async (meta, fetchHtml, restBegan = ago(5)) =>
+            (await verifyFeedPresentPosts([POST], new Set([POST]), meta, fetchHtml, undefined, restBegan)).verdicts
+        cachedLive()
+        const fetchHtml = vi.fn(async () => REMOVED)
+        expect(await verifyIn(recorded(ago(20)), fetchHtml)).toEqual({ [POST]: 'removed' })
+        expect(fetchHtml).toHaveBeenCalledTimes(1)
+        // A live read since is reused like any verdict, also where monitoring
+        // leaves it out, as for a post only the older pages list
+        cachedLive()
+        const live = vi.fn(async () => page(''))
+        expect(await verifyIn(recorded(ago(20)), live)).toEqual({ [POST]: 'live' })
+        expect(await verifyIn(recorded(ago(20)), live)).toEqual({ [POST]: 'live' })
+        expect(live).toHaveBeenCalledTimes(1)
+        // Reused with no rest, cached since the rest began or since the removal,
+        // while removals go untracked, and with the removal dated ahead
+        for (const [cachedAt, removedAt, restBegan] of [
+            [ago(50), ago(20), 0],
+            [ago(2), ago(1), ago(5)],
+            [ago(50), ago(60), ago(5)],
+            [ago(50), undefined, ago(5)],
+            [ago(50), ago(-60), ago(5)],
+        ]) {
+            cachedLive(cachedAt)
+            const next = vi.fn(async () => REMOVED)
+            expect(await verifyIn(recorded(removedAt), next, restBegan)).toEqual({ [POST]: 'live' })
+            expect(next).not.toHaveBeenCalled()
+        }
+    })
+
     it("a read that decides nothing is cached as unknown, so the held isn't counted again, and the next read waits half an hour", async () => {
         vi.useFakeTimers({ toFake: ['Date'] })
         const failed = async () => {

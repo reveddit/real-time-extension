@@ -72,6 +72,17 @@ import {
 import { storeRedditCookies } from '../../src/src/reddit-cookies'
 import { getWwwHtmlFetcher, WWW_ROUTE_STATE_KEY } from '../../src/src/www-fetcher'
 import { PUBLIC_COOKIES_KEY } from '../../src/src/public-cookies'
+import {
+    GOOD,
+    OWN_LIST_REFUSALS_KEY,
+    OWN_PAGES_KEY,
+    OWN_PAGES_ON_KEY,
+    noteOwnListAnswer,
+    ownListKey,
+    readOwnPages,
+    rememberOwnList,
+} from '../../src/src/own-pages'
+import { profileComment, profileFeed } from '../reddit-markup.js'
 
 // --- The install ---
 
@@ -560,6 +571,104 @@ const overlaps = [
         },
     },
 
+    // The own list's refused checks in a row and the remembered list
+    // (own-pages.ts): monitoring's check, which overlaps the next one when it
+    // runs slow (monitoring_cycle_overlap)
+    {
+        name: 'the refused checks in a row count both of two checks that end at once',
+        setup: () => fill([cookie('reddit_session', 'S1')]),
+        local: { [OWN_LIST_REFUSALS_KEY]: { n: 3, since: 1000, why: '403' } },
+        keys: OWN_LIST_REFUSALS_KEY,
+        first: () => noteOwnListAnswer({ refused: '403' }),
+        second: () => noteOwnListAnswer({ refused: '403' }),
+        expect: () =>
+            expect(__getLocalStorage()[OWN_LIST_REFUSALS_KEY]).toEqual({
+                n: 5,
+                since: 1000,
+                why: '403',
+                at: expect.any(Number),
+            }),
+    },
+    {
+        name: "the refused checks in a row keep a check's refusal that comes while an earlier check's good answer ends the count",
+        setup: () => fill([cookie('reddit_session', 'S1')]),
+        local: { [OWN_LIST_REFUSALS_KEY]: { n: 3, since: 1000, why: '403' } },
+        keys: OWN_LIST_REFUSALS_KEY,
+        first: () => noteOwnListAnswer(GOOD),
+        second: () => noteOwnListAnswer({ refused: '404' }),
+        expect: () => expect(__getLocalStorage()[OWN_LIST_REFUSALS_KEY]).toMatchObject({ n: 1, why: '404' }),
+    },
+    {
+        name: "the remembered list keeps the account's id one check found and the items the next one found",
+        local: { [ownListKey(USER)]: { id: '', items: [] } },
+        keys: ownListKey(USER),
+        first: () =>
+            rememberOwnList(USER, [
+                { name: 't1_a', author: USER, author_fullname: 't2_alice1', created_utc: NOW - 600, permalink: '/a/' },
+            ]),
+        second: () =>
+            rememberOwnList(USER, [
+                { name: 't1_b', author: USER, created_utc: NOW - 60, permalink: '/b/' },
+                { name: 't1_a', author: USER, created_utc: NOW - 600, permalink: '/a/' },
+            ]),
+        expect: () =>
+            expect(__getLocalStorage()[ownListKey(USER)]).toEqual({
+                id: 't2_alice1',
+                items: [
+                    { name: 't1_b', created_utc: NOW - 60, permalink: '/b/' },
+                    { name: 't1_a', created_utc: NOW - 600, permalink: '/a/' },
+                ],
+            }),
+    },
+
+    // The own list again: a check on the profile pages keeps it up to date
+    // from what they show (own-pages.ts readOwnPages), in the same turn as
+    // the JSON's check keeps it, which a check that overlaps can be
+    {
+        name: "the own list a check on the profile pages adds to while an overlapping check keeps the JSON's",
+        setup: () => {
+            fill([cookie('reddit_session', 'S1')])
+            const frame = (feed, route) =>
+                `<html><body><shreddit-app routeName="${route}" user-logged-in="true" logged-in-user-id="t2_alice1">` +
+                `<shreddit-app-attrs logged-in-username="${USER}"></shreddit-app-attrs>${feed}</shreddit-app></body></html>`
+            const card = id =>
+                profileComment(id, {
+                    author: USER,
+                    authorId: 't2_alice1',
+                    reader: 't2_alice1',
+                    created: '2026-12-01T00:00:00.000000+0000',
+                })
+            vi.stubGlobal('fetch', async url =>
+                res(
+                    200,
+                    String(url).includes('/comments/')
+                        ? frame(profileFeed([card('t1_c'), card('t1_b')]), 'profile_comments')
+                        : frame('<shreddit-feed><div id="empty-feed-content"></div></shreddit-feed>', 'profile_posts'),
+                    'text/html',
+                ),
+            )
+        },
+        local: { last_logged_in_user: USER, [ownListKey(USER)]: { id: 't2_alice1', items: [] } },
+        keys: ownListKey(USER),
+        first: () =>
+            rememberOwnList(USER, [
+                { name: 't1_b', author: USER, created_utc: NOW - 600, permalink: '/r/pics/comments/abc123/a_title/b/' },
+            ]),
+        second: () =>
+            readOwnPages({
+                user: USER,
+                reads: 0,
+                counting: new Set(),
+                records: {},
+                stillGo: async () => true,
+            }),
+        expect: () =>
+            expect(__getLocalStorage()[ownListKey(USER)].items.map(item => [item.name, !!item.fromPage])).toEqual([
+                ['t1_c', true],
+                ['t1_b', false],
+            ]),
+    },
+
     // personal_archive (storage.ts setArchiveSettings): the options page's
     // controls, the invites on the popup and the what's-new page, and the
     // background's Clear
@@ -689,8 +798,17 @@ describe('the same two writes one after the other', () => {
 // cookies are the background's alone too: it holds them in memory and saves
 // them, and a page only reads their marker (public-cookies.ts). So are what
 // monitoring's login check last found and the personal archive's check rests
-// and gated communities (archive-check.ts), which one check at a time writes.
+// and gated communities (archive-check.ts), which one check at a time writes,
+// and the own pages' state and the mark that checks go through them
+// (own-pages.ts), with each own tab's failures in a row (lookup-status.ts),
+// and the second account's pages' state and their verdicts (viewer-lookup.ts).
 const BACKGROUND_ONLY = [
+    OWN_PAGES_KEY,
+    OWN_PAGES_ON_KEY,
+    'own_comments_tab_failures',
+    'own_posts_tab_failures',
+    'viewer_pages',
+    'viewer_page_verdicts',
     LOGIN_SEEN_KEY,
     CHECK_REST_VIEWER_KEY,
     CHECK_REST_LOGIN_KEY,

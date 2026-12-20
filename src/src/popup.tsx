@@ -6,6 +6,7 @@ import { goToOptions, getFullIDsFromURL, createNotification, isOtherIdentity } f
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
 import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
 import { useDiagStatus } from './diag-status'
+import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
 import {
   getSubscribedUsers_withSeenAndUnseenIDs,
@@ -16,6 +17,15 @@ import {
   getTestNotificationMessage,
   clearNewBadge,
 } from './storage'
+import { OWN_PAGES_ON_KEY } from './own-pages'
+import {
+  checksOlderToo,
+  EVERY_CHECK_KEY,
+  OLDER_TOO_KEY,
+  refreshesEveryCheck,
+  showsOlderLine,
+  VIEWER_PAGES_KEY,
+} from './own-pages-pace'
 import { setCurrentStateForId } from './monitoring'
 import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessage, PendingUpdate } from './news'
 import { VIEWER_KEY } from './viewer'
@@ -29,6 +39,8 @@ import {
   ErrorNotice,
   ArchiveInvite,
   ARCHIVE_RELEASE,
+  OwnPagesNotice,
+  OlderPagesNotice,
   useArchiveInvite,
 } from './popup-notices'
 import { reportProblem } from './popup-report'
@@ -271,9 +283,21 @@ function Popup() {
   const [connecting, setConnecting] = useState(false)
   const [connectResult, setConnectResult] = useState<{ success: boolean; user?: string } | null>(null)
   const [connectMessage, setConnectMessage] = useState<string | null>(null)
-  // 'last check 14:02 · next ~14:07' under the brand line: answers "is it
-  // still checking?" without the options page
+  // 'last check 14:02 · next ~14:07' under the brand line, with a ⚠ while
+  // checks read none of the person's items: answers "is it still checking?"
+  // without the options page
   const diagStatus = useDiagStatus()
+  // The person's own list comes from their profile pages (own-pages.ts), and
+  // their choice of new ones picked up within a check or two (refreshed at
+  // every check), kept in this browser
+  const [onPages, setOnPages] = useState(false)
+  const [everyCheck, setEveryCheck] = useState(false)
+  // The second account's reads of the profile pages (viewer-lookup.ts), and
+  // the connected account's token, for the line on older posts and comments,
+  // and the person's choice to check those too, kept in this browser
+  const [viewerPages, setViewerPages] = useState<unknown>(null)
+  const [viewerToken, setViewerToken] = useState('')
+  const [olderToo, setOlderToo] = useState(false)
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
@@ -311,11 +335,27 @@ function Popup() {
       }
     })
 
-    chrome.storage.local.get(['error_status', VIEWER_KEY, WWW_TAB_FAILURES_KEY], result => {
-      setErrorStatus(result?.error_status || null)
-      setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
-      setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
-    })
+    chrome.storage.local.get(
+      [
+        'error_status',
+        VIEWER_KEY,
+        WWW_TAB_FAILURES_KEY,
+        OWN_PAGES_ON_KEY,
+        EVERY_CHECK_KEY,
+        VIEWER_PAGES_KEY,
+        OLDER_TOO_KEY,
+      ],
+      result => {
+        setErrorStatus(result?.error_status || null)
+        setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
+        setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
+        setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
+        setOnPages(!!result?.[OWN_PAGES_ON_KEY])
+        setEveryCheck(refreshesEveryCheck(result?.[EVERY_CHECK_KEY]))
+        setViewerPages(result?.[VIEWER_PAGES_KEY] || null)
+        setOlderToo(checksOlderToo(result?.[OLDER_TOO_KEY]))
+      },
+    )
 
     // Beside the sync read, not after it: the notices wait for this
     chrome.tabs.query({ url: ['*://*.reddit.com/*'] }, found => {
@@ -387,6 +427,10 @@ function Popup() {
       // A check's change to the warning shows at once, as it does on the badge
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
+      if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
+      if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
+      if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
+      if (changes[OLDER_TOO_KEY]) setOlderToo(checksOlderToo(changes[OLDER_TOO_KEY].newValue))
     }
     chrome.storage.onChanged.addListener(listener)
     return () => chrome.storage.onChanged.removeListener(listener)
@@ -522,6 +566,18 @@ function Popup() {
       }
       loadData()
     })
+  }
+
+  // The choice the line about the profile pages offers, kept in this browser.
+  // The box changes at once, and changes back if the browser refuses the write.
+  const handleEveryCheck = (on: boolean) => {
+    setEveryCheck(on)
+    browser.storage.local.set({ [EVERY_CHECK_KEY]: on }).catch(() => setEveryCheck(!on))
+  }
+  // The line on older posts and comments, the same way
+  const handleOlderToo = (on: boolean) => {
+    setOlderToo(on)
+    browser.storage.local.set({ [OLDER_TOO_KEY]: on }).catch(() => setOlderToo(!on))
   }
 
   const handleTestNotification = () => {
@@ -671,7 +727,11 @@ function Popup() {
           </HeaderBtn>
         </HeaderButtons>
       </TopRow>
-      {diagStatus && <StatusLine>{diagStatus}</StatusLine>}
+      {diagStatus?.text && (
+        <StatusLine>
+          <StatusLineText line={diagStatus} />
+        </StatusLine>
+      )}
 
       {/* First, as checks may be stopped. A notice waits until the popup
           knows whether a tab is open, rather than offer one and take it back */}
@@ -689,6 +749,15 @@ function Popup() {
             onReconnect={handleReconnect}
           />
         )}
+
+      {/* Quiet lines, not warnings: how the checks go on while Reddit refuses
+          its usual answers, after any warning */}
+      {onPages && syncStorage && (
+        <OwnPagesNotice options={syncStorage.options || {}} everyCheck={everyCheck} onEveryCheck={handleEveryCheck} />
+      )}
+      {viewerName && showsOlderLine(viewerPages, viewerToken, currentUser) && (
+        <OlderPagesNotice olderToo={olderToo} onOlderToo={handleOlderToo} />
+      )}
 
       {pendingUpdate && (
         <UpdateNotice

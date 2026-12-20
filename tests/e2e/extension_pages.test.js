@@ -198,6 +198,40 @@ test.describe('Popup page', () => {
         expect(cut.text).toMatch(/^reveddit real-time diagnostic log\n/)
         expect(cut.text).toContain('trimmed to fit')
     })
+
+    // While Reddit refuses the person's own list as JSON (own-pages.ts): one
+    // quiet line, how often new ones are picked up, and the faster choice
+    // behind its info icon (decisions 5 and 7, 12-19)
+    test('says in one line that checks go through the profile page, and offers every check behind its info icon', async ({
+        worker,
+        openPage,
+        installed,
+    }) => {
+        await installed()
+        await worker.evaluate(() =>
+            chrome.storage.local.set({ own_list_on_pages: { since: Date.now() }, last_logged_in_user: 'someone' }),
+        )
+        const page = await openPage('popup.html')
+        await expect(
+            page.getByText(
+                "Your posts and comments are being checked through your Reddit profile page, because Reddit isn't answering the usual way. New ones are picked up about every 5 minutes.",
+            ),
+        ).toBeVisible()
+        const info = page.getByRole('button', { name: 'How often new posts and comments are picked up' })
+        await expect(info).toHaveAttribute('aria-expanded', 'false')
+        await info.click()
+        await expect(info).toHaveAttribute('aria-expanded', 'true')
+        await expect(page.getByText('downloads about 290 MB a day instead of about 58 MB')).toBeVisible()
+        await page.getByRole('checkbox', { name: 'Pick up new ones within a check or two' }).check()
+        // Kept in this browser, the synced options left to the options page
+        await expect
+            .poll(() => worker.evaluate(() => chrome.storage.local.get('own_pages_every_check')))
+            .toEqual({ own_pages_every_check: true })
+        expect(await worker.evaluate(() => chrome.storage.sync.get('options').then(r => r.options))).not.toHaveProperty(
+            'own_pages_every_check',
+        )
+        await expect(page.getByText('New ones are picked up within a check or two.')).toBeVisible()
+    })
 })
 
 test.describe('Header rules', () => {

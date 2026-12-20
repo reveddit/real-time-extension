@@ -169,12 +169,56 @@ describe('a warning about checks', () => {
         await vi.waitFor(() => expect(heading(document)).toBe('Monitoring your posts and comments'))
     })
 
-    it('says under the title when the last good check was, as the popup does', async () => {
+    // The status line's own words (diag-status.ts): "last check", with a ⚠
+    // while checks read none of the person's items (the owner, 12-19), and
+    // the ⚠'s words on hover and for screen readers
+    const statusLine = document =>
+        [...document.querySelectorAll('span')].find(span => /^(⚠ )?last check/.test(span.textContent))
+
+    it('says under the title when the last check that read them was, with a ⚠ and its words, as the popup does', async () => {
         const at = new Date(2026, 11, 17, 14, 14).getTime()
         const { document } = await openWith(
             { last_logged_in_user: 'alice', error_status: 'checks_failing' },
             { itemsCheckedAt: at, itemsFailingSince: at + 60000 },
         )
-        await vi.waitFor(() => expect(document.body.textContent).toContain('last good check Dec 17, '))
+        await vi.waitFor(() => expect(statusLine(document)).toBeTruthy())
+        const when = `Dec 17, ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+        const words = `Checks since ${when} couldn't read your posts and comments. The extension keeps trying.`
+        expect(statusLine(document).textContent).toBe(`⚠ last check ${when}`)
+        expect(statusLine(document).getAttribute('title')).toBe(words)
+        expect(statusLine(document).querySelector('[role="img"]').getAttribute('aria-label')).toBe(words)
+        expect(document.body.textContent).not.toContain('last good check')
+    })
+
+    it('has no ⚠ on its status line while checks read them', async () => {
+        const at = new Date(2026, 11, 17, 14, 14).getTime()
+        const { document } = await openWith(
+            { last_logged_in_user: 'alice' },
+            { lastCheck: at / 1000, itemsCheckedAt: at },
+        )
+        await vi.waitFor(() => expect(statusLine(document)).toBeTruthy())
+        expect(statusLine(document).textContent).toBe(
+            `last check Dec 17, ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+        )
+        expect(statusLine(document).hasAttribute('title')).toBe(false)
+        expect(statusLine(document).querySelector('[role="img"]')).toBeNull()
+    })
+
+    // While Reddit refuses its usual answers (PLAN-IF-JSON-CLOSES-2026-12.md):
+    // the backup's warnings point to the icon like any other, and its quiet
+    // line about the profile pages, which isn't a warning, doesn't
+    it.each(['own_comments_tab_failing', 'own_posts_tab_failing', 'viewer_pagination_unavailable'])(
+        '%s points to the icon, as every warning does',
+        async error_status => {
+            const { document } = await openWith({ last_logged_in_user: 'alice', error_status })
+            await vi.waitFor(() => expect(heading(document)).toBe('Monitoring u/alice'))
+            expect(document.body.textContent).toContain(WARNING_LINE)
+        },
+    )
+
+    it('checks through the profile pages, with no warning, say nothing of the icon, and monitoring is active', async () => {
+        const { document } = await openWith({ last_logged_in_user: 'alice', own_list_on_pages: { since: 1 } })
+        await vi.waitFor(() => expect(heading(document)).toBe('Monitoring is active for u/alice'))
+        expect(document.body.textContent).not.toContain(WARNING_LINE)
     })
 })

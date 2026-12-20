@@ -66,6 +66,20 @@ import {
 } from './storage'
 import { oneAtATime } from './one-at-a-time'
 import {
+    GOOD,
+    OwnListAnswer,
+    OwnListRoute,
+    either,
+    listingAnswer,
+    noteOwnListAnswer,
+    noteSwitchTest,
+    ownListRefusal,
+    ownListRoute,
+    readOwnPages,
+    rememberOwnList,
+    tryOwnJson,
+} from './own-pages'
+import {
     REMOVED,
     DELETED,
     APPROVED,
@@ -424,9 +438,23 @@ const getStandInUser = async (options: Record<string, any>): Promise<string> => 
 // Resolves true once the user's own posts and comments were read, which lets
 // extra reads go after a 429 (request-gates.ts noteCycleDone).
 // listingRead: the listing this check has read already, under a name it didn't
-// confirm, so now Reddit is asked who's signed in.
-const checkForChanges_loggedInUser = async (storage: Record<string, any>, listingRead?: any[]): Promise<any> => {
-    const standIn = listingRead ? '' : await getStandInUser(storage.options)
+// confirm, so now Reddit is asked who's signed in, unless asUser is the name
+// it confirms (the JSON tried again from the profile pages, own-pages.ts).
+// saidBefore: what that read said of Reddit's answer (own-pages.ts), which
+// this pass counts.
+const checkForChanges_loggedInUser = async (
+    storage: Record<string, any>,
+    listingRead?: any[],
+    saidBefore: OwnListAnswer = null,
+    asUser = '',
+): Promise<any> => {
+    // While Reddit refuses the list as JSON, the person's profile pages stand
+    // in for it, or decide whether they will (own-pages.ts ownListRoute)
+    if (!listingRead) {
+        const route = await ownListRoute(storage.options)
+        if (!('json' in route)) return checkOwnListOnPages(storage, route)
+    }
+    const standIn = asUser || (listingRead ? '' : await getStandInUser(storage.options))
     // First get the current logged-in user — with failure class, so a broken
     // detection channel isn't mistaken for "logged out" and silently skipped.
     return (standIn ? Promise.resolve({ user: standIn, indeterminate: false }) : getLoggedinUserDetailed())
@@ -457,6 +485,16 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                 if (!detect.indeterminate || isLoginRefusal(detect.reason)) {
                     await recordLoginDetectOutcome(detect.indeterminate)
                 }
+                // Reddit's JSON named nobody while the browser holds its
+                // login, which counts as a refusal (own-pages.ts)
+                const namedNobody = !detect.indeterminate && !detect.unasked
+                await noteOwnListAnswer(either(saidBefore, namedNobody ? { refused: 'names nobody' } : null))
+                // Nobody's items were read: the status line says so for the
+                // account last checked, as for any check that read none
+                const { last_logged_in_user: last } = (await browser.storage.local
+                    .get({ last_logged_in_user: '' })
+                    .catch(() => ({}))) as any
+                if (last) await noteItemsCheck(String(last), false)
                 return
             }
             // A name is a definite answer, so the login check isn't being refused
@@ -491,15 +529,21 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
             let noNews = false
             // It doesn't confirm the name this check didn't ask Reddit for
             let unconfirmed: any[] | undefined
+            // What this check's reads said of Reddit's answer, counted once it ends
+            let said = saidBefore
             const checkListing = async (listing: any) => {
                 const ids: string[] = []
                 const itemLookup: Record<string, any> = {}
-                // An empty listing names nobody. That's a clean pass once the
-                // login check names the user, and no news under the remembered
-                // name: a user who has posted nothing gets one too.
+                // An empty listing names nobody. Under the remembered name it's
+                // no news. Once the login check names the user, it's a clean
+                // pass, as a user who has posted nothing gets one, unless the
+                // last good list had items: then it's no news too (below).
+                // Under either name, one after a list with items counts as a
+                // refusal (own-pages.ts).
                 if (usedGrace && !listing.length) {
                     dlog('auth', '[reveddit] the listing is empty, which says nothing under the remembered name')
                     noNews = true
+                    said = either(said, await listingAnswer(loggedInUser, listing, false))
                     return
                 }
                 // Any other has to be the user's: grace mode has only the
@@ -515,8 +559,22 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                 }
                 if (listing.length && !listing.some(isTheirs)) {
                     dlog('auth', "[reveddit] the listing can't be taken for the user's, so it isn't checked")
+                    said = either(said, await listingAnswer(loggedInUser, listing, false))
                     return
                 }
+                // Kept as the last good list. An empty one after a good list
+                // with items says nothing of the items, so it's no news:
+                // nothing is marked checked, no warning clears, the collapse
+                // checks wait, and the remembered list stays as it was
+                const answer = await listingAnswer(loggedInUser, listing, true)
+                said = either(said, answer)
+                const good = !!answer && 'good' in answer
+                if (!good && Array.isArray(listing) && !listing.length) {
+                    dlog('auth', '[reveddit] the listing is empty after one with items, which says nothing')
+                    noNews = true
+                    return
+                }
+                if (good) await rememberOwnList(loggedInUser, listing)
                 ;(listing as any[]).forEach((item: any) => {
                     if (item.data && item.data.name) {
                         // format from reddit
@@ -598,6 +656,8 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                             `tab-side me.json fetch failed (${msg}); ` +
                                 (status === 429 ? 'backing off' : 'trying stored cookies'),
                         )
+                        // A refusal, unless the stored cookies' read is good
+                        said = either(said, ownListRefusal(msg))
                         if (status) flagIfRateLimited(new Error(`me.json request failed: ${status}`))
                         if (status === 429) return
                         items = 'use_stored_cookies'
@@ -606,7 +666,12 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                     // Handle stored cookies case
                     if (items === 'use_stored_cookies') {
                         // Try to fetch items using stored cookies
-                        return lookupItemsByLoggedInUserWithAuth().then(checkListing)
+                        return lookupItemsByLoggedInUserWithAuth()
+                            .catch(error => {
+                                said = either(said, ownListRefusal(String(error?.message)))
+                                throw error
+                            })
+                            .then(checkListing)
                     }
 
                     return checkListing(items)
@@ -614,24 +679,7 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                 .then(() => {
                     if (!processedItems) return
                     itemsRead = true
-                    noteItemsCheck(loggedInUser, true)
-                    // The user's own listing came back, so their login works,
-                    // even when the login check didn't answer
-                    recordLoginDetectOutcome(false)
-                    recordCheckOutcome(true)
-                    // Clear warning badge and error state if we successfully
-                    // processed items. A page-check, pagination or
-                    // second-account thread-read outage outlives one pass:
-                    // only its own recovery clears it.
-                    return lookupWarningToKeep(loggedInUser).then(warning => {
-                        if (warning) {
-                            setWarningBadge(warning)
-                            return
-                        }
-                        chrome.storage.local.remove('error_status', () => {
-                            updateBadgeUnseenCount()
-                        })
-                    })
+                    return noteOwnItemsRead(loggedInUser)
                 })
                 .catch(error => {
                     listingRefused = isLoginRefusal(String(error?.message))
@@ -647,15 +695,131 @@ const checkForChanges_loggedInUser = async (storage: Record<string, any>, listin
                     if (!processedItems && !noNews && !(await isRateLimitedNow())) {
                         await recordCheckOutcome(false)
                     }
-                    if (!itemsRead && !noNews) {
+                    // A check that read none of the items, one with no news
+                    // too, says so on the status line ("⚠ last check"); a
+                    // pass that asks Reddit after all says it in its turn
+                    if (!itemsRead && !unconfirmed) {
                         await noteItemsCheck(loggedInUser, false)
                     }
+                    // Once a check: a pass that asks Reddit after all counts it
+                    if (!unconfirmed) await noteOwnListAnswer(said)
                 })
-                .then(() => (unconfirmed ? checkForChanges_loggedInUser(storage, unconfirmed) : itemsRead))
+                .then(() => (unconfirmed ? checkForChanges_loggedInUser(storage, unconfirmed, said) : itemsRead))
         })
         .catch(error => {
             dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))
         })
+}
+
+// The user's own items were read, so their login works, even when the login
+// check didn't answer, and the warning and error state clear, except a
+// page-check, pagination or second-account thread-read outage, which outlives
+// one pass: only its own recovery clears it
+const noteOwnItemsRead = (user: string) => {
+    noteItemsCheck(user, true)
+    recordLoginDetectOutcome(false)
+    recordCheckOutcome(true)
+    return lookupWarningToKeep(user).then(warning => {
+        if (warning) {
+            setWarningBadge(warning)
+            return
+        }
+        chrome.storage.local.remove('error_status', () => {
+            updateBadgeUnseenCount()
+        })
+    })
+}
+
+// The person's own list from their profile pages while Reddit refuses it as
+// JSON (own-pages.ts): the switch's test, or a check on the pages with the JSON
+// tried first when a try is due. Its items are checked as the JSON's are, with
+// no lock alert (decision 6: no saved card showed a lock) and no thread read
+// for collapsed comments, as the cards don't give a comment's parent. Its
+// outcome is the JSON check's: the status line, the failed checks' warning,
+// and a page that reads signed out as the login check naming nobody. Resolves
+// true once the person's items were read.
+const checkOwnListOnPages = async (
+    storage: Record<string, any>,
+    route: Exclude<OwnListRoute, { json: true }>,
+): Promise<any> => {
+    const test = 'test' in route
+    const user = test ? route.test : route.pages
+    // A sign-in that began meanwhile: the browser's login is the second account's
+    if (await isViewerConnecting()) return
+    let check: Awaited<ReturnType<typeof readOwnPages>> | undefined
+    let itemsRead = false
+    try {
+        let reads = 0
+        if (!test && route.tryJson) {
+            const tried = await tryOwnJson(user, route.tryJson)
+            reads = 1
+            // Back on the JSON: this check goes on with its list, as before
+            if (tried.listing) return checkForChanges_loggedInUser(storage, tried.listing, GOOD, user)
+            if (tried.limited) {
+                await noteItemsCheck(user, false)
+                return
+            }
+        }
+        // Items whose removal is being counted and can still be recorded, as
+        // checkForChanges_thing_byId tells the lookup (confirming)
+        const tracked = storage.options?.removal_status?.track
+        const [records, oldest]: [Record<string, any>, number | null] = tracked
+            ? await Promise.all([
+                  getLocalStorageItems(user, true) as Promise<Record<string, any>>,
+                  getOldestDateThreshold(user, true),
+              ])
+            : [{}, null]
+        const recorded = storage[getObjectNamesForThing(user, true)['removed']] || {}
+        const counting = new Set(
+            Object.keys(records || {}).filter(
+                id => records[id]?.r > 0 && !(id in recorded) && !isTooOld(records[id]?.c, oldest),
+            ),
+        )
+        check = await readOwnPages({
+            user,
+            test,
+            reads,
+            counting,
+            records: records || {},
+            stillGo: async () => !(await isViewerConnecting()),
+        })
+        if (test) await noteSwitchTest(user, check)
+        if (check.signedIn) await noteLoginSeen(true)
+        if (check.signedOut) {
+            await noteLoginSeen(false)
+            // On the pages, Reddit's own page names nobody, as the login check
+            // can. The test leaves the warnings to the JSON's checks around it.
+            if (!test) {
+                setWarningBadge('needs_user')
+                await recordLoginDetectOutcome(false)
+            }
+        }
+        if (!check.listing) return
+        addMissingUserLists(user).catch(() => {})
+        const itemLookup = Object.fromEntries(check.listing.map(item => [item.name, item]))
+        await checkForChanges_thing_byId(
+            Object.keys(itemLookup),
+            user,
+            true,
+            storage,
+            SUBSCRIBED_FROM_NA,
+            itemLookup,
+            null,
+            false,
+            false,
+            true,
+        )
+        itemsRead = true
+        await noteOwnItemsRead(user)
+        return true
+    } catch (error: any) {
+        dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))
+    } finally {
+        if (!itemsRead && check) {
+            if (!check.listing && !check.limited && !(await isRateLimitedNow())) await recordCheckOutcome(false)
+            await noteItemsCheck(user, false)
+        }
+    }
 }
 
 // The user's items the logged-out view showed this pass, for the bridge
@@ -792,6 +956,9 @@ const checkForChanges_thing_byId = async (
     // This check left out its login check, so it may read one thread page
     // (collapse-check.ts)
     mayReadThread = false,
+    // The list came from the person's profile pages (own-pages.ts): no lock or
+    // unlock is told, nor counted, until the JSON is back (decision 6)
+    onPages = false,
 ) => {
     let promise: Promise<any>
     // For user-tracked lookups, `thing` is the username — the www.reddit.com
@@ -837,8 +1004,14 @@ const checkForChanges_thing_byId = async (
                 // Its removal is being counted (r, markChanges) and isn't
                 // recorded yet, which it still can be
                 confirming: !recorded && records?.[name]?.r > 0 && !isTooOld(authItem.created_utc, oldestDateThreshold),
+                // When its removal, or a later change to it, was recorded
+                // (markChanges). Unknown while removals go untracked.
+                removal_recorded_utc: (recorded && records?.[name]?.o) || undefined,
                 // Whoever the browser is signed in as (lookupItemsByID)
                 author: authItem.author,
+                // Read on a profile page, where its class doesn't show
+                // (own-pages.ts jsonItem)
+                ...(authItem._class_unknown && { class_unknown: true }),
             }
         }
     }
@@ -991,7 +1164,7 @@ const checkForChanges_thing_byId = async (
                     ),
                 )
             }
-            if (lock_status.track) {
+            if (lock_status.track && !onPages) {
                 mergeResult(
                     markChanges(
                         { current: locked, type: LOCKED, known: known_locked },
@@ -1012,7 +1185,7 @@ const checkForChanges_thing_byId = async (
                     otherNews: told.length > 0,
                     confirming:
                         (removal_status.track && isConfirming(removed, known_removed)) ||
-                        (lock_status.track && isConfirming(locked, known_locked)),
+                        (lock_status.track && !onPages && isConfirming(locked, known_locked)),
                     intervalMinutes,
                 })
                 for (const id of ids) {

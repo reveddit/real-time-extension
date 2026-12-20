@@ -149,6 +149,18 @@ export const MECHANISM_ARCHIVE_PROFILES = 'archiveProfiles'
 // refuses or misreads those reads: no one is read, and the people watched and
 // their copies stay as they are.
 export const MECHANISM_ARCHIVE_WATCH = 'archiveWatch'
+// Where the person's own list comes from while Reddit refuses it as JSON
+// (own-pages.ts, PLAN-IF-JSON-CLOSES-2026-12.md): 'auto' switches to their
+// profile pages by itself once the refusals last, and back once the JSON
+// answers; 'on' reads the pages whatever the JSON does; 'off' never reads
+// them, and sends everyone back to the JSON at their next check.
+export const MECHANISM_OWN_LIST_PAGES = 'ownListPages'
+// The second account's profile pages while Reddit refuses its JSON
+// (viewer-lookup.ts, step 8 of PLAN-IF-JSON-CLOSES-2026-12.md): 'auto' reads
+// them while its JSON rests, and tries the JSON again as each rest ends; 'on'
+// reads them whatever its JSON does; 'off' never reads them, so a refused
+// JSON rests the account and the logged-out view checks meanwhile, as before.
+export const MECHANISM_VIEWER_PAGES = 'viewerPages'
 
 interface NewsFeed {
     messages: NewsMessage[]

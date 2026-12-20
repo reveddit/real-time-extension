@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import styled from '@emotion/styled'
+import browser from 'webextension-polyfill'
 import {
   getCollapseStatus,
   getOptions,
@@ -8,7 +9,17 @@ import {
   saveOptions,
   setArchiveSettings,
 } from './storage'
-import { DiagStatus, formatDiagStatus } from './diag-status'
+import { DiagStatus, StatusLine, formatDiagStatus } from './diag-status'
+import { StatusLineText } from './ui/status-line'
+import {
+  checksOlderToo,
+  EVERY_CHECK_KEY,
+  OLDER_TOO_HINT,
+  OLDER_TOO_KEY,
+  ownPagesPaceText,
+  refreshChoiceMatters,
+  refreshesEveryCheck,
+} from './own-pages-pace'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { BlueLink, Button, SectionHeader, MessageBanner } from './ui/components'
@@ -80,12 +91,19 @@ function Options() {
   const [collapsedMode, setCollapsedMode] = useState<TrackMode>('off')
   const [hideSubscribe, setHideSubscribe] = useState(false)
   const [highlightOwnProfileStatus, setHighlightOwnProfileStatus] = useState(true)
+  // New posts and comments picked up from the profile pages at every check,
+  // kept in this browser and written the moment it changes (own-pages-pace.ts)
+  const [everyCheck, setEveryCheck] = useState(false)
+  // Older posts and comments read further down in turns while the second
+  // account checks through the profile pages, the same way (own-pages-pace.ts)
+  const [olderToo, setOlderToo] = useState(false)
   const [themeMode, setThemeModeState] = useState<ThemeMode>('auto')
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [diagIncludeUser, setDiagIncludeUser] = useState(false)
   const [diagHideIds, setDiagHideIds] = useState(false)
   const [diagStatus, setDiagStatus] = useState('')
+  const [statusLine, setStatusLine] = useState<StatusLine | null>(null)
   const [diagBusy, setDiagBusy] = useState(false)
 
   useEffect(() => {
@@ -118,16 +136,41 @@ function Options() {
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
     tryLoadOptions()
-    chrome.storage.local.get([THEME_STORAGE_KEY], res => {
+    chrome.storage.local.get([THEME_STORAGE_KEY, EVERY_CHECK_KEY, OLDER_TOO_KEY], res => {
       setThemeModeState((res?.[THEME_STORAGE_KEY] as ThemeMode) || 'auto')
+      setEveryCheck(refreshesEveryCheck(res?.[EVERY_CHECK_KEY]))
+      setOlderToo(checksOlderToo(res?.[OLDER_TOO_KEY]))
     })
     sendMessageAny({ action: 'get-diag-status' }, (resp: DiagStatus) => {
       if (runtimeAny.lastError || !resp || resp.error) return
       const line = formatDiagStatus(resp)
-      if (line) setDiagStatus(line)
+      if (line.text) setStatusLine(line)
     })
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
+
+  // The popup's lines about the profile pages can change them while this page is open
+  useEffect(() => {
+    const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && changes[EVERY_CHECK_KEY]) {
+        setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
+      }
+      if (area === 'local' && changes[OLDER_TOO_KEY]) {
+        setOlderToo(checksOlderToo(changes[OLDER_TOO_KEY].newValue))
+      }
+    }
+    chrome.storage.onChanged.addListener(listener)
+    return () => chrome.storage.onChanged.removeListener(listener)
+  }, [])
+  // Shown at once, then written; shown as it was if the browser refuses the write
+  const changeEveryCheck = (on: boolean) => {
+    setEveryCheck(on)
+    browser.storage.local.set({ [EVERY_CHECK_KEY]: on }).catch(() => setEveryCheck(!on))
+  }
+  const changeOlderToo = (on: boolean) => {
+    setOlderToo(on)
+    browser.storage.local.set({ [OLDER_TOO_KEY]: on }).catch(() => setOlderToo(!on))
+  }
 
   const copyDiagLog = () => {
     setDiagBusy(true)
@@ -316,6 +359,28 @@ function Options() {
           <label>same-status count before alert</label>
           <input type="text" value={seenCount} onChange={e => setSeenCount(e.target.value)} />
         </Field>
+        {/* Checks 5 minutes or more apart pick them up as often as it would either way */}
+        {refreshChoiceMatters({ interval: Number(interval) }) && (
+          <Field>
+            <label>
+              pick up new posts and comments within a check or two
+              <Hint>
+                Only matters while Reddit isn&apos;t answering the usual way and your posts and comments are checked
+                through your Reddit profile page. {ownPagesPaceText({ interval: Number(interval) }, false).now}{' '}
+                {ownPagesPaceText({ interval: Number(interval) }, false).cost}
+              </Hint>
+            </label>
+            <input type="checkbox" checked={everyCheck} onChange={e => changeEveryCheck(e.target.checked)} />
+          </Field>
+        )}
+        {/* Beside it, the other choice for while Reddit isn't answering the usual way */}
+        <Field>
+          <label>
+            check older posts and comments too
+            <Hint>{OLDER_TOO_HINT}</Hint>
+          </label>
+          <input type="checkbox" checked={olderToo} onChange={e => changeOlderToo(e.target.checked)} />
+        </Field>
         <CheckField label="hide subscribe button" checked={hideSubscribe} onChange={setHideSubscribe} />
         <CheckField
           label="flag your removed/locked content on your own profile"
@@ -355,7 +420,15 @@ function Options() {
         </Button>
         <Button onClick={clearDiagLogClick}>clear log</Button>
       </DiagActions>
-      {diagStatus && <Note>{diagStatus}</Note>}
+      {diagStatus ? (
+        <Note>{diagStatus}</Note>
+      ) : (
+        statusLine && (
+          <Note>
+            <StatusLineText line={statusLine} />
+          </Note>
+        )
+      )}
 
       {error && <MessageBanner variant="warning">{error}</MessageBanner>}
 

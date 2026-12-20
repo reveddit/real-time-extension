@@ -3,9 +3,12 @@
 import { describe, it, expect, vi } from 'vitest'
 import { openPage } from '../mocks/extension-page.js'
 
-const open = async (stored, local) => {
-    const { document, window, __getSyncStorage } = await openPage(
-        () => import('../../src/src/options.tsx'),
+const open = async (stored, local, fakes = () => {}) => {
+    const { document, window, __getSyncStorage, __getLocalStorage, storageChanged } = await openPage(
+        async () => {
+            await fakes()
+            return import('../../src/src/options.tsx')
+        },
         { options: stored },
         local,
     )
@@ -17,7 +20,9 @@ const open = async (stored, local) => {
     }
     return {
         text,
+        storageChanged,
         sync: __getSyncStorage(),
+        local: __getLocalStorage(),
         // react tracks the input's value, so a change has to go round it
         type,
         inputLabelled: name =>
@@ -232,5 +237,183 @@ describe("the personal archive's section", () => {
             { personal_archive: { on: true } },
         )
         await vi.waitFor(() => expect(document.body.textContent).toContain(line))
+    })
+})
+
+// Decision 5 (12-19): while Reddit refuses the person's own list as JSON, new
+// posts and comments join it from their profile page about every 5 minutes,
+// or within a check or two where they choose it here, off by default. Checks 5
+// minutes or more apart pick them up as often either way, so the choice hides
+// then.
+// It's kept in this browser, as the archive's controls are, and written the
+// moment it changes: the synced options stay this page's save alone (12-19).
+describe('the choice to pick up new posts and comments within a check or two', () => {
+    const LABEL = 'pick up new posts and comments within a check or two'
+
+    it('shows below 5 minutes between checks, off by default, says when it matters and what it costs, and is kept in this browser as it changes', async () => {
+        const { text, sync, local, save, inputLabelled } = await open({ interval: 1 })
+        const box = inputLabelled(LABEL)
+        expect(box.checked).toBe(false)
+        const words = text().replace(/\s+/g, ' ')
+        expect(words).toContain(
+            "Only matters while Reddit isn't answering the usual way and your posts and comments are checked through your Reddit profile page.",
+        )
+        expect(words).toContain(
+            'New ones join the list about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
+        )
+        expect(words).toContain('and downloads about 290 MB a day instead of about 58 MB.')
+        // The page has other words; these are the choice's own
+        expect(box.parentElement.textContent).not.toMatch(/JSON|API|HTML|—/)
+        box.checked = true
+        box.dispatchEvent(new box.ownerDocument.defaultView.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(local.own_pages_every_check).toBe(true))
+        expect(sync.options).toEqual({ interval: 1 })
+        await save()
+        expect(sync.options).not.toHaveProperty('own_pages_every_check')
+        expect(local.own_pages_every_check).toBe(true)
+    })
+
+    it('hides at 5 minutes or more between checks, and a save leaves what was chosen as it is', async () => {
+        const { text, sync, local, save } = await open({ interval: 5 }, { own_pages_every_check: true })
+        expect(text()).not.toContain(LABEL)
+        await save()
+        expect(local.own_pages_every_check).toBe(true)
+        expect(sync.options).not.toHaveProperty('own_pages_every_check')
+    })
+
+    it("shows what's chosen in this browser, not an option of that name in the synced options", async () => {
+        const chosen = await open({ interval: 1 }, { own_pages_every_check: true })
+        expect(chosen.inputLabelled(LABEL).checked).toBe(true)
+        // Where a draft before kept it
+        const synced = await open({ interval: 1, own_pages_every_check: true })
+        expect(synced.inputLabelled(LABEL).checked).toBe(false)
+        await synced.save()
+        expect(synced.sync.options).not.toHaveProperty('own_pages_every_check')
+    })
+
+    it("follows the popup's choice made while it's open", async () => {
+        const { storageChanged, inputLabelled } = await open({ interval: 1 })
+        expect(inputLabelled(LABEL).checked).toBe(false)
+        storageChanged({ own_pages_every_check: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(true))
+        storageChanged({ own_pages_every_check: { oldValue: true } }, 'local')
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(false))
+    })
+
+    it('shows the box as it was where the browser refuses the write', async () => {
+        const { local, inputLabelled } = await open({ interval: 1 }, {}, async () => {
+            const { default: browser } = await import('../mocks/webextension-polyfill.js')
+            browser.storage.local.set = async () => {
+                throw new Error('QUOTA_BYTES quota exceeded')
+            }
+        })
+        const box = inputLabelled(LABEL)
+        box.checked = true
+        box.dispatchEvent(new box.ownerDocument.defaultView.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(false))
+        expect(local.own_pages_every_check).toBeUndefined()
+    })
+
+    it('shows again as the interval typed drops below 5 minutes', async () => {
+        const { text, type, inputLabelled } = await open({ interval: 10 })
+        expect(text()).not.toContain(LABEL)
+        type(inputLabelled('minutes between Reddit checks'), '2')
+        await vi.waitFor(() => expect(text()).toContain(LABEL))
+        expect(inputLabelled(LABEL).parentElement.textContent).toContain(
+            'downloads about 140 MB a day instead of about 48 MB',
+        )
+    })
+})
+
+// The status line in Diagnostics, as the popup's (diag-status.ts)
+describe('the status line', () => {
+    it('puts a ⚠ before the last check that read your posts and comments, with what it means', async () => {
+        const now = Date.now()
+        const earlier = now - 60 * 1000
+        const { document } = await openPage(
+            () => {
+                chrome.runtime.sendMessage = (message, answer) => {
+                    const reply =
+                        message?.action === 'get-diag-status'
+                            ? { lastCheck: now / 1000, itemsCheckedAt: earlier, itemsFailingSince: earlier + 1000 }
+                            : undefined
+                    if (answer) answer(reply)
+                    return Promise.resolve(reply)
+                }
+                return import('../../src/src/options.tsx')
+            },
+            { options: { interval: 1 } },
+        )
+        const line = () =>
+            Array.from(document.querySelectorAll('span')).find(span => span.textContent.startsWith('⚠ last check'))
+        await vi.waitFor(() => expect(line()).toBeTruthy())
+        expect(line().getAttribute('title')).toMatch(
+            /^Checks since .+ couldn't read your posts and comments\. The extension keeps trying\.$/,
+        )
+    })
+})
+
+// Decisions 4 and 6 (the owner, 12-19): while the second account checks
+// through the person's profile pages, older posts and comments past the three
+// pages a tab it reads can be checked too, in turns. Off by default, chosen
+// here or from the popup's line, kept in this browser and written the moment
+// it changes, beside the every-check choice.
+describe('the choice to check older posts and comments too', () => {
+    const LABEL = 'check older posts and comments too'
+
+    it.each([1, 10])(
+        'shows at %s minutes between checks, off by default, says when it matters, and is kept in this browser as it changes',
+        async interval => {
+            const { text, sync, local, save, inputLabelled } = await open({ interval })
+            const box = inputLabelled(LABEL)
+            expect(box.checked).toBe(false)
+            const words = text().replace(/\s+/g, ' ')
+            expect(words).toContain(
+                "Only matters while Reddit isn't answering the usual way and your second account checks your posts and " +
+                    'comments through your Reddit profile page. Older ones are then checked in turns, less often than ' +
+                    'newer ones, with no more reads from Reddit at any check.',
+            )
+            expect(box.parentElement.textContent).not.toMatch(/JSON|API|HTML|—/)
+            box.checked = true
+            box.dispatchEvent(new box.ownerDocument.defaultView.Event('click', { bubbles: true }))
+            await vi.waitFor(() => expect(local.viewer_pages_older_too).toBe(true))
+            expect(sync.options).toEqual({ interval })
+            await save()
+            expect(sync.options).not.toHaveProperty('viewer_pages_older_too')
+            expect(local.viewer_pages_older_too).toBe(true)
+        },
+    )
+
+    it("sits beside the every-check choice, which stays", async () => {
+        const { inputLabelled } = await open({ interval: 1 })
+        const older = inputLabelled(LABEL).parentElement
+        const every = inputLabelled('pick up new posts and comments within a check or two').parentElement
+        expect(older.parentElement).toBe(every.parentElement)
+        expect(every.nextElementSibling).toBe(older)
+    })
+
+    it("shows what's chosen in this browser, and follows the popup's choice made while it's open", async () => {
+        const chosen = await open({ interval: 1 }, { viewer_pages_older_too: true })
+        expect(chosen.inputLabelled(LABEL).checked).toBe(true)
+        const { storageChanged, inputLabelled } = await open({ interval: 1 })
+        expect(inputLabelled(LABEL).checked).toBe(false)
+        storageChanged({ viewer_pages_older_too: { newValue: true } }, 'local')
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(true))
+        storageChanged({ viewer_pages_older_too: { oldValue: true, newValue: false } }, 'local')
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(false))
+    })
+
+    it('shows the box as it was where the browser refuses the write', async () => {
+        const { local, inputLabelled } = await open({ interval: 1 }, {}, async () => {
+            const { default: browser } = await import('../mocks/webextension-polyfill.js')
+            browser.storage.local.set = async () => {
+                throw new Error('QUOTA_BYTES quota exceeded')
+            }
+        })
+        const box = inputLabelled(LABEL)
+        box.checked = true
+        box.dispatchEvent(new box.ownerDocument.defaultView.Event('click', { bubbles: true }))
+        await vi.waitFor(() => expect(inputLabelled(LABEL).checked).toBe(false))
+        expect(local.viewer_pages_older_too).toBeUndefined()
     })
 })

@@ -132,6 +132,27 @@ describe('the removals monitoring is confirming', () => {
     })
 })
 
+// A cached 'live' from before a removal was recorded isn't reused
+// (page-verify.ts isLiveFromBeforeRemoval), so the lookup is told when
+describe('when a removal was recorded', () => {
+    const told = () =>
+        Object.fromEntries(Object.entries(lookups.at(-1).authItemsMeta).map(([id, m]) => [id, m.removal_recorded_utc]))
+    // A record saved when its last change was recorded, o
+    const records = { t1_gone: { ...record(0), o: CREATED + 120 }, t1_live: { ...record(0), o: CREATED + 60 } }
+
+    it('is its record’s time, for a recorded removal only', async () => {
+        seed({ removed: { t1_gone: { c: CREATED, u: true } }, records })
+        await check(['t1_gone', 't1_live'])
+        expect(told()).toEqual({ t1_gone: CREATED + 120, t1_live: undefined })
+    })
+
+    it('is unknown while removals go untracked, when no approval is recorded either', async () => {
+        seed({ removed: { t1_gone: { c: CREATED, u: true } }, records, track: false })
+        await check(['t1_gone', 't1_live'])
+        expect(told()).toEqual({ t1_gone: undefined, t1_live: undefined })
+    })
+})
+
 describe('a post more than two days old whose removal is counted', () => {
     const POST = 't3_mature1'
     const OLD = NOW - 5 * 86400

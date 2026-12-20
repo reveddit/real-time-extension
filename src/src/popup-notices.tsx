@@ -10,6 +10,15 @@ import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage, linksWhatsNew } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
+import {
+  OLDER_LINE_OFF,
+  OLDER_LINE_ON,
+  OLDER_TOO_OFF_BUTTON,
+  OLDER_TOO_ON_BUTTON,
+  OWN_PAGES_LINE,
+  ownPagesPaceText,
+  refreshWords,
+} from './own-pages-pace'
 
 const NewsCard = styled(Card)`
   padding: ${tokens.space.sm} ${tokens.space.md};
@@ -243,6 +252,115 @@ export function ReleaseNotice({
   )
 }
 
+// While the person's own list comes from their profile pages (own-pages.ts),
+// one quiet line says so and how often new posts and comments are picked up,
+// with no warning and no badge, as the checks go on and there's nothing to do
+// (decisions 5 and 7, 12-19). Its info icon says what the pace costs a
+// removal right after posting, offers the faster choice, and says what that
+// costs. The options page uses the same words (own-pages-pace.ts).
+const PagesLine = styled.div`
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  margin: -2px 0 8px;
+`
+const InfoButton = styled.button`
+  background: none;
+  border: none;
+  padding: 0 2px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  &:hover {
+    color: var(--text-primary);
+  }
+`
+const PagesInfo = styled.div`
+  margin-top: 4px;
+  & p {
+    margin: 4px 0;
+  }
+  & label {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    color: var(--text-primary);
+  }
+`
+
+// everyCheck: the person's choice of a refresh at every check, kept in this
+// browser (own-pages-pace.ts EVERY_CHECK_KEY)
+export function OwnPagesNotice({
+  options,
+  everyCheck,
+  onEveryCheck,
+}: {
+  options: Record<string, unknown>
+  everyCheck: boolean
+  onEveryCheck: (on: boolean) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const { now, cost } = ownPagesPaceText(options, everyCheck)
+  return (
+    <PagesLine>
+      {OWN_PAGES_LINE} New ones are picked up {refreshWords(options, everyCheck)}.{' '}
+      <InfoButton
+        aria-label="How often new posts and comments are picked up"
+        aria-expanded={open}
+        title={now}
+        onClick={() => setOpen(!open)}
+      >
+        ⓘ
+      </InfoButton>
+      {open && (
+        <PagesInfo>
+          <p>{now}</p>
+          {cost && (
+            <>
+              <label>
+                <input type="checkbox" checked={everyCheck} onChange={e => onEveryCheck(e.target.checked)} />
+                Pick up new ones within a check or two
+              </label>
+              <p>{cost}</p>
+            </>
+          )}
+        </PagesInfo>
+      )}
+    </PagesLine>
+  )
+}
+
+// While the second account checks through the person's profile pages and
+// their list has posts or comments older than its three pages a tab reach,
+// a plain line, no warning, says older ones aren't checked, with a button
+// that has them read further down in turns, and once on, one to stop that
+// (decisions 4 and 6, the owner, 12-19). Kept in this browser
+// (own-pages-pace.ts OLDER_TOO_KEY), as Options shows it too.
+const LineButton = styled.button`
+  background: none;
+  border: none;
+  padding: 0;
+  margin-left: 4px;
+  color: var(--link);
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: inherit;
+  &:hover {
+    color: var(--link-hover);
+  }
+`
+export function OlderPagesNotice({ olderToo, onOlderToo }: { olderToo: boolean; onOlderToo: (on: boolean) => void }) {
+  return (
+    <PagesLine>
+      {olderToo ? OLDER_LINE_ON : OLDER_LINE_OFF}
+      <LineButton onClick={() => onOlderToo(!olderToo)}>
+        {olderToo ? OLDER_TOO_OFF_BUTTON : OLDER_TOO_ON_BUTTON}
+      </LineButton>
+    </PagesLine>
+  )
+}
+
 // The options page's second-account section (viewer.ts), where its sign-in starts
 const openSecondAccount = () => {
   chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html#second-account') })
@@ -298,6 +416,17 @@ const tabUnreadable = (what: string, other: string): Warning => ({
   fallback: CONNECT_SECOND,
 })
 
+// One tab of the person's own profile, read with their login while Reddit
+// isn't answering the usual way (own-pages.ts), keeps failing while the other
+// is read: that kind's new ones aren't picked up, and the rest are still
+// checked (the owner, 12-19). Nothing to open or connect helps with this.
+const ownTabFailing = (what: string, other: string): Warning => ({
+  text:
+    `⚠ The extension can't read the ${what} on your Reddit profile page right now, so new ${what} aren't being ` +
+    `picked up. Your ${other}, and ${what} already on your list, are still checked. ` +
+    'If it keeps up, use “report a problem” below.',
+})
+
 const WARNINGS: Record<string, Warning> = {
   rate_limited: { text: '⚠ Reddit is rate-limiting requests. Monitoring will resume automatically.' },
   reddit_blocked: {
@@ -327,6 +456,13 @@ const WARNINGS: Record<string, Warning> = {
   viewer_unavailable: {
     text: "⚠ Reddit isn't answering checks through your second account right now. They keep retrying. If this keeps up, connect the account again, or use “report a problem” below.",
     button: ['Second account settings', openSecondAccount],
+  },
+  // As profile_pagination_unavailable, for the second account's reads of the
+  // person's profile pages while Reddit refuses it the usual way (decision 2,
+  // the owner, 12-19): connecting it again is what there is to do
+  viewer_pagination_unavailable: {
+    text: "⚠ Reddit isn't letting your second account read the older pages of your profile, so removals of your older posts and comments can't be checked right now. If it keeps up, connect the second account again.",
+    button: ['Connect it again', openSecondAccount],
   },
   // Reddit refused the profile's pages or they didn't come, which a
   // www.reddit.com tab's reads often get past
@@ -369,6 +505,8 @@ const WARNINGS: Record<string, Warning> = {
   },
   profile_posts_unreadable: tabUnreadable('posts', 'comments'),
   profile_comments_unreadable: tabUnreadable('comments', 'posts'),
+  own_posts_tab_failing: ownTabFailing('posts', 'comments'),
+  own_comments_tab_failing: ownTabFailing('comments', 'posts'),
   absent_verify_unavailable: {
     text: tabOpen =>
       "⚠ Reddit isn't letting the extension confirm whether missing content was removed, so some removals can't be detected. " +

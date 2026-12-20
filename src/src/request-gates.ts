@@ -14,18 +14,30 @@ import { oneAtATime } from './one-at-a-time'
 
 // Methods reddit can refuse outright, each resting on its own: 'api_info'
 // (api/info.json with the user's login, refused everywhere tried on
-// 2026-10-24) and 'thread_json' (a thread's JSON with the user's login, which
-// followed items read while api/info rests). One kind's refusal says nothing
-// about another's, so they don't share a rest. A refused method rests, and each
-// refusal in a row doubles the rest, up to a week. A blocked method then costs
-// almost nothing, yet is tried again at least weekly, in case reddit restores
-// it; one success ends the rest. Nothing gives up for good.
-const RESTING_CAPABILITIES = ['api_info', 'thread_json'] as const
+// 2026-10-24), 'thread_json' (a thread's JSON with the user's login, which
+// followed items read while api/info rests), 'own_json' (the person's own
+// list as JSON, which their profile pages stand in for while it rests,
+// own-pages.ts) and 'viewer_json' (the second account's JSON, whose profile
+// pages it reads in its place meanwhile, viewer-lookup.ts). One kind's refusal
+// says nothing about another's, so they don't share a rest. A refused method
+// rests, and each refusal in a row doubles the rest, up to a week. A blocked
+// method then costs almost nothing, yet is tried again at least weekly, in
+// case reddit restores it; one success ends the rest. Nothing gives up for good.
+const RESTING_CAPABILITIES = ['api_info', 'thread_json', 'own_json', 'viewer_json'] as const
 type RestingCapability = (typeof RESTING_CAPABILITIES)[number]
 
 export const CAPABILITY_FIRST_REST_MS = 6 * 3600 * 1000
 
 export const CAPABILITY_MAX_REST_MS = 7 * 24 * 3600 * 1000
+
+// The own list's first rest is short (the owner, 12-19): its profile pages
+// check less than the JSON does, so the JSON is tried again after 15 minutes,
+// then 30, and so on. The second account's pages too (step 8).
+export const OWN_JSON_FIRST_REST_MS = 15 * 60 * 1000
+const FIRST_REST_MS: Partial<Record<RestingCapability, number>> = {
+    own_json: OWN_JSON_FIRST_REST_MS,
+    viewer_json: OWN_JSON_FIRST_REST_MS,
+}
 
 interface CapabilityRest {
     // refusals in a row
@@ -35,8 +47,11 @@ interface CapabilityRest {
     since: number
 }
 
-export const capabilityRestMs = (refusals: number): number =>
-    Math.min(CAPABILITY_FIRST_REST_MS * 2 ** Math.max(0, refusals - 1), CAPABILITY_MAX_REST_MS)
+export const capabilityRestMs = (refusals: number, capability?: RestingCapability): number =>
+    Math.min(
+        (FIRST_REST_MS[capability!] ?? CAPABILITY_FIRST_REST_MS) * 2 ** Math.max(0, refusals - 1),
+        CAPABILITY_MAX_REST_MS,
+    )
 
 // A value from local storage: the fallback when it's missing or storage fails.
 // storage.ts and news.ts each have their own readLocal: storage's must reject
@@ -70,7 +85,7 @@ const readCapabilityRests = () => readLocal<Partial<Record<RestingCapability, Ca
 // A rest further ahead than the longest one (the clock was set back) is
 // ignored, so the next refusal starts a new rest rather than finding the old
 // one still running
-const isRestActive = (rest: CapabilityRest | undefined, now: number): boolean => {
+export const isRestActive = (rest: CapabilityRest | undefined, now: number): boolean => {
     const left = Number(rest?.until) - now
     return left > 0 && left <= CAPABILITY_MAX_REST_MS
 }
@@ -78,7 +93,8 @@ const isRestActive = (rest: CapabilityRest | undefined, now: number): boolean =>
 export const isCapabilityResting = async (capability: RestingCapability): Promise<boolean> =>
     isRestActive((await readCapabilityRests())[capability], Date.now())
 
-const hoursText = (ms: number) => `${Math.round(ms / 3600000)} h`
+// Hours, or minutes for a rest under an hour
+const durationText = (ms: number) => (ms < 3600000 ? `${Math.round(ms / 60000)} min` : `${Math.round(ms / 3600000)} h`)
 
 // The rests are one object, which a refusal, a success and the news feed
 // (news.ts) each rewrite whole, so each in its turn
@@ -93,14 +109,25 @@ export const noteCapabilityRefused = (capability: RestingCapability, why: string
             return
         }
         const refusals = (before?.refusals || 0) + 1
-        const restMs = capabilityRestMs(refusals)
+        const restMs = capabilityRestMs(refusals, capability)
         rests[capability] = { refusals, until: now + restMs, since: before?.since || now }
         await browser.storage.local.set({ [CAPABILITY_REST_KEY]: rests })
         dlogSummary(
             'cycle',
-            `[reveddit] ${capability} refused (${why}): resting ${hoursText(restMs)}, ` +
+            `[reveddit] ${capability} refused (${why}): resting ${durationText(restMs)}, ` +
                 `refusal ${refusals} in a row since ${new Date(rests[capability]!.since).toISOString()}`,
         )
+    }).catch(() => {})
+
+// A try the rest allowed that said nothing either way (an outage, no answer):
+// the next try comes after ms, with no refusal added. Only for a rest kept.
+export const postponeCapabilityRest = (capability: RestingCapability, ms: number) =>
+    oneAtATime(CAPABILITY_REST_KEY, async () => {
+        const rests = await readCapabilityRests()
+        const before = rests[capability]
+        if (!before) return
+        rests[capability] = { ...before, until: Date.now() + ms }
+        await browser.storage.local.set({ [CAPABILITY_REST_KEY]: rests })
     }).catch(() => {})
 
 // Rests of methods this version no longer has ('legacy', 'legacy_info' and
@@ -114,6 +141,16 @@ export const dropRetiredRests = () =>
         if (Object.keys(kept).length < Object.keys(rests).length) {
             await browser.storage.local.set({ [CAPABILITY_REST_KEY]: kept })
         }
+    }).catch(() => {})
+
+// A rest that says nothing any more, as the second account's when another
+// connects or it disconnects: dropped with no line, as nothing was tried
+export const forgetCapabilityRest = (capability: RestingCapability) =>
+    oneAtATime(CAPABILITY_REST_KEY, async () => {
+        const rests = await readCapabilityRests()
+        if (!rests[capability]) return
+        delete rests[capability]
+        await browser.storage.local.set({ [CAPABILITY_REST_KEY]: rests })
     }).catch(() => {})
 
 export const noteCapabilityWorked = (capability: RestingCapability) =>
