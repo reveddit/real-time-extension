@@ -302,8 +302,8 @@ const WARNINGS: Record<string, Warning> = {
   rate_limited: { text: '⚠ Reddit is rate-limiting requests. Monitoring will resume automatically.' },
   reddit_blocked: {
     text: tabOpen =>
-      "⚠ Reddit blocked the extension's last request (HTTP 403). It keeps retrying" +
-      (tabOpen ? '.' : '; opening a www.reddit.com tab usually clears this.'),
+      "⚠ Reddit blocked the extension's last request. The extension keeps retrying" +
+      (tabOpen ? '.' : ', and opening a www.reddit.com tab usually clears this.'),
   },
   checks_failing: {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",

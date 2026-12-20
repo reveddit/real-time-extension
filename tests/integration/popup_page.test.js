@@ -291,11 +291,11 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
     )
 
     it('a blocked request: says a tab usually clears it only while none is open', async () => {
-        const BLOCKED = "⚠ Reddit blocked the extension's last request (HTTP 403). It keeps retrying"
+        const BLOCKED = "⚠ Reddit blocked the extension's last request. The extension keeps retrying"
         const closed = await warning('reddit_blocked')
         await vi.waitFor(async () =>
             expect((await warningIn(closed)).text).toBe(
-                `${BLOCKED}; opening a www.reddit.com tab usually clears this.`,
+                `${BLOCKED}, and opening a www.reddit.com tab usually clears this.`,
             ),
         )
         const open = await warning('reddit_blocked', { tabs: [WWW_TAB] })
