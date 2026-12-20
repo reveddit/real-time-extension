@@ -351,6 +351,23 @@ describe('the test notification', () => {
 })
 
 describe('the header', () => {
+    // 12-19: all three, as the options page names them, so a click never
+    // leaves "match your system" unseen. From it, the look the system isn't
+    // showing (dark here, with no system setting to read)
+    it('goes through the three themes, its tooltip naming the one in use', async () => {
+        const { document, __getLocalStorage } = await openPopup()
+        const button = () => document.querySelector('button[aria-label^="Theme: "]')
+        await vi.waitFor(() => expect(button()?.getAttribute('title')).toBe('Theme: Match your system'))
+        const seen = []
+        for (let i = 0; i < 3; i++) {
+            button().click()
+            await vi.waitFor(() => expect(__getLocalStorage().ui_theme).toBe(['light', 'dark', 'auto'][i]))
+            seen.push(button().getAttribute('title'))
+        }
+        expect(seen).toEqual(['Theme: Light', 'Theme: Dark', 'Theme: Match your system'])
+        expect(button().getAttribute('aria-label')).toBe('Theme: Match your system')
+    })
+
     it('opens History and Options from named icons, and the popup closes after either', async () => {
         const { document, window } = await openPopup()
         const icon = name => document.querySelector(`button[aria-label="${name}"]`)

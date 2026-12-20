@@ -3,7 +3,7 @@ import styled from '@emotion/styled'
 import { css } from '@emotion/react'
 import browser from 'webextension-polyfill'
 import { goToOptions, getFullIDsFromURL, isOtherIdentity } from './common'
-import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY } from './ui/global'
+import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
 import { useDiagStatus } from './diag-status'
 import { tokens } from './ui/tokens'
@@ -239,6 +239,16 @@ const FooterLink = styled.a`
   }
 `
 
+// The theme button goes through all three, as the options page names them,
+// its tooltip naming the one in use. From matching the system it goes to the
+// look the system isn't showing, so that click always changes the look.
+const THEME_NAMES: Record<ThemeMode, string> = { auto: 'Match your system', dark: 'Dark', light: 'Light' }
+const nextTheme = (mode: ThemeMode): ThemeMode => {
+  const system = resolveTheme('auto')
+  if (mode === 'auto') return system === 'dark' ? 'light' : 'dark'
+  return mode === system ? 'auto' : system
+}
+
 function Popup() {
   const [errorStatus, setErrorStatus] = useState<string | null>(null)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
@@ -276,7 +286,7 @@ function Popup() {
   const diagStatus = useDiagStatus()
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark')
+  const [theme, setTheme] = useState<ThemeMode>('auto')
   // undefined until the popup knows, so the invite knows where it goes (archiveRelease)
   const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
 
@@ -394,7 +404,7 @@ function Popup() {
 
   useEffect(() => {
     chrome.storage.local.get([THEME_STORAGE_KEY], result => {
-      setTheme(resolveTheme(result[THEME_STORAGE_KEY] || 'auto'))
+      setTheme(result[THEME_STORAGE_KEY] || 'auto')
     })
   }, [])
 
@@ -409,7 +419,7 @@ function Popup() {
   }, [])
 
   const handleToggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark'
+    const next = nextTheme(theme)
     setTheme(next)
     setThemeMode(next)
   }
@@ -662,8 +672,12 @@ function Popup() {
           >
             <GearIcon />
           </HeaderBtn>
-          <HeaderBtn onClick={handleToggleTheme} aria-label="Toggle theme">
-            {theme === 'dark' ? '\u{1F319}' : '\u{2600}\u{FE0F}'}
+          <HeaderBtn
+            onClick={handleToggleTheme}
+            aria-label={`Theme: ${THEME_NAMES[theme]}`}
+            title={`Theme: ${THEME_NAMES[theme]}`}
+          >
+            {theme === 'auto' ? '\u{1F313}' : theme === 'dark' ? '\u{1F319}' : '\u{2600}\u{FE0F}'}
           </HeaderBtn>
         </HeaderButtons>
       </TopRow>

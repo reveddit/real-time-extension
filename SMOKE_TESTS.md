@@ -29,6 +29,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Click extension icon → popup opens
 - [ ] Subscribed user is listed
 - [ ] The gear opens Options in a tab of its own
+- [ ] The theme button goes through all three themes, from "Match your system" first to the look the system isn't showing, its tooltip naming the one in use
 - [ ] "mark all as seen" link works
 - [ ] Badge count shows correctly (or is empty when no unseen changes)
 - [ ] With a warning up and changes unseen (e.g. sign out of Reddit), the icon shows the count and a !, as 3!, in yellow; its tooltip names both, and the popup's warning is first, under the status line
