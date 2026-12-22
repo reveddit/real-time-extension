@@ -437,6 +437,10 @@ export const classifyCommentPage = (
     return servedForComment ? scaffoldAbsence : 'unknown'
 }
 
+// Whether a page has an element whose tag name holds one of these parts
+const hasElement = (html: string, parts: string[]): boolean =>
+    parts.some(part => new RegExp(`<[\\w-]*${part}`, 'i').test(html))
+
 // Whether a page that says nothing of a comment is Reddit's over-18 page, which
 // a signed-out reader gets in place of an NSFW thread's and which never will
 // say. It's the thread's own post, by its id, marked nsfw, with no comment tree
@@ -453,9 +457,18 @@ export const isOver18Page = (html: string, postId: string): boolean => {
             m =>
                 hasId(parseAttrs(m[1]), postIdAttributes, postId) &&
                 over18PostAttributes.some(name => hasBareAttr(m[1], name)),
-        ) || over18PageTags.some(part => new RegExp(`<[\\w-]*${part}`, 'i').test(html))
+        ) || hasElement(html, over18PageTags)
     )
 }
+
+// Whether it's the page Reddit puts in place of every page of a community that
+// keeps its reader out, a post's own page too: a private one, a quarantined one
+// or one for Premium members, which never will say either. By its element,
+// with no comment tree beside it, as on the Wayback Machine's copies of all
+// three (January 2024 to December 2026, answered 200 since June 2025); no saved
+// page of a thread or a profile has it.
+export const isClosedCommunityPage = (html: string): boolean =>
+    html.search(COMMENT_TREE_TAG_REGEX) < 0 && hasElement(html, getMarkupConfig().closedCommunityTags)
 
 // ---------------------------------------------------------------------------
 // Whether others see a comment collapsed (folded) in its thread

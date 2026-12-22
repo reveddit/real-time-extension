@@ -686,6 +686,60 @@ describe('checking the user’s items through the second account', () => {
         expect(__getLocalStorage().error_status).not.toBe(VIEWER_UNAVAILABLE)
     })
 
+    // What Reddit's JSON answers about a thread in a community that keeps its
+    // reader out (bridge.ts MEMBERS_ONLY_ANSWER is a private one's), which says
+    // nothing of the item, as that community's page doesn't
+    // (closed_community_page.test.js)
+    describe('a post and a comment whose threads answer 403', () => {
+        const HOUR = 3600 * 1000
+        const META = { t1_shut: { link_id: 't3_post1', created_utc: 1 }, t3_shut: { created_utc: 1 } }
+        const verdicts = () => __getLocalStorage().viewer_item_verdicts
+        const threadReads = () => globalThis.fetch.mock.calls.filter(([url]) => url.includes('/comments/')).length
+        const lookedUp = async () => {
+            globalThis.fetch.mockClear()
+            const results = await lookup(Object.keys(META), META)
+            return { results, reads: threadReads() }
+        }
+        // The same lookup once the verdicts are this many hours old
+        const hoursOn = async hours => {
+            for (const entry of Object.values(verdicts())) entry.t = Date.now() - hours * HOUR
+            return (await lookedUp()).reads
+        }
+        const setUp = says => {
+            connect()
+            __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+            __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 4 }
+            answer([
+                ['/user/alice/', listing([])],
+                ['/comments/', json(403, { message: 'Forbidden', error: 403, ...says })],
+            ])
+        }
+
+        it.each(['private', 'gold_only', 'quarantined'])(
+            'their community keeps the second account out (%s): no failed read, and asked about again after 6 hours',
+            async reason => {
+                setUp({ reason })
+                expect(await lookedUp()).toEqual({ results: [], reads: 2 })
+                expect(verdicts()).toMatchObject({ t1_shut: { v: 'unknown', h: 2 }, t3_shut: { v: 'unknown', h: 2 } })
+                expect(__getLocalStorage().viewer_thread_consecutive_failures).toBeUndefined()
+                expect(__getLocalStorage().error_status).not.toBe(VIEWER_UNAVAILABLE)
+                expect([await hoursOn(5.9), await hoursOn(6.1)]).toEqual([0, 2])
+            },
+        )
+
+        it.each([
+            ['no reason', {}],
+            ['one that says nothing of its community', { reason: 'banned' }],
+        ])('with %s, a refusal like any other: asked again in half an hour, and it counts', async (_, says) => {
+            setUp(says)
+            expect(await lookedUp()).toEqual({ results: [], reads: 2 })
+            expect(verdicts().t1_shut).not.toHaveProperty('h')
+            expect(__getLocalStorage().viewer_thread_consecutive_failures).toMatchObject({ failures: 5 })
+            expect(__getLocalStorage().error_status).toBe(VIEWER_UNAVAILABLE)
+            expect([await hoursOn(0.4), await hoursOn(0.6)]).toEqual([0, 2])
+        })
+    })
+
     it('a 429 on me.json or a listing enters the backoff at once, sending nothing more', async () => {
         connect()
         answer([['/api/me.json', json(429, {})]])

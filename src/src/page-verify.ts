@@ -8,6 +8,7 @@ import {
     buildCommentPageUrl,
     classifyPostPage,
     classifyCommentPage,
+    isClosedCommunityPage,
     isOver18Page,
     buildCommentPartialUrl,
     describePageForDiag,
@@ -240,24 +241,27 @@ const ABSENT_VERDICT_ADVERSE_TTL_MS = 2 * 3600 * 1000
 const ABSENT_VERDICT_UNKNOWN_TTL_MS = 30 * 60 * 1000
 
 // A comment whose own page is Reddit's over-18 page (h: 2, parse_html/new.ts
-// isOver18Page), which never says whether it's there: read again only after 6
-// hours, and no failure of the channel, whatever is known of the comment (the
-// runs review's A). The same where such a page isn't recognized but likely
-// (h: 1): for a comment in a community with NSFW threads on the list whose own
-// page read and said nothing (review 3's F4), and for any comment of unknown
-// class whose own page loaded and said nothing at two reads in a row, as that
-// page does at every read, whatever its community (review 4's M4): a comment
-// no page shows gets no warning then, which the owner accepted (12-20).
+// isOver18Page), or an item whose page is its community's keeping the reader
+// out (isClosedCommunityPage), neither of which ever says whether it's there:
+// read again only after 6 hours, and no failure of the channel, whatever is
+// known of the item (the runs review's A; from round 7, a post in a private
+// community the list didn't know for one brought a lasting warning). The same
+// where such a page isn't recognized but likely (h: 1): for a comment in a
+// community with NSFW threads on the list whose own page read and said nothing
+// (review 3's F4), and for any comment of unknown class whose own page loaded
+// and said nothing at two reads in a row, as that page does at every read,
+// whatever its community (review 4's M4): a comment no page shows gets no
+// warning then, which the owner accepted (12-20).
 export const ABSENT_VERDICT_GATED_TTL_MS = 6 * 3600 * 1000
 
-// Signed out, the over-18 page itself (h: 2) of a comment no outside view or
-// page of its own has ever shown is read again only after a day: its thread
-// was most likely NSFW from the start, and that page says nothing for as long
-// as it is. Every 6 hours, for each such comment on the list, took more reads
-// than before round 7 (that round's long runs). One others could see before,
-// or whose class is known, is asked about as above, as its thread may be
-// unmarked again.
-const OVER18_NEVER_SHOWN_TTL_MS = 24 * 3600 * 1000
+// Signed out, such a page itself (h: 2) of a comment no outside view or page of
+// its own has ever shown is read again only after a day: its thread was most
+// likely behind it from the start, and that page says nothing for as long as it
+// is. Every 6 hours, for each such comment on the list, took more reads than
+// before round 7 (that round's long runs). One others could see before, or
+// whose class is known, is asked about as above, as its thread may be unmarked,
+// or its community opened, again.
+const GATED_NEVER_SHOWN_TTL_MS = 24 * 3600 * 1000
 
 const ABSENT_VERDICT_CACHE_MAX = 200
 
@@ -285,9 +289,10 @@ interface AbsentVerdictEntry {
     // POST_CLASSIFIER, for a post
     k?: number
     // an 'unknown' that's gated (ABSENT_VERDICT_GATED_TTL_MS). 2: its page was
-    // the over-18 page, which holds whatever is known of the comment since. 1:
-    // likely that, from a page of a comment in a community with NSFW threads,
-    // or of one whose page twice in a row loaded and said nothing
+    // one Reddit puts in its place, the over-18 page or a closed community's,
+    // which holds whatever is known of the item since. 1: likely that, from a
+    // page of a comment in a community with NSFW threads, or of one whose page
+    // twice in a row loaded and said nothing
     h?: 1 | 2
     // reads in a row, up to 2, that loaded a class-unknown comment's own page
     // and said nothing of it; a read that failed leaves the count as it was
@@ -306,11 +311,12 @@ const DEV_DISABLE_ABSENT_VERIFICATION_KEY = 'dev_disable_absent_verification'
 export const isAbsentVerificationDisabled = () =>
     isMechanismDisabled(DEV_DISABLE_ABSENT_VERIFICATION_KEY, MECHANISM_ABSENT_VERIFICATION, false)
 
-// What the pages read for an item showed beside its verdict. over18: one was
-// Reddit's over-18 page, which means something for a comment they left unknown.
+// What the pages read for an item showed beside its verdict. gate: one was a
+// page Reddit puts in its place, in the log's words, which means something for
+// an item they left unknown: the over-18 page, or a closed community's.
 // moderated: one was a moderator's view, which decides only a removal (K2)
 export interface PageVisit {
-    over18?: true
+    gate?: string
     moderated?: true
 }
 
@@ -363,10 +369,11 @@ export const fetchAndClassifyItemPage = async (
     // off (see FetchHtml). Judged on the page itself: a thread served without
     // the comment is a real answer, even while the remote valve
     // (MECHANISM_ABSENT_UNVERIFIED_UNKNOWN) turns its verdict into 'unknown'.
-    // The over-18 page is looked for here, on every route's page, as the
-    // fetcher gives back only the last where none decides.
+    // A page Reddit puts in its place is looked for here, on every route's
+    // page, as the fetcher gives back only the last where none decides.
     const readable = (html: string) => {
-        if (id.startsWith('t1_') && isOver18Page(html, meta.link_id || '')) visit.over18 = true
+        if (id.startsWith('t1_') && isOver18Page(html, meta.link_id || '')) visit.gate = 'the over-18 page'
+        else if (isClosedCommunityPage(html)) visit.gate = "a closed community's page"
         return (
             (id.startsWith('t3_') ? classifyPostPage(html, id).status : classifyCommentPage(html, id, 'removed')) !==
             'unknown'
@@ -467,7 +474,7 @@ export const verifyFeedAbsentItems = async (
                     : cached.v === 'removed'
                       ? ABSENT_VERDICT_ADVERSE_TTL_MS
                       : cached.h === 2 && meta?.class_unknown && !meta.was_listed
-                        ? OVER18_NEVER_SHOWN_TTL_MS
+                        ? GATED_NEVER_SHOWN_TTL_MS
                         : gated
                           ? ABSENT_VERDICT_GATED_TTL_MS
                           : ABSENT_VERDICT_UNKNOWN_TTL_MS
@@ -494,10 +501,10 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
-    // Reads that say how the channel does: not the over-18 page, nor a page
-    // that loaded and said nothing of a comment that may be behind it, gated or
-    // not yet (review 5's N2), unless an outside view has listed it, as then
-    // it may be the removal (N1)
+    // Reads that say how the channel does: not a page Reddit puts in the
+    // item's place, nor one that loaded and said nothing of a comment that may
+    // be behind such a page, gated or not yet (review 5's N2), unless an
+    // outside view has listed it, as then it may be the removal (N1)
     let counted = 0
     for (const id of toFetch) {
         if (fetched >= budget.maxPerCycle || !mayRead()) {
@@ -518,23 +525,23 @@ export const verifyFeedAbsentItems = async (
                 false,
                 visit,
             )
-            const over18 = verdict === 'unknown' && !!visit.over18
-            dlog('verify', `[reveddit] absent item verdict ${id}: ${verdict}${over18 ? ' (the over-18 page)' : ''}`)
+            const gate = verdict === 'unknown' ? visit.gate : undefined
+            dlog('verify', `[reveddit] absent item verdict ${id}: ${verdict}${gate ? ` (${gate})` : ''}`)
             // A class-unknown comment's own page loaded and said nothing (a
             // read that fails throws). The remote option's thread without the
             // comment isn't nothing, though it reads 'unknown' too.
             const blank = verdict === 'unknown' && !!authItemsMeta[id]?.class_unknown && scaffoldAbsence === 'removed'
             // A listed comment's is a failed read: it leaves the count, and
-            // only the over-18 page gates it
+            // only a page put in its place gates it
             const listed = wasSeen(authItemsMeta[id])
             const q = blank && !listed ? Math.min(2, blanks + 1) : blank ? blanks : 0
             const gated =
-                over18 || (verdict === 'unknown' && !listed && (!!authItemsMeta[id]?.nsfw_community || q >= 2))
+                !!gate || (verdict === 'unknown' && !listed && (!!authItemsMeta[id]?.nsfw_community || q >= 2))
             cache[id] = {
                 v: verdict,
                 t: nowMs,
                 ...classifierMark(id),
-                ...(gated && { h: over18 ? (2 as const) : (1 as const) }),
+                ...(gated && { h: gate ? (2 as const) : (1 as const) }),
                 ...(q > 0 && { q }),
             }
             if (gated || (blank && !listed)) gatedItems++

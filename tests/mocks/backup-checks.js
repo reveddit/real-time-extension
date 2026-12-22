@@ -49,6 +49,18 @@ export const over18Page = post =>
 export const NSFW_GATE =
     '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
     '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+// The page Reddit puts in place of every page of a community that keeps its
+// reader out, a post's own as well as a comment's: a notice in an element of
+// its own, with no post and no comment tree. says: its title, for one that's
+// quarantined or for Premium members too. Made up in the shape of the Wayback
+// Machine's copies of January 2024 to December 2026.
+export const closedCommunityPage = (community, says = `r/${community} is private`) =>
+    `<!DOCTYPE html><html lang="en"><head><title>${community}</title></head><body>` +
+    `<shreddit-app pageType="post_detail" microapp-name="pdp"><faceplate-tracker source="blocked_community_page" noun="modal">` +
+    `<guard-community-modal isdesktop country="US" subredditname="${community}" subredditid="t5_abc12" isprivaterequestpending="true">` +
+    `<div slot="title">${says}</div><p>Only some readers can see this community.</p>` +
+    `<div slot="secondaryButton"><a href="https://www.reddit.com/login/">Log in</a></div></guard-community-modal>` +
+    `</faceplate-tracker></shreddit-app></body></html>`
 // A page with no comment tree at all, as a JS shell of Reddit's would be
 export const NO_TREE =
     '<!DOCTYPE html><html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>'
@@ -95,7 +107,8 @@ let refusing = () => false
 // the second account's view of it (as shown unless told); its own page
 // signed out and to the second account: 'live' shows it in its thread,
 // 'removed' its thread without it, 'gate' is Reddit's over-18 page and
-// 'gate2025' the element that names it alone, 'front' Reddit's front page
+// 'gate2025' the element that names it alone, 'closed' the notice of a
+// community that keeps the reader out, 'front' Reddit's front page
 // served in its place (issue #14), 'notree' a page with no comment tree,
 // 'mod' a moderator's view, which shows it whole whatever others see (K2);
 // and posted, from when it's on the person's own tab. Each but posted may be
@@ -130,6 +143,7 @@ const PAGES = {
     removed: c => commentsPage(commentEl('t1_other1', 'someone'), c.id),
     gate: c => over18Page(c.post),
     gate2025: () => NSFW_GATE,
+    closed: c => closedCommunityPage(c.subreddit),
     front: () => FRONT_PAGE,
     notree: () => NO_TREE,
     mod: c => commentsPage(commentEl(c.id, USER).replace('score=', 'mod-mode moderation-verdict="" score='), c.id),
@@ -292,15 +306,18 @@ export const answering = answer => {
 
 // One check at T0 plus minutes, to its end: its work goes on after
 // checkForChanges returns. Its reads, by kind; a backoff a 429 started is
-// ended, so the next check runs.
+// ended, so the next check runs, and endedBackoff() is when it would have.
+let backoff
+export const endedBackoff = () => backoff
 export const checkAt = async minutes => {
     vi.setSystemTime(T0 + minutes * MIN)
     const sync = __getSyncStorage()
     delete sync.last_check
     globalThis.fetch.mockClear()
     await checkForChanges()
-    await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000, interval: 5 })
+    await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000, interval: 1 })
     const made = requests()
+    backoff = __getLocalStorage().rate_limit_until
     delete __getLocalStorage().rate_limit_until
     return made
 }

@@ -88,9 +88,16 @@ export interface MarkupConfig {
     // own <shreddit-post>, read by presence, or an element anywhere whose tag
     // name holds one of these, whole or in part. An added name reads more pages
     // as the over-18 page, so more comments whose page says nothing are read
-    // only every 6 hours, with no warning and their removals told that late.
+    // only every 6 hours, or once a day signed out where no one was seen to see
+    // them, with no warning and their removals told that late.
     over18PostAttributes: string[]
     over18PageTags: string[]
+    // The page Reddit puts in place of every page of a community that keeps
+    // its reader out: private, quarantined or for Premium members (parse_html/
+    // new.ts isClosedCommunityPage). An element whose tag name holds one of
+    // these, whole or in part. An added name reads more pages as that one, of
+    // posts too, with what an added over-18 name does.
+    closedCommunityTags: string[]
 }
 export interface RemovalMark {
     name: string
@@ -132,6 +139,9 @@ const DEFAULT_MARKUP_CONFIG: MarkupConfig = {
     // 2026): nsfw on each, <xpromo-nsfw-blocking-container> on four of 2025's
     over18PostAttributes: ['nsfw'],
     over18PageTags: ['nsfw-blocking'],
+    // <guard-community-modal>, on each of its copies there, January 2024 to
+    // December 2026
+    closedCommunityTags: ['guard-community'],
 }
 
 // Each list's name in the feed
@@ -159,6 +169,7 @@ const FEED_NAMES: Record<keyof MarkupConfig, string> = {
     profileWordsIds: 'profile_words_ids',
     over18PostAttributes: 'over18_post_attributes',
     over18PageTags: 'over18_page_tags',
+    closedCommunityTags: 'closed_community_tags',
 }
 // The lists of names; removalMarks, whose entries carry values, is merged apart
 type NameField = Exclude<keyof MarkupConfig, 'removalMarks'>

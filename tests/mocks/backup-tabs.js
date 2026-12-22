@@ -8,7 +8,16 @@
 import { vi } from 'vitest'
 import { json, res } from './responses.js'
 import { commentEl, commentsPage, emptyStatePage, loadMoreEl, thingIdEl } from './public-profile.js'
-import { commentOf, DAY, setUp as setUpChecks, tabPage, USER, USER_ID } from './backup-checks.js'
+import {
+    closedCommunityPage,
+    commentOf,
+    DAY,
+    NO_TREE,
+    setUp as setUpChecks,
+    tabPage,
+    USER,
+    USER_ID,
+} from './backup-checks.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { OWN_LIST_REFUSALS_KEY } from '../../src/src/own-pages'
 import { postElement, profileBatch, profileComment, profilePost } from '../reddit-markup.js'
@@ -83,10 +92,13 @@ const batch = (who, url) => {
         ),
     )
 }
-// An item's own page: a post's, 'removed' with a moderator's banner, and what
-// Reddit leaves of what its author deleted, to everyone: a post's banner, or a
-// comment's thread without it. backup-checks.js has a comment's that's there.
-const itemPage = url => {
+// An item's own page: a post's, 'removed' with a moderator's banner, or, to all
+// but its author, 'closed' its community's notice and 'notree' a page that says
+// nothing; and what Reddit leaves of what its author deleted, to everyone: a
+// post's banner, or a comment's thread without it. backup-checks.js has a
+// comment's that's there.
+const INSTEAD = { closed: item => closedCommunityPage(item.subreddit), notree: () => NO_TREE }
+const itemPage = (url, author) => {
     const [, post, comment] = /\/comments\/(\w+)\/(?:comment\/(\w+)\/)?/.exec(new URL(url).pathname)
     if (comment) {
         const there = theirs.comments.some(({ id }) => id === `t1_${comment}`)
@@ -94,6 +106,8 @@ const itemPage = url => {
     }
     const id = `t3_${post}`
     const item = theirs.posts.find(item => item.id === id)
+    const instead = item && !author && INSTEAD[now(item.own)]
+    if (instead) return page(instead(item))
     const banner = !item
         ? 'Sorry, this post was deleted by the person who originally posted it.'
         : now(item.own) === 'removed' && 'Sorry, this post has been removed by the moderators of r/pics.'
@@ -129,7 +143,7 @@ const answer = (kind, url) => {
     if (what === 'comments') return tab(who, 'comments')
     if (what === 'submitted') return tab(who, 'posts')
     if (what === 'batch') return batch(who, url)
-    return what === 'item' ? itemPage(url) : undefined
+    return what === 'item' ? itemPage(url, who === 'own') : undefined
 }
 
 // The pauses between two signed-out reads (page-verify.ts) end at once, till

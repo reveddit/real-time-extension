@@ -15,13 +15,15 @@
 // first load, and gated from the second in a row (review 4's M4 and review
 // 5's N2, the owner, 12-20 and 12-21), or from the first where it's known for
 // that page (parse_html/new.ts isOver18Page), so the warning goes at its first
-// load after the outage, wherever its verdict stood.
+// load after the outage, wherever its verdict stood. So does the notice of a
+// community that keeps its reader out (isClosedCommunityPage), of a post too.
 //
 // From the other side: while Reddit answers every read, and the only pages
-// that say nothing are those of comments no view has listed, none of these
-// warnings comes at all, however many such comments are due at once or
-// arrive one after another, and no such page counts toward one (review 5's
-// N2).
+// that say nothing are those of comments no view has listed, or such notices
+// of posts and comments, none of these warnings comes at all, however many
+// such items are due at once or arrive one after another, and no such page
+// counts toward one (review 5's N2). Posts had no row here until round 11, and
+// rounds 7 to 10 broke it for them.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -29,6 +31,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { checkAt, commentOf, DAY, MIN, refuse, setUp, tearDown } from '../mocks/backup-checks.js'
+import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 
 const OWN_TABS = ['own:comments', 'own:submitted']
 const tabsOf = viewer => (viewer ? ['viewer:comments', 'viewer:submitted'] : ['public:comments', 'public:submitted'])
@@ -91,6 +94,10 @@ const SCENARIOS = [
         'its page never loaded before, one the extension does not know',
         { own: 'notree', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 1 },
     ],
+    [
+        "its page never loaded before, its community's notice that keeps others out",
+        { own: 'closed', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 1 },
+    ],
 ]
 const OUTAGES = {
     "items' own pages": kind => isItem(kind),
@@ -110,9 +117,11 @@ const CONTEXTS = [
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
+    quickReads()
 })
 afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
     tearDown()
 })
 
@@ -185,40 +194,46 @@ describe.each(CONTEXTS)('%s', (_, context) => {
 // a second account is connected, or Reddit starts refusing its JSON, while
 // the list holds such comments. Signed out only the 6: up to 20 pages a check
 // are read there, half a second apart in real time. Arriving: each new on the
-// person's tab 15 or 25 minutes after the one before.
+// person's tab 15 or 25 minutes after the one before. Posts as well where each
+// one's page is its community's notice, up to a page of their tab.
 const unlisted =
-    (n, own, posted = () => -Infinity) =>
-    T0 => [
-        ...Array.from({ length: n }, (_, i) =>
-            commentOf(`t1_q${String(i).padStart(2, '0')}`, T0 - DAY + i * MIN, {
+    (n, own, posted = () => -Infinity, make = (id, i, ...rest) => commentOf(`t1_${id}`, ...rest)) =>
+    T0 =>
+        Array.from({ length: n }, (_, i) => {
+            const at = String(i).padStart(2, '0')
+            return make(`q${at}`, i, T0 - DAY + i * MIN, {
                 subreddit: 'nsfwx',
-                post: `t3_n${String(i).padStart(2, '0')}`,
+                post: `t3_n${at}`,
                 shown: false,
                 own,
                 posted: posted(T0, i),
-            }),
-        ).reverse(),
-        commentOf(PUB, T0 - 3 * DAY),
-    ]
+            })
+        }).reverse()
+const post = (id, _, created, options) => postOf(`t3_${id}`, created, { ...options, post: `t3_${id}` })
 const ARRIVALS = [0, 15, 40, 55, 80]
 const QUIET = [
-    ['the over-18 page', 'gate'],
-    ['a page that says nothing', 'notree'],
-].flatMap(([page, own]) => [
-    ...[6, 11, 25, 40].map(n => [
-        `${n} due together, none listed, each page ${page}`,
-        { comments: unlisted(n, own), records: n, minutes: [120, 300], signedOut: n === 6 },
-    ]),
-    [
-        `5 arriving 15 and 25 minutes apart, none listed, each page ${page}`,
-        {
-            comments: unlisted(ARRIVALS.length, own, (T0, i) => T0 + ARRIVALS[ARRIVALS.length - 1 - i] * MIN),
-            records: 0,
-            minutes: [240, 300],
-            signedOut: true,
-        },
-    ],
-])
+    ['comments', 'the over-18 page', 'gate', [6, 11, 25, 40]],
+    ['comments', 'a page that says nothing', 'notree', [6, 11, 25, 40]],
+    ['comments', "its community's notice", 'closed', [6, 11, 25, 40]],
+    ['posts', "its community's notice", 'closed', [6, 11, 25]],
+].flatMap(([kind, page, own, counts]) => {
+    const make = kind === 'posts' ? post : undefined
+    return [
+        ...counts.map(n => [
+            `${n} ${kind} due together, none listed, each page ${page}`,
+            { [kind]: unlisted(n, own, undefined, make), records: n, minutes: [120, 300], signedOut: n === 6 },
+        ]),
+        [
+            `5 ${kind} arriving 15 and 25 minutes apart, none listed, each page ${page}`,
+            {
+                [kind]: unlisted(ARRIVALS.length, own, (T0, i) => T0 + ARRIVALS[ARRIVALS.length - 1 - i] * MIN, make),
+                records: 0,
+                minutes: [240, 300],
+                signedOut: true,
+            },
+        ],
+    ]
+})
 
 // The failed reads in a row that lead to the warning about items' own pages,
 // in each view
@@ -227,14 +242,16 @@ const streakOf = viewer => (viewer ? 'viewer_thread_consecutive_failures' : 'abs
 describe.each(CONTEXTS)('%s, every read answered', (_, context) => {
     it.each(QUIET.filter(([, row]) => context.viewer || row.signedOut))(
         '%s: no warning at any check, and no page counted toward one',
-        async (__, { comments: theirs, records: n, minutes }) => {
-            await setUp({
+        async (__, { comments: theirs = () => [], posts, records: n, minutes }) => {
+            const all = T0 => [...theirs(T0), ...(posts ? posts(T0) : [])]
+            await (posts ? setUpTabs : setUp)({
                 ...context,
-                comments: theirs,
+                comments: T0 => [...theirs(T0), commentOf(PUB, T0 - 3 * DAY)],
+                ...(posts && { posts }),
                 local: T0 => ({
                     items_u_alice: Object.fromEntries([
                         [PUB, record(T0 - 3 * DAY, 't3_abc123', 'pics')],
-                        ...theirs(T0)
+                        ...all(T0)
                             .slice(0, n)
                             .map(c => [c.id, record(c.created, c.post, c.subreddit)]),
                     ]),

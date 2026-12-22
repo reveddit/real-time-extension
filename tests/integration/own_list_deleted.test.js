@@ -20,6 +20,7 @@ import {
     checkAt,
     commentOf,
     DAY,
+    endedBackoff,
     MIN,
     refuse,
     requests,
@@ -245,17 +246,10 @@ describe('while Reddit’s JSON works', () => {
         await setUpTabs({ comments: COMMENTS, posts: POSTS, json: true })
         await run(0, 2)
         deleteAll()
-        const until = []
-        answering(kind => {
-            if (kind !== 'own:comments') return
-            // checkAt ends the backoff a 429 started, so it's read as it's written
-            until.push(vi.waitFor(() => expect(local().rate_limit_until).toBeGreaterThan(Date.now()), { interval: 1 }))
-            return res(429, 'slow down', HTML)
-        })
+        answering(kind => (kind === 'own:comments' ? res(429, 'slow down', HTML) : undefined))
         const [first] = await run(3, 3)
         expect(first.own).toEqual(['own:comments'])
-        await Promise.all(until)
-        expect(until).toHaveLength(1)
+        expect(endedBackoff()).toBeGreaterThan(Date.now())
         expect(list()).toEqual([B, A, P])
     })
 

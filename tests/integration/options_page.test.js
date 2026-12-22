@@ -71,8 +71,8 @@ describe('opening', () => {
         expect(document.body.textContent).toContain('Loading')
         await chrome.storage.sync.set({ options: { interval: 4, removal_status: ON } })
         storageChanged({ options: { newValue: { interval: 4 } } }, 'sync')
-        await vi.waitFor(() => expect(document.body.textContent).toContain('Minutes between checks'))
-        expect(document.getElementById('interval').value).toBe('4')
+        await vi.waitFor(() => expect(document.getElementById('interval')?.value).toBe('4'))
+        expect(document.body.textContent).toContain('Minutes between checks')
     })
 
     it('has a group for each link in the sidebar, the old links into it included', async () => {

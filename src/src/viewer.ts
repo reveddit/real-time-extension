@@ -626,6 +626,8 @@ interface ViewerJson {
     status: number
     blocked: boolean
     json?: any
+    // What a 403 of the resource's own gives for why, as 'private'
+    reason?: string
 }
 export const VIEWER_FETCH_TIMEOUT_MS = 20 * 1000
 const VIEWER_DOUBLE_BLOCK_MEMORY_MS = 5 * 60 * 1000
@@ -676,7 +678,8 @@ export const fetchJsonAsViewer = (url: string, viewer: ViewerAccount, kindOf = '
             viewerFetch<ViewerJson>(url, viewer, cache, async response => {
                 const blocked = isBlockPage(response)
                 if (blocked || !response.ok) {
-                    return { ok: false, status: response.status, blocked }
+                    const said = !blocked && response.status === 403 ? await response.json().catch(() => null) : null
+                    return { ok: false, status: response.status, blocked, ...(said?.reason && { reason: said.reason }) }
                 }
                 try {
                     return { ok: true, status: response.status, blocked: false, json: await response.json() }

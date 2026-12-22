@@ -225,9 +225,10 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
 // (page-verify.ts ABSENT_VERDICT_GATED_TTL_MS). 1: a class-unknown comment's own
 // page loaded and said nothing at two reads in a row (q counts them, up to 2; a
 // read that fails leaves the count), as the over-18 page does. 2, which holds
-// for one others could see too: it was the over-18 page, or a moderator's view
-// at both. It's kept 6 hours and waits on nothing, so it's no failed cycle
-// (review 4's M4).
+// for one others could see too: it was a page Reddit puts in its place (the
+// over-18 page or a closed community's), Reddit said its community keeps this
+// account out (CLOSED_REASONS), or it was a moderator's view at both. It's kept
+// 6 hours and waits on nothing, so it's no failed cycle (review 4's M4).
 interface ViewerEntry {
     v: ViewerVerdict
     t: number
@@ -288,6 +289,12 @@ const restViewer = async (viewer: ViewerAccount, reason: string) => {
 const isRefusal = (answer: { status?: number; error?: string }): boolean =>
     answer.error === BLOCK_PAGE_ERROR || answer.error === 'a page in place of JSON' || answer.status === 403
 
+// What the JSON's 403 gives for why, for a thread in a community that keeps the
+// account out: private, for Premium members, or quarantined. It says nothing of
+// the item, as that community's page does (parse_html/new.ts
+// isClosedCommunityPage).
+const CLOSED_REASONS = new Set(['private', 'gold_only', 'quarantined'])
+
 // How the second account reads one item: through its thread's JSON (jsonItems),
 // or its own page while its JSON rests (pageItems), each with a cache of its
 // own. read gives a verdict, and with stop why no item should be read after
@@ -320,6 +327,7 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
         if (r.blocked || (r.status === 200 && !r.ok)) {
             return { v: 'unknown', stop: r.blocked ? 'a block page' : 'a page in place of JSON' }
         }
+        if (CLOSED_REASONS.has(r.reason || '')) return { v: 'unknown', visit: { gate: 'a closed community' } }
         return { v: viewerVerdictOf(id, postId, r.ok ? r.json : undefined) }
     },
     spent: read => read,
@@ -329,9 +337,9 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
 // read, resolved (fresh verdicts) and pending (items still without one, a
 // gated one aside) are for recordViewerThreadOutcome: a blank load of a
-// comment no view has listed is neither read nor pending, nor is the over-18
-// page of any. shown: the items this check's own reads found live. A 'live'
-// lasts as long as the logged-out view's does for a missing item
+// comment no view has listed is neither read nor pending, nor is a page Reddit
+// puts in place of any item's. shown: the items this check's own reads found
+// live. A 'live' lasts as long as the logged-out view's does for a missing item
 // (absentLiveTtl: sooner for young items, when removals happen), and ends when
 // an item read live while listed drops out of the listing, which is how a
 // removal shows. A 'removed' isn't reused while monitoring counts it
@@ -392,8 +400,8 @@ const readViewerThreads = async (
     // What each read said, for the log
     const said: ViewerVerdict[] = []
     // Reads of a page that loaded and said nothing of such a comment, gated or
-    // not, or of the over-18 page: none is a failed read, from the first
-    // (review 5's N2)
+    // not, or of one Reddit puts in an item's place: none is a failed read,
+    // from the first (review 5's N2)
     const blankIds = new Set<string>()
     const shown = new Set<string>()
     for (const id of due) {
@@ -418,16 +426,16 @@ const readViewerThreads = async (
         const { v, stop, blank, visit } = answer
         said.push(v)
         const blanks = cache[id]?.q || 0
-        const over18 = v === 'unknown' && !!visit?.over18
+        const gate = v === 'unknown' && !!visit?.gate
         // A listed comment's blank load is a failed read: it leaves the count.
         // Not a moderator's view of it, which never says live (K2): a comment
         // on the profile is told by its card, but one hidden on it, marked as
         // its own page showed it, has none.
         const quiet = v === 'unknown' && !!blank && (unlisted(id) || (unclassed(id) && !!visit?.moderated))
         const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
-        const h = over18 ? 2 : !quiet || q < 2 ? undefined : unlisted(id) ? 1 : 2
+        const h = gate ? 2 : !quiet || q < 2 ? undefined : unlisted(id) ? 1 : 2
         if (h) gatedIds.add(id)
-        if (quiet || over18) blankIds.add(id)
+        if (quiet || gate) blankIds.add(id)
         cache[id] = {
             v,
             t: Date.now(),
