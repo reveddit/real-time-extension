@@ -794,10 +794,11 @@ const jsonItem = (
 // in place of the JSON reads a check made (the login check and the list), in
 // this order until two are used: the JSON when a try is due, the two own first
 // pages when a refresh is, the own pages of items whose removal is being
-// counted, an older batch while new items may lie past the pages read, and an
-// older post's own page once an hour. When both first pages are due while
-// other reads wait, the one read longer ago is refreshed and the other read
-// goes to what waits, at any interval (review 2's M5).
+// counted, an older batch while new items may lie past the pages read, an
+// older post's own page once an hour, and, last, the items' own pages that said
+// nothing when read before. When both first pages are due while other reads
+// wait, the one read longer ago is refreshed and the other read goes to what
+// waits, at any interval (review 2's M5).
 const OWN_PAGES_READS = 2
 // A refresh's list serves the checks after it this long, so one refresh that
 // fails costs nothing; past it, that tab gives no new items, and a check with
@@ -902,6 +903,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const confirming = [...ctx.counting].filter(
         id => !state.seen[id] && known.has(id) && !isFresh(tried[id] || 0, ITEM_RETRY_MS, now),
     )
+    // Of those, the ones whose own page said nothing before come after all else
+    // that waits, the one asked longest ago first. Some never say anything, as
+    // old reddit's page of a comment its author deleted: read first, they took
+    // every read there was, and no other removal was told (review 7)
+    const unasked = confirming.filter(id => !tried[id])
+    const askedBefore = confirming.filter(id => tried[id]).sort((a, b) => tried[a] - tried[b])
     // Posts younger than 48 hours marked removed, by a card or their own
     // page, or by the JSON before the pages (review 3's F5, review 4's M5 and
     // its low 1), newest first as the list is, and the posts older than that,
@@ -1037,31 +1044,34 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         else if (state.seen[id]) seen[id] = state.seen[id]
         else if (tried[id]) triedNow[id] = tried[id]
     }
-    for (const id of confirming) {
-        if (seen[id] || !(await go())) continue
-        slots--
-        const page = await readAsAuthor(fetchHtml, known.get(id)!, user)
-        if (page === 'limited') {
-            failure = { limited: true }
-            break
-        }
-        // Still theirs: its page shows it, as anything but deleted
-        const theirs = typeof page === 'object' && page.served && page.verdict !== 'deleted'
-        if (page === 'unknown' || (typeof page === 'object' && !page.served)) {
-            triedNow[id] = now
-            continue
-        }
-        readOne = true
-        delete triedNow[id]
-        if (theirs) seen[id] = now
-        else {
-            changes.gone.add(id)
-            dlogSummary(
-                'feed',
-                `[reveddit] own pages: ${id} is gone from what its author sees, so it's left off the list until the JSON is back`,
-            )
+    const confirm = async (ids: string[]) => {
+        for (const id of ids) {
+            if (seen[id] || !(await go())) continue
+            slots--
+            const page = await readAsAuthor(fetchHtml, known.get(id)!, user)
+            if (page === 'limited') {
+                failure = { limited: true }
+                return
+            }
+            // Still theirs: its page shows it, as anything but deleted
+            const theirs = typeof page === 'object' && page.served && page.verdict !== 'deleted'
+            if (page === 'unknown' || (typeof page === 'object' && !page.served)) {
+                triedNow[id] = now
+                continue
+            }
+            readOne = true
+            delete triedNow[id]
+            if (theirs) seen[id] = now
+            else {
+                changes.gone.add(id)
+                dlogSummary(
+                    'feed',
+                    `[reveddit] own pages: ${id} is gone from what its author sees, so it's left off the list until the JSON is back`,
+                )
+            }
         }
     }
+    await confirm(unasked)
 
     // 3. An older batch, a tab at a time in turn, while one is wanted. One
     // that ends the tab covers only down to its last card: a later read can't
@@ -1136,6 +1146,9 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             changes.removals.set(item.name, page.verdict !== 'live')
         }
     }
+
+    // 5. The items asked about before, with what reads are left
+    await confirm(askedBefore)
 
     noteLimited()
     const list = await updateOwnList(user, changes)
