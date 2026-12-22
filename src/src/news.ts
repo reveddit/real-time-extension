@@ -233,12 +233,12 @@ export const compareVersions = (a: string, b: string): number => {
 }
 
 // The release the What's new page (whatsnew.tsx) tells of. Set it to a
-// release's version when the page is rewritten for that release. The popup's
-// release cards link to the page from this version on.
-export const WHATS_NEW_RELEASE = '0.0.6.1'
+// release's version when the page is rewritten for that release.
+export const WHATS_NEW_RELEASE = '0.0.6.3'
 
-// Whether a release's card links to the What's new page: from that release on
-export const linksWhatsNew = (version: string): boolean => compareVersions(version, WHATS_NEW_RELEASE) >= 0
+// Whether a release's card in the popup links to the What's new page: that
+// release's alone, so a later small release's card doesn't lead to an old page
+export const linksWhatsNew = (version: string): boolean => compareVersions(version, WHATS_NEW_RELEASE) === 0
 
 // The last release announced by NEW on the toolbar icon, which stays until the
 // popup next opens. Chosen release by release, only with the user's yes

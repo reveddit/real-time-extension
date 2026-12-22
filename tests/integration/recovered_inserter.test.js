@@ -12,7 +12,7 @@ import { parseHTML, DOMParser } from 'linkedom'
 import { POST, THREAD, comment, thread, oldComment, oldThread, oldMore } from '../reddit-markup.js'
 import { RecoveredCommentInserter } from '../../src/src/recovered-inserter'
 import { PLACED } from '../../src/src/comment-dom'
-import { KEPT_COPY } from '../../src/src/archive-fill'
+import { KEPT_COPY, keptCopyHost } from '../../src/src/archive-fill'
 
 let document
 const open = (body, path = THREAD, search = '') => {
@@ -69,6 +69,20 @@ describe('folding a placed copy', () => {
         expect(replies.style.display).toBe('none')
         fold.click()
         expect(replies.style.display).toBe('')
+    })
+})
+
+describe("a copy's time", () => {
+    it.each([
+        ["links a comment's to its own page on its thread", 't1_gone', THREAD, ['A', '/r/pics/comments/abc123/comment/gone/']],
+        ["links nowhere off its thread where its community isn't known", 't1_gone', '/r/pics/new/', ['SPAN', null]],
+        ["links a post's nowhere, as the page is its own", POST, THREAD, ['SPAN', null]],
+    ])('%s', (_, id, path, link) => {
+        open('', path)
+        const attached = vi.spyOn(window.HTMLElement.prototype, 'attachShadow')
+        keptCopyHost({ ...copy(id, POST), created: Date.UTC(2026, 10, 22) })
+        const when = attached.mock.results[0].value.querySelector('.when')
+        expect([when.tagName, when.getAttribute('href')]).toEqual(link)
     })
 })
 

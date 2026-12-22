@@ -272,7 +272,7 @@ export const authorOf = (copy: ShownCopy) => (copy.author === DELETED_AUTHOR ? D
 // to: this thread's address with the comment's id after it, so nothing of
 // Reddit's markup is read; or, for a copy on a community's comment page, its
 // own thread's, from the post and community kept with it. None off a thread's
-// address otherwise, as on the extension's own pages, where the time is plain.
+// address otherwise, nor for a post, where the time is plain.
 const THREAD_PATH = /^\/(?:v|r|user)\/[^/?#]+\/comments\/[^/?#.]+/
 const COMMUNITY = /^[\w-]{1,32}$/
 const linkOf = (copy: ShownCopy): string | undefined => {
@@ -415,12 +415,11 @@ ${HEAD_STYLES}
 // The copy whose line it is, and whose place a part of Reddit's is hidden for
 const COPY_ID = 'data-rev-copy'
 
-// Takes a copy's line out of it, to an element of its own: for the row of
-// Reddit's tombstone it fills on new reddit (inRedditRow), and for the
-// what's-new page's picture of a filled copy (whatsnew.tsx). Its label says
+// Takes a copy's line out of it, to an element of its own, for the row of
+// Reddit's tombstone it fills on new reddit (inRedditRow). Its label says
 // what the copy's says, a filled copy's being known removed, and Reddit's own
 // removal's shows its warning under that line.
-export function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
+function bylineApart(host: HTMLElement, copy: ShownCopy): HTMLElement {
     const own = parts.get(host)
     if (own) own.head.hidden = true
     const byline = element('div', KEPT_BYLINE)

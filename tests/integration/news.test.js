@@ -95,9 +95,10 @@ describe('the release NEW announces', () => {
 })
 
 describe("the What's new page's release", () => {
-    it("is linked from its release's card and later ones', not earlier ones'", () => {
+    // A later release's card would lead to an old page
+    it("is linked from its release's card alone", () => {
         expect(linksWhatsNew(WHATS_NEW_RELEASE)).toBe(true)
-        expect(linksWhatsNew(nextAfter(WHATS_NEW_RELEASE))).toBe(true)
+        expect(linksWhatsNew(nextAfter(WHATS_NEW_RELEASE))).toBe(false)
         expect(linksWhatsNew(BEFORE)).toBe(false)
     })
 })

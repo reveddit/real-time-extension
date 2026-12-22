@@ -126,6 +126,8 @@ const plugins = [
             }
         },
         { from: "src/icons", to: path.join(distPath, 'icons') },
+        // The What's new page's pictures (scripts/whatsnew-pictures.mjs takes them)
+        { from: "src/whatsnew", to: path.join(distPath, 'whatsnew') },
         { context: 'src/src/', from: "*.html", to: distSrcPath },
         { context: 'src/src/', from: "content.css", to: distSrcPath },
     ]}),

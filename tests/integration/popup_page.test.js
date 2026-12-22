@@ -992,14 +992,11 @@ describe("the way to the What's new page", () => {
         expect(whatsNewLink(document).getAttribute('target')).toBe('_blank')
     })
 
-    it("is on a later release's card too, and not on an earlier one's", async () => {
-        const later = await openPopup({ release: { version: '99.0.0.0', description: 'Words' } })
-        await cardsUp(later.document)
-        expect(whatsNewLink(later.document)).toBeTruthy()
-        const earlier = await openPopup({ release: { version: '0.0.5.39', description: 'Words' } })
-        await cardsUp(earlier.document)
-        expect([...earlier.document.querySelectorAll('h4')].map(h => h.textContent)).toContain('v0.0.5.39 released')
-        expect(whatsNewLink(earlier.document)).toBeUndefined()
+    it.each(['99.0.0.0', '0.0.5.39'])("isn't on another release's card, as v%s's", async version => {
+        const { document } = await openPopup({ release: { version, description: 'Words' } })
+        await cardsUp(document)
+        expect([...document.querySelectorAll('h4')].map(h => h.textContent)).toContain(`v${version} released`)
+        expect(whatsNewLink(document)).toBeUndefined()
     })
 
     it("takes the icon's NEW off as it opens", async () => {
