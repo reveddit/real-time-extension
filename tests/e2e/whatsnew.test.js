@@ -93,7 +93,10 @@ test.describe("What's new page", () => {
     for (const [name, size] of Object.entries({ wide: WIDE, narrow: NARROW }))
         test(`turns copies on and says so in the button's place, in a ${name} window`, async ({ worker, openPage }) => {
             const page = await openPage('whatsnew.html')
+            // Loaded again at its size: made smaller while it's open, it takes a
+            // moment to change to the picture a narrow window has, a taller one
             await page.setViewportSize(size)
+            await page.reload()
             const button = page.getByRole('button', { name: 'Turn it on' })
             const said = page.getByText("✓ It's on.")
             await expect(button).toBeVisible()

@@ -400,6 +400,8 @@ interface OwnPagesState {
     // The last check read the first pages, and the tab whose batch it read last
     lastFirst?: boolean
     lastMore?: Tab
+    // The kind of waiting read made last (WAITING)
+    lastWaiting?: Waiting
     // Older posts' own pages: when one was last read, and which; of posts
     // marked removed, which was last read, and whether the last read was one
     // of theirs (review 3's F5)
@@ -794,12 +796,19 @@ const jsonItem = (
 // in place of the JSON reads a check made (the login check and the list), in
 // this order until two are used: the JSON when a try is due, the two own first
 // pages when a refresh is, the own pages of items whose removal is being
-// counted, an older batch while new items may lie past the pages read, an
-// older post's own page once an hour, and, last, the items' own pages that said
-// nothing when read before. When both first pages are due while other reads
-// wait, the one read longer ago is refreshed and the other read goes to what
-// waits, at any interval (review 2's M5).
+// counted, and then what else waits (WAITING). When both first pages are due
+// while other reads wait, the one read longer ago is refreshed and the other
+// read goes to what waits, at any interval (review 2's M5).
 const OWN_PAGES_READS = 2
+// What else waits, each kind in its turn, the one read last coming last: an
+// older batch while new items may lie past the pages read, an older post's own
+// page once an hour, and an item's own page that said nothing when read
+// before. In a set order one that's due at every check holds up those after it
+// for good. Items' pages did until round 8 (review 7), as some never say
+// anything, like old reddit's page of a comment its author deleted; then, at
+// checks an hour or more apart, the older posts' hourly read did (review 8).
+const WAITING = ['batch', 'post', 'again'] as const
+type Waiting = (typeof WAITING)[number]
 // A refresh's list serves the checks after it this long, so one refresh that
 // fails costs nothing; past it, that tab gives no new items, and a check with
 // neither tab fresh checks nothing
@@ -903,10 +912,8 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const confirming = [...ctx.counting].filter(
         id => !state.seen[id] && known.has(id) && !isFresh(tried[id] || 0, ITEM_RETRY_MS, now),
     )
-    // Of those, the ones whose own page said nothing before come after all else
-    // that waits, the one asked longest ago first. Some never say anything, as
-    // old reddit's page of a comment its author deleted: read first, they took
-    // every read there was, and no other removal was told (review 7)
+    // Of those, the ones whose own page said nothing before take turns with what
+    // else waits (WAITING), the one asked longest ago first
     const unasked = confirming.filter(id => !tried[id])
     const askedBefore = confirming.filter(id => tried[id]).sort((a, b) => tried[a] - tried[b])
     // Posts younger than 48 hours marked removed, by a card or their own
@@ -1073,82 +1080,92 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     }
     await confirm(unasked)
 
-    // 3. An older batch, a tab at a time in turn, while one is wanted. One
-    // that ends the tab covers only down to its last card: a later read can't
-    // say so too, as no batch is read past a tab's end (review 2's M2, and
-    // backlog item 8, a cursor the reader can't read). Only a 429, or a page
-    // read signed out or as another account, stops the reads after it; a
-    // batch that fails for itself is asked again 10 minutes on, the other
-    // tab's next (review 3's F3), and after its fifth failure in a row less
-    // often, its place kept (moreRetryMs, review 4's M2).
-    const wanting = TABS.filter(moreDue)
-    const next = wanting.find(tab => tab !== state.lastMore) || wanting[0]
+    // 3. What else waits, from the kind after the one read last
     let batch: ProfileWalk | undefined
-    if (next && (await go())) {
-        slots--
-        triedMore = next
-        const from = tabs[next].more!
-        const walk = await walkProfilePages(fetchHtml, user, next, () => false, 1, from)
-        const refused = refusal()
-        const failed = failureOf(walk, refused, true)
-        const signIn = /another account/.test(walk.stopped || '') || refused === 'login wall'
-        if (failed && ('limited' in failed || signIn)) failure = failed
-        else if (failed) {
-            const fails = (from.fails || 0) + 1
-            tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
-            if (fails === MORE_TRIES) {
-                dlogSummary(
-                    'feed',
-                    `[reveddit] own pages: the ${next === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
-                        `failed ${fails} times in a row (${describe(failed)}); it's asked for again hourly, then every 6 hours`,
-                )
+    const waiting: Record<Waiting, () => Promise<void>> = {
+        // An older batch, a tab at a time in turn, while one is wanted. One
+        // that ends the tab covers only down to its last card: a later read
+        // can't say so too, as no batch is read past a tab's end (review 2's
+        // M2, and backlog item 8, a cursor the reader can't read). Only a 429,
+        // or a page read signed out or as another account, stops the reads
+        // after it; a batch that fails for itself is asked again 10 minutes on,
+        // the other tab's next (review 3's F3), and after its fifth failure in
+        // a row less often, its place kept (moreRetryMs, review 4's M2).
+        batch: async () => {
+            const wanting = TABS.filter(moreDue)
+            const next = wanting.find(tab => tab !== state.lastMore) || wanting[0]
+            if (!next || !(await go())) return
+            slots--
+            triedMore = next
+            const from = tabs[next].more!
+            const walk = await walkProfilePages(fetchHtml, user, next, () => false, 1, from)
+            const refused = refusal()
+            const failed = failureOf(walk, refused, true)
+            const signIn = /another account/.test(walk.stopped || '') || refused === 'login wall'
+            if (failed && ('limited' in failed || signIn)) failure = failed
+            else if (failed) {
+                const fails = (from.fails || 0) + 1
+                tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
+                if (fails === MORE_TRIES) {
+                    dlogSummary(
+                        'feed',
+                        `[reveddit] own pages: the ${next === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
+                            `failed ${fails} times in a row (${describe(failed)}); it's asked for again hourly, then every 6 hours`,
+                    )
+                }
             }
-        }
-        if (!failed) {
-            readOne = true
-            readMore = next
-            batch = walk
-            const shown = [...walk.items.values()].filter(card => !card.stickied)
-            const last = shown.length ? Math.min(...shown.map(card => fullnameValue(card.name))) : Infinity
-            changes.shown.push({
-                kind: next === 'comments' ? 't1_' : 't3_',
-                cards: walk.items,
-                floor: walk.floor === 0 ? last : walk.floor,
-                below: from.below,
-            })
-            for (const card of walk.items.values()) cards.set(card.name, card)
-        }
+            if (!failed) {
+                readOne = true
+                readMore = next
+                batch = walk
+                const shown = [...walk.items.values()].filter(card => !card.stickied)
+                const last = shown.length ? Math.min(...shown.map(card => fullnameValue(card.name))) : Infinity
+                changes.shown.push({
+                    kind: next === 'comments' ? 't1_' : 't3_',
+                    cards: walk.items,
+                    floor: walk.floor === 0 ? last : walk.floor,
+                    below: from.below,
+                })
+                for (const card of walk.items.values()) cards.set(card.name, card)
+            }
+        },
+        // An older post's own page, or a younger one's marked removed, once an
+        // hour: the marked ones first, then each kind in its turn, and each
+        // post in turn within its kind
+        post: async () => {
+            if (!postDue || !(await go())) return
+            const marked = markedPosts.length > 0 && (!state.markedTurn || !olderPosts.length)
+            const posts = marked ? markedPosts : olderPosts
+            const after = posts.findIndex(item => item.name === (marked ? state.markedLast : state.postLast))
+            const item = posts[(after + 1) % posts.length]
+            slots--
+            // Reddit tells the author only that it awaits approval, whoever
+            // removed it, so a banner, or Reddit's own mark, is a removal here.
+            // Old reddit's markup shows an author their removed post as any
+            // other, so there 'live' reads as 'unknown' (review 2's M3).
+            const page = await readAsAuthor(fetchHtml, item, user)
+            post = { name: item.name, at: now, marked }
+            const unknown =
+                typeof page === 'object' && (page.verdict === 'unknown' || (page.old && page.verdict === 'live'))
+            if (page === 'limited') failure = { limited: true }
+            else if (page === 'gone' || (typeof page === 'object' && page.verdict === 'deleted')) {
+                readOne = true
+                changes.gone.add(item.name)
+            } else if (typeof page === 'object' && !unknown) {
+                readOne = true
+                changes.removals.set(item.name, page.verdict !== 'live')
+            }
+        },
+        // The items asked about before
+        again: () => confirm(askedBefore),
     }
-
-    // 4. An older post's own page, or a younger one's marked removed, once an
-    // hour: the marked ones first, then each kind in its turn, and each post
-    // in turn within its kind
-    if (postDue && (await go())) {
-        const marked = markedPosts.length > 0 && (!state.markedTurn || !olderPosts.length)
-        const posts = marked ? markedPosts : olderPosts
-        const after = posts.findIndex(item => item.name === (marked ? state.markedLast : state.postLast))
-        const item = posts[(after + 1) % posts.length]
-        slots--
-        // Reddit tells the author only that it awaits approval, whoever
-        // removed it, so a banner, or Reddit's own mark, is a removal here.
-        // Old reddit's markup shows an author their removed post as any
-        // other, so there 'live' reads as 'unknown' (review 2's M3).
-        const page = await readAsAuthor(fetchHtml, item, user)
-        post = { name: item.name, at: now, marked }
-        const unknown =
-            typeof page === 'object' && (page.verdict === 'unknown' || (page.old && page.verdict === 'live'))
-        if (page === 'limited') failure = { limited: true }
-        else if (page === 'gone' || (typeof page === 'object' && page.verdict === 'deleted')) {
-            readOne = true
-            changes.gone.add(item.name)
-        } else if (typeof page === 'object' && !unknown) {
-            readOne = true
-            changes.removals.set(item.name, page.verdict !== 'live')
-        }
+    let lastWaiting: Waiting | undefined
+    const turn = WAITING.indexOf(state.lastWaiting!) + 1
+    for (const kind of [...WAITING.slice(turn), ...WAITING.slice(0, turn)]) {
+        const left = slots
+        await waiting[kind]()
+        if (slots < left) lastWaiting = kind
     }
-
-    // 5. The items asked about before, with what reads are left
-    await confirm(askedBefore)
 
     noteLimited()
     const list = await updateOwnList(user, changes)
@@ -1204,6 +1221,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         s.tried = triedNow
         s.lastFirst = readFirst
         if (triedMore) s.lastMore = triedMore
+        if (lastWaiting) s.lastWaiting = lastWaiting
         if (post) {
             s.postAt = post.at
             s.markedTurn = post.marked

@@ -3,13 +3,17 @@
 // past the two first pages: the own page of an item found missing, which tells
 // a removal from its author's deletion, the same page again after it said
 // nothing, an older batch, and an older post's own page once an hour. None of
-// them waits for good behind pages that never say anything. The review of the
-// seventh round found they did: on an account set to old reddit, one older
-// comment its author deleted, at checks 10 minutes apart or more, 2 at 5
-// minutes and 16 at one, and no other older removal was told, nor any new item
-// past the first page found, for as long as the JSON was refused, with no
-// warning. Whole checks on tests/mocks/backup-tabs.js's fake Reddit, signed out
-// and with a second account, at every way the pages are paced.
+// them waits for good behind another. Two reviews found one did, with no
+// warning, for as long as the JSON was refused:
+// - the seventh round's: behind pages that never say anything. On an account set
+//   to old reddit, one older comment its author deleted, at checks 10 minutes
+//   apart or more, 2 at 5 minutes and 16 at one, and no other older removal was
+//   told, nor any new item past the first page found.
+// - the eighth round's: behind the older posts' hourly read, at checks an hour
+//   or more apart, where one failed read of an item's own page, as when a
+//   laptop wakes before its network, and its removal was never told.
+// Whole checks on tests/mocks/backup-tabs.js's fake Reddit, signed out and with
+// a second account, at every way the pages are paced.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -21,6 +25,10 @@ import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, tearDown, USER, USER_
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
 import { oldThread, postElement } from '../reddit-markup.js'
 import { REMOVED } from '../../src/src/common'
+
+// A removal is told at its third missing check here, where the extension takes 3
+// to 5, by chance as it starts (monitoring.ts), so each has a check it's due at
+vi.hoisted(() => (Math.random = () => 0.1))
 
 const HOUR = 60 * MIN
 const id = n => `t1_c${String(900 - n).padStart(3, '0')}`
@@ -72,6 +80,8 @@ const PACES = [
     ['every check chosen', { interval: 1, everyCheck: true }, 24],
     ['checks 5 minutes apart', { interval: 5 }, 8],
     ['checks 15 minutes apart', { interval: 15 }, 4],
+    ['checks an hour apart', { interval: 60 }, 2],
+    ['checks 4 hours apart', { interval: 240 }, 2],
 ]
 const old = Object.keys(SILENT)[0]
 const ROWS = [
@@ -142,16 +152,18 @@ describe('while the own pages of comments their author deleted say nothing', () 
                 if (name === OLD_POST) return ownPost(check >= taken)
                 return name === again && check < back ? refused() : undefined
             })
-            // Others' older pages are read every 5 minutes, a removal is counted
-            // up to 5 checks, and its own page takes one or two more. An older
+            // Others' older pages are read every 5 minutes, and a removal is
+            // told two checks after the one that finds the item missing: its own
+            // page, not read before, comes ahead of all else that waits. An older
             // post's turn comes hourly, and a page asked again waits its 10
-            // minutes and each of the silent ones
-            const within = minutes => Math.ceil(minutes / context.interval) + 8
+            // minutes and each of the silent ones, at checks an hour or more
+            // apart with a turn of the older post's between each two
+            const within = minutes => Math.ceil(minutes / context.interval) + 2
             const due = {
                 [first]: taken + within(5),
                 [BURIED]: buried + within(5),
                 [OLD_POST]: taken + within(60),
-                [again]: back + within(10) + count,
+                [again]: back + within(10) + count * (context.interval < 60 ? 1 : 2),
             }
             const told = {}
             for (; check <= Math.max(...Object.values(due)); check++) {
@@ -170,6 +182,71 @@ describe('while the own pages of comments their author deleted say nothing', () 
             expect(Object.keys(told).sort()).toEqual(Object.keys(due).sort())
             expect(Object.keys(due).filter(name => told[name] > due[name])).toEqual([])
             expect(__getLocalStorage().error_status).toBeUndefined()
+        },
+        120000,
+    )
+})
+
+// Reddit answering each older batch with its login page, which stops the reads
+// after it and is asked for again at the next check. The rest take their turns:
+// told are the removals of a comment further down, of one whose own page was
+// refused until then, and of an older post.
+describe('while each older batch is answered with Reddit’s login page', () => {
+    it.each([
+        ['default settings', 1],
+        ['checks 15 minutes apart', 15],
+        ['checks an hour apart', 60],
+    ])(
+        '%s: it holds up no other read',
+        async (_, interval) => {
+            const POSTED = 2
+            const TAKEN = 6
+            const BACK = 14
+            const first = id(40)
+            const again = id(42)
+            const until = (T0, check) => ({
+                shown: t => t < T0 + check * interval * MIN,
+                own: t => (t < T0 + check * interval * MIN ? 'live' : 'removed'),
+            })
+            await setUpTabs({
+                interval,
+                // 30 at once, more than a page: what's past it takes an older batch
+                comments: T0 => [
+                    ...Array.from({ length: 30 }, (_item, i) => {
+                        const posted = T0 + POSTED * interval * MIN
+                        return commentOf(`t1_d${String(30 - i).padStart(3, '0')}`, posted - (i + 1) * 1000, { posted })
+                    }),
+                    ...Array.from({ length: 45 }, (_item, i) => {
+                        const removed = [first, again].includes(id(i + 1))
+                        return commentOf(id(i + 1), T0 - (i + 1) * 0.4 * HOUR, removed ? until(T0, TAKEN) : {})
+                    }),
+                ],
+                posts: T0 => [postOf(OLD_POST, T0 - 3 * DAY)],
+            })
+            let check = 0
+            answering((kind, url) => {
+                if (kind === 'own:batch' && check >= POSTED)
+                    return {
+                        ...page('<html>log in</html>'),
+                        redirected: true,
+                        url: 'https://www.reddit.com/login/?dest=x',
+                    }
+                if (kind !== 'own:item') return undefined
+                if (url.includes(`/${OLD_POST.slice(3)}/`)) return ownPost(check >= TAKEN)
+                return url.includes(`/${again.slice(3)}/`) && check < BACK ? refused() : undefined
+            })
+            const told = {}
+            let batches = 0
+            const last = BACK + Math.ceil(60 / interval) + 12
+            for (; check <= last; check++) {
+                const made = await checkAt(check * interval)
+                expect(made.filter(kind => kind.startsWith('own:')).length).toBeLessThanOrEqual(2)
+                if (check >= TAKEN && made.includes('own:batch')) batches++
+                for (const [name] of changes()) told[name] ??= check
+            }
+            expect(Object.keys(told).sort()).toEqual([first, again, OLD_POST].sort())
+            // And it's still asked for, in its turn
+            expect(batches).toBeGreaterThan(5)
         },
         120000,
     )

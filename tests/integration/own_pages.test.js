@@ -2041,15 +2041,17 @@ describe("review 3's findings on the person's own pages", () => {
             expect(state().comments.more).toMatchObject({ fails: 5, failedAt: around(T0 + 120 * MIN) })
         }, 30000)
 
-        it('a batch read signed out stops the reads after it in its check, as before', async () => {
+        it('a batch read signed out stops the reads after it in its check, and the next starts with what else waits', async () => {
             reddit.ownBatch = () =>
                 page(
                     `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
                 )
             await checkAt(T0)
             expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:batch'])
-            // Asked again at the next check: it wasn't the batch's own failure
-            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:batch'])
+            // Asked again at the next check, as it wasn't the batch's own
+            // failure, but after the older post's hourly read: every kind takes
+            // its turn (rule_backup_reads_take_turns.test.js)
+            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:item', 'own:batch'])
         })
 
         // Review 4's M2: whatever the failure, its place is kept and asked for
