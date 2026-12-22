@@ -24,8 +24,8 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
-2026/12/18 - 0.0.6.3
-- draft note, to be written once this version's changes are chosen
+2026/12/22 - 0.0.6.3
+- a new Options page, and checks that keep going when Reddit refuses them
 
 2026/12/18 - 0.0.6.2
 - tells you when your comment is collapsed for others, and keeps copies of removals longer
