@@ -183,7 +183,7 @@ export const CardActions = styled.div`
     border-top: 1px solid var(--border);
 `
 
-type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'edited' | 'default'
+type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'default'
 
 const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     removed: ['var(--removed-bg)', 'var(--removed-border)', 'var(--removed-text)'],
@@ -192,7 +192,6 @@ const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     locked: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
     unlocked: ['var(--approved-bg)', 'var(--approved-border)', 'var(--text-primary)'],
     collapsed: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
-    edited: ['var(--bg-surface-hover)', 'var(--border)', 'var(--text-primary)'],
     default: ['var(--bg-surface-hover)', 'var(--border)', 'var(--text-secondary)'],
 }
 

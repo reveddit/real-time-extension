@@ -18,7 +18,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 ## Installation / Welcome
 
-- [ ] Load unpacked extension in Chrome → welcome page opens if logged out of Reddit, otherwise the history page opens
+- [ ] Load unpacked extension in Chrome → welcome page opens if logged out of Reddit, its line about waiting for your session grey, not red; otherwise the history page opens
 - [ ] "Check connection now" detects logged-in Reddit user
 - [ ] User is auto-subscribed and redirected to the history page
 
@@ -33,7 +33,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] "mark all as seen" link works
 - [ ] Badge count shows correctly (or is empty when no unseen changes)
 - [ ] With a warning up and changes unseen (e.g. sign out of Reddit), the icon shows the count and a !, as 3!, in yellow; its tooltip names both, and the popup's warning is first, under the status line
-- [ ] "send a test notification" shows a notification; with a notify setting off, its message names the disabled type(s)
+- [ ] "send a test notification" shows a notification, and under the link "Sent. If none shows, notifications may be off in your system's settings."; with a notify setting off, its message names the disabled type(s)
 
 ---
 
@@ -99,7 +99,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] From the popup, click the "followed" row (its tooltip "Posts and comments you follow") → "Posts and comments you follow" opens; an account named "other" keeps its own row
 - [ ] On a Reddit post or comment page, turn on the popup's "follow this post" or "follow this comment" switch, or right-click a link to a post or comment and choose "reveddit follow" → the item appears on that page, "followed" and a date on it, with "unfollow"
 - [ ] Right-click a link to a person's profile: the menu offers "reveddit watch" alone, which opens the removals page's question to watch them; a link to a post on a profile offers both
-- [ ] Monitored followed items appear in history when changes are detected
+- [ ] Monitored followed items appear in history when changes are detected, as "a comment you follow" or "a post you follow", with no username
 
 ---
 

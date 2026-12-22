@@ -58,7 +58,7 @@ export const REMOVED = 1
 export const APPROVED = 2
 export const LOCKED = 3
 export const UNLOCKED = 4
-const EDITED = 5
+// 5 was for edits, which no version ever recorded
 export const DELETED = 6
 export const COLLAPSED = 7
 export const CHANGE_TYPE_TEXT: Record<number, string> = {
@@ -67,7 +67,6 @@ export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [APPROVED]: 'approved',
     [LOCKED]: 'locked',
     [UNLOCKED]: 'unlocked',
-    [EDITED]: 'edited',
     [COLLAPSED]: 'collapsed for others',
 }
 

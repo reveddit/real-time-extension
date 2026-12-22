@@ -314,6 +314,17 @@ const rows = [
         },
     ],
     [
+        "the history page names u/other on the account's change, and no one on followed items'",
+        async () => {
+            const { document } = await openHistory()
+            const about = () =>
+                Array.from(document.querySelectorAll('span'))
+                    .map(span => span.textContent)
+                    .filter(text => / you follow| by /.test(text))
+            await vi.waitFor(() => expect(about()).toEqual(['a comment you follow', 'comment by u/other']))
+        },
+    ],
+    [
         'the website hears there is an account to follow in the one named other, and of none in followed items alone',
         async () => {
             const both = await openContentScript(REVEDDIT, SYNC, { extensionSaysNoSubscriptions: 'true' })

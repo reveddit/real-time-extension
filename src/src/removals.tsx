@@ -175,7 +175,8 @@ const WordsBox = styled.div`
   .${SPOILER_CLASS} {
     border-radius: 2px;
     padding: 0 2px;
-    background: var(--text-secondary);
+    /* The quieter gray, as a clicked one's words show on it */
+    background: var(--text-muted);
   }
   .${SPOILER_CLASS}:not(.revealed) {
     color: transparent;

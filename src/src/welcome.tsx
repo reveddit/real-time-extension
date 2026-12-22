@@ -79,7 +79,7 @@ const Footer = styled.div`
 // The popup's Connect, which the background runs with its own request headers:
 // it subscribes the user it finds, starts their first check and clears the
 // warning. Quiet, as this polls: a poll that finds nobody stores no log lines.
-const connect = (): Promise<{ user?: string; indeterminate?: boolean; reason?: string }> =>
+const connect = (): Promise<{ user?: string; indeterminate?: boolean }> =>
   browser.runtime.sendMessage({ action: 'try-reconnect', quiet: true })
 
 function stopPolling(timer: { current: number | null }) {
@@ -125,10 +125,11 @@ function Welcome() {
         } else {
           if (result.indeterminate) {
             // The probe got no clear answer (challenge page, block, 429, no
-            // connection). Signing in again would not help; a www.reddit.com
-            // tab usually does.
+            // connection). The saved log has the reason, from each check's own
+            // look. Signing in again would not help; a www.reddit.com tab
+            // usually does.
             setStatusMessage(
-              `Couldn't confirm your Reddit login right now${result.reason ? ` (${result.reason})` : ''}. ` +
+              "Couldn't confirm your Reddit login right now. " +
                 "If you're already signed in, open www.reddit.com in a tab and try again. There's no need to sign in again.",
             )
           } else if (attemptCount.current === 1) {
@@ -136,7 +137,8 @@ function Welcome() {
           } else {
             setStatusMessage('Waiting for Reddit session… (we\'ll detect it automatically)')
           }
-          setStatusType('error')
+          // Waiting for someone to sign in is no error
+          setStatusType(result.indeterminate ? 'error' : 'checking')
           setShowInstructions(true)
         }
       })
@@ -144,7 +146,7 @@ function Welcome() {
         inFlight.current = false
         console.log('Error checking connection:', err)
         setStatusMessage('Waiting for Reddit session… (we\'ll detect it automatically)')
-        setStatusType('error')
+        setStatusType('checking')
         setShowInstructions(true)
       })
   }, [succeeded])

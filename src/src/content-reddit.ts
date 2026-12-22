@@ -198,7 +198,7 @@ const showRemovalStatus = ({
                 message_1 = `This post was either deleted by the person who posted it, or removed by a moderator and then deleted by the person who posted it.`
             } else {
                 className = MOD_REMOVED
-                message_1 = `This post is unapproved. It is either waiting to be approved, or it was removed by someone or some robot.`
+                message_1 = `This post was removed.`
             }
         }
     }
@@ -220,7 +220,7 @@ const showRemovalStatus = ({
             link(`https://www.reveddit.com${post_path}/`, 'View the post on Reveddit.com'),
         )
         if (!isNewReddit) {
-            const sh = link(`https://sh.reddit.com${post_path}/`, 'on new "sh" reddit')
+            const sh = link(`https://sh.reddit.com${post_path}/`, 'on new Reddit')
             const text = element('p', '', message_1, ' View the post ', sh, ' for more details.', message_2)
             const infobar = element('div', `reddit-infobar md-container-small ${POST_NOTE} ${className}`, from)
             infobar.append(element('div', 'md', text, reveddit_link))

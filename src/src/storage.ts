@@ -939,6 +939,8 @@ export const sendTestNotification = async (): Promise<void> => {
         message: getTestNotificationMessage(options || {}, archive.on ? archive.watchNotify : undefined),
     })
 }
+// What the popup and the options page say once it's sent
+export const TEST_SENT_TEXT = "Sent. If none shows, notifications may be off in your system's settings."
 
 // NEW on the toolbar icon once an update brings a release announced by it
 // (news.ts bringsNewBadge), until the popup next opens. A count of removals or

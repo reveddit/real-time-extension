@@ -9,6 +9,7 @@ import {
   MAX_SUBSCRIPTIONS,
   SavedOptions,
   sendTestNotification,
+  TEST_SENT_TEXT,
   setArchiveSettings,
   updateOptions,
 } from './storage'
@@ -566,11 +567,7 @@ function OptionsPage() {
               >
                 Send a test notification
               </Button>
-              {testSent && (
-                <ActionNote role="status">
-                  Sent. If none shows, notifications may be off in your system&apos;s settings.
-                </ActionNote>
-              )}
+              {testSent && <ActionNote role="status">{TEST_SENT_TEXT}</ActionNote>}
             </Actions>
           </Group>
 

@@ -11,7 +11,7 @@ test.describe('Post removal note on reddit pages', () => {
     test('shows under a removed post, whatever language the page is in', async ({ context }) => {
         const page = await openNewReddit(context, THREAD, postElement(POST, { banner: HELD }))
         const note = page.locator(`shreddit-post + ${NOTE}.rev-mod-removed`)
-        await expect(note).toContainText('This post is unapproved.')
+        await expect(note).toContainText('This post was removed.')
         await expect(note).toContainText('It is not currently visible in r/pics')
         await expect(note.getByRole('link', { name: 'View the post on Reveddit.com' })).toHaveAttribute(
             'href',
@@ -132,7 +132,7 @@ test.describe('Post removal note on reddit pages', () => {
             `<!doctype html><html><head><meta name="robots" content="noindex,nofollow"></head>` +
                 `<body><div id="header"></div><div class="content" role="main"></div></body></html>`,
         )
-        await expect(page.locator('.reddit-infobar.rev-mod-removed')).toContainText('This post is unapproved.')
+        await expect(page.locator('.reddit-infobar.rev-mod-removed')).toContainText('This post was removed.')
     })
 })
 

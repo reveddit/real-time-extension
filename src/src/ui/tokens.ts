@@ -32,10 +32,11 @@ export const globalTokens = css`
         --bg-surface: #25262b;
         --bg-surface-hover: #2c2d33;
 
-        /* Text */
+        /* Text. The grays aren't the site's: each reads at 4.5:1 or more on
+           the backgrounds above, and muted is still the quieter. */
         --text-primary: #e0e0e0;
-        --text-secondary: #909296;
-        --text-muted: #606368;
+        --text-secondary: #a9abb0;
+        --text-muted: #929499;
         --text-on-accent: #ffffff;
 
         /* Accent / brand */
@@ -85,7 +86,7 @@ export const globalTokens = css`
 
         --text-primary: #1a1b1e;
         --text-secondary: #495057;
-        --text-muted: #868e96;
+        --text-muted: #646b73;
         --text-on-accent: #ffffff;
 
         --accent: #c92a2a;

@@ -287,6 +287,17 @@ describe('a check for a remembered user', () => {
         expect(__getLocalStorage().error_status).toBe(LOGGED_IN_VIEW_UNAVAILABLE)
     })
 
+    // The welcome page, open meanwhile, says only that it couldn't confirm a login
+    it('with no remembered user, puts why reddit gave no clear answer in the saved log', async () => {
+        delete __getLocalStorage().last_logged_in_user
+        await clearDiagLog()
+        fetchMock.mockImplementation(async () => res(429, 'slow down'))
+        await check()
+        expect((await getDiagEntries()).map(entry => entry.m)).toContain(
+            'No logged-in user found, skipping user monitoring (indeterminate: status 429)',
+        )
+    })
+
     it("doesn't take an outage for a lost login with no remembered user either", async () => {
         delete __getLocalStorage().last_logged_in_user
         fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))

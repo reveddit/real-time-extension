@@ -67,6 +67,33 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 
+const oldRedditPage = () =>
+    '<html><head><meta name="robots" content="noindex,nofollow"></head><body>' +
+    oldThread([], { postThing: oldPost(POST, { title: '[ Removed by moderator ]' }) }) +
+    '</body></html>'
+
+// It can't tell who removed the post, so it says "removed" and no more
+describe('the words of the post note', () => {
+    const NOT_VISIBLE = 'It is not currently visible in r/pics and may not appear in web search results.'
+
+    it('on new reddit', async () => {
+        await open(newRedditPage())
+        expect(postNoteOf(POST).querySelector('.rev-new-reddit-message-content').firstElementChild.textContent).toBe(
+            `This post was removed. More details may appear in a message above from reddit. ${NOT_VISIBLE}`,
+        )
+    })
+
+    it('on old reddit, with a link to the post on new Reddit', async () => {
+        await open(oldRedditPage())
+        const text = postNoteOf(POST).querySelector('.md p')
+        expect(text.textContent).toBe(
+            `This post was removed. View the post on new Reddit for more details. ${NOT_VISIBLE}`,
+        )
+        const link = text.querySelector('a')
+        expect([link.textContent, link.href]).toEqual(['on new Reddit', `https://sh.reddit.com${THREAD}`])
+    })
+})
+
 describe('the post note and a kept post’s copy', () => {
     it('names its post on new reddit, under the post, so a copy can take its place', async () => {
         await open(newRedditPage())
@@ -77,11 +104,7 @@ describe('the post note and a kept post’s copy', () => {
     })
 
     it('names its post atop old reddit’s page too', async () => {
-        const page =
-            '<html><head><meta name="robots" content="noindex,nofollow"></head><body>' +
-            oldThread([], { postThing: oldPost(POST, { title: '[ Removed by moderator ]' }) }) +
-            '</body></html>'
-        await open(page)
+        await open(oldRedditPage())
         const note = postNoteOf(POST)
         expect(note.classList.contains('reddit-infobar')).toBe(true)
         expect(document.querySelector('div.content[role="main"]').firstElementChild).toBe(note)

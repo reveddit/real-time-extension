@@ -340,6 +340,23 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
     })
 })
 
+// Monitoring falls back to the cookies the extension keeps then, and still
+// checks (monitoring.ts), so nothing's wrong
+it('with only other Reddit subdomains open, warns of nothing and stores nothing about it', async () => {
+    const { document, __getLocalStorage } = await openPopup({
+        // A warning whose button waits for the query on open tabs
+        local: { error_status: 'absent_verify_unavailable', last_logged_in_user: 'someone' },
+        tabs: [{ url: 'https://new.reddit.com/r/pics/' }],
+    })
+    await vi.waitFor(async () =>
+        expect((await warningIn(document)).buttons).toEqual([['Open www.reddit.com', 'primary']]),
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(document.body.textContent.match(/⚠/g)).toHaveLength(1)
+    expect(document.body.textContent).not.toContain('old.reddit.com')
+    expect(__getLocalStorage()).not.toHaveProperty('subdomain_warning_shown')
+})
+
 describe('an account named other', () => {
     it('has its own row, apart from followed items', async () => {
         const { document } = await openPopup({
@@ -367,16 +384,41 @@ describe('an account named other', () => {
 })
 
 describe('the test notification', () => {
-    it('has the id the background knows only to close (background_clicks.test.js)', async () => {
+    const openWithLink = async () => {
         const { document } = await openPopup()
         const link = () =>
             Array.from(document.querySelectorAll('a')).find(a => a.textContent === 'send a test notification')
         await vi.waitFor(() => expect(link()).toBeTruthy())
+        return { document, link: link() }
+    }
+
+    it('has the id the background knows only to close (background_clicks.test.js)', async () => {
+        const { link } = await openWithLink()
         vi.spyOn(chrome.notifications, 'create')
-        link().click()
+        link.click()
         // After reading what's set to notify, watched people's included (12-19)
         await vi.waitFor(() => expect(chrome.notifications.create).toHaveBeenCalled())
         expect(chrome.notifications.create.mock.calls[0][0]).toMatch(/^reveddit:test\|/)
+    })
+
+    // As the options page does (options_words.test.js)
+    it.each([
+        ['shown', (id, options, callback) => callback(id)],
+        [
+            'refused by the browser',
+            () => {
+                throw new Error('no notifications here')
+            },
+        ],
+    ])('says under its link that one %s was sent, and where to look if none shows', async (_, create) => {
+        const { document, link } = await openWithLink()
+        vi.spyOn(chrome.notifications, 'create').mockImplementation(create)
+        const said = () => document.querySelector('[role="status"]')
+        expect(said()).toBeNull()
+        link.click()
+        await vi.waitFor(() => expect(said()).toBeTruthy())
+        expect(said().textContent).toBe("Sent. If none shows, notifications may be off in your system's settings.")
+        expect(link.parentElement.nextElementSibling).toBe(said())
     })
 })
 

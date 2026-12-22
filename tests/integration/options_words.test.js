@@ -224,7 +224,7 @@ describe("the options page's words", () => {
         button('Turn off all notifications').click()
         await shows('Notifications are off.')
         button('Send a test notification').click()
-        await shows('Sent.')
+        await shows("Sent. If none shows, notifications may be off in your system's settings.")
         button('Check now').click()
         await shows('Check started.')
         button('Copy the log').click()

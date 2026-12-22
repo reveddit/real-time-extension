@@ -4,7 +4,7 @@ import { css } from '@emotion/react'
 import browser from 'webextension-polyfill'
 import { goToOptions, getFullIDsFromURL, isOtherIdentity } from './common'
 import { mountPage, setThemeMode, resolveTheme, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
-import { MessageBanner, Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
+import { Card, ActionBtn, SecondaryActionBtn, BlueLink } from './ui/components'
 import { useDiagStatus } from './diag-status'
 import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
@@ -15,6 +15,7 @@ import {
   unsubscribeId,
   markEverythingAsSeen,
   sendTestNotification,
+  TEST_SENT_TEXT,
   clearNewBadge,
 } from './storage'
 import { OWN_PAGES_ON_KEY } from './own-pages'
@@ -240,6 +241,12 @@ const FooterRow = styled.div`
   margin: 8px 0 2px;
 `
 
+// Under the footer's links, what one of them did
+const FooterNote = styled.div`
+  font-size: 0.78em;
+  color: var(--text-secondary);
+`
+
 const FooterLink = styled.a`
   font-size: 0.78em;
   color: var(--text-muted);
@@ -274,7 +281,6 @@ function Popup() {
     otherTotal: number
   } | null>(null)
   const [currentUser, setCurrentUser] = useState<string | null | undefined>(undefined)
-  const [showSubdomainWarning, setShowSubdomainWarning] = useState(false)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [syncStorage, setSyncStorage] = useState<Record<string, any> | null>(null)
   const [activeTab, setActiveTab] = useState<{ url: string; postID?: string; commentID?: string } | null>(null)
@@ -311,6 +317,7 @@ function Popup() {
   const [newsMessage, setNewsMessage] = useState<NewsMessage | null>(null)
   const [pendingUpdate, setPendingUpdate] = useState<PendingUpdate | null>(null)
   const [theme, setTheme] = useState<ThemeMode>('auto')
+  const [testSent, setTestSent] = useState(false)
   // undefined until the popup knows, so the invite knows where it goes (archiveRelease)
   const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
 
@@ -374,14 +381,6 @@ function Popup() {
       const supported = tabs.filter(isSupportedRedditTab)
       // Only a tab www-fetcher.ts can read through counts. A supported tab's address parses.
       setWwwTabOpen(supported.some(tab => new URL(tab.url!).hostname === 'www.reddit.com' && canTabAnswer(tab)))
-      if (tabs.length > 0 && supported.length === 0) {
-        chrome.storage.local.get(['subdomain_warning_shown'], result => {
-          if (!result.subdomain_warning_shown) {
-            setShowSubdomainWarning(true)
-            chrome.storage.local.set({ subdomain_warning_shown: true })
-          }
-        })
-      }
     })
 
     getSubscribedUsers_withSeenAndUnseenIDs(async (users, storage) => {
@@ -591,7 +590,10 @@ function Popup() {
   }
 
   const handleTestNotification = () => {
-    sendTestNotification()
+    sendTestNotification().then(
+      () => setTestSent(true),
+      () => setTestSent(true),
+    )
   }
 
   const switches: { id: string; type: string; subscribed: boolean }[] = []
@@ -852,10 +854,6 @@ function Popup() {
         </Card>
       )}
 
-      {showSubdomainWarning && (
-        <MessageBanner variant="warning">⚠ User monitoring requires www.reddit.com or old.reddit.com</MessageBanner>
-      )}
-
       <SubsCard>
         {currentUser !== undefined && userData && (
           <CurrentUserSection
@@ -913,6 +911,7 @@ function Popup() {
           report a problem
         </FooterLink>
       </FooterRow>
+      {testSent && <FooterNote role="status">{TEST_SENT_TEXT}</FooterNote>}
     </PopupContainer>
   )
 }

@@ -4,17 +4,17 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { REMOVED } from '../../src/src/common'
+import { REMOVED, UNLOCKED } from '../../src/src/common'
 import { openPage } from '../mocks/extension-page.js'
 
 // React runs a page's last effects in a task of its own: let it, before the
 // next test's start takes the page's window away under it
 afterEach(() => new Promise(resolve => setTimeout(resolve, 20)))
 
-const openHistory = (sync, local) =>
+const openHistory = (sync, local, search = '') =>
     openPage(
         () => {
-            globalThis.window.location = { search: '' }
+            globalThis.window.location = { search }
             // The welcome banner was dismissed
             vi.stubGlobal('localStorage', { getItem: () => '1' })
             return import('../../src/src/history.tsx')
@@ -91,6 +91,46 @@ describe('the history page', () => {
         )
         expect(badge).toBeTruthy()
         expect(document.body.textContent).not.toMatch(/mod removed|moderator/i)
+    })
+
+    // Nothing kept says who wrote one, and u/other is somebody's account
+    it.each([
+        ['a comment you follow in r/pics', 't1_followed', { t: 'words I follow', c: 0, p: 't3_post', s: 'pics' }],
+        ['a post you follow in r/pics', 't3_followed', { t: 'a title I follow', c: 0, s: 'pics' }],
+        ['a comment you follow', 't1_old', { t: 'kept before its community was', c: 0 }],
+    ])('calls a followed item "%s", with no username', async (words, id, kept) => {
+        const { document } = await openHistory(
+            { changes_other: [{ i: id, o: 1, g: REMOVED, n: 0 }] },
+            { items_other: { [id]: kept } },
+        )
+        const about = () =>
+            Array.from(document.querySelectorAll('span')).find(span => / you follow| by /.test(span.textContent))
+        await vi.waitFor(() => expect(about()?.textContent).toBe(words))
+        expect(document.body.textContent).not.toContain('u/')
+    })
+
+    // No version ever recorded an edit, so a filter for them could match nothing
+    it.each([
+        ['?filter=edited', [], ['words unlocked', 'words removed']],
+        ['?filter=edited,removed', ['removed'], ['words removed']],
+    ])('has no filter for edits, which an old link with %s leaves out', async (search, checked, shown) => {
+        const { document } = await openHistory(
+            {
+                user_subscriptions: { alice: true },
+                changes_u_alice: [
+                    { i: 't1_gone', o: 1, g: REMOVED, n: 0 },
+                    { i: 't1_open', o: 2, g: UNLOCKED, n: 0 },
+                ],
+            },
+            { items_u_alice: { t1_gone: { t: 'words removed', c: 0 }, t1_open: { t: 'words unlocked', c: 0 } } },
+            search,
+        )
+        const bodies = () => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
+        await vi.waitFor(() => expect(bodies()).toEqual(shown))
+        const boxes = Array.from(document.querySelectorAll('input[type="checkbox"]'))
+        const named = list => list.map(box => box.parentElement.textContent.trim())
+        expect(named(boxes)).toEqual(['removed', 'user deleted', 'locked', 'unlocked', 'collapsed', 'approved'])
+        expect(named(boxes.filter(box => box.checked))).toEqual(checked)
     })
 })
 

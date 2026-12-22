@@ -39,7 +39,8 @@ export interface ChangeRow {
   timeLength: string
   formattedCreated: string
   contentType: 'comment' | 'post'
-  user: string
+  // null for a followed item: nothing stored says who wrote it
+  user: string | null
   subreddit: string
   text: string
   body: string
@@ -48,7 +49,7 @@ export interface ChangeRow {
   seenCount: number | null
 }
 
-export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'edited'
+export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed'
 export type FilterValue = FilterOption[]
 export type SortValue = 'observed' | 'delta' | 'created'
 
@@ -59,7 +60,6 @@ const variantFromAction = (action: string): ChangeRow['actionVariant'] => {
   if (action === 'locked') return 'locked'
   if (action === 'unlocked') return 'unlocked'
   if (action === CHANGE_TYPE_TEXT[COLLAPSED]) return 'collapsed'
-  if (action === 'edited') return 'edited'
   return 'default'
 }
 
@@ -85,7 +85,13 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
       <CardHeader>
         <Badge variant={row.actionVariant}>{row.action}</Badge>
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
-          {row.contentType} by <Author>u/{row.user}</Author>
+          {row.user === null ? (
+            `a ${row.contentType} you follow`
+          ) : (
+            <>
+              {row.contentType} by <Author>u/{row.user}</Author>
+            </>
+          )}
           {row.subreddit ? (
             <>
               {' '}
@@ -157,10 +163,8 @@ export function toRow(
   const seenCount = change.getSeenCount()
   const user = change.user || ''
   const isUser = user !== FOLLOWED_NOTIFICATION
-  // Followed items are stored, and shown, as "other"
-  const thing = isUser ? user : 'other'
-
-  const item = getItemFromLocalStorage(thing, isUser, id!, localStorage)
+  // Followed items are stored as "other"
+  const item = getItemFromLocalStorage(isUser ? user : 'other', isUser, id!, localStorage)
   const contentType: 'comment' | 'post' = isComment(id!) ? 'comment' : 'post'
   let text = ''
   let body = ''
@@ -207,7 +211,7 @@ export function toRow(
     timeLength,
     formattedCreated,
     contentType,
-    user: thing,
+    user: isUser ? user : null,
     subreddit,
     text,
     body,
