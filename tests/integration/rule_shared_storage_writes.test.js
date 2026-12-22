@@ -338,6 +338,19 @@ const overlaps = [
         second: ({ page }) => page.addLocalStorageItems({ t1_b: record('words b') }, 'other', false),
         expect: () => expect(Object.keys(__getLocalStorage().items_other).sort()).toEqual(['t1_a', 't1_b']),
     },
+    // ... and the first records of what a check read on the person's profile
+    // pages (monitoring.ts checkOwnListOnPages), before its lookup
+    {
+        name: "the account's records keep the counts a check saves while an overlapping check gives its first records",
+        keys: 'items_u_alice',
+        first: () => addLocalStorageItems({ t1_a: { ...record('words a'), r: 2 } }, USER, true),
+        second: () => addLocalStorageItems({ t1_a: record('a card a'), t1_b: record('a card b') }, USER, true, true),
+        expect: () =>
+            expect(__getLocalStorage().items_u_alice).toMatchObject({
+                t1_a: { t: 'words a', r: 2 },
+                t1_b: { t: 'a card b' },
+            }),
+    },
 
     // other_subscriptions: follow buttons (content scripts), the popup's
     // switches, the link menu (background), the followed items page

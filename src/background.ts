@@ -255,7 +255,7 @@ const whoAmI = () =>
               },
     )
 installViewerHeaderRule().catch(() => {})
-recoverViewerConnect(whoAmI).catch(() => {})
+recoverViewerConnect(whoAmI, false).catch(() => {})
 // A sign-in started for whoever the browser was last logged in as
 const startViewerConnectAsMain = () =>
     browser.storage.local

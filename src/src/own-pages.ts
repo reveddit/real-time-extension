@@ -43,7 +43,14 @@ import {
     readOwnPostPage,
     solveChallenge,
 } from './parse_html/new'
-import { ProfileCard, ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/profile-cards'
+import {
+    oldPageShows,
+    ProfileCard,
+    ProfileWalk,
+    readerOf,
+    WalkFrom,
+    walkProfilePages,
+} from './parse_html/profile-cards'
 import type { CheckVerdict } from './archive-messages'
 import { getFullIDsFromPath } from './common'
 import { lookupItemsByLoggedInUserWithAuth } from './reddit-auth'
@@ -177,7 +184,7 @@ export const OWN_LIST_MAX = 100
 // read on a profile page, where these marks don't all show (readOwnPages).
 // cardMark: out of search only because a post card's removal mark said so,
 // which a later card can take back (listedCard). listedOut, listedBy: an
-// outside view has listed it (noteListed)
+// outside view has listed or shown it (noteListed)
 export interface RememberedItem {
     name: string
     created_utc: number
@@ -375,8 +382,11 @@ interface TabState {
     failedReadAt?: number
     // when a read first said the tab ends above items the list remembers of
     // its kind and didn't show them, which only a read at a later check that
-    // says so too makes gone (review 2's M2)
+    // says so too makes gone (review 2's M2); and those items, which no check
+    // looks up until that read: deleted, they'd look removed, or, where it's
+    // all there was, the whole profile shadowbanned
     endAt?: number
+    ended?: string[]
 }
 interface OwnPagesState {
     // The account it's for, in lower case: another's starts afresh
@@ -397,6 +407,8 @@ interface OwnPagesState {
     postLast: string
     markedLast?: string
     markedTurn?: boolean
+    // When its pages were last asked if all was deleted and didn't say so (deletedEverything)
+    emptyAt?: number
     // For the browser, whichever account: checks in a row whose page reads
     // failed and why the last did, when the JSON was last tried early, and
     // when the switch's test last read a page
@@ -525,23 +537,27 @@ const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
 // community reads as the author's, not as the moderator's view owning it
 // gives (parse_html/new.ts readOwnPostPage). old: a post's page came in old
 // reddit's markup, as www sends it to an account set to old reddit, which
-// shows an author their removed post as any other (review 2's M3).
+// shows an author their removed post as any other (review 2's M3). Of a
+// comment's page in that markup only one that shows it, as theirs, counts:
+// it's live to its author, removed or not (round 7's M4).
 type AuthorPage = { served: boolean; verdict: CheckVerdict; old?: true } | 'gone' | 'unknown' | 'limited'
 const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: string): Promise<AuthorPage> => {
     const isPost = item.name.startsWith('t3_')
     const [post, , , subreddit = ''] = getFullIDsFromPath(item.permalink)
     const url = isPost ? buildPostThreadUrl(subreddit, item.name) : buildCommentThreadUrl(item.permalink, item.name)
     if (!url || (!isPost && !post)) return 'unknown'
+    const readComment = (html: string) =>
+        oldPageShows(html, item.name, user) ? 'live' : classifyCommentPage(html, item.name, 'removed')
     const served = isPost
         ? (html: string) => postPageServed(html, item.name)
-        : (html: string) => classifyCommentPage(html, item.name, 'removed') !== 'unknown'
+        : (html: string) => readComment(html) !== 'unknown'
     try {
         let html = await fetchHtml(url, served)
         const solved = served(html) ? null : solveChallenge(html, url)
         if (solved) html = await fetchHtml(solved, served)
         if (!isPost) {
             // Live to its author, removed or not; [deleted], or its thread without it
-            const read = classifyCommentPage(html, item.name, 'removed')
+            const read = readComment(html)
             return { served: read !== 'unknown', verdict: read === 'live' ? 'live' : 'deleted' }
         }
         const asAuthor = subreddit.toLowerCase() === `u_${user.toLowerCase()}`
@@ -659,13 +675,13 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
     }
 }
 
-// The comments an outside view has listed at some check, for the reads of
+// The comments an outside view has listed or shown at some check, for reads of
 // their own pages (review 5's N1): only a comment no view has listed is gated
 // where its page says nothing, and one listed and now missing is the removal
 // case (page-verify.ts, viewer-lookup.ts). Each view marks what it lists here,
 // on the list's item, so a mark goes with its item; the list is written only
 // when a mark is new. The logged-out view's listing counts for every check;
-// the second account's (token: its connection's, viewer.ts) only for its own
+// the second account's (token: its name in lower case) only for its own
 // reads, as one that sees mature content lists what no one signed out sees.
 // Gives the items marked for that view.
 export const noteListed = async (user: string, shown: string[], token = ''): Promise<Set<string>> => {
@@ -725,7 +741,8 @@ const pageMarks = (list: RememberedList) => {
 // One item of the list in the JSON's shape, as checkForChanges_thing_byId
 // takes it: its name and author as text (common.ts isUserDeletedComment needs
 // both), its words from its stored record, which a change rebuilds from this
-// (monitoring.ts markChanges), else from the card, and its marks. A comment
+// (monitoring.ts markChanges), else from the card, as for an item only the
+// JSON's list gave, whose record has none, and its marks. A comment
 // first read on a page with no mark of NSFW, quarantine or a private
 // community may still be any of those, as its card shows none of them, where
 // a post's card shows NSFW (_class_unknown): it's left out of telling a
@@ -764,11 +781,11 @@ const jsonItem = (
         return {
             ...base,
             link_id: record?.p || card?.link_id || post,
-            body: record ? record.t || '' : card?.body || '',
+            body: record?.t || card?.body || '',
         }
     }
-    const selftext = record ? record.b : card?.selftext
-    return { ...base, title: record ? record.t || '' : card?.title || '', ...(selftext !== undefined && { selftext }) }
+    const selftext = record?.t ? record.b : card?.selftext
+    return { ...base, title: record?.t || card?.title || '', ...(selftext !== undefined && { selftext }) }
 }
 
 // --- One check on the pages ---
@@ -818,6 +835,12 @@ export interface OwnPagesCheck {
     // how many items of the list it holds back from this check's lookup
     listing?: any[]
     withheld?: number
+    // The list's items in the JSON's shape, of each tab whose first page has
+    // been read, whatever came of the rest of the check: what an item's first
+    // stored record is made from (monitoring.ts checkOwnListOnPages). And
+    // whether this check read any of their cards.
+    items?: any[]
+    read?: boolean
     // The test found them signed in: on the pages from this check on
     switched?: true
     // A page of this check read as the person
@@ -958,22 +981,22 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         // covers only down to its last card, so one Reddit glitch doesn't take
         // items off the list, and with them the marks a card doesn't show.
         let floor = walk.floor
-        let endAt: number | undefined
+        let end: Pick<TabState, 'endAt' | 'ended'> = {}
         if (walk.floor === 0) {
             const shown = [...walk.items.values()].filter(card => !card.stickied)
             const last = shown.length ? Math.min(...shown.map(card => fullnameValue(card.name))) : Infinity
-            const below = (before?.items || []).some(
-                item => item.name.startsWith(kind) && !walk.items.has(item.name) && fullnameValue(item.name) < last,
-            )
+            const below = (before?.items || [])
+                .map(item => item.name)
+                .filter(name => name.startsWith(kind) && !walk.items.has(name) && fullnameValue(name) < last)
             const since = tabs[tab].endAt && tabs[tab].endAt! < now ? tabs[tab].endAt! : now
-            if (below && now - since < OWN_PAGES_REFRESH_MS - REFRESH_SLACK_MS) {
+            if (below.length && now - since < OWN_PAGES_REFRESH_MS - REFRESH_SLACK_MS) {
                 floor = last
-                endAt = since
+                end = { endAt: since, ended: below }
             }
         }
         // Read: the batch to read next is kept, unless the tab ends here
-        const { more, resume } = walk.floor === 0 && !endAt ? ({} as TabState) : tabs[tab]
-        tabs[tab] = { at: now, ...(more && { more }), ...(resume && { resume }), ...(endAt && { endAt }) }
+        const { more, resume } = walk.floor === 0 && !end.endAt ? ({} as TabState) : tabs[tab]
+        tabs[tab] = { at: now, ...(more && { more }), ...(resume && { resume }), ...end }
         changes.shown.push({ kind, cards: walk.items, floor, below: Infinity })
         for (const card of walk.items.values()) cards.set(card.name, card)
     }
@@ -1116,6 +1139,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
 
     noteLimited()
     const list = await updateOwnList(user, changes)
+    const marks = pageMarks(list)
+    const items = list.items.map(item => jsonItem(item, ctx.records?.[item.name], cards.get(item.name), user, marks))
+    // One whose card no page has shown, as only the JSON's list gave it, has no
+    // words here, so not before its tab's first page, which shows most, is read
+    result.items = items.filter(({ name }) => tabs[name.startsWith('t1_') ? 'comments' : 'submitted'].at)
+    result.read = cards.size > 0
     // Where each tab's next batch starts: past the pages read, while no item
     // already known shows (a pinned post shows first whatever its age), new
     // ones may lie further down, as all do of a list that starts empty. Only
@@ -1196,15 +1225,15 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // The items to check. One whose removal is being counted only once an own
     // page has shown it since the count began; one with no stored record yet
     // only in a check that has just seen it on an own page (plan item 4), as
-    // its first missing check records the removal at once.
-    const marks = pageMarks(list)
-    const listing = list.items.flatMap(item => {
-        const record = ctx.records?.[item.name]
-        if (ctx.counting.has(item.name) && !seen[item.name]) return []
-        if (!record && !cards.has(item.name)) return []
-        return [jsonItem(item, record, cards.get(item.name), user, marks)]
+    // its first missing check records the removal at once; and none its tab
+    // has ended above once, unless the reads that would decide keep failing,
+    // when the tab's warning says the items on the list are still checked.
+    const ended = new Set(TABS.flatMap(tab => (!warned[tab] && tabs[tab].ended) || []))
+    const listing = items.filter(({ name }) => {
+        if (ended.has(name) || (ctx.counting.has(name) && !seen[name])) return false
+        return !!ctx.records?.[name] || cards.has(name)
     })
-    return { ...result, listing, withheld: list.items.length - listing.length }
+    return { ...result, listing, withheld: items.length - listing.length }
 }
 
 // A failure in the log's words
@@ -1241,6 +1270,55 @@ export const noteSwitchTest = async (user: string, check: OwnPagesCheck): Promis
         'cycle',
         `[reveddit] own list: ${told}, but its own comments page ${page}, so the checks stay as they are; asked again in 30 min`,
     )
+}
+
+// Whether the person deleted everything, by their own pages: each tab read as
+// them and ending with nothing on it. Asked when the JSON gives an empty list
+// after one with items, else a refusal (listingAnswer), as Reddit may be
+// hiding it; and on the pages, when others see an empty profile, else a
+// shadowban, as the list the check looked up can be from a page read 5 minutes
+// before, or an hour (onPages: that check). Only the tabs of what it looked up
+// are asked then, and not after a card it read, which says they're there. A
+// yes there is the first of the two reads that take a tab's items off the list
+// (readOwnPages). After any other answer the pages are asked again no sooner
+// than 6 hours on, not at every check. stillGo: as readOwnPages takes it.
+const EMPTY_AGAIN_MS = 6 * 60 * MINUTE_MS
+export const deletedEverything = async (
+    user: string,
+    stillGo: () => Promise<boolean>,
+    onPages?: OwnPagesCheck,
+): Promise<boolean> => {
+    if (onPages?.read) return false
+    if ((await pagesMode(DEV_OWN_LIST_PAGES_KEY, MECHANISM_OWN_LIST_PAGES)) === 'off') return false
+    const now = Date.now()
+    const { emptyAt = 0 } = await readState(user)
+    if (isFresh(emptyAt, EMPTY_AGAIN_MS, now)) return false
+    await updateState(user, s => void (s.emptyAt = now))
+    const { fetchHtml, refusal } = ownPageFetcher()
+    const { id = '', items = [] } = (await readRememberedList(user)) || {}
+    const ofTab = (tab: Tab) => (item: { name: string }) => item.name.startsWith(tab === 'comments' ? 't1_' : 't3_')
+    const tabs = TABS.filter(tab => !onPages || onPages.listing?.some(ofTab(tab)))
+    const why = onPages ? 'to others the profile is empty' : 'empty after one with items'
+    for (const tab of tabs) {
+        if (!(await stillGo())) return false
+        const walk = await walkProfilePages(fetchHtml, user, tab, () => false, 1)
+        const failed = failureOf(walk, refusal(), false)
+        if (failed && 'limited' in failed) noteRateLimited(new Error('www.reddit.com request failed: 429'))
+        const reader = failed ? describe(failed) : readerOf(walk, user, id)
+        if (reader !== 'same' || walk.items.size) {
+            const page = reader === 'same' ? 'has items' : `says nothing of it (${reader})`
+            dlogSummary('cycle', `[reveddit] own list: ${why}, and the ${tab} page ${page}`)
+            return false
+        }
+    }
+    await updateState(user, s => {
+        delete s.emptyAt
+        for (const tab of onPages ? tabs : []) {
+            s[tab] = { ...s[tab], at: now, endAt: now, ended: items.filter(ofTab(tab)).map(item => item.name) }
+        }
+    })
+    dlogSummary('cycle', `[reveddit] own list: ${why}, as their own pages are too, so all was deleted`)
+    return true
 }
 
 // The JSON tried while on the pages, in place of a page: once a rest has run

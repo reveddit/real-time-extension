@@ -437,6 +437,26 @@ export const classifyCommentPage = (
     return servedForComment ? scaffoldAbsence : 'unknown'
 }
 
+// Whether a page that says nothing of a comment is Reddit's over-18 page, which
+// a signed-out reader gets in place of an NSFW thread's and which never will
+// say. It's the thread's own post, by its id, marked nsfw, with no comment tree
+// (the Wayback Machine's ten copies, August 2025 to March 2026), or shows the
+// element four of those name for it, with or without the post. A page with a
+// tree isn't it: Reddit let its reader in, as it does on some NSFW threads (a
+// copy of August 2026), so a comment missing there isn't the gate's doing. By
+// tags and attributes alone, never by words, which anyone can write.
+export const isOver18Page = (html: string, postId: string): boolean => {
+    const { postIdAttributes, over18PostAttributes, over18PageTags } = getMarkupConfig()
+    if (html.search(COMMENT_TREE_TAG_REGEX) >= 0) return false
+    return (
+        [...html.matchAll(POST_TAG_REGEX)].some(
+            m =>
+                hasId(parseAttrs(m[1]), postIdAttributes, postId) &&
+                over18PostAttributes.some(name => hasBareAttr(m[1], name)),
+        ) || over18PageTags.some(part => new RegExp(`<[\\w-]*${part}`, 'i').test(html))
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Whether others see a comment collapsed (folded) in its thread
 // (collapse-check.ts).

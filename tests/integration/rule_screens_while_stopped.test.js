@@ -1,0 +1,238 @@
+// No screen says the checks of your posts and comments go on while a warning
+// says they've stopped (round 7's M6). Every warning is here, with what its
+// own words say, and what the screens then say of the checks: in the popup,
+// its two quiet lines about the profile pages; in Options, the two chips in
+// "When Reddit stops answering the usual way" and the second account's
+// section. The list and the second account's reads are both on the profile
+// pages here, so each of those places has something to say.
+//
+// Add every new warning. What it says goes by its words:
+//   stopped: that nothing is checked.
+//   part: that part of the checks fails, so the rest go on, unless the last
+//     check read nothing at all, as while the second account's reads fail.
+//   either: neither, as it's up both while the checks go on and while they
+//     don't, so the last check says which.
+const WARNINGS = {
+    needs_user: 'stopped',
+    logged_in_view_unavailable: 'stopped',
+    rate_limited: 'stopped',
+    checks_failing: 'stopped',
+    profile_publicly_empty: 'stopped',
+    viewer_signed_out: 'stopped',
+    public_view_unavailable: 'stopped',
+    public_view_unreadable: 'stopped',
+    // One this version doesn't know, which the popup shows as being signed out
+    from_another_version: 'stopped',
+    reddit_blocked: 'either',
+    login_required: 'either',
+    viewer_unavailable: 'part',
+    viewer_pagination_unavailable: 'part',
+    own_comments_tab_failing: 'part',
+    own_posts_tab_failing: 'part',
+    profile_comments_unreadable: 'part',
+    profile_posts_unreadable: 'part',
+    absent_verify_unavailable: 'part',
+    profile_pagination_unavailable: 'part',
+}
+const SAYS_STOPPED = /aren't being checked|\bpaused\b|will resume/
+
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { openPage } from '../mocks/extension-page.js'
+
+// A test that ends just after a render leaves React a task that reads window
+afterEach(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20))
+})
+
+const MINUTE = 60 * 1000
+const NOW = Date.now()
+const TOKEN = 'ab'.repeat(16)
+// The last check of the person's items, as stored (lookup-status.ts noteItemsCheck)
+const LAST_CHECK = {
+    'no check yet': undefined,
+    'the last check read them': { user: 'someone', ok: NOW - MINUTE },
+    'the last check read none': { user: 'someone', ok: NOW - 9 * MINUTE, failing: NOW - 8 * MINUTE },
+}
+const READ_THEM = LAST_CHECK['the last check read them']
+const READ_NONE = LAST_CHECK['the last check read none']
+const stored = (error_status, own_items_check) => ({
+    last_logged_in_user: 'someone',
+    own_list_on_pages: { since: NOW - 30 * MINUTE },
+    viewer_account: { name: 'second_example', token: TOKEN, cookies: [], connectedAt: NOW - 60 * MINUTE },
+    viewer_pages: { token: TOKEN, view: 'pages', since: NOW - 20 * MINUTE, beyond: { user: 'someone', t: NOW } },
+    ...(error_status && { error_status }),
+    ...(own_items_check && { own_items_check }),
+})
+const SYNC = { options: { interval: 1 }, user_subscriptions: {}, other_subscriptions: {} }
+const settled = () => new Promise(resolve => setTimeout(resolve, 20))
+
+// The popup: its warning, and whether its quiet lines show
+const PAGES_LINE = 'Your posts and comments are being checked through your Reddit profile page'
+const OLDER_LINE = "Some of your older posts and comments aren't being checked right now."
+const openPopup = async local => {
+    const page = await openPage(
+        () => {
+            vi.stubGlobal('__LATEST_RELEASE__', null)
+            vi.stubGlobal('fetch', () => new Promise(() => {}))
+            chrome.tabs.query = (query, callback) => callback([])
+            return import('../../src/src/popup.tsx')
+        },
+        SYNC,
+        local,
+    )
+    const { document } = page
+    await vi.waitFor(() => expect(document.body.textContent).toContain('mark all as seen'))
+    await settled()
+    return {
+        ...page,
+        warning: () =>
+            Array.from(document.querySelectorAll('div'))
+                .filter(div => div.textContent.startsWith('⚠'))
+                .at(-1)?.textContent,
+        lines: () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line)),
+    }
+}
+
+// Options: each chip's words and its look, and the second account's section
+const openOptions = async local => {
+    const page = await openPage(() => import('../../src/src/options.tsx'), SYNC, local)
+    const { document } = page
+    await vi.waitFor(() => expect(document.getElementById('checking')).toBeTruthy())
+    await settled()
+    // After its situation's words, past the styles that come inline with it
+    const chip = name =>
+        Array.from(document.querySelectorAll('#checking span')).find(span => span.textContent === name).parentElement
+            .lastElementChild
+    return {
+        ...page,
+        chips: () => [chip('Your posts and comments').textContent, chip('Second account').textContent],
+        chip,
+        section: () => document.getElementById('second-account').textContent,
+    }
+}
+const USUAL = ['Checked the usual way', 'Reads the usual way']
+const ON_PAGES = [/^Checked through your profile page since /, /^Reading your profile pages since /]
+const THROUGH_IT = 'Your posts and comments are checked through it.'
+
+// What the second account's chip says while it isn't read through
+const SECOND_WHEN_STOPPED = { viewer_signed_out: 'Signed out of Reddit' }
+const expectedChips = (status, stopped) => [
+    stopped ? 'Not being checked right now' : expect.stringMatching(ON_PAGES[0]),
+    status === 'viewer_unavailable'
+        ? 'Not answered right now'
+        : stopped
+          ? SECOND_WHEN_STOPPED[status] || 'Connected'
+          : expect.stringMatching(ON_PAGES[1]),
+]
+
+const ROWS = Object.entries(WARNINGS).flatMap(([status, says]) =>
+    (says === 'stopped' ? ['the last check read them'] : Object.keys(LAST_CHECK)).map(last => [
+        status,
+        last,
+        says === 'stopped' || LAST_CHECK[last] === READ_NONE || (says === 'either' && !LAST_CHECK[last]),
+    ]),
+)
+
+describe('a warning, and what the screens say of the checks under it', () => {
+    it('every warning the popup shows is here', async () => {
+        await import('../mocks/chrome-api.js')
+        const { WARNING_STATUSES } = await import('../../src/src/popup-notices')
+        expect(Object.keys(WARNINGS)).toEqual(expect.arrayContaining(WARNING_STATUSES))
+    })
+
+    it.each(ROWS)('%s, %s: the checks have stopped: %s', async (status, last, stopped) => {
+        const local = stored(status, LAST_CHECK[last])
+        const popup = await openPopup(local)
+        // What the table says of it is what its words say
+        expect(SAYS_STOPPED.test(popup.warning())).toBe(WARNINGS[status] === 'stopped')
+        expect(popup.lines()).toEqual(stopped ? [] : [PAGES_LINE, OLDER_LINE])
+        const { chips, section } = await openOptions(local)
+        expect(chips()).toEqual(expectedChips(status, stopped))
+        // Its section says it's read through only where its chip does
+        expect(section().includes(THROUGH_IT)).toBe(!stopped && status !== 'viewer_unavailable')
+    })
+
+    it('with no warning up, both say how the checks go on, though the last one read none', async () => {
+        const local = stored('', READ_NONE)
+        expect((await openPopup(local)).lines()).toEqual([PAGES_LINE, OLDER_LINE])
+        expect((await openOptions(local)).chips()).toEqual(expectedChips('', false))
+    })
+})
+
+describe('while the screens are open', () => {
+    it("the popup's lines go as such a warning comes, and come back as it goes", async () => {
+        const { lines, storageChanged } = await openPopup(stored('', READ_THEM))
+        expect(lines()).toEqual([PAGES_LINE, OLDER_LINE])
+        storageChanged({ error_status: { newValue: 'needs_user' } }, 'local')
+        await vi.waitFor(() => expect(lines()).toEqual([]))
+        storageChanged({ error_status: { oldValue: 'needs_user' } }, 'local')
+        await vi.waitFor(() => expect(lines()).toEqual([PAGES_LINE, OLDER_LINE]))
+        // One about part of the checks leaves them, until a check reads nothing
+        storageChanged({ error_status: { newValue: 'viewer_unavailable' } }, 'local')
+        await settled()
+        expect(lines()).toEqual([PAGES_LINE, OLDER_LINE])
+        storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
+        await vi.waitFor(() => expect(lines()).toEqual([]))
+        storageChanged({ own_items_check: { newValue: READ_THEM } }, 'local')
+        await vi.waitFor(() => expect(lines()).toEqual([PAGES_LINE, OLDER_LINE]))
+    })
+
+    it('the chips and the section say it as such a warning comes, and go back as it goes', async () => {
+        const { chips, section, storageChanged } = await openOptions(stored('', READ_THEM))
+        const goesOn = () => {
+            expect(chips()).toEqual(expectedChips('', false))
+            expect(section()).toContain(THROUGH_IT)
+        }
+        goesOn()
+        storageChanged({ error_status: { newValue: 'rate_limited' } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(['Not being checked right now', 'Connected']))
+        expect(section()).not.toContain(THROUGH_IT)
+        storageChanged({ error_status: { oldValue: 'rate_limited' } }, 'local')
+        await vi.waitFor(goesOn)
+        // The second account's reads stop being answered: the logged-out view
+        // checks in its place, until that reads nothing either
+        storageChanged({ error_status: { newValue: 'viewer_unavailable' } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(expectedChips('viewer_unavailable', false)))
+        expect(section()).not.toContain(THROUGH_IT)
+        storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(expectedChips('viewer_unavailable', true)))
+    })
+
+    it("the second account's chip says it's signed out as its section does, whatever warning is up", async () => {
+        const signedOut = { token: TOKEN, result: 'signed_out', t: NOW }
+        for (const status of ['', 'needs_user', 'viewer_signed_out']) {
+            const { chips, section, storageChanged } = await openOptions({
+                ...stored(status, READ_THEM),
+                viewer_identity: signedOut,
+            })
+            expect(chips()[1]).toBe('Signed out of Reddit')
+            expect(section()).toContain('u/second_example was signed out of Reddit')
+            // Another account's, from before this one was connected, says nothing of it
+            storageChanged({ viewer_identity: { newValue: { ...signedOut, token: 'old' } } }, 'local')
+            if (status !== 'viewer_signed_out') {
+                await vi.waitFor(() => expect(chips()[1]).not.toBe('Signed out of Reddit'))
+            }
+        }
+    })
+})
+
+describe('the chips', () => {
+    it('look as the one for no second account does while the checks have stopped, the usual way in use or not', async () => {
+        const but = (local, ...keys) => Object.fromEntries(Object.entries(local).filter(([key]) => !keys.includes(key)))
+        const none = await openOptions(but(stored('needs_user', READ_NONE), 'viewer_account', 'viewer_pages'))
+        expect(none.chips()).toEqual(['Not being checked right now', 'Not connected'])
+        const OFF = none.chip('Second account').className
+        expect(none.chip('Your posts and comments').className).toBe(OFF)
+        for (const keys of [[], ['own_list_on_pages', 'viewer_pages']]) {
+            const stopped = await openOptions(but(stored('needs_user', READ_NONE), ...keys))
+            expect(stopped.chips()).toEqual(['Not being checked right now', 'Connected'])
+            expect(stopped.chip('Your posts and comments').className).toBe(OFF)
+            expect(stopped.chip('Second account').className).toBe(OFF)
+            // And not as they look while the checks go on
+            const goesOn = await openOptions(but(stored('', READ_THEM), ...keys))
+            expect(goesOn.chips()).toEqual(keys.length ? USUAL : expectedChips('', false))
+            expect(goesOn.chip('Your posts and comments').className).not.toBe(OFF)
+            expect(goesOn.chip('Second account').className).not.toBe(OFF)
+        }
+    })
+})

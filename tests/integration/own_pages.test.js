@@ -996,16 +996,19 @@ describe('removals found from the pages', () => {
         expect(local().items_u_alice[old].r).toBe(9)
     })
 
-    it('an item with no stored record joins a check only when an own page has just shown it', async () => {
+    it('an item with no stored record joins the check only when an own page has just shown it, else the ones after, with a record', async () => {
         const norecord = 't1_3'
         local()[LIST] = { id: ID, items: [kept('t1_a'), kept(norecord, { created_utc: at(600) / 1000 })] }
         // Not on the tab's first page, and removed as the logged-out view reads
         // it: its first missing check would record a removal at once
         reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { after: 't1_a' }))
         reddit.publicItem = () => res(200, commentsPage('', norecord))
-        for (let m = 0; m <= 3; m++) await checkAt(T0 + m * MIN)
+        await checkAt(T0)
+        expect(local().items_u_alice[norecord]).toMatchObject({ t: '', r: 0 })
+        for (let m = 1; m <= 3; m++) await checkAt(T0 + m * MIN)
+        // Counted as any item with a record is, and no own page has shown it since
+        expect(local().items_u_alice[norecord].r).toBe(1)
         expect(__getSyncStorage().removed_u_alice).toEqual({})
-        expect(local().items_u_alice[norecord]).toBeUndefined()
     })
 
     it("a post whose card on the author's own tab carries Reddit's removal mark reads removed", async () => {
@@ -1119,6 +1122,7 @@ describe('older batches and older posts', () => {
                     { route: 'profile_posts', after: 't3_c1' },
                 ),
             )
+        reddit.publicComments = newest.map(name => thingIdEl(name)).join('')
         await checkAt(T0)
         expect(ownOf(await checkAt(T0 + MIN))).toEqual([])
     })
@@ -2137,10 +2141,11 @@ describe("review 3's findings on the person's own pages", () => {
     // and is read again after 6 hours, and its absence alone is no removal.
     // The logged-out view never lists it (review 5's N1).
     describe('a new comment in r/nsfwx on a thread of its own, an older one there tagged NSFW, behind the over-18 gate signed out (F4)', () => {
-        // Made up: no save shows what an NSFW comment's own page looks like signed out
+        // Made up, under a name the extension doesn't know it by, so it only
+        // says nothing. One it knows: over18_page.test.js
         const NSFW_GATE =
-            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
-            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-age-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-age-container></shreddit-app></body></html>'
         beforeEach(() => {
             local()[LIST] = {
                 id: ID,
@@ -2248,8 +2253,8 @@ describe("review 3's findings on the person's own pages", () => {
     describe('a new comment in r/nsfwx with nothing on the list tagged NSFW, behind the over-18 gate signed out (review 4’s M4)', () => {
         // Made up, as F4's
         const NSFW_GATE =
-            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
-            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-age-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-age-container></shreddit-app></body></html>'
         // The challenge a page solves once and never gets past, as F3's
         const CHALLENGE_PAGE =
             '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
@@ -2313,15 +2318,19 @@ describe("review 3's findings on the person's own pages", () => {
             expect(changes()).toEqual([[ZZ, REMOVED]])
         })
 
-        it('a page that shows it between two that say nothing starts the two again', async () => {
+        // Until round 7 the two loads that gate it started again
+        it("a page that shows it between two that say nothing: others could see it, so from then its page saying nothing is a failed read every half hour, never gated, and the warning comes at the fifth (the runs review's B)", async () => {
             reddit.publicItem = () =>
                 Date.now() >= T0 + 30 * MIN && Date.now() < T0 + 31 * MIN
                     ? res(200, commentsPage(commentEl(ZZ, USER), ZZ))
                     : res(200, NSFW_GATE)
             // Live at 30, read again 10 minutes on, as a young comment is
-            const { reads } = await run(75)
-            expect(reads).toEqual([0, 30, 40, 70])
-            expect(verdict()).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+            const { reads, warned } = await run(165)
+            expect(reads).toEqual([0, 30, 40, 70, 100, 130, 160])
+            expect(warned[0]).toBe(160)
+            expect(verdict()).toMatchObject({ v: 'unknown' })
+            expect(verdict()).not.toHaveProperty('h')
+            expect(verdict()).not.toHaveProperty('q')
         })
 
         it.each([
@@ -2912,13 +2921,13 @@ describe("review 5's findings on the person's own pages, signed out", () => {
         }, 30000)
     })
 
-    // Comments in r/nsfwx no view lists, each page the over-18 gate (made up,
-    // as review 4's M4 tests have it), and t1_x1 in r/pics, also missing, its
-    // page refused
+    // Comments in r/nsfwx no view lists, each page an over-18 gate it doesn't
+    // know (made up, as review 4's M4 tests have it), and t1_x1 in r/pics, also
+    // missing, its page refused
     describe('blank loads of comments no view has listed, beside reads refused (N2)', () => {
         const GATE =
-            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
-            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-age-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-age-container></shreddit-app></body></html>'
         const X = 't1_x1'
         const ZZ = 't1_zz'
         let tab

@@ -70,6 +70,7 @@ import {
     GOOD,
     OwnListAnswer,
     OwnListRoute,
+    deletedEverything,
     either,
     listingAnswer,
     noteOwnListAnswer,
@@ -566,16 +567,20 @@ const checkForChanges_loggedInUser = async (
                 // Kept as the last good list. An empty one after a good list
                 // with items says nothing of the items, so it's no news:
                 // nothing is marked checked, no warning clears, the collapse
-                // checks wait, and the remembered list stays as it was
-                const answer = await listingAnswer(loggedInUser, listing, true)
-                said = either(said, answer)
-                const good = !!answer && 'good' in answer
-                if (!good && Array.isArray(listing) && !listing.length) {
-                    dlog('auth', '[reveddit] the listing is empty after one with items, which says nothing')
-                    noNews = true
-                    return
+                // checks wait, and the remembered list stays as it was. Unless
+                // their own pages say they deleted everything.
+                let answer = await listingAnswer(loggedInUser, listing, true)
+                if (answer !== GOOD && Array.isArray(listing) && !listing.length) {
+                    if (!(await deletedEverything(loggedInUser, async () => !(await isViewerConnecting())))) {
+                        dlog('auth', '[reveddit] the listing is empty after one with items, which says nothing')
+                        noNews = true
+                        said = either(said, answer)
+                        return
+                    }
+                    answer = GOOD
                 }
-                if (good) await rememberOwnList(loggedInUser, listing)
+                said = either(said, answer)
+                if (answer === GOOD) await rememberOwnList(loggedInUser, listing)
                 ;(listing as any[]).forEach((item: any) => {
                     if (item.data && item.data.name) {
                         // format from reddit
@@ -715,11 +720,8 @@ const checkForChanges_loggedInUser = async (
 // The user's own items were read, so their login works, even when the login
 // check didn't answer, and the warning and error state clear, except a
 // page-check, pagination or second-account thread-read outage, which outlives
-// one pass: only its own recovery clears it. lookedNothingUp: a check on the
-// pages looked none of the list's items up, as none had its record yet nor a
-// card in this check, as after a fresh install, so it says nothing of the
-// shadowban warning the last lookup gave, which stays (review 3).
-const noteOwnItemsRead = (user: string, lookedNothingUp = false) => {
+// one pass: only its own recovery clears it.
+const noteOwnItemsRead = (user: string) => {
     noteItemsCheck(user, true)
     recordLoginDetectOutcome(false)
     recordCheckOutcome(true)
@@ -728,11 +730,8 @@ const noteOwnItemsRead = (user: string, lookedNothingUp = false) => {
             setWarningBadge(warning)
             return
         }
-        chrome.storage.local.get({ error_status: null }, stored => {
-            if (lookedNothingUp && stored?.error_status === PROFILE_PUBLICLY_EMPTY) return
-            chrome.storage.local.remove('error_status', () => {
-                updateBadgeUnseenCount()
-            })
+        chrome.storage.local.remove('error_status', () => {
+            updateBadgeUnseenCount()
         })
     })
 }
@@ -767,29 +766,37 @@ const checkOwnListOnPages = async (
                 return
             }
         }
+        const [stored, oldest] = await Promise.all([
+            getLocalStorageItems(user, true) as Promise<Record<string, any>>,
+            getOldestDateThreshold(user, true),
+        ])
+        const kept = stored || {}
         // Items whose removal is being counted and can still be recorded, as
         // checkForChanges_thing_byId tells the lookup (confirming)
-        const tracked = storage.options?.removal_status?.track
-        const [records, oldest]: [Record<string, any>, number | null] = tracked
-            ? await Promise.all([
-                  getLocalStorageItems(user, true) as Promise<Record<string, any>>,
-                  getOldestDateThreshold(user, true),
-              ])
-            : [{}, null]
+        const records = storage.options?.removal_status?.track ? kept : {}
         const recorded = storage[getObjectNamesForThing(user, true)['removed']] || {}
         const counting = new Set(
-            Object.keys(records || {}).filter(
+            Object.keys(records).filter(
                 id => records[id]?.r > 0 && !(id in recorded) && !isTooOld(records[id]?.c, oldest),
             ),
         )
-        check = await readOwnPages({
+        const stillGo = async () => !(await isViewerConnecting())
+        check = await readOwnPages({ user, test, reads, counting, records, stillGo })
+        // Each item with no stored record gets its first one now: only a record
+        // puts it in the checks after this one, as an older batch's cards are
+        // read once, and those of an item only the JSON's list gave may never
+        // be. Before the lookup, which may fail, say nothing of it or be cut
+        // short, and though the check stops here. In this check it still counts
+        // as having none, so one removed as it was posted is told at its first
+        // missing check.
+        const first = (check.items || []).filter(item => !kept[item.name] && !isTooOld(item.created_utc, oldest))
+        const observed_utc = Math.floor(Date.now() / 1000)
+        await addLocalStorageItems(
+            Object.fromEntries(first.map(item => [item.name, new LocalStorageItem({ item, observed_utc })])),
             user,
-            test,
-            reads,
-            counting,
-            records: records || {},
-            stillGo: async () => !(await isViewerConnecting()),
-        })
+            true,
+            true,
+        ).catch(() => {})
         if (test) await noteSwitchTest(user, check)
         if (check.signedIn) await noteLoginSeen(true)
         if (check.signedOut) {
@@ -803,6 +810,16 @@ const checkOwnListOnPages = async (
         }
         if (!check.listing) return
         addMissingUserLists(user).catch(() => {})
+        // Every item of the list held back, so nothing is looked up, and this
+        // check says nothing of how checks go: the warning that's up, the counts
+        // that lead to one and the status line stay as the last check that
+        // looked left them. Not a lookup of no items, which ends the second
+        // account's counts. An empty list is a good check, below.
+        if (!check.listing.length && check.withheld) {
+            itemsRead = true
+            updateBadgeUnseenCount()
+            return true
+        }
         const itemLookup = Object.fromEntries(check.listing.map(item => [item.name, item]))
         await checkForChanges_thing_byId(
             Object.keys(itemLookup),
@@ -815,9 +832,15 @@ const checkOwnListOnPages = async (
             false,
             false,
             true,
-        )
+            first.map(item => item.name).filter(name => !(name in recorded)),
+        ).catch(async error => {
+            // Others see an empty profile: a shadowban, unless their own pages
+            // are empty by now too, as they've deleted everything since
+            const empty = error?.message === PROFILE_PUBLICLY_EMPTY
+            if (!empty || !(await deletedEverything(user, stillGo, check))) throw error
+        })
         itemsRead = true
-        await noteOwnItemsRead(user, !check.listing.length && (check.withheld || 0) > 0)
+        await noteOwnItemsRead(user)
         return true
     } catch (error: any) {
         dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))
@@ -966,6 +989,9 @@ const checkForChanges_thing_byId = async (
     // The list came from the person's profile pages (own-pages.ts): no lock or
     // unlock is told, nor counted, until the JSON is back (decision 6)
     onPages = false,
+    // Items whose first record this check has just saved, which count as having
+    // none (checkOwnListOnPages)
+    justRecorded: string[] = [],
 ) => {
     let promise: Promise<any>
     // For user-tracked lookups, `thing` is the username — the www.reddit.com
@@ -1064,11 +1090,13 @@ const checkForChanges_thing_byId = async (
         }
         // Local storage is read first, so that the lists' turn below waits on
         // nothing but their re-read and their save
-        const [existingLocalStorageItems, storedOldestDate, finds] = (await Promise.all([
+        const [storedItems, storedOldestDate, finds] = (await Promise.all([
             getLocalStorageItems(thing, isUser),
             getOldestDateThreshold(thing, isUser),
             checksCollapse ? getFinds(thing) : null,
         ])) as [any, any, Awaited<ReturnType<typeof getFinds>> | null]
+        const existingLocalStorageItems = { ...storedItems }
+        for (const name of justRecorded) delete existingLocalStorageItems[name]
         // Not one to ask about any more: told of, or removed or locked since
         let isSettled = (_id: string) => false
         const newLocalStorageItems: Record<string, any> = {}

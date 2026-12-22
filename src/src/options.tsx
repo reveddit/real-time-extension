@@ -6,7 +6,7 @@ import {
   getOptions,
   INTERVAL_DEFAULT,
   MAX_OTHER_SUBSCRIPTIONS,
-  MAX_SUBSCRIPTIONS,
+  OWN_ITEMS_CHECK_KEY,
   SavedOptions,
   sendTestNotification,
   TEST_SENT_TEXT,
@@ -28,7 +28,8 @@ import {
 } from './own-pages-pace'
 import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
-import { VIEWER_KEY } from './viewer'
+import { haveChecksStopped, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
+import { isViewerSignedOut, isViewerWarning, VIEWER_IDENTITY_KEY, VIEWER_KEY } from './viewer'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { Button } from './ui/components'
@@ -150,7 +151,8 @@ const SituationHead = styled.div`
   color: var(--text-secondary);
 `
 
-// ok: the usual way; pages: through the profile pages; none: no second account
+// ok: the usual way; pages: through the profile pages; none: neither, as with
+// no second account or while checks have stopped
 const Chip = styled.span<{ state: 'ok' | 'pages' | 'none' }>`
   display: inline-flex;
   align-items: center;
@@ -250,7 +252,8 @@ function OptionsPage() {
   const { markSaved } = useContext(Saved)
   const [options, setOptions] = useState<Partial<SavedOptions> | null>(null)
   const [archive, changeArchive] = useArchiveSettings()
-  const [accounts, setAccounts] = useState<string[]>([])
+  // The account the checks go by, the one last signed in to Reddit
+  const [account, setAccount] = useState('')
   const [followed, setFollowed] = useState(0)
   const [watched, setWatched] = useState(0)
   const [theme, setTheme] = useState<ThemeMode>('auto')
@@ -268,6 +271,11 @@ function OptionsPage() {
   const [ownPages, setOwnPages] = useState<OwnPagesOn>(null)
   const [viewerToken, setViewerToken] = useState('')
   const [viewerPages, setViewerPages] = useState<ViewerPagesState>(null)
+  // What says whether the checks go on at all: the warning that's up, the last
+  // check of the person's items, and who the second account last was
+  const [warning, setWarning] = useState('')
+  const [itemsCheck, setItemsCheck] = useState<unknown>(null)
+  const [viewerIdentity, setViewerIdentity] = useState<unknown>(null)
   const [intervalText, setIntervalText] = useState('')
   const [intervalError, setIntervalError] = useState('')
   // What "Turn off all notifications" changed, for its undo
@@ -288,25 +296,37 @@ function OptionsPage() {
       getOptions(stored => {
         if (stored && Object.keys(stored).length) setOptions(stored)
       })
-    const loadLists = () =>
-      chrome.storage.sync.get(['user_subscriptions', 'other_subscriptions'], res => {
-        setAccounts(Object.keys(res?.user_subscriptions || {}))
+    const loadFollowed = () =>
+      chrome.storage.sync.get(['other_subscriptions'], res => {
         setFollowed(Object.keys(res?.other_subscriptions || {}).length)
       })
     const loadLocal = () =>
-      chrome.storage.local.get([WATCHED_KEY, THEME_STORAGE_KEY], res => {
+      chrome.storage.local.get(['last_logged_in_user', WATCHED_KEY, THEME_STORAGE_KEY], res => {
+        setAccount(String(res?.last_logged_in_user || ''))
         setWatched(watchedOf(res?.[WATCHED_KEY]).length)
         setTheme((res?.[THEME_STORAGE_KEY] as ThemeMode) || 'auto')
       })
     const loadBackup = () =>
       chrome.storage.local.get(
-        [EVERY_CHECK_KEY, OLDER_TOO_KEY, OWN_PAGES_ON_KEY, VIEWER_KEY, VIEWER_PAGES_KEY],
+        [
+          EVERY_CHECK_KEY,
+          OLDER_TOO_KEY,
+          OWN_PAGES_ON_KEY,
+          VIEWER_KEY,
+          VIEWER_PAGES_KEY,
+          'error_status',
+          OWN_ITEMS_CHECK_KEY,
+          VIEWER_IDENTITY_KEY,
+        ],
         res => {
           setEveryCheck(refreshesEveryCheck(res?.[EVERY_CHECK_KEY]))
           setOlderToo(checksOlderToo(res?.[OLDER_TOO_KEY]))
           setOwnPages(res?.[OWN_PAGES_ON_KEY] || null)
           setViewerToken(tokenOf(res?.[VIEWER_KEY]))
           setViewerPages(res?.[VIEWER_PAGES_KEY] || null)
+          setWarning(String(res?.error_status || ''))
+          setItemsCheck(res?.[OWN_ITEMS_CHECK_KEY])
+          setViewerIdentity(res?.[VIEWER_IDENTITY_KEY])
         },
       )
     // The two pages modes are read as the checks read them: 'off' never reads
@@ -323,8 +343,9 @@ function OptionsPage() {
     const pauseKeys = [...PAUSE_KEYS, DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY]
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area === 'sync' && changes.options) loadOptions()
-      if (area === 'sync' && (changes.user_subscriptions || changes.other_subscriptions)) loadLists()
-      if (area === 'local' && (changes[WATCHED_KEY] || changes[THEME_STORAGE_KEY])) loadLocal()
+      if (area === 'sync' && changes.other_subscriptions) loadFollowed()
+      if (area === 'local' && (changes.last_logged_in_user || changes[WATCHED_KEY] || changes[THEME_STORAGE_KEY]))
+        loadLocal()
       if (area === 'local' && pauseKeys.some(key => key in changes)) loadPauses()
       // The popup's lines change the two choices too, and checks the situations
       if (area !== 'local') return
@@ -333,10 +354,13 @@ function OptionsPage() {
       if (changes[OWN_PAGES_ON_KEY]) setOwnPages(changes[OWN_PAGES_ON_KEY].newValue || null)
       if (changes[VIEWER_KEY]) setViewerToken(tokenOf(changes[VIEWER_KEY].newValue))
       if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
+      if (changes.error_status) setWarning(String(changes.error_status.newValue || ''))
+      if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
+      if (changes[VIEWER_IDENTITY_KEY]) setViewerIdentity(changes[VIEWER_IDENTITY_KEY].newValue)
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
     loadOptions()
-    loadLists()
+    loadFollowed()
     loadLocal()
     loadBackup()
     loadPauses()
@@ -433,6 +457,18 @@ function OptionsPage() {
   const ownSince = sinceOf(ownPages)
   const viewerOnPages = !!viewerToken && viewerPages?.token === viewerToken && viewerPages?.view === 'pages'
   const viewerSince = viewerOnPages ? sinceOf(viewerPages) : 0
+  // While a warning says the checks have stopped, neither chip says they go on.
+  // The second account's says why it isn't read through, in its section's
+  // words, and that section says its reads go on only where the chip does.
+  const stopped = haveChecksStopped(warning, itemsCheck)
+  const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
+  const viewerNotRead = !viewerToken
+    ? 'Not connected'
+    : viewerSignedOut
+      ? 'Signed out of Reddit'
+      : warning === VIEWER_UNAVAILABLE
+        ? 'Not answered right now'
+        : stopped && 'Connected'
 
   const changeTheme = (mode: ThemeMode) => {
     setTheme(mode)
@@ -573,11 +609,8 @@ function OptionsPage() {
 
           <Group id="whats-checked" title="What's checked" lead="Whose posts and comments are checked for removals.">
             <Card>
-              <Row
-                label="Your accounts"
-                hint={`Each account you sign in to Reddit with is added, up to ${MAX_SUBSCRIPTIONS}.`}
-              >
-                <Value>{accounts.length ? accounts.map(name => `u/${name}`).join(', ') : 'None yet'}</Value>
+              <Row label="Your account" hint="Only the account you're signed in to Reddit with is checked.">
+                <Value>{account ? `u/${account}` : 'None yet'}</Value>
               </Row>
               <Row
                 label="Posts and comments you follow"
@@ -605,7 +638,7 @@ function OptionsPage() {
 
           <PersonalArchive settings={archive} change={changeArchive} profilesPaused={pauses.profiles} />
 
-          <SecondAccount />
+          <SecondAccount readThrough={!viewerNotRead} again={isViewerWarning(warning)} />
 
           <Group
             id="checking"
@@ -644,10 +677,12 @@ function OptionsPage() {
               <Situation>
                 <SituationHead>
                   <span>Your posts and comments</span>
-                  <Chip state={ownPages ? 'pages' : 'ok'}>
-                    {!ownPages
-                      ? 'Checked the usual way'
-                      : `Checked through your profile page${ownSince ? ` since ${clock(ownSince, now)}` : ''}`}
+                  <Chip state={stopped ? 'none' : ownPages ? 'pages' : 'ok'}>
+                    {stopped
+                      ? 'Not being checked right now'
+                      : !ownPages
+                        ? 'Checked the usual way'
+                        : `Checked through your profile page${ownSince ? ` since ${clock(ownSince, now)}` : ''}`}
                   </Chip>
                 </SituationHead>
                 <Row
@@ -669,12 +704,11 @@ function OptionsPage() {
               <Situation>
                 <SituationHead>
                   <span>Second account</span>
-                  <Chip state={!viewerToken ? 'none' : viewerOnPages ? 'pages' : 'ok'}>
-                    {!viewerToken
-                      ? 'Not connected'
-                      : viewerOnPages
+                  <Chip state={viewerNotRead ? 'none' : viewerOnPages ? 'pages' : 'ok'}>
+                    {viewerNotRead ||
+                      (viewerOnPages
                         ? `Reading your profile pages${viewerSince ? ` since ${clock(viewerSince, now)}` : ''}`
-                        : 'Reads the usual way'}
+                        : 'Reads the usual way')}
                   </Chip>
                 </SituationHead>
                 <Row

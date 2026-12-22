@@ -23,10 +23,18 @@
 // No username or cookie value goes into the diagnostic log from here.
 import browser from 'webextension-polyfill'
 import { dlogSummary } from './diaglog'
-import { isBlockPage, LOGGED_IN_CACHE_MODES, requestKind, withDeadline } from './logged-in-fetch'
+import {
+    fetchLoggedIn,
+    isBlockPage,
+    isBlockPageByWords,
+    LOGGED_IN_CACHE_MODES,
+    requestKind,
+    UNCACHED_MODES,
+    withDeadline,
+} from './logged-in-fetch'
 import { getRemoteLoginCookies } from './news'
 import { readLocal, isFresh, forgetCapabilityRest } from './request-gates'
-import type { Reader } from './parse_html/profile-cards'
+import { Reader, walkProfilePages } from './parse_html/profile-cards'
 
 export const VIEWER_KEY = 'viewer_account'
 export const VIEWER_CONNECT_KEY = 'viewer_connect'
@@ -66,6 +74,8 @@ interface ViewerConnect {
     mainUser: string
     main: StoredCookie[]
     tabId?: number
+    // Someone signed in, and reddit didn't say who when last asked
+    unsure?: boolean
 }
 export interface ViewerConnectResult {
     ok: boolean
@@ -305,9 +315,10 @@ const inTurn = (run: () => Promise<void>): Promise<void> => {
     return next
 }
 
-// Puts the user's own login back and records why the sign-in ended
+// Puts the user's own login back and records why the sign-in ended (detail:
+// more of it, for the log)
 export const cancelViewerConnect = (why: string): Promise<void> => inTurn(() => endConnect(why))
-const endConnect = async (why: string) => {
+const endConnect = async (why: string, detail = '') => {
     const pending = inIncognitoContext() ? null : await readConnect()
     if (!pending) {
         return
@@ -316,7 +327,8 @@ const endConnect = async (why: string) => {
     await restoreCookies(pending.main)
     await browser.storage.local.remove(VIEWER_CONNECT_KEY)
     await setResult({ ok: false, error: why })
-    dlogSummary('ui', `[reveddit] second account: sign-in ended without connecting (${why}); the main login is back`)
+    const told = detail ? `${why}: ${detail}` : why
+    dlogSummary('ui', `[reveddit] second account: sign-in ended without connecting (${told}); the main login is back`)
     await leaveLoginTab(pending.tabId)
 }
 
@@ -328,24 +340,62 @@ const endConnect = async (why: string) => {
 let finishing: Promise<void> | null = null
 // How long a finish waits for reddit to say who's signed in, so a stalled
 // answer can't hold up the steps behind it (a cancel, the tab closing). No
-// answer in time, or no clean one (whoAmI rejects), is unsure: nobody yet for
-// now, but a sign-in it ends says reddit didn't confirm, not that nobody
-// signed in.
+// answer in time, or no clean one (whoAmI rejects) and none from a page
+// either, is unsure, with why: nobody yet for now, but a sign-in it ends says
+// reddit didn't confirm, not that nobody signed in.
 export const VIEWER_WHO_AM_I_TIMEOUT_MS = 20 * 1000
-const askWhoAmI = (whoAmI: () => Promise<string | null>): Promise<{ name: string | null; unsure: boolean }> =>
-    new Promise(resolve => {
-        const timer = setTimeout(() => resolve({ name: null, unsure: true }), VIEWER_WHO_AM_I_TIMEOUT_MS)
-        whoAmI().then(
-            name => {
-                clearTimeout(timer)
-                resolve({ name, unsure: false })
-            },
-            () => {
-                clearTimeout(timer)
-                resolve({ name: null, unsure: true })
-            },
-        )
-    })
+interface WhoSignedIn {
+    name: string | null
+    unsure: string
+}
+const askWhoAmI = (whoAmI: () => Promise<string | null>, mainUser: string): Promise<WhoSignedIn> =>
+    withDeadline(VIEWER_WHO_AM_I_TIMEOUT_MS, signal =>
+        Promise.race([
+            whoAmI()
+                .catch(() => nameOnPage(mainUser, signal))
+                .then(
+                    name => ({ name, unsure: '' }),
+                    err => ({ name: null, unsure: String(err?.message || err) }),
+                ),
+            new Promise<WhoSignedIn>(resolve =>
+                signal.addEventListener('abort', () => resolve({ name: null, unsure: 'no answer in time' })),
+            ),
+        ]),
+    )
+
+// While reddit refuses the login check, a page says who signed in: the main
+// account's comments, read with the login the browser holds, as the person's
+// own pages are (own-pages.ts). The cookies saved go by the name, so it counts
+// only on that page, read signed in, where reddit's own frame names the reader
+// (parse_html/profile-cards.ts). One page for each time a sign-in asks, none
+// within 10 seconds of the last, and none once the wait is over (signal), as
+// its cookies could land on the main login, back by then.
+const PAGE_EVERY_MS = 10 * 1000
+const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
+let pageAskedAt = -Infinity
+const nameOnPage = async (mainUser: string, signal: AbortSignal): Promise<string> => {
+    if (!mainUser) throw new Error('no main account to read a page of')
+    const now = Date.now()
+    if (isFresh(pageAskedAt, PAGE_EVERY_MS, now)) {
+        await new Promise(resolve => setTimeout(resolve, pageAskedAt + PAGE_EVERY_MS - now))
+    }
+    signal.throwIfAborted()
+    pageAskedAt = Date.now()
+    const fetchHtml = async (url: string) => {
+        const { response, blockPage } = await fetchLoggedIn(url, {
+            signal,
+            modes: UNCACHED_MODES,
+            isBlock: isBlockPageByWords,
+        })
+        if (blockPage || !response.ok) throw new Error(`www.reddit.com request failed: ${response.status}`)
+        return response.text()
+    }
+    const walk = await walkProfilePages(fetchHtml, mainUser, 'comments', () => false, 1)
+    // Without the page's description, whose title can name someone
+    if (walk.error) throw new Error(walk.error.split(': bytes=')[0])
+    if (!walk.signedIn || !REDDIT_NAME.test(walk.readerName || '')) throw new Error('its page names no one')
+    return walk.readerName!
+}
 export const finishViewerConnect = (
     whoAmI: () => Promise<string | null>,
     orCancel: string | false = false,
@@ -368,10 +418,13 @@ export const finishViewerConnect = (
             await endConnect(orCancel === 'timed_out' ? 'timed_out' : 'not_signed_in')
             return
         }
-        const { name, unsure } = await askWhoAmI(whoAmI)
+        const { name, unsure } = await askWhoAmI(whoAmI, pending.mainUser)
         if (!name) {
             if (orCancel) {
-                await endConnect(orCancel === 'timed_out' ? 'timed_out' : unsure ? 'unconfirmed' : 'not_signed_in')
+                const why = orCancel === 'timed_out' ? 'timed_out' : unsure ? 'unconfirmed' : 'not_signed_in'
+                await endConnect(why, unsure)
+            } else if (!!unsure !== !!pending.unsure) {
+                await browser.storage.local.set({ [VIEWER_CONNECT_KEY]: { ...pending, unsure: !!unsure } })
             }
             return
         }
@@ -414,8 +467,10 @@ export const finishViewerConnect = (
 }
 
 // After the worker starts, and on each monitoring tick: a sign-in whose tab is
-// gone, or that has run too long, ends now
-export const recoverViewerConnect = async (whoAmI: () => Promise<string | null>) => {
+// gone, or that has run too long, ends now. A tick also asks once more who
+// signed in where reddit last didn't say, as the browser may have no more to
+// tell of it (askAgain), if there's a main account whose page can say.
+export const recoverViewerConnect = async (whoAmI: () => Promise<string | null>, askAgain = true) => {
     const pending = inIncognitoContext() ? null : await readConnect()
     if (!pending) {
         return
@@ -429,6 +484,9 @@ export const recoverViewerConnect = async (whoAmI: () => Promise<string | null>)
         if (!tab) {
             await finishViewerConnect(whoAmI, 'not_signed_in')
         }
+    }
+    if (askAgain && pending.unsure && pending.mainUser) {
+        await finishViewerConnect(whoAmI)
     }
 }
 
@@ -444,15 +502,14 @@ export const disconnectViewer = async () => {
 }
 
 // The warning and failure count a second account left (lookup-status.ts), which
-// say nothing about the next one, or about none
+// say nothing about the next one, or about none. Each of its warnings advises
+// connecting it again (popup-notices.tsx), which Options offers then.
 export const VIEWER_FAILURES_KEY = 'viewer_lookup_consecutive_failures'
+export const isViewerWarning = (status: unknown): boolean => String(status).startsWith('viewer_')
 const forgetViewerWarnings = async () => {
     try {
         const status = ((await browser.storage.local.get({ error_status: '' })) as any).error_status
-        await browser.storage.local.remove([
-            VIEWER_FAILURES_KEY,
-            ...(String(status).startsWith('viewer_') ? ['error_status'] : []),
-        ])
+        await browser.storage.local.remove([VIEWER_FAILURES_KEY, ...(isViewerWarning(status) ? ['error_status'] : [])])
     } catch {
         /* ignored */
     }
@@ -748,6 +805,10 @@ export const hasViewerLoginCookie = async (viewer: ViewerAccount): Promise<boole
 export const VIEWER_IDENTITY_KEY = 'viewer_identity'
 export const VIEWER_IDENTITY_TTL_MS = 30 * 60 * 1000
 type ViewerIdentity = 'ok' | 'signed_out' | 'unknown'
+// Whether Reddit signed the connected account out, by what's stored of it
+// (VIEWER_KEY, VIEWER_IDENTITY_KEY), as the options page shows it
+export const isViewerSignedOut = (viewer: any, identity: any): boolean =>
+    !!viewer && identity?.token === viewer.token && identity?.result === 'signed_out'
 export const checkViewerIdentity = async (viewer: ViewerAccount, fromPage?: Reader): Promise<ViewerIdentity> => {
     if (!(await hasViewerLoginCookie(viewer))) {
         return rememberIdentity(viewer, 'signed_out')

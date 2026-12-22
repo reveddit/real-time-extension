@@ -17,6 +17,7 @@ import {
   sendTestNotification,
   TEST_SENT_TEXT,
   clearNewBadge,
+  OWN_ITEMS_CHECK_KEY,
 } from './storage'
 import { OWN_PAGES_ON_KEY } from './own-pages'
 import {
@@ -30,7 +31,7 @@ import {
 import { setCurrentStateForId } from './monitoring'
 import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessage, PendingUpdate } from './news'
 import { VIEWER_KEY } from './viewer'
-import { WWW_TAB_FAILURES_KEY } from './lookup-status'
+import { haveChecksStopped, WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { UnseenRow, ToggleSwitch, CurrentUserSection, RemovalsRow } from './popup-rows'
 import {
@@ -270,6 +271,8 @@ const nextTheme = (mode: ThemeMode): ThemeMode => {
 
 function Popup() {
   const [errorStatus, setErrorStatus] = useState<string | null>(null)
+  // The last check of the person's items, which with the warning says whether the checks go on
+  const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
   // null until the tab query answers
   const [wwwTabOpen, setWwwTabOpen] = useState<boolean | null>(null)
@@ -361,9 +364,11 @@ function Popup() {
         EVERY_CHECK_KEY,
         VIEWER_PAGES_KEY,
         OLDER_TOO_KEY,
+        OWN_ITEMS_CHECK_KEY,
       ],
       result => {
         setErrorStatus(result?.error_status || null)
+        setItemsCheck(result?.[OWN_ITEMS_CHECK_KEY])
         setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
         setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
         setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
@@ -435,6 +440,7 @@ function Popup() {
       if (area !== 'local') return
       // A check's change to the warning shows at once, as it does on the badge
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
+      if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
       if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
       if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
@@ -676,6 +682,7 @@ function Popup() {
     )
   }
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
+  const checksStopped = haveChecksStopped(errorStatus || '', itemsCheck)
 
   let otherUrl = chrome.runtime.getURL('src/other.html')
   if (userData && userData.otherUnseen.length) {
@@ -763,11 +770,11 @@ function Popup() {
         )}
 
       {/* Quiet lines, not warnings: how the checks go on while Reddit refuses
-          its usual answers, after any warning */}
-      {onPages && syncStorage && (
+          its usual answers, after any warning, unless it says they've stopped */}
+      {!checksStopped && onPages && syncStorage && (
         <OwnPagesNotice options={syncStorage.options || {}} everyCheck={everyCheck} onEveryCheck={handleEveryCheck} />
       )}
-      {viewerName && showsOlderLine(viewerPages, viewerToken, currentUser) && (
+      {!checksStopped && viewerName && showsOlderLine(viewerPages, viewerToken, currentUser) && (
         <OlderPagesNotice olderToo={olderToo} onOlderToo={handleOlderToo} />
       )}
 

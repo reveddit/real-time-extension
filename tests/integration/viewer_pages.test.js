@@ -815,19 +815,20 @@ describe('items read on their own pages', () => {
 
 // Review 4's M4 on the second account's pages: a comment read from the
 // person's pages (class unknown) in an all-NSFW community, missing from the
-// second account's view of the profile, its own page the over-18 gate, as an
-// account with mature content off gets it (made up, as the logged-out view's
-// in own_pages.test.js). Twice in a row its page loads and says nothing, and
-// from then its verdict is gated: kept 6 hours, and no failed cycle. It's
-// never listed: on the person's list, but missing from the second account's
-// view at every lookup, and no logged-out lookup runs while it checks, so no
-// view has listed it (review 5's N1); and none of its blank loads is a failed
-// read, the first included (review 5's N2).
+// second account's view of the profile, its own page an over-18 gate, as an
+// account with mature content off may get it (made up, as the logged-out
+// view's in own_pages.test.js, under a name the extension doesn't know: one it
+// knows is in over18_page.test.js). Twice in a row its page loads and says
+// nothing, and from then its verdict is gated: kept 6 hours, and no failed
+// cycle. It's never listed: on the person's list, but missing from the second
+// account's view at every lookup, and no logged-out lookup runs while it
+// checks, so no view has listed it (review 5's N1); and none of its blank
+// loads is a failed read, the first included (review 5's N2).
 describe('a comment of unknown class whose own page loads and says nothing (review 4’s M4)', () => {
     beforeEach(() => refuse())
     const GATE =
-        '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
-        '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+        '<!DOCTYPE html><html><body><shreddit-app><xpromo-age-container><h1>You must be 18+ to view this community</h1>' +
+        '</xpromo-age-container></shreddit-app></body></html>'
     const NSFW = 't1_nsfw'
     const extra = {
         [NSFW]: { link_id: 't3_def456', permalink: '/r/nsfwx/comments/def456/a_title/nsfw/', class_unknown: true },
@@ -924,7 +925,8 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
         expect(await lookupWarningToKeep(USER)).toBeNull()
     }, 30000)
 
-    it('a page that shows it between two that say nothing starts the two again', async () => {
+    // Until round 7 the two loads that gate it started again
+    it("a page that shows it between two that say nothing: this account could see it, so from then its page saying nothing is a failed cycle every half hour, never gated, and the warning comes at the fifth (the runs review's B)", async () => {
         reddit['page:item'] = url =>
             isNsfw(url)
                 ? Date.now() >= T0 + 31 * MIN && Date.now() < T0 + 32 * MIN
@@ -932,12 +934,15 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
                     : page(GATE)
                 : itemLive('t1_x')
         // Live at 31, read again an eighth of its age on, as a young comment
-        // is, then half an hour on, and gated
-        const { reads } = await run(['t1_live', NSFW], 90)
+        // is, then every half hour
+        const { reads, streak, warned } = await run(['t1_live', NSFW], 180)
         expect(reads.slice(0, 2)).toEqual([1, 31])
-        expect(reads).toHaveLength(4)
-        expect(reads[3] - reads[2]).toBe(30)
-        expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+        expect(reads).toHaveLength(7)
+        expect(reads.slice(3).map((m, i) => m - reads[i + 2])).toEqual([30, 30, 30, 30])
+        expect(streak).toEqual([undefined, undefined, 1, 2, 3, 4, 5])
+        expect(warned[0]).toBe(reads[6])
+        expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown' })
+        expect(local().viewer_page_verdicts[NSFW]).not.toHaveProperty('h')
     }, 30000)
 
     it('a page that shows its thread without it still reads removed', async () => {
@@ -959,8 +964,8 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
 // whose only reads were such loads is no failed cycle.
 describe("review 5's findings on the second account's pages", () => {
     const GATE =
-        '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
-        '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+        '<!DOCTYPE html><html><body><shreddit-app><xpromo-age-container><h1>You must be 18+ to view this community</h1>' +
+        '</xpromo-age-container></shreddit-app></body></html>'
     // A comment in r/pics, and one in the all-NSFW r/nsfwx, both read from
     // the person's pages (class unknown)
     const C = 't1_qlst'
@@ -970,9 +975,8 @@ describe("review 5's findings on the second account's pages", () => {
         [C]: { class_unknown: true },
         [NSFW]: { link_id: 't3_def456', permalink: '/r/nsfwx/comments/def456/a_title/nsfw/', class_unknown: true },
     }
-    // Another connection's token: another second account's, or this one's
-    // before it reconnected
-    const OTHER = 'ef'.repeat(16)
+    // Another second account's name, connected before
+    const OTHER = 'carol'
     const isOf = (url, id) => url.includes(`/${id.slice(3)}`)
     const failures = () => local()[VIEWER_THREAD_FAILURES_KEY]?.failures
     // The person's list as the pages left it, each item with its marks
@@ -1038,7 +1042,7 @@ describe("review 5's findings on the second account's pages", () => {
             expect(warned[0]).toBe(140)
             expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown' })
             expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
-            expect(kept(C)).toMatchObject({ listedBy: TOKEN })
+            expect(kept(C)).toMatchObject({ listedBy: VIEWER })
             expect(kept(C)).not.toHaveProperty('listedOut')
             // Marked once, as it first lists it, and not at each lookup after
             expect(set.mock.calls.filter(([items]) => ownListKey(USER) in items)).toHaveLength(1)
@@ -1060,7 +1064,7 @@ describe("review 5's findings on the second account's pages", () => {
             expect(kept(C)).not.toHaveProperty('listedBy')
         }, 30000)
 
-        it('listed only by another second account, or by this one before it reconnected: not listed here, so gated after two loads, and no failed lookup', async () => {
+        it('listed only by another second account: not listed here, so gated after two loads, and no failed lookup', async () => {
             await refuse()
             remember([C, { listedBy: OTHER }])
             reddit['page:item'] = url => (isOf(url, C) ? page(FRONT_PAGE) : itemLive('t1_x'))
@@ -1086,9 +1090,10 @@ describe("review 5's findings on the second account's pages", () => {
             expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
         }, 30000)
 
-        // F4's hint is a guess that its page may be behind the over-18 gate: a
-        // comment the logged-out view has listed isn't
-        it("signed out, in a community with NSFW threads on the list (F4's hint), listed by the logged-out view until minute 20, its page then Reddit's front page: a failed read every half hour, never gated, and the warning at the fifth", async () => {
+        // F4's hint says its page may be the over-18 page, as its thread may
+        // have been marked NSFW since the logged-out view listed it: that
+        // listing doesn't undo it, as it did in round 6 (the runs review's A)
+        it("signed out, in a community with NSFW threads on the list (F4's hint), listed by the logged-out view until minute 20, its page then Reddit's front page: gated at its first load, as in round 4, with no failed read and no warning", async () => {
             delete local()[VIEWER_KEY]
             remember([C])
             reddit['out:comments'] = () =>
@@ -1108,10 +1113,10 @@ describe("review 5's findings on the second account's pages", () => {
                     streak.push(local().absent_verify_consecutive_failures)
                 }
             }
-            expect(reads).toEqual([20, 50, 80, 110, 140])
-            expect(streak).toEqual([1, 2, 3, 4, 5])
-            expect(local().error_status).toBe('absent_verify_unavailable')
-            expect(local().www_absent_item_verdicts[C]).not.toHaveProperty('h')
+            expect(reads).toEqual([20])
+            expect(streak).toEqual([undefined])
+            expect(local().error_status).toBeUndefined()
+            expect(local().www_absent_item_verdicts[C]).toMatchObject({ v: 'unknown', h: 1 })
             expect(kept(C)).toMatchObject({ listedOut: true })
         }, 30000)
 
@@ -1120,7 +1125,7 @@ describe("review 5's findings on the second account's pages", () => {
             remember([NSFW])
             reddit['page:comments'] = () => page(tabPage([card(NSFW), card('t1_live')]))
             await run(() => ['t1_live', NSFW], 5, NSFW)
-            expect(kept(NSFW)).toMatchObject({ listedBy: TOKEN })
+            expect(kept(NSFW)).toMatchObject({ listedBy: VIEWER })
             await disconnectViewer()
             reddit['out:item'] = url => (isOf(url, NSFW) ? res(200, GATE) : blockPage())
             const reads = []
@@ -1145,9 +1150,9 @@ describe("review 5's findings on the second account's pages", () => {
         }, 30000)
     })
 
-    // Comments in r/nsfwx no view lists, each page the over-18 gate (made up,
-    // as review 4's M4 tests have it), and t1_xx in r/pics, also missing, its
-    // page refused
+    // Comments in r/nsfwx no view lists, each page an over-18 gate it doesn't
+    // know (made up, as review 4's M4 tests have it), and t1_xx in r/pics, also
+    // missing, its page refused
     describe('loads saying nothing of a comment no view has listed, beside reads refused (N2)', () => {
         beforeEach(async () => {
             await refuse()

@@ -25,7 +25,7 @@ import { OWN_LIST_REFUSALS_KEY, ownListKey } from '../../src/src/own-pages'
 import { profileBatch, profileComment, profileFeed } from '../reddit-markup.js'
 
 export const USER = 'alice'
-const USER_ID = 't2_alice1'
+export const USER_ID = 't2_alice1'
 const VIEWER = 'bob'
 const VIEWER_ID = 't2_bob1'
 const TOKEN = 'cd'.repeat(16)
@@ -34,8 +34,18 @@ export const DAY = 24 * 60 * MIN
 const iso = ms => new Date(ms).toISOString().replace('Z', '000+0000')
 const b64 = s => Buffer.from(s).toString('base64')
 
-// Reddit's over-18 gate on an NSFW comment's own page, made up as
-// own_pages.test.js's: no save shows one
+// Reddit's over-18 page in place of an NSFW comment's own page: the thread's
+// own post marked nsfw, with no comment and no comment tree, and a modal that
+// blocks it. Made up in the shape of the Wayback Machine's copies of March 2026.
+export const over18Page = post =>
+    `<!DOCTYPE html><html lang="en"><head><title>A title</title></head><body>` +
+    `<shreddit-app pageType="single_comment_thread" microapp-name="pdp">` +
+    `<shreddit-post class="block" permalink="/r/nsfwx/comments/${post.slice(3)}/a_title/" view-context="CommentsPage" comment-count="2"` +
+    ` is-embeddable is-desktop-viewport nsfw created-timestamp="2027-02-01T12:00:00.000000+0000" id="${post}" post-title="A title"` +
+    ` author="someone" subreddit-name="nsfwx"><h1 slot="title">A title</h1></shreddit-post>` +
+    `<faceplate-modal blocking id="blocking-modal" class="modal"><h2>For readers over 18</h2></faceplate-modal>` +
+    `</shreddit-app></body></html>`
+// The element four of its copies of 2025 had for it too, here with no post
 export const NSFW_GATE =
     '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
     '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
@@ -64,7 +74,7 @@ export const kindOf = (url, init) => {
 const page = html => res(200, html, 'text/html; charset=utf-8')
 // A tab's page as a login reads it: its frame names its reader. after: the
 // id its next batch starts after.
-const tabPage = (cards, { reader, name, after, route = 'profile_comments' }) =>
+export const tabPage = (cards, { reader = USER_ID, name = USER, after, route = 'profile_comments' } = {}) =>
     `<!DOCTYPE html><html lang="en"><head><title>u/${USER}</title></head><body>` +
     `<shreddit-app routeName="${route}" user-logged-in="true" logged-in-user-id="${reader}">` +
     `<shreddit-app-attrs logged-in-username="${name}"></shreddit-app-attrs>` +
@@ -84,10 +94,12 @@ let refusing = () => false
 // told another; shown on the profile to others signed out or not, and seen on
 // the second account's view of it (as shown unless told); its own page
 // signed out and to the second account: 'live' shows it in its thread,
-// 'removed' its thread without it, 'gate' is the over-18 gate, 'front'
-// Reddit's front page served in its place (issue #14), 'notree' a page with
-// no comment tree; and posted, from when it's on the person's own tab. Each
-// but posted may be a function of the time.
+// 'removed' its thread without it, 'gate' is Reddit's over-18 page and
+// 'gate2025' the element that names it alone, 'front' Reddit's front page
+// served in its place (issue #14), 'notree' a page with no comment tree,
+// 'mod' a moderator's view, which shows it whole whatever others see (K2);
+// and posted, from when it's on the person's own tab. Each but posted may be
+// a function of the time.
 export const commentOf = (
     id,
     created,
@@ -116,19 +128,21 @@ const cardOf = (c, reader) =>
 const PAGES = {
     live: c => commentsPage(commentEl(c.id, USER), c.id),
     removed: c => commentsPage(commentEl('t1_other1', 'someone'), c.id),
-    gate: () => NSFW_GATE,
+    gate: c => over18Page(c.post),
+    gate2025: () => NSFW_GATE,
     front: () => FRONT_PAGE,
     notree: () => NO_TREE,
+    mod: c => commentsPage(commentEl(c.id, USER).replace('score=', 'mod-mode moderation-verdict="" score='), c.id),
 }
 // author: as the person's login reads it, which sees their comment whatever
-// others see, the over-18 gate aside
+// others see, the over-18 page aside
 const itemPage = author => url => {
     const c = [...comments, ...older].find(c =>
         new RegExp(`/${c.id.slice(3)}(/|\\?|$)`).test(new URL(url).pathname + '?'),
     )
     if (!c) return page('<html><body>nothing here</body></html>')
     const own = now(c.own)
-    return page(PAGES[author && own !== 'gate' ? 'live' : own](c))
+    return page(PAGES[author && !own.startsWith('gate') ? 'live' : own](c))
 }
 // The batch after the last card of the comments tab's first page: the older
 // comments, ending the tab
@@ -174,13 +188,14 @@ const answers = {
     'viewer:item': itemPage(false),
 }
 
-const requests = () => globalThis.fetch.mock.calls.map(([url, init]) => kindOf(String(url), init))
+// The reads since the last check began, by kind
+export const requests = () => globalThis.fetch.mock.calls.map(([url, init]) => kindOf(String(url), init))
 
 // A run from a new T0, 3 days after the last, as monitoring keeps when the
 // last check ended: the person's comments (newest first) and the older ones
 // past their first page's last card, each made from T0, and what local
 // storage holds besides (local(T0)). Reddit answers every read until refuse
-// says otherwise.
+// says otherwise, as given(kind, url) does where it has an answer.
 export const setUp = ({
     viewer = false,
     everyCheck = false,
@@ -188,6 +203,7 @@ export const setUp = ({
     comments: theirs,
     older: olderOnes = () => [],
     local = () => ({}),
+    given = () => undefined,
 }) => {
     T0 += 3 * DAY
     vi.setSystemTime(T0)
@@ -244,9 +260,9 @@ export const setUp = ({
             const kind = kindOf(String(url), init)
             if (kind === 'other') return json(200, {})
             if (refusing(kind)) return blockPage()
-            const answer = answers[kind]
+            const answer = given(kind, String(url)) ?? answers[kind]
             if (!answer) throw new Error(`unexpected request: ${kind} ${url}`)
-            return answer(String(url), init)
+            return typeof answer === 'function' ? answer(String(url), init) : answer
         }),
     )
     return clearDiagLog()
@@ -263,6 +279,16 @@ export const tearDown = () => {
 // Reddit refuses the reads refused(kind) says, with its block page, until
 // it's told otherwise
 export const refuse = refused => (refusing = refused)
+
+// Reddit giving another answer to the reads answer(kind, url) has one for,
+// from now on, refused or not
+export const answering = answer => {
+    const reddit = globalThis.fetch
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url, init) => answer(kindOf(String(url), init), String(url)) ?? reddit(url, init)),
+    )
+}
 
 // One check at T0 plus minutes, to its end: its work goes on after
 // checkForChanges returns. Its reads, by kind; a backoff a 429 started is

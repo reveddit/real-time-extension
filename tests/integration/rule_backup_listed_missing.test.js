@@ -10,6 +10,18 @@
 // unknown class, with the logged-out view and with a second account on its
 // pages, at default settings, with "pick up new ones at every check" on, and
 // at checks 15 minutes apart, for one comment and for four.
+//
+// Others could see it where a view listed it, and where only its own page
+// showed it: a person can hide a community on their profile, and no view lists
+// what they write there (round 6 left those quiet: the runs review's B). Such
+// a comment's page is read an eighth of its age after it last showed it, up to
+// 6 hours, so an older one's 2 h 30 m start at its next read. Those here were
+// made 2 hours before they went.
+//
+// Two pages are outside the rule, as neither says the comment is gone: Reddit's
+// over-18 page, and signed out any page that says nothing of a comment in a
+// community with NSFW threads on the list, as it's likely that page. Both are
+// read every 6 hours with no warning (rule_backup_nsfw_later.test.js).
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -24,14 +36,15 @@ const WITHIN = 150
 // Comments in r/pics, read from the person's pages, each with its stored
 // record so it's in every check's lookup. Each is on the profile to everyone,
 // signed out and to the second account, until its removal, from then missing,
-// as a removal shows; its own page shows it in its thread until then, and
-// after it what the row says.
+// as a removal shows, or in no view's listing at all, hidden on the profile;
+// its own page shows it in its thread until then, and after it what the row
+// says.
 const PUB = 't1_pub1'
 const record = (created, p, s) => ({ t: 'words', o: 1, c: Math.floor(created / 1000), n: 0, r: 0, p, s })
 const removedAt = (removals, own) => T0 => [
-    ...removals.map(([id, at]) =>
+    ...removals.map(([id, at, hidden]) =>
         commentOf(id, T0 - 2 * 60 * MIN + at * MIN, {
-            shown: t => t < T0 + at * MIN,
+            shown: t => !hidden && t < T0 + at * MIN,
             own: t => (t < T0 + at * MIN ? 'live' : own((t - T0) / MIN)),
         }),
     ),
@@ -45,6 +58,12 @@ const FOUR = [
     ['t1_cm2', 20],
     ['t1_cm1', 20],
 ]
+const HIDDEN = [['t1_cm1', 20, 'hidden']]
+// The second hidden, and the first listed
+const BOTH = [
+    ['t1_cm2', 50, 'hidden'],
+    ['t1_cm1', 20],
+]
 const PAGES = {
     'its thread without it': () => 'removed',
     "Reddit's front page in its place": () => 'front',
@@ -56,6 +75,11 @@ const ROWS = [
     ...Object.entries(PAGES)
         .slice(0, 3)
         .map(([page, own]) => [`four comments, ${page}`, { removals: FOUR, own }]),
+    ...Object.entries(PAGES).map(([page, own]) => [
+        `one comment hidden on the profile, ${page}`,
+        { removals: HIDDEN, own },
+    ]),
+    ['two comments, one hidden on the profile, a page with no comment tree', { removals: BOTH, own: () => 'notree' }],
 ]
 
 const CONTEXTS = [

@@ -66,6 +66,7 @@ import {
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
+    PageVisit,
 } from './page-verify'
 
 // The second account's view of the user's own items (viewer.ts): what other
@@ -221,15 +222,17 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
 }
 
 // l: read while the item was listed. h: gated, as the logged-out view's are
-// (page-verify.ts ABSENT_VERDICT_GATED_TTL_MS): a class-unknown comment whose
-// own page loaded and said nothing at two reads in a row (q counts them, up to
-// 2; a read that fails leaves the count), as an over-18 gate's does. It's kept
-// 6 hours and waits on nothing, so it's no failed cycle (review 4's M4).
+// (page-verify.ts ABSENT_VERDICT_GATED_TTL_MS). 1: a class-unknown comment's own
+// page loaded and said nothing at two reads in a row (q counts them, up to 2; a
+// read that fails leaves the count), as the over-18 page does. 2, which holds
+// for one others could see too: it was the over-18 page, or a moderator's view
+// at both. It's kept 6 hours and waits on nothing, so it's no failed cycle
+// (review 4's M4).
 interface ViewerEntry {
     v: ViewerVerdict
     t: number
     l?: 1
-    h?: 1
+    h?: 1 | 2
     q?: number
 }
 
@@ -288,8 +291,9 @@ const isRefusal = (answer: { status?: number; error?: string }): boolean =>
 // How the second account reads one item: through its thread's JSON (jsonItems),
 // or its own page while its JSON rests (pageItems), each with a cache of its
 // own. read gives a verdict, and with stop why no item should be read after
-// it this check, or 'limited' on a 429, which reads nothing. spent: what the
-// reads so far count against VIEWER_THREAD_READS_PER_CYCLE.
+// it this check, or 'limited' on a 429, which reads nothing; blank, that the
+// item's page loaded and said nothing, and what else it showed (visit). spent:
+// what the reads so far count against VIEWER_THREAD_READS_PER_CYCLE.
 interface ItemReads {
     key: string
     what: string
@@ -297,7 +301,7 @@ interface ItemReads {
         id: string,
         postId: string,
         meta: AuthItemMeta,
-    ) => Promise<{ v: ViewerVerdict; stop?: string; blank?: true } | 'limited'>
+    ) => Promise<{ v: ViewerVerdict; stop?: string; blank?: true; visit?: PageVisit } | 'limited'>
     spent: (read: number) => number
 }
 const jsonItems = (viewer: ViewerAccount): ItemReads => ({
@@ -325,13 +329,14 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
 // read, resolved (fresh verdicts) and pending (items still without one, a
 // gated one aside) are for recordViewerThreadOutcome: a blank load of a
-// comment no view has listed is neither read nor pending. A 'live' lasts as
-// long as the logged-out view's does for a missing item (absentLiveTtl: sooner
-// for young items, when removals happen), and ends when an item read live
-// while listed drops out of the listing, which is how a removal shows. A
-// 'removed' isn't reused while monitoring counts it (isConfirmingRemoval), nor
-// a 'live' from before a removal the other view recorded since this one last
-// took over (isLiveFromBeforeRemoval, restBegan).
+// comment no view has listed is neither read nor pending, nor is the over-18
+// page of any. shown: the items this check's own reads found live. A 'live'
+// lasts as long as the logged-out view's does for a missing item
+// (absentLiveTtl: sooner for young items, when removals happen), and ends when
+// an item read live while listed drops out of the listing, which is how a
+// removal shows. A 'removed' isn't reused while monitoring counts it
+// (isConfirmingRemoval), nor a 'live' from before a removal the other view
+// recorded since this one last took over (isLiveFromBeforeRemoval, restBegan).
 const readViewerThreads = async (
     viewer: ViewerAccount,
     ids: string[],
@@ -339,15 +344,22 @@ const readViewerThreads = async (
     listed: Map<string, any>,
     restBegan: number,
     how: ItemReads = jsonItems(viewer),
-): Promise<{ verdicts: Record<string, ViewerVerdict>; read: number; resolved: number; pending: number }> => {
+): Promise<{
+    verdicts: Record<string, ViewerVerdict>
+    read: number
+    resolved: number
+    pending: number
+    shown: Set<string>
+}> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
     const verdicts: Record<string, ViewerVerdict> = {}
     // Items whose verdict is gated (h), kept or read now
     const gatedIds = new Set<string>()
     const now = Date.now()
+    const unclassed = (id: string) => !!authItemsMeta[id]?.class_unknown
     // A comment of unknown class no outside view has listed (review 5's N1)
-    const unlisted = (id: string) => !!authItemsMeta[id]?.class_unknown && !authItemsMeta[id]?.was_listed
-    const gated = (id: string, entry: ViewerEntry) => !!entry.h && unlisted(id)
+    const unlisted = (id: string) => unclassed(id) && !authItemsMeta[id]?.was_listed
+    const gated = (id: string, entry: ViewerEntry) => entry.h === 2 || (!!entry.h && unlisted(id))
     const ttl = (id: string, entry: ViewerEntry) =>
         gated(id, entry)
             ? ABSENT_VERDICT_GATED_TTL_MS
@@ -380,8 +392,10 @@ const readViewerThreads = async (
     // What each read said, for the log
     const said: ViewerVerdict[] = []
     // Reads of a page that loaded and said nothing of such a comment, gated or
-    // not: none is a failed read, from the first (review 5's N2)
+    // not, or of the over-18 page: none is a failed read, from the first
+    // (review 5's N2)
     const blankIds = new Set<string>()
+    const shown = new Set<string>()
     for (const id of due) {
         if (how.spent(read) >= VIEWER_THREAD_READS_PER_CYCLE) {
             break
@@ -401,26 +415,31 @@ const readViewerThreads = async (
             read--
             break
         }
-        const { v, stop, blank } = answer
+        const { v, stop, blank, visit } = answer
         said.push(v)
         const blanks = cache[id]?.q || 0
-        // A listed comment's blank load is a failed read: it leaves the count
-        const quiet = v === 'unknown' && !!blank && unlisted(id)
+        const over18 = v === 'unknown' && !!visit?.over18
+        // A listed comment's blank load is a failed read: it leaves the count.
+        // Not a moderator's view of it, which never says live (K2): a comment
+        // on the profile is told by its card, but one hidden on it, marked as
+        // its own page showed it, has none.
+        const quiet = v === 'unknown' && !!blank && (unlisted(id) || (unclassed(id) && !!visit?.moderated))
         const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
-        const h = quiet && q >= 2
+        const h = over18 ? 2 : !quiet || q < 2 ? undefined : unlisted(id) ? 1 : 2
         if (h) gatedIds.add(id)
-        if (quiet) blankIds.add(id)
+        if (quiet || over18) blankIds.add(id)
         cache[id] = {
             v,
             t: Date.now(),
             ...(!stop && listed.has(id) && { l: 1 as const }),
-            ...(h && { h: 1 as const }),
+            ...(h && { h }),
             ...(q > 0 && { q }),
         }
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
         }
+        if (v === 'live') shown.add(id)
         if (stop) {
             note = `, stopped on ${stop}`
             break
@@ -450,6 +469,7 @@ const readViewerThreads = async (
         read: read - blankIds.size,
         resolved,
         pending: ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id)).length,
+        shown,
     }
 }
 
@@ -617,14 +637,15 @@ const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
         what: 'page reads',
         read: async (id, _postId, meta) => {
             try {
-                const verdict = await fetchAndClassifyItemPage(id, meta, fetchHtml, scaffold, true)
+                const visit: PageVisit = {}
+                const verdict = await fetchAndClassifyItemPage(id, meta, fetchHtml, scaffold, true, visit)
                 const v = verdict === 'held' ? 'removed' : verdict
                 // A 429 on a comment's partial, which its page read past
-                if (await isRateLimitedNow()) return { v, stop: 'a 429' }
+                if (await isRateLimitedNow()) return { v, stop: 'a 429', visit }
                 // Else its page loaded, as a read that fails throws: one that
                 // said nothing is blank. The remote option's thread without
                 // the comment isn't nothing, though it reads 'unknown' too.
-                return { v, ...(v === 'unknown' && scaffold === 'removed' && { blank: true as const }) }
+                return { v, ...(v === 'unknown' && scaffold === 'removed' && { blank: true as const }), visit }
             } catch (err) {
                 if (failedStatus(err) === 429) {
                     if (!(await isRateLimitedNow())) noteRateLimited(err)
@@ -1070,12 +1091,15 @@ export const lookupItemsByID_fromViewer = async (
     // noteListed, review 5's N1). Not one whose card shows it's in a community
     // the account moderates: its page then decides only a removal, which a
     // mark would make a failed read every half hour (K2).
+    // Its marks go by its name, which connecting it again doesn't change, as
+    // its token does.
+    const markedBy = viewer.name.toLowerCase()
     const unclassed = ids.filter(id => authItemsMeta[id]?.class_unknown)
     const marked = unclassed.length
         ? await noteListed(
               username,
               unclassed.filter(id => listed.has(id)),
-              viewer.token,
+              markedBy,
           )
         : new Set<string>()
     const withMarks: AuthItemsMeta = { ...authItemsMeta }
@@ -1112,6 +1136,14 @@ export const lookupItemsByID_fromViewer = async (
     )
     await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
     const verdicts = threads.verdicts
+    // One its own page shows is seen by others too, though no view lists what
+    // the person hides from their profile: marked as listed, for when that
+    // page stops showing it (the runs review's B). Only from a page read in
+    // this check, as a kept verdict may be the last account's, and not from
+    // its JSON, which may show what its pages won't. A moderator's view, which
+    // shows it whatever others see, never reads live (K2).
+    const shownLive = onPages ? unclassed.filter(id => threads.shown.has(id) && !marked.has(id)) : []
+    if (shownLive.length) await noteListed(username, shownLive, markedBy)
     const results: { data: Record<string, any> }[] = []
     for (const id of ids) {
         const m = meta(id)

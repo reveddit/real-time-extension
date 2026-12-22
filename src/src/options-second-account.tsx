@@ -7,6 +7,7 @@ import {
   VIEWER_IDENTITY_KEY,
   ViewerConnectResult,
   isSignedInViewer,
+  isViewerSignedOut,
   inIncognitoContext,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
@@ -26,7 +27,11 @@ const SIGN_IN_ENDED: Record<string, string> = {
 }
 const SIGN_IN_RESULT_SHOWN_MS = 10 * 60 * 1000
 
-export function SecondAccount() {
+// readThrough: no warning says the checks have stopped, or that its reads aren't
+// answered (options.tsx viewerNotRead). again: the popup's warning advises
+// connecting it again, which a working account can do without being
+// disconnected, and lost, first.
+export function SecondAccount({ readThrough, again }: { readThrough: boolean; again: boolean }) {
   const [viewer, setViewer] = useState<{ name: string; connectedAt: number } | null>(null)
   // Reddit signed the second account out (checkViewerIdentity found it so)
   const [viewerSignedOut, setViewerSignedOut] = useState(false)
@@ -43,8 +48,7 @@ export function SecondAccount() {
       chrome.storage.local.get(keys, res => {
         const v = res?.[VIEWER_KEY]
         setViewer(v && typeof v.name === 'string' ? { name: v.name, connectedAt: Number(v.connectedAt) || 0 } : null)
-        const identity = res?.[VIEWER_IDENTITY_KEY]
-        setViewerSignedOut(!!v && identity?.token === v.token && identity?.result === 'signed_out')
+        setViewerSignedOut(isViewerSignedOut(v, res?.[VIEWER_IDENTITY_KEY]))
         setSignedIn(String(res?.last_logged_in_user || ''))
         setConnecting(!!res?.[VIEWER_CONNECT_KEY])
         const r = res?.[VIEWER_CONNECT_RESULT_KEY]
@@ -95,10 +99,15 @@ export function SecondAccount() {
           <>
             <Note>
               Connected: u/{viewer.name}
-              {viewer.connectedAt ? `, since ${new Date(viewer.connectedAt).toLocaleDateString()}` : ''}. Your posts and
-              comments are checked through it.
+              {viewer.connectedAt ? `, since ${new Date(viewer.connectedAt).toLocaleDateString()}` : ''}.
+              {readThrough && ' Your posts and comments are checked through it.'}
             </Note>
             <Actions>
+              {again && (
+                <Button variant="primary" onClick={e => setConfirmFrom(e.currentTarget)} disabled={busy}>
+                  Connect it again
+                </Button>
+              )}
               <Button variant="secondary" onClick={() => send('viewer-disconnect')} disabled={busy}>
                 Disconnect
               </Button>

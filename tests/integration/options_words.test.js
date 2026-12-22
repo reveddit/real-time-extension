@@ -140,6 +140,16 @@ const STATES = [
         'Reading your profile pages since',
     ],
     [
+        'a warning up that says the checks have stopped, with a second account connected',
+        { local: { ...VIEWER, error_status: 'needs_user' } },
+        'Not being checked right now',
+    ],
+    [
+        "Reddit not answering the second account's reads",
+        { local: { ...VIEWER, error_status: 'viewer_unavailable' } },
+        'Not answered right now',
+    ],
+    [
         'checks 5 minutes or more apart, where picking up new ones at every check changes nothing',
         { options: { interval: 10 } },
         'Your checks are 5 minutes or more apart',

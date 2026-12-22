@@ -57,10 +57,11 @@ export interface AuthItemMeta {
     // its own page may be Reddit's over-18 gate, so that page saying nothing is
     // no failure, and its absence alone is no removal (review 3's F4)
     nsfw_community?: boolean
-    // Such a comment an outside view has listed at some check, as the lookup
-    // reading its page counts them (own-pages.ts noteListed). Missing now, it's
-    // the removal case: its page saying nothing is a failed read, and it's
-    // never gated (review 5's N1). Set by the lookup, not by monitoring.
+    // Such a comment others could see at some check: an outside view listed it,
+    // or its own page showed it, as the lookup reading that page counts them
+    // (own-pages.ts noteListed). Missing now, it's the removal case: its page
+    // saying nothing is a failed read, and it's never gated (review 5's N1).
+    // Set by the lookup, not by monitoring.
     was_listed?: boolean
 }
 
@@ -741,6 +742,25 @@ const PARTIAL_WARNINGS = new Set<string>([
     OWN_TAB_FAILING.comments.warning,
     OWN_TAB_FAILING.submitted.warning,
 ])
+
+// Warnings that don't say whether the checks go on, and are up either way: one
+// request was blocked while another answered, or Reddit asks for a login only
+// before older or single pages
+const UP_EITHER_WAY = new Set<string>(['reddit_blocked', LOGIN_REQUIRED])
+
+// Whether the checks of the person's posts and comments have stopped, for the
+// screens that say how they go on: the options page's chips and the popup's
+// quiet lines (round 7's M6). Only under a warning, and by its own words
+// (popup-notices.tsx): any that isn't about part of the check says so, one
+// not known here too. The last check, as stored under OWN_ITEMS_CHECK_KEY,
+// goes before the words where it read nothing at all, as while the second
+// account's reads fail, and where a warning is up either way.
+export const haveChecksStopped = (warning: string, itemsCheck: any): boolean => {
+    if (!warning) return false
+    if (itemsCheck?.failing) return true
+    if (itemsCheck?.ok && UP_EITHER_WAY.has(warning)) return false
+    return !PARTIAL_WARNINGS.has(warning)
+}
 
 // The warning a processed monitoring pass keeps, though a pass otherwise
 // clears error_status: the outage of a check a pass completes without, which

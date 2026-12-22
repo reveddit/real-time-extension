@@ -334,13 +334,11 @@ describe('a paused setting', () => {
 })
 
 describe("what's checked", () => {
-    it('lists your accounts and counts what you follow and the people you watch', async () => {
+    it('names your account and counts what you follow and the people you watch', async () => {
         const { text, document } = await open({
-            sync: {
-                user_subscriptions: { alice_example: true, bob_example: true },
-                other_subscriptions: { t1_abc: { t: 1 }, t3_def: { t: 2 }, t1_ghi: { t: 3 } },
-            },
+            sync: { other_subscriptions: { t1_abc: { t: 1 }, t3_def: { t: 2 }, t1_ghi: { t: 3 } } },
             local: {
+                last_logged_in_user: 'alice_example',
                 personal_archive: { on: true },
                 archive_watched: [
                     { name: 'someone_a', since: Date.now() - 1000 },
@@ -348,7 +346,7 @@ describe("what's checked", () => {
                 ],
             },
         })
-        await vi.waitFor(() => expect(text()).toContain('u/alice_example, u/bob_example'))
+        await vi.waitFor(() => expect(text()).toMatch(/Your account ?Only the account.* ?u\/alice_example ?Posts/))
         expect(text()).toMatch(/Posts and comments you follow.*Up to 100\. ?3 ?Manage ↗/)
         expect(text()).toMatch(/People you watch ?Watch someone.*Up to 10\. ?2 ?Manage ↗/)
         // Each to its list: the followed ones' page, and the removals page at the people watched
@@ -361,7 +359,7 @@ describe("what's checked", () => {
 
     it('says when no account is checked yet', async () => {
         const { text } = await open()
-        expect(text()).toMatch(/Your accounts.*None yet/)
+        expect(text()).toMatch(/Your account ?Only the account.*None yet/)
     })
 })
 

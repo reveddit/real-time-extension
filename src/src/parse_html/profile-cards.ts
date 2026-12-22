@@ -104,7 +104,7 @@ const ACCOUNT_ID = /^t2_[a-z0-9]+$/
 const SCORE = /^-?\d+$/
 const ANY_TAG_REGEX = /<[a-z][\w-]*(\s[^>]*)>/gi
 const APP_TAG_REGEX = /<shreddit-app(?![\w-])([^>]*)>/i
-const USERNAME_REGEX = /\slogged-in-username="([^"]+)"/
+const USERNAME_REGEX = /<shreddit-app(?:-attrs)?(?=\s)[^>]*?\slogged-in-username="([^"]+)"/
 const EMPTY_REGEX = /\sid="empty-feed-content"/
 const OLD_EMPTY_REGEX = /\sid="noresults"/
 const OLD_NEXT_REGEX = /<span class="next-button">\s*<a\b[^>]*\bhref="([^"]*)"/
@@ -303,7 +303,7 @@ const oldCards = (html: string): ProfileCard[] =>
 // "user_id", the account's id in base 10. Signed out, both are false.
 const oldReader = (html: string) => {
     const setup = html.slice(html.indexOf('r.setup('))
-    const name = /"logged": "([^"]+)"/.exec(setup)?.[1]
+    const name = /"logged": (?:false|"([^"]+)")/.exec(setup)?.[1]
     const id = /"user_id": (\d+)/.exec(setup)?.[1]
     return {
         signedIn: !!name,
@@ -335,9 +335,17 @@ const oldNext = (html: string): string | null => {
     return COMMENT_ID.test(after) || POST_ID.test(after) ? after : null
 }
 
+const isOldPage = (html: string) => !APP_TAG_REGEX.test(html) && html.includes('r.setup(')
+
+// Whether a page in old reddit's markup, as www sends one to an account set to
+// old reddit, shows a comment under this name (own-pages.ts readAsAuthor)
+export const oldPageShows = (html: string, commentId: string, author: string): boolean =>
+    isOldPage(html) &&
+    oldCards(html).some(card => card.name === commentId && card.author.toLowerCase() === author.toLowerCase())
+
 // A profile page, or a batch of one, of either markup
 export const readProfilePage = (html: string): ProfilePage => {
-    const old = !APP_TAG_REGEX.test(html) && html.includes('r.setup(')
+    const old = isOldPage(html)
     const cards = old ? oldCards(html) : newCards(html)
     return {
         old,

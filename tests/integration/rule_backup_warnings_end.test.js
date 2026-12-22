@@ -13,8 +13,9 @@
 // class whose page loads and says nothing, which no outside view has listed,
 // tells that it may be behind Reddit's over-18 gate: no failed read from the
 // first load, and gated from the second in a row (review 4's M4 and review
-// 5's N2, the owner, 12-20 and 12-21), so the warning goes at its first load
-// after the outage, wherever its verdict stood.
+// 5's N2, the owner, 12-20 and 12-21), or from the first where it's known for
+// that page (parse_html/new.ts isOver18Page), so the warning goes at its first
+// load after the outage, wherever its verdict stood.
 //
 // From the other side: while Reddit answers every read, and the only pages
 // that say nothing are those of comments no view has listed, none of these
@@ -81,6 +82,14 @@ const SCENARIOS = [
     [
         'its page never loaded before',
         { own: 'gate', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 1 },
+    ],
+    [
+        'its gated verdict runs out, its page one the extension does not know',
+        { own: 'notree', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 6 * 60 * MIN, h: 1, q: 2 }), loads: 1 },
+    ],
+    [
+        'its page never loaded before, one the extension does not know',
+        { own: 'notree', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 1 },
     ],
 ]
 const OUTAGES = {
@@ -169,7 +178,8 @@ describe.each(CONTEXTS)('%s', (_, context) => {
 // Comments in r/nsfwx, each on a thread of its own, read from the person's
 // pages so their class is unknown, that no view lists: missing from the
 // profile signed out and from the second account's view of it, as for an
-// account with mature content off. Each one's own page is the over-18 gate.
+// account with mature content off. Each one's own page is Reddit's over-18
+// page, or one that says nothing and that the extension doesn't know for it.
 // PUB, in r/pics, is listed and live. Due together: on the list with their
 // records from the start, so the first check finds them all missing, as when
 // a second account is connected, or Reddit starts refusing its JSON, while
@@ -177,14 +187,14 @@ describe.each(CONTEXTS)('%s', (_, context) => {
 // are read there, half a second apart in real time. Arriving: each new on the
 // person's tab 15 or 25 minutes after the one before.
 const unlisted =
-    (n, posted = () => -Infinity) =>
+    (n, own, posted = () => -Infinity) =>
     T0 => [
         ...Array.from({ length: n }, (_, i) =>
             commentOf(`t1_q${String(i).padStart(2, '0')}`, T0 - DAY + i * MIN, {
                 subreddit: 'nsfwx',
                 post: `t3_n${String(i).padStart(2, '0')}`,
                 shown: false,
-                own: 'gate',
+                own,
                 posted: posted(T0, i),
             }),
         ).reverse(),
@@ -192,20 +202,23 @@ const unlisted =
     ]
 const ARRIVALS = [0, 15, 40, 55, 80]
 const QUIET = [
+    ['the over-18 page', 'gate'],
+    ['a page that says nothing', 'notree'],
+].flatMap(([page, own]) => [
     ...[6, 11, 25, 40].map(n => [
-        `${n} due together`,
-        { comments: unlisted(n), records: n, minutes: [120, 300], signedOut: n === 6 },
+        `${n} due together, none listed, each page ${page}`,
+        { comments: unlisted(n, own), records: n, minutes: [120, 300], signedOut: n === 6 },
     ]),
     [
-        '5 arriving 15 and 25 minutes apart',
+        `5 arriving 15 and 25 minutes apart, none listed, each page ${page}`,
         {
-            comments: unlisted(ARRIVALS.length, (T0, i) => T0 + ARRIVALS[ARRIVALS.length - 1 - i] * MIN),
+            comments: unlisted(ARRIVALS.length, own, (T0, i) => T0 + ARRIVALS[ARRIVALS.length - 1 - i] * MIN),
             records: 0,
             minutes: [240, 300],
             signedOut: true,
         },
     ],
-]
+])
 
 // The failed reads in a row that lead to the warning about items' own pages,
 // in each view
@@ -213,7 +226,7 @@ const streakOf = viewer => (viewer ? 'viewer_thread_consecutive_failures' : 'abs
 
 describe.each(CONTEXTS)('%s, every read answered', (_, context) => {
     it.each(QUIET.filter(([, row]) => context.viewer || row.signedOut))(
-        '%s, none listed, each page the over-18 gate: no warning at any check, and no page counted toward one',
+        '%s: no warning at any check, and no page counted toward one',
         async (__, { comments: theirs, records: n, minutes }) => {
             await setUp({
                 ...context,

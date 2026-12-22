@@ -319,6 +319,11 @@ export const lookupItemsByID_fromPublicProfile = async (
                   !!profile.emptyProfile,
               )
             : {}
+    // One its own page shows is seen by others too, though this view never
+    // lists what the person hides from their profile: marked as listed, for
+    // when that page stops showing it (the runs review's B)
+    const shownLive = unclassed.filter(id => absentVerdicts[id] === 'live' && !marked.has(id))
+    if (shownLive.length) await noteListed(username, shownLive)
     // An empty profile, and a comment read on a profile page (class unknown)
     // whose own page, signed out, shows it gone: that page opens to anyone,
     // as an NSFW community's doesn't (gated, it gives no verdict), so the

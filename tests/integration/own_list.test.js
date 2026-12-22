@@ -28,6 +28,7 @@ import {
     GOOD,
     OWN_LIST_MAX,
     OWN_LIST_REFUSALS_KEY,
+    OWN_PAGES_KEY,
     noteOwnListAnswer,
     ownListKey,
     ownListRefusal,
@@ -616,6 +617,8 @@ describe('an empty list under the name the login check gave', () => {
             lineAfter: await statusLine(t),
         }
     }
+    // The person's own comments page, asked about once
+    const ASKED = `/user/${USER}/comments/`
     // What a clean pass writes, and the no-news check doesn't
     const marks = ['error_status', 'check_consecutive_failures', OWN_ITEMS_CHECK_KEY, CLEAN_CYCLE_KEY]
     const unmarked = local => Object.fromEntries(Object.entries(local).filter(([key]) => !marks.includes(key)))
@@ -634,9 +637,11 @@ describe('an empty list under the name the login check gave', () => {
         expect(after.refusals).toEqual({ n: 1, since: expect.any(Number), why: 'empty list', at: expect.any(Number) })
         expect(after.refusals.since).toBeGreaterThanOrEqual(t)
         expect(after.list).toEqual(REMEMBERED)
-        // The same two requests, the login check and the list, and nothing else
+        // The same two requests, the login check and the list, and, the first
+        // time, whether they deleted everything (own_list_deleted.test.js):
+        // their comments page, which names no reader here, so it says nothing
         expect(without.requests).toEqual(['/api/me.json', '/user/me.json'])
-        expect(after.requests).toEqual(without.requests)
+        expect(after.requests).toEqual([...without.requests, ASKED])
         // The warning and the failed checks' count stay up
         expect(after.local.error_status).toBe('checks_failing')
         expect(after.local.check_consecutive_failures).toBe(6)
@@ -649,7 +654,9 @@ describe('an empty list under the name the login check gave', () => {
         // The cycle still ends, as every cycle does, grace mode's too
         expect(after.sync.last_check).toBeGreaterThanOrEqual(Math.floor(t / 1000))
         // Everything else is as a clean pass leaves it
-        expect(unmarked(after.local)).toEqual(unmarked(without.local))
+        const { [OWN_PAGES_KEY]: pages, ...rest } = unmarked(after.local)
+        expect(rest).toEqual(unmarked(without.local))
+        expect(pages.emptyAt).toBeGreaterThanOrEqual(t)
         expect(after.sync).toEqual(without.sync)
         // A clean pass, as before: the warning and the count end, the items
         // and the cycle are marked checked, and the status line moves on
@@ -664,7 +671,7 @@ describe('an empty list under the name the login check gave', () => {
         openTab(async () => [])
         const t = Date.now() + 3 * HOUR
         const after = await runAt(t, REMEMBERED)
-        expect(after.requests).toEqual(['/api/me.json'])
+        expect(after.requests).toEqual(['/api/me.json', ASKED])
         expect(after.refusals).toMatchObject({ n: 1, why: 'empty list' })
         expect(after.list).toEqual(REMEMBERED)
         expect(after.local.error_status).toBe('checks_failing')
@@ -701,7 +708,7 @@ describe('an empty list under the name the login check gave', () => {
         const without = await runAt(t, null, checks)
         const after = await runAt(t, REMEMBERED, checks)
         expect(after.local[COLLAPSE_CHECKS_KEY]).toEqual(checks)
-        expect(after.requests).toEqual(['/api/me.json', '/user/me.json'])
+        expect(after.requests).toEqual(['/api/me.json', '/user/me.json', ASKED])
         // A clean pass settles them: with nothing in the list, nothing is kept
         expect(without.local[COLLAPSE_CHECKS_KEY]).toMatchObject({ found: {}, reads: {}, next: null })
     })
@@ -712,12 +719,12 @@ describe('an empty list under the name the login check gave', () => {
         const t = Date.now() + 3 * HOUR
         const checks = collapseChecks(t, t - 60 * 1000)
         const after = await runAt(t, REMEMBERED, checks)
-        expect(after.requests).toEqual(['/user/me.json', '/api/me.json'])
+        expect(after.requests).toEqual(['/user/me.json', '/api/me.json', ASKED])
         expect(after.refusals).toMatchObject({ n: 1, why: 'empty list' })
         expect(after.local[COLLAPSE_CHECKS_KEY]).toEqual(checks)
         expect(after.local.error_status).toBe('checks_failing')
         expect(after.list).toEqual(REMEMBERED)
-        // and the next check does the same
+        // and the next check does the same, without asking their page again
         globalThis.fetch.mockClear()
         await check()
         expect(globalThis.fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([

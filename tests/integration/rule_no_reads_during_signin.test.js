@@ -455,6 +455,33 @@ describe('while a second account signs in', () => {
     })
 })
 
+// Reddit refused the login check when the sign-in last asked, so each check
+// asks once more who signed in, by the login check and the user's own page
+// (viewer.ts nameOnPage). That's the sign-in's question, and all that goes out.
+describe("while a second account signs in, and reddit hasn't said who", () => {
+    const OWN_QUESTION = /^https:\/\/(www|old)\.reddit\.com\/(api\/me\.json$|user\/alice\/comments\/\?sort=new$)/
+    beforeEach(() => {
+        const [[key, pending]] = Object.entries(signingIn())
+        Object.assign(__getLocalStorage(), { [key]: { ...pending, unsure: true } })
+        reply = url =>
+            /\/api\/me\.json/.test(url) ? new Response('network security', { status: 403 }) : asDuringSignIn(url)
+    })
+
+    it.each(ROWS)('$name sends only its own question', async ({ drive, check }) => {
+        const answer = Promise.resolve(drive())
+        await vi.advanceTimersByTimeAsync(SETTLE_MS)
+        expect(toReddit().filter(url => !OWN_QUESTION.test(url))).toEqual([])
+        const answered = await answer
+        if (check) await check(answered)
+    })
+
+    it('a check does ask it', async () => {
+        fire('onAlarm', { name: ALARM_NAME })
+        await vi.advanceTimersByTimeAsync(SETTLE_MS)
+        expect(toReddit().some(url => /\/user\/alice\/comments\//.test(url))).toBe(true)
+    })
+})
+
 describe('a sign-in that starts while the user is being read for', () => {
     it('stops a monitoring cycle under way from sending more', async () => {
         let answerLoginCheck
