@@ -250,6 +250,15 @@ const ABSENT_VERDICT_UNKNOWN_TTL_MS = 30 * 60 * 1000
 // no page shows gets no warning then, which the owner accepted (12-20).
 export const ABSENT_VERDICT_GATED_TTL_MS = 6 * 3600 * 1000
 
+// Signed out, the over-18 page itself (h: 2) of a comment no outside view or
+// page of its own has ever shown is read again only after a day: its thread
+// was most likely NSFW from the start, and that page says nothing for as long
+// as it is. Every 6 hours, for each such comment on the list, took more reads
+// than before round 7 (that round's long runs). One others could see before,
+// or whose class is known, is asked about as above, as its thread may be
+// unmarked again.
+const OVER18_NEVER_SHOWN_TTL_MS = 24 * 3600 * 1000
+
 const ABSENT_VERDICT_CACHE_MAX = 200
 
 // Bounds the burst when a user newly hides a large subreddit: at most this many
@@ -457,9 +466,11 @@ export const verifyFeedAbsentItems = async (
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
                     : cached.v === 'removed'
                       ? ABSENT_VERDICT_ADVERSE_TTL_MS
-                      : gated
-                        ? ABSENT_VERDICT_GATED_TTL_MS
-                        : ABSENT_VERDICT_UNKNOWN_TTL_MS
+                      : cached.h === 2 && meta?.class_unknown && !meta.was_listed
+                        ? OVER18_NEVER_SHOWN_TTL_MS
+                        : gated
+                          ? ABSENT_VERDICT_GATED_TTL_MS
+                          : ABSENT_VERDICT_UNKNOWN_TTL_MS
             if (isFresh(cached.t, ttl, nowMs)) {
                 if (cached.v === 'unknown' && gated) {
                     gatedItems++

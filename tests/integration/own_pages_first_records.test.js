@@ -53,9 +53,9 @@ const HOUR = 60 * MIN
 // only the tab's older batch, read once at minute 1, has its card
 const PUB = 't1_pub1'
 const OLD = 't1_old1'
-// What OLD's own page shows others, by the minute: 'gate' says nothing of it,
-// as Reddit's over-18 gate or a page that didn't load would, 'removed' is its
-// thread without it
+// What OLD's own page shows others, by the minute: 'gate' is Reddit's over-18
+// page and 'notree' one that didn't load, which both say nothing of it, and
+// 'removed' is its thread without it
 const scenario = (own, { created = T0 => T0 - 30 * HOUR, ...rest } = {}) => {
     let start = 0
     return {
@@ -111,7 +111,7 @@ describe.each([
     it('its page saying nothing at first: its record is its card’s, every check asks about it, and its removal is told once its page is read again', async () => {
         // Two loads that say nothing leave its page unread for 6 hours, so its
         // removal at minute 60 shows only after them
-        await setUp({ viewer, ...scenario(m => (m < 60 ? 'gate' : 'removed')) })
+        await setUp({ viewer, ...scenario(m => (m < 60 ? 'notree' : 'removed')) })
         await run(0, 0)
         expect(recordOf(OLD)).toBeUndefined()
         const first = await run(1, 1)
@@ -154,7 +154,7 @@ describe.each([
     }, 60000)
 
     it('its author deleting it once it has its record: never told, and off the list', async () => {
-        await setUp({ viewer, ...scenario(m => (m < 60 ? 'gate' : 'removed')) })
+        await setUp({ viewer, ...scenario(m => (m < 60 ? 'notree' : 'removed')) })
         // Gone from its author's own view of it too
         answering(kind =>
             kind === 'own:item'
@@ -175,7 +175,7 @@ describe.each([
 
 describe('what its record alone changes', () => {
     it('older than two days, no one having seen it live: its removal, found later, only counts on the badge', async () => {
-        await setUp(scenario(m => (m < 60 ? 'gate' : 'removed'), { created: T0 => T0 - 3 * DAY }))
+        await setUp(scenario(m => (m < 60 ? 'notree' : 'removed'), { created: T0 => T0 - 3 * DAY }))
         await run(0, 420)
         expect(changes()).toEqual([[OLD, REMOVED]])
         expect(__getSyncStorage().removed_u_alice[OLD].u).toBe(true)

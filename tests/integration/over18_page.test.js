@@ -1,19 +1,21 @@
 // Reddit's over-18 page, which a reader it doesn't let into an NSFW thread gets
 // in place of a comment's own page, and which never says whether the comment is
 // there (parse_html/new.ts isOver18Page). A comment behind it is read again
-// only after 6 hours, and none of its reads is a failed one or counts toward a
-// warning, whatever is known of the comment: until round 7 one others could see
-// before its thread was marked NSFW was read every half hour under a lasting
-// "can't confirm removals" (the runs review's A). A page that says nothing and
-// isn't known for the over-18 page stays a failed read for such a comment, as
-// it may be the removal (review 5's N1). The pages are made up, in the shape of
-// the Wayback Machine's copies of 2025 and 2026.
+// only after 6 hours, or signed out after a day where no one was ever seen to
+// see it, as with a thread NSFW from the start: every 6 hours took more reads
+// than before round 7 (that round's long runs). None of its reads is a failed
+// one or counts toward a warning, whatever is known of the comment: until round
+// 7 one others could see before its thread was marked NSFW was read every half
+// hour under a lasting "can't confirm removals" (the runs review's A). A page
+// that says nothing and isn't known for the over-18 page stays a failed read
+// for such a comment, as it may be the removal (review 5's N1). The pages are
+// made up, in the shape of the Wayback Machine's copies of 2025 and 2026.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import {
     checkAt,
     commentOf,
@@ -149,11 +151,13 @@ const begin = async ({ viewer = false, shown = () => false, own, others = () => 
             ...more(T0),
         }),
     })
+// never: minutes until the over-18 page of one never shown is read again
 const VIEWS = [
     [
         'signed out',
         {
             viewer: false,
+            never: 24 * 60,
             reads: 'public:item',
             verdicts: 'www_absent_item_verdicts',
             streak: () => local().absent_verify_consecutive_failures,
@@ -164,6 +168,7 @@ const VIEWS = [
         'the second account',
         {
             viewer: true,
+            never: 6 * 60,
             reads: 'viewer:item',
             verdicts: 'viewer_page_verdicts',
             streak: () => local().viewer_thread_consecutive_failures?.failures,
@@ -204,8 +209,8 @@ describe.each(VIEWS)("a comment's own page read by %s, the over-18 page", (_, vi
         'from the first, for one no view has shown (%s): gated at its first load, none a failed read',
         async (__, own) => {
             await begin({ viewer: view.viewer, own: () => own })
-            const { reads, warned, counted } = await run(view, 365)
-            expect(reads).toEqual([0, 360])
+            const { reads, warned, counted } = await run(view, view.never + 5)
+            expect(reads).toEqual([0, view.never])
             expect([warned, counted]).toEqual([[], []])
             expect(local()[view.verdicts][C]).toMatchObject({ v: 'unknown', h: 2 })
         },
@@ -391,3 +396,14 @@ it.each([
     },
     30000,
 )
+
+// Its thread NSFW from the start, so no one was seen to see it, and no longer
+// from minute 60, so the view lists it until its removal at 80. Its over-18
+// page was read at 0 and may be asked about again only 6 hours on, but no later.
+it('signed out, one the view lists once its thread is no longer NSFW: its removal after that is told within 6 hours, not a day', async () => {
+    const view = VIEWS[0][1]
+    await begin({ shown: m => m >= 60 && m < 80, own: m => (m < 60 ? 'gate' : m < 80 ? 'live' : 'removed') })
+    const { reads } = await run(view, 400)
+    expect(reads.slice(0, 2)).toEqual([0, 360])
+    expect((__getSyncStorage().changes_u_alice || []).map(change => change.i)).toEqual([C])
+}, 30000)
