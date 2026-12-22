@@ -22,6 +22,7 @@ import {
     lookupWarningToKeep,
     publicViewUncheckedReason,
     postRemovedByCategory,
+    PROFILE_PUBLICLY_EMPTY,
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
 import { logActivityHourly } from './activity-counts'
@@ -714,8 +715,11 @@ const checkForChanges_loggedInUser = async (
 // The user's own items were read, so their login works, even when the login
 // check didn't answer, and the warning and error state clear, except a
 // page-check, pagination or second-account thread-read outage, which outlives
-// one pass: only its own recovery clears it
-const noteOwnItemsRead = (user: string) => {
+// one pass: only its own recovery clears it. lookedNothingUp: a check on the
+// pages looked none of the list's items up, as none had its record yet nor a
+// card in this check, as after a fresh install, so it says nothing of the
+// shadowban warning the last lookup gave, which stays (review 3).
+const noteOwnItemsRead = (user: string, lookedNothingUp = false) => {
     noteItemsCheck(user, true)
     recordLoginDetectOutcome(false)
     recordCheckOutcome(true)
@@ -724,8 +728,11 @@ const noteOwnItemsRead = (user: string) => {
             setWarningBadge(warning)
             return
         }
-        chrome.storage.local.remove('error_status', () => {
-            updateBadgeUnseenCount()
+        chrome.storage.local.get({ error_status: null }, stored => {
+            if (lookedNothingUp && stored?.error_status === PROFILE_PUBLICLY_EMPTY) return
+            chrome.storage.local.remove('error_status', () => {
+                updateBadgeUnseenCount()
+            })
         })
     })
 }
@@ -810,7 +817,7 @@ const checkOwnListOnPages = async (
             true,
         )
         itemsRead = true
-        await noteOwnItemsRead(user)
+        await noteOwnItemsRead(user, !check.listing.length && (check.withheld || 0) > 0)
         return true
     } catch (error: any) {
         dlog('cycle', 'Error in checkForChanges_loggedInUser:', String(error?.message || error))
@@ -1010,8 +1017,9 @@ const checkForChanges_thing_byId = async (
                 // Whoever the browser is signed in as (lookupItemsByID)
                 author: authItem.author,
                 // Read on a profile page, where its class doesn't show
-                // (own-pages.ts jsonItem)
+                // (own-pages.ts jsonItem), and in a community with NSFW threads
                 ...(authItem._class_unknown && { class_unknown: true }),
+                ...(authItem._nsfw_community && { nsfw_community: true }),
             }
         }
     }

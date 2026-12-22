@@ -53,6 +53,10 @@ export interface AuthItemMeta {
     // whether it's NSFW, quarantined or private (own-pages.ts jsonItem): it
     // says nothing of whether an empty profile means a shadowban
     class_unknown?: boolean
+    // Such a comment in a community with NSFW threads on the list: signed out,
+    // its own page may be Reddit's over-18 gate, so that page saying nothing is
+    // no failure, and its absence alone is no removal (review 3's F4)
+    nsfw_community?: boolean
 }
 
 export type AuthItemsMeta = Record<string, AuthItemMeta>

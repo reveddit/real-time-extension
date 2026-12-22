@@ -14,7 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { json, res, blockPage } from '../mocks/responses.js'
 import { cookie, fill, cookiesApi } from '../mocks/cookies.js'
-import { thingIdEl, emptyStatePage, commentsPage } from '../mocks/public-profile.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl } from '../mocks/public-profile.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getUserInit, OWN_ITEMS_CHECK_KEY } from '../../src/src/storage'
@@ -1858,5 +1858,465 @@ describe("review 2's mediums", () => {
         expect(comments).toEqual([1, 2, 3, 4, 5, 10, 15])
         expect(posts).toEqual(Array.from({ length: 16 }, (_, i) => i + 1))
         expect(local().error_status).toBe('own_comments_tab_failing')
+    })
+})
+
+describe("review 3's findings on the person's own pages", () => {
+    beforeEach(() => {
+        refuseJsonOnce()
+        // A rest of 4 hours: no try of the JSON comes in these runs
+        onPagesSince(T0, 5)
+    })
+    const listed = name => remembered().items.find(item => item.name === name)
+    // The reads a check made with the login: a block page's second try, in
+    // the other cache mode, is the same address again, so one read
+    const ownAddresses = () => {
+        const urls = globalThis.fetch.mock.calls
+            .filter(([url, init]) => kindOf(url, init).startsWith('own:'))
+            .map(([url]) => String(url))
+        return urls.filter((url, i) => url !== urls[i - 1]).length
+    }
+
+    // F3: an older batch that fails for itself is asked again 10 minutes on,
+    // and left after its fifth failure in a row; what the check reads after
+    // it goes on
+    describe("a list that starts empty, its comments tab's older batch failing for itself (F3)", () => {
+        const names = Array.from({ length: 12 }, (_, i) => `t1_${(900 - i).toString(36)}`)
+        const card = i => ownComment(names[i], { created: at(10 * (i + 1)) })
+        // A post of 3 days ago, which a moderator removes at minute 30,
+        // lingering signed out
+        const OLD = 't3_old1'
+        const REMOVED_AT = T0 + 30 * MIN
+        // The challenge a first page solves once and a batch never does
+        const CHALLENGE =
+            '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
+            '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
+        beforeEach(() => {
+            delete local()[LIST]
+            local().items_u_alice = {}
+            reddit.ownComments = () => page(ownPage([card(0)], { after: names[0] }))
+            reddit.ownPosts = () =>
+                page(ownPage([ownPost(OLD, { created: T0 - 3 * 86400 * 1000 })], { route: 'profile_posts' }))
+            reddit.publicComments = names.map(thingIdEl).join('')
+            reddit.publicPosts = thingIdEl(OLD)
+            reddit.ownItem = () =>
+                page(
+                    `<html><body><shreddit-post id="${OLD}" author="${USER}" post-title="A post">` +
+                        (Date.now() >= REMOVED_AT
+                            ? '<div slot="post-removed-banner"><span>Post is awaiting moderator approval.</span></div>'
+                            : '') +
+                        '</shreddit-post></body></html>',
+                )
+        })
+        const run = async checks => {
+            const batches = []
+            const items = []
+            for (let m = 0; m < checks; m++) {
+                const made = ownOf(await checkAt(T0 + m * MIN))
+                if (made.includes('own:batch')) batches.push(m)
+                if (made.includes('own:item')) items.push(m)
+                expect(ownAddresses()).toBeLessThanOrEqual(2)
+            }
+            return { batches, items }
+        }
+
+        it.each([
+            ['a block page', () => blockPage()],
+            ['a challenge it never solves', () => page(CHALLENGE)],
+            ['a 502', () => res(502, '')],
+        ])(
+            "%s: asked again 10 minutes on, left after its fifth failure in a row, and the older post's hourly read tells its removal",
+            async (_, answer) => {
+                reddit.ownBatch = answer
+                const { batches, items } = await run(180)
+                expect(batches).toEqual([1, 11, 21, 31, 41])
+                expect(await logLines('next older batch failed 5 times in a row')).toHaveLength(1)
+                expect(state().comments).not.toHaveProperty('more')
+                // Its hourly read at 61 finds the removal, which its count's
+                // read of its own page confirms at 62
+                expect(items).toEqual([1, 61, 62, 121])
+                expect(changes()).toEqual([[OLD, REMOVED]])
+                // Not a failed check: the first pages read
+                expect(state().failed).toBe(0)
+            },
+        )
+
+        it('reads the posts tab’s batches in turn while the comments tab’s keep failing', async () => {
+            const posts = Array.from({ length: 6 }, (_, i) => `t3_${(8000 - i).toString(36)}`)
+            const postCard = i => ownPost(posts[i], { created: at(20 * (i + 1)) })
+            reddit.ownPosts = () => page(ownPage([postCard(0)], { route: 'profile_posts', after: posts[0] }))
+            reddit.publicPosts = posts.map(thingIdEl).join('')
+            let commentBatches = 0
+            reddit.ownBatch = url => {
+                const after = Buffer.from(
+                    decodeURIComponent(new URL(url).searchParams.get('after') || ''),
+                    'base64',
+                ).toString()
+                if (after.startsWith('t1_')) {
+                    commentBatches++
+                    return res(502, '')
+                }
+                const i = posts.indexOf(after) + 1
+                if (i <= 0 || i >= posts.length) return page('<faceplate-batch></faceplate-batch>')
+                return page(
+                    `<faceplate-batch>${postCard(i)}` +
+                        (i + 1 < posts.length
+                            ? `<faceplate-partial slot="load-after" src="/svc/x?after=${encodeURIComponent(b64(posts[i]))}"></faceplate-partial>`
+                            : '') +
+                        '</faceplate-batch>',
+                )
+            }
+            await run(60)
+            expect(
+                remembered()
+                    .items.filter(item => item.name.startsWith('t3_'))
+                    .map(item => item.name),
+            ).toEqual(posts)
+            expect(commentBatches).toBe(5)
+        })
+
+        it('at checks 15 minutes apart, the turn goes to the posts tab after the comments tab’s batch fails', async () => {
+            __getSyncStorage().options.interval = 15
+            const posts = Array.from({ length: 4 }, (_, i) => `t3_${(8000 - i).toString(36)}`)
+            const postCard = i => ownPost(posts[i], { created: at(20 * (i + 1)) })
+            reddit.ownPosts = () => page(ownPage([postCard(0)], { route: 'profile_posts', after: posts[0] }))
+            reddit.publicPosts = posts.map(thingIdEl).join('')
+            const turns = []
+            reddit.ownBatch = url => {
+                const after = Buffer.from(
+                    decodeURIComponent(new URL(url).searchParams.get('after') || ''),
+                    'base64',
+                ).toString()
+                turns.push([Math.round((Date.now() - T0) / MIN), after.startsWith('t1_') ? 'comments' : 'posts'])
+                if (after.startsWith('t1_')) return res(502, '')
+                const i = posts.indexOf(after) + 1
+                if (i <= 0 || i >= posts.length) return page('<faceplate-batch></faceplate-batch>')
+                return page(
+                    `<faceplate-batch>${postCard(i)}` +
+                        (i + 1 < posts.length
+                            ? `<faceplate-partial slot="load-after" src="/svc/x?after=${encodeURIComponent(b64(posts[i]))}"></faceplate-partial>`
+                            : '') +
+                        '</faceplate-batch>',
+                )
+            }
+            for (let m = 0; m <= 150; m += 15) {
+                await checkAt(T0 + m * MIN)
+                expect(ownAddresses()).toBeLessThanOrEqual(2)
+            }
+            // A turn each, the posts tab's to its end at 90, and the comments
+            // tab's left after its fifth failure at 120
+            expect(turns).toEqual([
+                [15, 'comments'],
+                [30, 'posts'],
+                [45, 'comments'],
+                [60, 'posts'],
+                [75, 'comments'],
+                [90, 'posts'],
+                [105, 'comments'],
+                [120, 'comments'],
+            ])
+            expect(
+                remembered()
+                    .items.filter(item => item.name.startsWith('t3_'))
+                    .map(item => item.name),
+            ).toEqual(posts)
+            expect(state().comments).not.toHaveProperty('more')
+        }, 30000)
+
+        it('a batch read signed out stops the reads after it in its check, as before', async () => {
+            reddit.ownBatch = () =>
+                page(
+                    `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
+                )
+            await checkAt(T0)
+            expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:batch'])
+            // Asked again at the next check: it wasn't the batch's own failure
+            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:batch'])
+        })
+    })
+
+    // F4: a comment in a community with NSFW threads on the list, behind
+    // Reddit's over-18 gate signed out: a page that says nothing is no failure
+    // and is read again after 6 hours, and its absence alone is no removal
+    describe('a new comment in r/nsfwx on a thread of its own, an older one there tagged NSFW, behind the over-18 gate signed out (F4)', () => {
+        // Made up: no save shows what an NSFW comment's own page looks like signed out
+        const NSFW_GATE =
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+        beforeEach(() => {
+            local()[LIST] = {
+                id: ID,
+                items: [
+                    kept('t1_a'),
+                    kept('t1_9', {
+                        created_utc: Math.floor(at(300) / 1000),
+                        permalink: '/r/nsfwx/comments/abc999/a_title/9/',
+                        over_18: true,
+                    }),
+                ],
+            }
+            local().items_u_alice = {
+                t1_a: record('t1_a'),
+                t1_9: { ...record('t1_9', { created: at(300) }), p: 't3_abc999', s: 'nsfwx' },
+            }
+            reddit.ownComments = () =>
+                page(
+                    ownPage([
+                        ownComment('t1_zz', { created: at(3), subreddit: 'nsfwx', post: 't3_def456' }),
+                        ownComment('t1_a'),
+                        ownComment('t1_9', { created: at(300), subreddit: 'nsfwx', post: 't3_abc999' }),
+                    ]),
+                )
+            // Signed out, the profile shows the comment in r/pics only
+            reddit.publicComments = thingIdEl('t1_a')
+            reddit.publicItem = () => res(200, NSFW_GATE)
+        })
+        const run = async (checks, interval = 1) => {
+            const reads = []
+            const warnings = new Set()
+            for (let m = 0; m < checks * interval; m += interval) {
+                const made = await checkAt(T0 + m * MIN)
+                if (publicOf(made).includes('public:item')) reads.push(m)
+                if (local().error_status) warnings.add(local().error_status)
+            }
+            return { reads, warnings: [...warnings] }
+        }
+
+        it('every check chosen, 7 hours of checks a minute apart: no warning, and its own page read every 6 hours', async () => {
+            local().own_pages_every_check = true
+            const { reads, warnings } = await run(7 * 60)
+            expect(warnings).toEqual([])
+            expect(reads).toEqual([0, 360])
+            expect(changes()).toEqual([])
+            // Neither read counted as a failure of the page checks
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
+        })
+
+        it('checks 15 minutes apart, 7 hours: no warning', async () => {
+            __getSyncStorage().options.interval = 15
+            const { reads, warnings } = await run(28, 15)
+            expect(warnings).toEqual([])
+            expect(reads).toEqual([0, 360])
+            expect(changes()).toEqual([])
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
+        })
+
+        it("with the remote option absentPageVerification 'off': its absence alone tells no removal", async () => {
+            local()[NEWS_CACHE_KEY] = {
+                feed: { options: { mechanisms: { absentPageVerification: 'off' } } },
+                lastFetched: T0,
+            }
+            await run(30)
+            expect(changes()).toEqual([])
+            expect(__getSyncStorage().removed_u_alice).not.toHaveProperty('t1_zz')
+        })
+
+        it('still tells its removal where its own page signed out shows its thread without it (M4)', async () => {
+            reddit.publicItem = () => res(200, commentsPage('', 't1_zz'))
+            await run(11)
+            expect(changes()).toEqual([['t1_zz', REMOVED]])
+        })
+    })
+
+    // The shadowban answer: an empty profile signed out, and a comment read
+    // from the pages whose own page, open to anyone, shows it gone, is the
+    // shadowban signature; and after a fresh install, its warning stays
+    // through the checks that look nothing up
+    describe("a profile empty to others, the list's comments read from the pages (the shadowban answer)", () => {
+        const COMMENTS = ['t1_c3', 't1_c2', 't1_c1']
+        const POST = 't3_p1'
+        const warning = 'profile_publicly_empty'
+        const setUp = ({ records, post = false }) => {
+            const ids = [...COMMENTS, ...(post ? [POST] : [])]
+            local()[LIST] = {
+                id: ID,
+                items: [
+                    ...(post ? [kept(POST, { permalink: '/r/pics/comments/p1/a_title/', fromPage: true })] : []),
+                    ...COMMENTS.map(id => kept(id, { fromPage: true })),
+                ],
+            }
+            local().items_u_alice = records ? Object.fromEntries(ids.map(id => [id, record(id)])) : {}
+            if (records) {
+                // Known as approved while the JSON answered
+                __getSyncStorage().approved_u_alice = Object.fromEntries(
+                    ids.map(id => [
+                        id,
+                        { c: Math.floor(CREATED / 1000), u: false, ...(id.startsWith('t1_') && { p: 't3_abc123' }) },
+                    ]),
+                )
+            }
+            reddit.ownComments = () => page(ownPage(COMMENTS.map(id => ownComment(id))))
+            reddit.ownPosts = () => page(ownPage(post ? [ownPost(POST)] : [], { route: 'profile_posts' }))
+            // Signed out, both tabs in their empty state, and each comment's
+            // own page its thread without it, as a shadowbanned person's looks
+            reddit.publicComments = emptyStatePage('comments')
+            reddit.publicPosts = emptyStatePage('posts')
+            reddit.publicItem = url => {
+                const id = COMMENTS.find(name => url.includes(`/${name.slice(3)}`))
+                return id ? res(200, commentsPage('', id)) : page('<html><body>[removed]</body></html>')
+            }
+            // With the person's login, each theirs and live, as Reddit shows a
+            // shadowbanned person their own
+            reddit.ownItem = url => {
+                const id = COMMENTS.find(name => url.includes(`/${name.slice(3)}`))
+                return id ? page(commentsPage(commentEl(id, USER), id)) : blockPage()
+            }
+        }
+        const warnedAt = async (last = 12) => {
+            const warned = []
+            for (let m = 0; m <= last; m++) {
+                await checkAt(T0 + m * MIN)
+                if (local().error_status === warning) warned.push(m)
+            }
+            return warned
+        }
+        const every = (last = 12) => Array.from({ length: last + 1 }, (_, m) => m)
+
+        it.each([
+            ['their records kept, as after the closing', true],
+            ['no records yet, as after a fresh install', false],
+        ])('every item a comment, %s: the warning at every check, and no removal told', async (_, records) => {
+            setUp({ records })
+            expect(await warnedAt()).toEqual(every())
+            expect(changes()).toEqual([])
+            expect(await logLines('is empty - possible shadowban')).not.toEqual([])
+        })
+
+        it('with a post read from its card too, after a fresh install: the warning at every check, not only at the checks that read the pages', async () => {
+            setUp({ records: false, post: true })
+            expect(await warnedAt()).toEqual(every())
+            expect(changes()).toEqual([])
+        })
+
+        it('a check of a list with no items left still clears it, as before', async () => {
+            setUp({ records: false })
+            await checkAt(T0)
+            expect(local().error_status).toBe(warning)
+            // Every comment gone from the tab: its author deleted them
+            reddit.ownComments = () => page(ownPage([]))
+            for (let m = 5; m <= 10; m += 5) await checkAt(T0 + m * MIN)
+            expect(remembered().items).toEqual([])
+            expect(local().error_status).toBeUndefined()
+        })
+    })
+
+    // F5: a post marked removed on the pages goes first in the hourly turn of
+    // posts' own pages, whatever its age, so its approval is told once its
+    // card is off the first page
+    describe('a held post, approved once newer posts have pushed it off the first page (F5)', () => {
+        const APPROVED = 2
+        const P = 't3_p100'
+        const NEW = ['t3_p101', 't3_p102', 't3_p103']
+        const postedAt = { [P]: T0, t3_p101: T0 + 10 * MIN, t3_p102: T0 + 20 * MIN, t3_p103: T0 + 30 * MIN }
+        const livePost = id =>
+            page(
+                `<html><body><shreddit-post id="${id}" author="${USER}" post-title="A post"></shreddit-post></body></html>`,
+            )
+        const heldPost = id =>
+            page(
+                `<html><body><shreddit-post id="${id}" author="${USER}" post-title="A post">` +
+                    '<div slot="post-removed-banner"><span>Post is awaiting moderator approval.</span></div></shreddit-post></body></html>',
+            )
+        const told = () => (local().notification_log || []).map(({ message }) => message)
+        const idOf = url => 't3_' + (/comments\/([a-z0-9]+)\//.exec(url) || [])[1]
+        let approveAt
+        let olderPosts
+        const held = () => Date.now() < approveAt
+        beforeEach(() => {
+            approveAt = Infinity
+            olderPosts = []
+            local()[LIST] = { id: ID, items: [kept('t1_a')] }
+            // The posts tab: the newest 3 posted so far, and a cursor where more follow
+            const cardOf = id =>
+                olderPosts.includes(id)
+                    ? ownPost(id, { created: T0 - 3 * 86400 * 1000 })
+                    : ownPost(id, { created: postedAt[id], removed: id === P && held() })
+            const posted = () => [...NEW].reverse().filter(id => Date.now() >= postedAt[id])
+            const all = () => [...posted(), P, ...olderPosts]
+            reddit.ownPosts = () => {
+                const first = all().slice(0, 3)
+                return page(
+                    ownPage(first.map(cardOf), {
+                        route: 'profile_posts',
+                        ...(all().length > 3 && { after: first[2] }),
+                    }),
+                )
+            }
+            reddit.ownBatch = url => {
+                const after = Buffer.from(
+                    decodeURIComponent(new URL(url).searchParams.get('after') || ''),
+                    'base64',
+                ).toString()
+                const rest = all().slice(all().indexOf(after) + 1)
+                return page(`<faceplate-batch>${rest.map(cardOf).join('')}</faceplate-batch>`)
+            }
+            // Signed out, a held post doesn't show; once approved it does
+            Object.defineProperty(reddit, 'publicPosts', {
+                get: () => [...posted(), ...(held() ? [] : [P]), ...olderPosts].map(thingIdEl).join(''),
+                configurable: true,
+            })
+            reddit.publicItem = url => livePost(idOf(url))
+            reddit.ownItem = url => (idOf(url) === P && held() ? heldPost(P) : livePost(idOf(url)))
+        })
+        const run = async checks => {
+            const items = []
+            for (let m = 0; m < checks; m++) {
+                const made = await checkAt(T0 + m * MIN)
+                for (const [url, init] of globalThis.fetch.mock.calls) {
+                    if (kindOf(url, init) === 'own:item') items.push([m, idOf(url)])
+                }
+                expect(ownAddresses()).toBeLessThanOrEqual(2)
+                expect(ownOf(made).length).toBeLessThanOrEqual(2)
+            }
+            return items
+        }
+
+        it('approved at minute 60: told at the hourly read after, as a notification', async () => {
+            approveAt = T0 + 60 * MIN
+            const items = await run(75)
+            // Read at minute 1, held, and at 61, approved
+            expect(items).toEqual([
+                [1, P],
+                [61, P],
+            ])
+            expect(changes()).toEqual([
+                [P, REMOVED],
+                [P, APPROVED],
+            ])
+            expect(listed(P)).not.toHaveProperty('is_robot_indexable')
+            expect(told()).toEqual(['Your post in r/pics was removed.', 'Your post in r/pics was reapproved.'])
+        })
+
+        it('approved at minute 15, its card still on the first page: told at that refresh, though its own page said it was held at minute 1', async () => {
+            approveAt = T0 + 15 * MIN
+            const items = await run(20)
+            expect(items).toEqual([[1, P]])
+            expect(changes()).toEqual([
+                [P, REMOVED],
+                [P, APPROVED],
+            ])
+            expect(listed(P)).not.toHaveProperty('is_robot_indexable')
+            expect(listed(P)).not.toHaveProperty('cardMark')
+        })
+
+        it('takes turns with the posts older than two days, each in turn', async () => {
+            olderPosts = ['t3_k2', 't3_k1']
+            local()[LIST].items.push(
+                ...olderPosts.map(name =>
+                    kept(name, {
+                        created_utc: Math.floor((T0 - 3 * 86400 * 1000) / 1000),
+                        permalink: `/r/pics/comments/${name.slice(3)}/a_title/`,
+                    }),
+                ),
+            )
+            const items = await run(5 * 60 + 5)
+            // The older ones are on the list before the first check marks the
+            // held post; from then, each kind in its turn, one read an hour
+            expect(items.map(([, id]) => id)).toEqual(['t3_k2', P, 't3_k1', P, 't3_k2', P])
+            for (let i = 1; i < items.length; i++) {
+                expect(items[i][0] - items[i - 1][0]).toBeGreaterThanOrEqual(60)
+                expect(items[i][0] - items[i - 1][0]).toBeLessThanOrEqual(61)
+            }
+        })
     })
 })

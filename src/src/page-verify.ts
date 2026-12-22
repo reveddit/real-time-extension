@@ -238,6 +238,12 @@ const ABSENT_VERDICT_ADVERSE_TTL_MS = 2 * 3600 * 1000
 // of the returned verdicts — callers still treat them as unresolved.
 const ABSENT_VERDICT_UNKNOWN_TTL_MS = 30 * 60 * 1000
 
+// A comment in a community with NSFW threads on the list whose own page read
+// and said nothing (h), likely Reddit's over-18 gate, which a signed-out read
+// never passes: read again only after 6 hours, and no failure of the channel
+// (review 3's F4)
+const ABSENT_VERDICT_GATED_TTL_MS = 6 * 3600 * 1000
+
 const ABSENT_VERDICT_CACHE_MAX = 200
 
 // Bounds the burst when a user newly hides a large subreddit: at most this many
@@ -263,6 +269,9 @@ interface AbsentVerdictEntry {
     t: number // epoch ms of verification
     // POST_CLASSIFIER, for a post
     k?: number
+    // an 'unknown' read from a page of a comment in a community with NSFW
+    // threads (ABSENT_VERDICT_GATED_TTL_MS)
+    h?: 1
 }
 
 // Remote gate for the whole feed-absent verification path. Default: enabled
@@ -406,7 +415,9 @@ export const verifyFeedAbsentItems = async (
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
                     : cached.v === 'removed'
                       ? ABSENT_VERDICT_ADVERSE_TTL_MS
-                      : ABSENT_VERDICT_UNKNOWN_TTL_MS
+                      : cached.h && meta?.nsfw_community
+                        ? ABSENT_VERDICT_GATED_TTL_MS
+                        : ABSENT_VERDICT_UNKNOWN_TTL_MS
             if (isFresh(cached.t, ttl, nowMs)) {
                 if (cached.v === 'unknown') {
                     // Recently confirmed unreadable — pace instead of retrying
@@ -428,6 +439,9 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
+    // Reads that say how the channel does: not a page that said nothing of a
+    // comment that may be behind the over-18 gate
+    let counted = 0
     for (const id of toFetch) {
         if (fetched >= budget.maxPerCycle || !mayRead()) {
             break
@@ -439,12 +453,15 @@ export const verifyFeedAbsentItems = async (
         try {
             const verdict = await fetchAndClassifyItemPage(id, authItemsMeta[id] || {}, fetchHtml, scaffoldAbsence)
             dlog('verify', `[reveddit] absent item verdict ${id}: ${verdict}`)
-            cache[id] = { v: verdict, t: nowMs, ...classifierMark(id) }
+            const gated = verdict === 'unknown' && !!authItemsMeta[id]?.nsfw_community
+            cache[id] = { v: verdict, t: nowMs, ...classifierMark(id), ...(gated && { h: 1 as const }) }
+            if (!gated) counted++
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
                 freshDefinitive++
             }
         } catch (err: any) {
+            counted++
             dlog('verify', `[reveddit] absent item verification failed ${id}:`, String(err?.message || err))
             // Paced like an unreadable page. A wall on every route (the
             // captcha, the block page) must not be retried every cycle.
@@ -468,7 +485,7 @@ export const verifyFeedAbsentItems = async (
             `[reveddit] absent verify: ${fetched} fetched, ${recentUnknownSkipped} paced (recent unknown), ${freshDefinitive} resolved this cycle`,
         )
     }
-    if (fetched > 0) {
+    if (counted > 0) {
         await recordAbsentVerifyOutcome(freshDefinitive > 0)
     }
     if (fetched > 0) {

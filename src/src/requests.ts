@@ -24,6 +24,7 @@ import {
     viewerCheckedLast,
     viewerRestingFor,
     VIEWER_THREAD_FAILURES_KEY,
+    VIEWER_PAGINATION_KEY,
     recordViewerOutcome,
     keepViewerWarning,
     OlderRead,
@@ -297,6 +298,21 @@ export const lookupItemsByID_fromPublicProfile = async (
         absentToVerify.length && !rateLimited
             ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml, mayReadOwnPage, restBegan)
             : {}
+    // An empty profile, and a comment read on a profile page (class unknown)
+    // whose own page, signed out, shows it gone: that page opens to anyone,
+    // as an NSFW community's doesn't (gated, it gives no verdict), so the
+    // profile is empty for some reason other than the class of what's on it.
+    // The shadowban signature, from the reads just made. 'live' says nothing
+    // of it: a community the profile hides (review 3's shadowban answer).
+    if (
+        profile.emptyProfile &&
+        ids.some(
+            id =>
+                authItemsMeta[id]?.class_unknown && (absentVerdicts[id] === 'removed' || absentVerdicts[id] === 'held'),
+        )
+    ) {
+        await reportPublicProfileShadowban(username, 'empty', false)
+    }
     if (!absentToVerify.length) {
         // Nothing absent needs a page verdict (or verification is off), so the
         // "can't confirm removals" warning has nothing left to warn about
@@ -400,9 +416,14 @@ export const lookupItemsByID_fromPublicProfile = async (
                     // Remote fallback: pre-verification behavior — absence
                     // within coverage counts as removed, unless the
                     // unverified-is-unknown valve says omit. Not for a kind the
-                    // owner hides: nothing of it is listed, so absence says nothing.
+                    // owner hides: nothing of it is listed, so absence says
+                    // nothing; nor for a comment read on a profile page in a
+                    // community with NSFW threads, which may be NSFW too
+                    // (review 3's F4).
                     const hiddenKind = isPost ? profile.hidden?.t3 : profile.hidden?.t1
-                    if (!absentUnverifiedIsUnknown && !hiddenKind) results.push(syntheticRemoved)
+                    if (!absentUnverifiedIsUnknown && !hiddenKind && !meta.nsfw_community) {
+                        results.push(syntheticRemoved)
+                    }
                 } else {
                     const verdict = absentVerdicts[id]
                     if (verdict === 'live') {
@@ -483,13 +504,15 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
     if (!idsArray.length) {
         if (username) {
             // None of the user's items left to check: nothing to ask reddit,
-            // and a second account's thread reads have nothing left to warn
-            // about (recordViewerThreadOutcome). No view checked, so the pass
-            // keeps warnings by the usual rule (lookupWarningToKeep).
+            // and a second account's thread reads and older pages have
+            // nothing left to warn about (recordViewerThreadOutcome,
+            // recordViewerPaginationOutcome; review 3's F2). No view checked,
+            // so the pass keeps warnings by the usual rule
+            // (lookupWarningToKeep).
             viewerCheckedLast.delete(username.toLowerCase())
             viewerRestingFor.delete(username.toLowerCase())
             return browser.storage.local
-                .remove(VIEWER_THREAD_FAILURES_KEY)
+                .remove([VIEWER_THREAD_FAILURES_KEY, VIEWER_PAGINATION_KEY])
                 .catch(() => null)
                 .then(() => [])
         }

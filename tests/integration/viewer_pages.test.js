@@ -1060,24 +1060,36 @@ describe('its older pages past the first three', () => {
         expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('deeper')
     })
 
-    // Decision 2: as the logged-out view's warning on a profile's older pages
-    it('warns at the fifth lookup in a row that left its older pages unread, and the warning goes once they read again', async () => {
+    // Decision 2: as the logged-out view's warning on a profile's older pages,
+    // a stopped read asked for again at the next lookup first (review 3's F1)
+    it('warns at the fifth lookup in a row that left its older pages unread once asked for again, and the warning goes once they read again', async () => {
         refusedFrom = 0
         viewerCheckedLast.set(USER, true)
         try {
             const warnings = []
-            for (let m = 1; m <= 5; m++) {
-                await lookAt(m)
+            const batches = []
+            for (let m = 1; m <= 6; m++) {
+                batches.push((await lookAt(m)).batches.length)
                 warnings.push(local().error_status)
             }
-            expect(warnings).toEqual([undefined, undefined, undefined, undefined, VIEWER_PAGINATION_UNAVAILABLE])
+            // Refused at minute 1, asked for again at 2, refused again: counted from then
+            expect(batches.map(Boolean)).toEqual([true, true, false, false, false, false])
+            expect(warnings).toEqual([
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                VIEWER_PAGINATION_UNAVAILABLE,
+            ])
             expect(await lookupWarningToKeep(USER)).toBe(VIEWER_PAGINATION_UNAVAILABLE)
             expect(await logLines("the profile's older pages went unread")).toEqual([
                 "[reveddit] second account: the profile's older pages went unread in 5 lookups in a row; its warning is up",
             ])
-            // Read again at the next 10-minute read
+            // Read again at the next 10-minute read, 10 minutes after the last ask
             refusedFrom = null
-            await lookAt(11)
+            expect((await lookAt(11)).batches).toEqual([])
+            expect((await lookAt(12)).batches).toEqual(['t1_new', chain[0]])
             expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
             expect(await lookupWarningToKeep(USER)).toBeNull()
         } finally {
@@ -1085,34 +1097,214 @@ describe('its older pages past the first three', () => {
         }
     })
 
-    it('a turn further down refused starts the next from the top, and warns while the turns down there stay refused', async () => {
+    // Review 3's F1: one failed page is no refusal
+    describe('a read of its older pages that stops once', () => {
+        let refuseAt
+        beforeEach(() => {
+            refuseAt = new Set()
+            const batches = reddit['page:batch']
+            reddit['page:batch'] = (url, init) =>
+                refuseAt.has(Math.round((now - T0) / MIN)) ? res(502, '') : batches(url, init)
+            viewerCheckedLast.set(USER, true)
+        })
+        afterEach(() => viewerCheckedLast.delete(USER))
+
+        it('is asked for again at the next lookup, and reads: nothing counted, and the next 10-minute read 10 minutes on', async () => {
+            refuseAt = new Set([11])
+            const reads = []
+            const judged = {}
+            for (let m = 1; m <= 23; m++) {
+                const { names, batches, made } = await lookAt(m)
+                if (batches.length) reads.push([m, batches])
+                judged[m] = names
+                expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+                expect(made.length).toBeLessThanOrEqual(16)
+            }
+            expect(reads).toEqual([
+                [1, ['t1_new', chain[0]]],
+                [11, ['t1_new']],
+                [12, ['t1_new', chain[0]]],
+                [22, ['t1_new', chain[0]]],
+            ])
+            // The items past the first page judged again from minute 12
+            expect(judged[12]).toEqual(expect.arrayContaining([chain[0], chain[1]]))
+            expect(local().error_status).toBeUndefined()
+            expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('olderFailed')
+        })
+
+        it('asked for again once only: refused again, the next read is 10 minutes on', async () => {
+            refuseAt = new Set([11, 12])
+            const reads = []
+            for (let m = 1; m <= 23; m++) {
+                const { batches } = await lookAt(m)
+                if (batches.length) reads.push(m)
+            }
+            expect(reads).toEqual([1, 11, 12, 22])
+            expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('olderFailed')
+            // Counted from minute 12 to 21, its warning from 16; read at 22
+            expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+            expect(await logLines("the profile's older pages went unread in 5")).toHaveLength(1)
+        })
+    })
+
+    it('a turn further down refused, and refused again at the next lookup, keeps its place; the next turn from the top; it warns while the turns down there stay refused', async () => {
         local()[OLDER_TOO_KEY] = true
         viewerCheckedLast.set(USER, true)
         try {
             await lookAt(1)
             // Past the first three, refused
             refusedFrom = 2
-            for (let m = 11; m <= 15; m++) await lookAt(m)
-            expect(local().error_status).toBe(VIEWER_PAGINATION_UNAVAILABLE)
+            const warnings = []
+            const batches = []
+            for (let m = 11; m <= 16; m++) {
+                // The same page asked again in the other cache mode is one page
+                batches.push([...new Set((await lookAt(m)).batches)])
+                warnings.push(local().error_status)
+            }
+            // Asked for again at minute 12 from the same place; counted from then
+            expect(batches).toEqual([[chain[1]], [chain[1]], [], [], [], []])
+            expect(warnings).toEqual([
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                VIEWER_PAGINATION_UNAVAILABLE,
+            ])
+            expect(local()[VIEWER_PAGES_KEY].deeperRefused).toEqual({ user: USER, t: T0 + 12 * MIN })
             // The next turn from the top, which reads, the warning kept as
             // the turn down there hasn't read since
-            const top = await lookAt(21)
+            const top = await lookAt(22)
             expect(top.batches).toEqual(['t1_new', chain[0]])
             expect(top.names).toEqual(expect.arrayContaining(['t1_new', chain[0], chain[1]]))
             expect(await lookupWarningToKeep(USER)).toBe(VIEWER_PAGINATION_UNAVAILABLE)
-            // Down there again, read: the warning goes
+            // Down there again, from the place kept, read: the warning goes
             refusedFrom = null
-            expect((await lookAt(31)).batches).toEqual([chain[1], chain[2]])
+            expect((await lookAt(32)).batches).toEqual([chain[1], chain[2]])
             expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+            expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('deeperRefused')
             expect(await lookupWarningToKeep(USER)).toBeNull()
         } finally {
             viewerCheckedLast.delete(USER)
         }
     })
 
+    // Review 3's F2: a refusal further down stands only for the person, and
+    // only while there's a turn down there to take
+    describe('with the choice to check older ones too, a turn further down refused', () => {
+        beforeEach(() => {
+            local()[OLDER_TOO_KEY] = true
+            viewerCheckedLast.set(USER, true)
+        })
+        afterEach(() => viewerCheckedLast.delete(USER))
+
+        it('once only, is asked for again at the next lookup from the same place, and reads: nothing counted', async () => {
+            await lookAt(1)
+            const batches = reddit['page:batch']
+            reddit['page:batch'] = (url, init) => (now === T0 + 11 * MIN ? res(502, '') : batches(url, init))
+            const reads = []
+            for (let m = 11; m <= 33; m++) {
+                const { batches: asked } = await lookAt(m)
+                if (asked.length) reads.push([m, asked])
+                expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+            }
+            expect(reads).toEqual([
+                [11, [chain[1]]],
+                [12, [chain[1], chain[2]]],
+                [22, ['t1_new', chain[0]]],
+                [32, [chain[3], chain[4]]],
+            ])
+            expect(local().error_status).toBeUndefined()
+        })
+
+        it('a turn from the top that stops is asked for again from the top, and the place further down is kept', async () => {
+            const batches = reddit['page:batch']
+            // The top turn at minute 21: its second page, after chain[0], fails
+            reddit['page:batch'] = (url, init) =>
+                now === T0 + 21 * MIN && afterOf(url) === chain[0] ? res(502, '') : batches(url, init)
+            const reads = []
+            for (let m = 1; m <= 33; m++) {
+                const { batches: asked } = await lookAt(m)
+                if (asked.length) reads.push([m, asked])
+            }
+            expect(reads).toEqual([
+                [1, ['t1_new', chain[0]]],
+                [11, [chain[1], chain[2]]],
+                [21, ['t1_new', chain[0]]],
+                [22, ['t1_new', chain[0]]],
+                [32, [chain[3], chain[4]]],
+            ])
+            expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+        })
+
+        it('stops counting once no item asked about lies below the first three pages', async () => {
+            await lookAt(1)
+            refusedFrom = 2
+            for (let m = 11; m <= 16; m++) await lookAt(m)
+            expect(local().error_status).toBe(VIEWER_PAGINATION_UNAVAILABLE)
+            // Her oldest items leave the list
+            const top = ['t1_new', chain[0], chain[1]]
+            const look = async m => {
+                at(T0 + m * MIN)
+                globalThis.fetch.mockClear()
+                await lookupItemsByID(top, USER, meta(top))
+            }
+            for (let m = 17; m <= 21; m++) await look(m)
+            // The read from the top at 22 finds nothing further down to go on to
+            await look(22)
+            expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('deeper')
+            expect(local()[VIEWER_PAGES_KEY]).not.toHaveProperty('deeperRefused')
+            for (let m = 23; m <= 40; m++) {
+                await look(m)
+                expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+                expect(await lookupWarningToKeep(USER)).toBeNull()
+            }
+        })
+
+        it("isn't counted at the lookups of another person signed in, whose items all show on their first page", async () => {
+            await lookAt(1)
+            refusedFrom = 2
+            for (let m = 11; m <= 16; m++) await lookAt(m)
+            expect(local().error_status).toBe(VIEWER_PAGINATION_UNAVAILABLE)
+            // carol, on the same browser, her two items on her first page
+            const CAROL = 'carol'
+            const carolCard = id =>
+                profileComment(id, { author: CAROL, authorId: 't2_carol1', reader: VIEWER_ID, created: iso(CREATED) })
+            const items = reddit['page:item']
+            reddit['page:item'] = (url, init) =>
+                new URL(url).pathname === `/user/${CAROL}/comments/`
+                    ? page(tabPage([carolCard('t1_c2'), carolCard('t1_c1')]))
+                    : items(url, init)
+            viewerCheckedLast.set(CAROL, true)
+            try {
+                for (let m = 17; m <= 30; m++) {
+                    at(T0 + m * MIN)
+                    await lookupItemsByID(['t1_c2', 't1_c1'], CAROL, meta(['t1_c2', 't1_c1']))
+                    expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+                    expect(await lookupWarningToKeep(CAROL)).toBeNull()
+                }
+            } finally {
+                viewerCheckedLast.delete(CAROL)
+            }
+        })
+
+        it('leaves nothing counted after a lookup with no items left to check', async () => {
+            await lookAt(1)
+            refusedFrom = 2
+            for (let m = 11; m <= 16; m++) await lookAt(m)
+            expect(local()[VIEWER_PAGINATION_KEY]).toMatchObject({ failures: 5 })
+            at(T0 + 17 * MIN)
+            globalThis.fetch.mockClear()
+            expect(await lookupItemsByID([], USER, {})).toEqual([])
+            expect(globalThis.fetch).not.toHaveBeenCalled()
+            expect(local()[VIEWER_PAGINATION_KEY]).toBeUndefined()
+            expect(await lookupWarningToKeep(USER)).toBeNull()
+        })
+    })
+
     it('ends its count of unread lookups as its JSON answers again', async () => {
         refusedFrom = 0
-        for (let m = 1; m <= 5; m++) await lookAt(m)
+        for (let m = 1; m <= 6; m++) await lookAt(m)
         expect(local()[VIEWER_PAGINATION_KEY]).toMatchObject({ token: TOKEN, failures: 5 })
         // Its rest runs out, and its JSON answers the try
         reddit['json:comments'] = () => listing(ids.map(id => mine(id)))

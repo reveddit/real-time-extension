@@ -356,8 +356,10 @@ export const ownListRoute = async (options: Record<string, any> = {}): Promise<O
 export const OWN_PAGES_KEY = 'own_pages'
 type Tab = 'comments' | 'submitted'
 const TABS: Tab[] = ['comments', 'submitted']
-// A batch to read next: the walk's own from, and the id's value its items lie below
-type MoreFrom = WalkFrom & { below: number }
+// A batch to read next: the walk's own from, and the id's value its items lie
+// below; while it fails for itself, when it last did and how many times in a
+// row (review 3's F3)
+type MoreFrom = WalkFrom & { below: number; failedAt?: number; fails?: number }
 interface TabState {
     // when its first page was last read as the person
     at: number
@@ -385,9 +387,13 @@ interface OwnPagesState {
     // The last check read the first pages, and the tab whose batch it read last
     lastFirst?: boolean
     lastMore?: Tab
-    // Older posts' own pages: when one was last read, and which
+    // Older posts' own pages: when one was last read, and which; of posts
+    // marked removed, which was last read, and whether the last read was one
+    // of theirs (review 3's F5)
     postAt: number
     postLast: string
+    markedLast?: string
+    markedTurn?: boolean
     // For the browser, whichever account: checks in a row whose page reads
     // failed and why the last did, when the JSON was last tried early, and
     // when the switch's test last read a page
@@ -614,12 +620,20 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
         for (const [name, removed] of changes.removals) {
             const item = items.get(name)
             if (!item) continue
-            // The post's own page says it now, not a card
+            // The post's own page says it now. A removal its card showed first
+            // stays the card's to take back too, as Reddit takes the card's
+            // mark off once the post is approved (review 2's M1); its own page
+            // read hourly for it (review 3's F5) doesn't change that.
             const { is_robot_indexable: _out, removed_by_category: _by, cardMark: _card, ...rest } = item
             items.set(
                 name,
                 removed
-                    ? { ...rest, ...(_by && { removed_by_category: _by }), is_robot_indexable: false as const }
+                    ? {
+                          ...rest,
+                          ...(_by && { removed_by_category: _by }),
+                          is_robot_indexable: false as const,
+                          ...(_card && { cardMark: true as const }),
+                      }
                     : rest,
             )
         }
@@ -646,14 +660,18 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
 // or another comment of the same thread, as one NSFW-tagged thread says
 // nothing of the rest of its community (review 2's M4). Each errs towards an
 // item the logged-out view leaves unjudged, never towards one it takes for
-// removed.
+// removed. The communities with NSFW threads on the list are a hint, not a
+// class: a comment there may be behind Reddit's over-18 gate signed out
+// (review 3's F4).
 const pageMarks = (list: RememberedList) => {
     const communities = new Map<string, Partial<RememberedItem>>()
     const nsfwThreads = new Set<string>()
+    const nsfwCommunities = new Set<string>()
     for (const item of list.items) {
         const [post, , , sub = ''] = getFullIDsFromPath(item.permalink)
         const thread = item.name.startsWith('t3_') ? item.name : post
         if (item.over_18 && thread) nsfwThreads.add(thread)
+        if (item.over_18 && sub) nsfwCommunities.add(sub.toLowerCase())
         if (!sub || !(item.quarantine || item.subreddit_type)) continue
         communities.set(sub.toLowerCase(), {
             ...communities.get(sub.toLowerCase()),
@@ -661,7 +679,7 @@ const pageMarks = (list: RememberedList) => {
             ...(item.subreddit_type && { subreddit_type: item.subreddit_type }),
         })
     }
-    return { communities, nsfwThreads }
+    return { communities, nsfwThreads, nsfwCommunities }
 }
 
 // One item of the list in the JSON's shape, as checkForChanges_thing_byId
@@ -671,7 +689,10 @@ const pageMarks = (list: RememberedList) => {
 // first read on a page with no mark of NSFW, quarantine or a private
 // community may still be any of those, as its card shows none of them, where
 // a post's card shows NSFW (_class_unknown): it's left out of telling a
-// profile empty to others from a shadowban (requests.ts, review 2's M8).
+// profile empty to others from a shadowban (requests.ts, review 2's M8). One
+// in a community with NSFW threads on the list may be behind the over-18 gate
+// signed out (_nsfw_community): its own page there saying nothing is no
+// failure, and its absence alone no removal (page-verify.ts, review 3's F4).
 const jsonItem = (
     item: RememberedItem,
     record: any,
@@ -692,6 +713,7 @@ const jsonItem = (
     const base = {
         ...classed,
         ...(unclassed && { _class_unknown: true }),
+        ...(unclassed && known.nsfwCommunities.has(subreddit.toLowerCase()) && { _nsfw_community: true }),
         name,
         author: user,
         created_utc,
@@ -725,21 +747,30 @@ const OWN_PAGES_READS = 2
 // neither tab fresh checks nothing
 const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
 // An item's own page that read nothing is read again only after this, so one
-// Reddit won't let through costs a read every 10 minutes, not every check
+// Reddit won't let through costs a read every 10 minutes, not every check. An
+// older batch that fails for itself is asked again as seldom, and no more
+// after its fifth failure in a row (review 3's F3).
 const ITEM_RETRY_MS = 10 * MINUTE_MS
+const MORE_TRIES = 5
 // Posts this old aren't read again signed out (page-verify.ts
 // verifyFeedPresentPosts), and one removed can linger in the listing, so their
 // own pages are read in turn, one an hour. Reddit's own removals show on the
 // author's card (has-post-removal); whether a moderator's do isn't known yet
-// (json-backup-build/STEP-3.md). Once one is seen to, these reads can go.
+// (json-backup-build/STEP-3.md). Once one is seen to, these reads can go. A
+// post first read on the pages and marked removed there is read in the same
+// hourly turn, whatever its age, first, taking turns with the older ones, as
+// only its own page can tell its approval once its card is off the first page
+// (review 3's F5).
 const OLDER_POST_SECONDS = 48 * 3600
 const OLDER_POST_EVERY_MS = 60 * MINUTE_MS
 
 export interface OwnPagesCheck {
     // The account checked
     user: string
-    // The person's list in the JSON's shape, when it serves this check
+    // The person's list in the JSON's shape, when it serves this check, and
+    // how many items of the list it holds back from this check's lookup
     listing?: any[]
+    withheld?: number
     // The test found them signed in: on the pages from this check on
     switched?: true
     // A page of this check read as the person
@@ -792,7 +823,8 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let readOne = false
     let readFirst = false
     let readMore: Tab | undefined
-    let post: { name: string; at: number } | undefined
+    let triedMore: Tab | undefined
+    let post: { name: string; at: number; marked: boolean } | undefined
     const result: OwnPagesCheck = { user }
     const go = async () => slots > 0 && !failure && (await ctx.stillGo())
     // What waits besides the first pages
@@ -800,11 +832,24 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const confirming = [...ctx.counting].filter(
         id => !state.seen[id] && known.has(id) && !isFresh(tried[id] || 0, ITEM_RETRY_MS, now),
     )
-    const olderPosts = (before?.items || []).filter(
-        item => item.name.startsWith('t3_') && now / 1000 - item.created_utc > OLDER_POST_SECONDS,
+    // Posts first read on the pages and marked removed there, by a card or
+    // their own page, whatever their age (review 3's F5), and the other posts
+    // older than 48 hours
+    const markedPosts = (before?.items || []).filter(
+        item => item.name.startsWith('t3_') && item.fromPage && item.is_robot_indexable === false,
     )
-    const postDue = olderPosts.length > 0 && !isFresh(state.postAt, OLDER_POST_EVERY_MS, now)
-    const othersWait = confirming.length > 0 || TABS.some(tab => tabs[tab].more) || postDue
+    const olderPosts = (before?.items || []).filter(
+        item =>
+            item.name.startsWith('t3_') &&
+            now / 1000 - item.created_utc > OLDER_POST_SECONDS &&
+            !markedPosts.includes(item),
+    )
+    const postDue =
+        (olderPosts.length > 0 || markedPosts.length > 0) && !isFresh(state.postAt, OLDER_POST_EVERY_MS, now)
+    // A tab's older batch, while one is wanted, and not within 10 minutes of
+    // failing for itself
+    const moreDue = (tab: Tab) => !!tabs[tab].more && !isFresh(tabs[tab].more!.failedAt || 0, ITEM_RETRY_MS, now)
+    const othersWait = confirming.length > 0 || TABS.some(moreDue) || postDue
     // A tab is due at the refresh's pace; one whose warning is up, its reads
     // having failed 5 times in a row, is asked again every 5 minutes, not at
     // every check (the owner, 12-19)
@@ -947,16 +992,37 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // 3. An older batch, a tab at a time in turn, while one is wanted. One
     // that ends the tab covers only down to its last card: a later read can't
     // say so too, as no batch is read past a tab's end (review 2's M2, and
-    // backlog item 8, a cursor the reader can't read)
-    const wanting = TABS.filter(tab => tabs[tab].more)
+    // backlog item 8, a cursor the reader can't read). Only a 429, or a page
+    // read signed out or as another account, stops the reads after it; a
+    // batch that fails for itself is asked again 10 minutes on, the other
+    // tab's next, and left after its fifth failure in a row, the batch it put
+    // off read in its place (review 3's F3).
+    const wanting = TABS.filter(moreDue)
     const next = wanting.find(tab => tab !== state.lastMore) || wanting[0]
     let batch: ProfileWalk | undefined
     if (next && (await go())) {
         slots--
+        triedMore = next
         const from = tabs[next].more!
         const walk = await walkProfilePages(fetchHtml, user, next, () => false, 1, from)
-        failure = failureOf(walk, refusal(), true)
-        if (!failure) {
+        const refused = refusal()
+        const failed = failureOf(walk, refused, true)
+        const signIn = /another account/.test(walk.stopped || '') || refused === 'login wall'
+        if (failed && ('limited' in failed || signIn)) failure = failed
+        else if (failed) {
+            const fails = (from.fails || 0) + 1
+            if (fails < MORE_TRIES) tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
+            else {
+                const { more: _left, resume, ...rest } = tabs[next]
+                tabs[next] = { ...rest, ...(resume && { more: resume }) }
+                dlogSummary(
+                    'feed',
+                    `[reveddit] own pages: the ${next === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
+                        `failed ${fails} times in a row (${describe(failed)}); it isn't asked for again`,
+                )
+            }
+        }
+        if (!failed) {
             readOne = true
             readMore = next
             batch = walk
@@ -972,17 +1038,21 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         }
     }
 
-    // 4. An older post's own page, once an hour, each in turn
+    // 4. An older post's own page, or one's marked removed on the pages, once
+    // an hour: the marked ones first, then each kind in its turn, and each
+    // post in turn within its kind
     if (postDue && (await go())) {
-        const after = olderPosts.findIndex(item => item.name === state.postLast)
-        const item = olderPosts[(after + 1) % olderPosts.length]
+        const marked = markedPosts.length > 0 && (!state.markedTurn || !olderPosts.length)
+        const posts = marked ? markedPosts : olderPosts
+        const after = posts.findIndex(item => item.name === (marked ? state.markedLast : state.postLast))
+        const item = posts[(after + 1) % posts.length]
         slots--
         // Reddit tells the author only that it awaits approval, whoever
         // removed it, so a banner, or Reddit's own mark, is a removal here.
         // Old reddit's markup shows an author their removed post as any
         // other, so there 'live' reads as 'unknown' (review 2's M3).
         const page = await readAsAuthor(fetchHtml, item, user)
-        post = { name: item.name, at: now }
+        post = { name: item.name, at: now, marked }
         const unknown =
             typeof page === 'object' && (page.verdict === 'unknown' || (page.old && page.verdict === 'live'))
         if (page === 'limited') failure = { limited: true }
@@ -1042,8 +1112,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         s.seen = seen
         s.tried = triedNow
         s.lastFirst = readFirst
-        if (readMore) s.lastMore = readMore
-        if (post) Object.assign(s, { postAt: post.at, postLast: post.name })
+        if (triedMore) s.lastMore = triedMore
+        if (post) {
+            s.postAt = post.at
+            s.markedTurn = post.marked
+            if (post.marked) s.markedLast = post.name
+            else s.postLast = post.name
+        }
         if (readOne) s.failed = 0
         else if (failedNow) s.failed = (s.failed || 0) + 1
         if (failedNow || readOne) s.why = failedNow ? why : ''
@@ -1080,7 +1155,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         if (!record && !cards.has(item.name)) return []
         return [jsonItem(item, record, cards.get(item.name), user, marks)]
     })
-    return { ...result, listing }
+    return { ...result, listing, withheld: list.items.length - listing.length }
 }
 
 // A failure in the log's words

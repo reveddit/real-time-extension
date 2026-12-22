@@ -462,13 +462,15 @@ export const isViewerJsonRefused = async (): Promise<boolean> =>
 // when, as a view's cached 'live' from before it last took over may be from
 // before a removal the other recorded (page-verify.ts
 // isLiveFromBeforeRemoval); the last read of the older pages that nothing
-// stopped, for the person it's of; when one was last asked for; and why the
-// last was stopped, for the log. With the person's choice to check older
-// ones too (own-pages-pace.ts OLDER_TOO_KEY): where each tab's next turn
-// further down starts (deeper), the tabs whose next turn is from the top, as
-// their last went further down (deeper.top), and since when the last turn
-// there was refused (deeperRefused). beyond: the last read of the first three
-// pages left items asked about below them, for the popup's line.
+// stopped, for the person it's of; when one was last asked for; why the last
+// was stopped, for the log; and how many in a row were stopped since one
+// read, for the person (olderFailed, review 3's F1). With the person's
+// choice to check older ones too (own-pages-pace.ts OLDER_TOO_KEY): where
+// each tab's next turn further down starts (deeper), the tabs whose next turn
+// is from the top, as their last went further down (deeper.top), and since
+// when the turns there have been refused, for the person, while deeper
+// stands (deeperRefused, review 3's F2). beyond: the last read of the first
+// three pages left items asked about below them, for the popup's line.
 export { VIEWER_PAGES_KEY }
 const VIEWER_PAGE_VERDICTS_KEY = 'viewer_page_verdicts'
 type DeeperFrom = WalkFrom & { below: number }
@@ -479,8 +481,9 @@ interface ViewerPagesState {
     older?: OlderRead & { user: string }
     olderTried?: number
     olderStopped?: string
+    olderFailed?: { user: string; n: number }
     deeper?: { user: string; comments?: DeeperFrom; submitted?: DeeperFrom; top?: Tab[] }
-    deeperRefused?: number
+    deeperRefused?: { user: string; t: number }
     beyond?: { user: string; t: number }
 }
 const readPagesState = async (viewer: ViewerAccount): Promise<ViewerPagesState> => {
@@ -501,11 +504,13 @@ const updatePagesState = (viewer: ViewerAccount, update: (state: ViewerPagesStat
 const noteView = async (viewer: ViewerAccount, view: 'json' | 'pages'): Promise<number> => {
     const state = await updatePagesState(viewer, state => {
         if (state.view !== view) Object.assign(state, { view, since: Date.now() })
-        // Its JSON reaches 300 a tab: nothing further down to go by
+        // Its JSON reaches 300 a tab: nothing further down to go by, and no
+        // stopped read of its pages to ask for again
         if (view === 'json') {
             delete state.deeper
             delete state.deeperRefused
             delete state.beyond
+            delete state.olderFailed
         }
     })
     return state?.since || 0
@@ -709,8 +714,9 @@ const needed = (ids: string[], tab: Tab) =>
 // turn, as the newest matter most (decisions 4 and 6, the owner, 12-19), and
 // between them the first page and the next two batches past where the last
 // turn further down got to, from the first three's end again once one reaches
-// the tab's end or the oldest item asked about. A turn further down that's
-// refused starts the one after the next from the first three's end.
+// the tab's end or the oldest item asked about. A read that stops is asked for
+// again at the next lookup, once; a turn further down refused again keeps its
+// place, the next turn from the top (review 3's F1 and F2).
 const readPageListings = async (
     viewer: ViewerAccount,
     username: string,
@@ -725,7 +731,15 @@ const readPageListings = async (
     const now = Date.now()
     const user = username.toLowerCase()
     const state = await readPagesState(viewer)
-    const olderDue = !tried && !isFresh(state.olderTried || 0, OLDER_PAGES_MS, now)
+    // The last read of the older pages that nothing stopped, while it serves
+    const kept = state.older?.user === user && isFresh(state.older.t, OLDER_PAGES_MS, now) ? state.older : undefined
+    // Older reads stopped in a row since one read, for the person. After the
+    // first, they're asked for again at the next lookup while no read serves,
+    // as the logged-out view's are (requests.ts readPublicProfile's again), so
+    // one failed page is no refusal (review 3's F1).
+    const failedBefore = state.olderFailed?.user === user ? state.olderFailed.n : 0
+    const again = failedBefore === 1 && !kept
+    const olderDue = !tried && (again || !isFresh(state.olderTried || 0, OLDER_PAGES_MS, now))
     const olderToo = checksOlderToo(await readLocal(OLDER_TOO_KEY, false))
     const deeper = olderToo && state.deeper?.user === user ? state.deeper : undefined
     const { fetchHtml, refusal } = viewerPageFetcher(viewer)
@@ -835,6 +849,11 @@ const readPageListings = async (
     }
     const bandStopped = TABS.some(tab => bandOf(tab)?.walk.stopped)
     const bandRead = TABS.some(tab => bandOf(tab) && !bandOf(tab)!.walk.stopped)
+    // A turn from the top that stopped past its first page
+    const topStopped = (tab: Tab) => !bandOf(tab) && !!((tab === 'comments' ? comments : posts) as ProfileWalk).stopped
+    // Older reads stopped in a row for the person, this lookup's included
+    const failedRun = fresh ? 0 : askedOlder ? failedBefore + 1 : failedBefore
+    let after = state
     if (askedOlder || (olderDue && (state.beyond || state.deeper))) {
         const why = stopped.join('; ')
         if (askedOlder && why && why !== state.olderStopped) {
@@ -842,11 +861,13 @@ const readPageListings = async (
         } else if (askedOlder && !why && state.olderStopped) {
             dlog('feed', '[reveddit] second account: its older pages read again')
         }
-        await updatePagesState(viewer, s => {
+        const updated = await updatePagesState(viewer, s => {
             if (askedOlder) {
                 s.olderTried = now
                 if (why) s.olderStopped = why
                 else delete s.olderStopped
+                if (fresh) delete s.olderFailed
+                else s.olderFailed = { user, n: failedRun }
             }
             if (fresh) {
                 s.older = {
@@ -869,7 +890,8 @@ const readPageListings = async (
             else if (tops.length && !stopped.length) delete s.beyond
             // Further down every other turn, with the person's choice: where
             // each tab's next turn further down starts, and which tabs' next
-            // turn is from the top
+            // turn is from the top. Since when the turns down there have been
+            // refused stands only with them (review 3's F2).
             if (!olderToo) {
                 delete s.deeper
                 delete s.deeperRefused
@@ -878,7 +900,14 @@ const readPageListings = async (
             const next: NonNullable<ViewerPagesState['deeper']> = { user }
             const top: Tab[] = []
             for (const tab of TABS) {
-                if (bandOf(tab)) {
+                const band = bandOf(tab)
+                if (band?.walk.stopped) {
+                    // Stopped further down: its place kept, asked for again at
+                    // the next lookup the first time, else the next turn from
+                    // the top and the one after from there again
+                    next[tab] = band.from
+                    if (failedRun > 1) top.push(tab)
+                } else if (band) {
                     // Gone further down: the next turn from the top, and the
                     // one after on from where this one got to
                     top.push(tab)
@@ -887,23 +916,36 @@ const readPageListings = async (
                     // From the top: the turn after goes on from the place
                     // further down kept, or from where this one got to
                     next[tab] = (deeper?.top?.includes(tab) && deeper[tab]) || onward[tab]
+                } else if (topStopped(tab)) {
+                    // From the top, stopped: asked for again as it was
+                    if (deeper?.[tab]) next[tab] = deeper[tab]
+                    if (deeper?.top?.includes(tab)) top.push(tab)
                 }
             }
             if (top.length) next.top = top
-            if (next.comments || next.submitted) s.deeper = next
-            else delete s.deeper
-            if (bandStopped) s.deeperRefused = s.deeperRefused || now
-            else if (bandRead) delete s.deeperRefused
+            const refused = s.deeperRefused?.user === user ? s.deeperRefused : undefined
+            if (!next.comments && !next.submitted) {
+                // Nothing further down to go on to
+                delete s.deeper
+                delete s.deeperRefused
+            } else {
+                s.deeper = next
+                // Refused again once asked for again: counted from then
+                if (bandStopped && failedRun > 1) s.deeperRefused = refused || { user, t: now }
+                else if (bandRead || !refused) delete s.deeperRefused
+            }
         })
+        if (updated) after = updated
     }
     // Older pages unread this check, as the logged-out view counts them
     // (recordPaginationOutcome): an item asked about lies past the first page,
-    // and neither this check nor the last 10 minutes read them; or, checking
-    // older ones too, the last turn further down was refused
-    const kept = state.older?.user === user && isFresh(state.older.t, OLDER_PAGES_MS, now) ? state.older : undefined
-    const refusedDeeper = olderToo && (bandStopped || (!!state.deeperRefused && !bandRead))
+    // neither this check nor the last 10 minutes read them, and they were
+    // asked for again after the read that stopped first (review 3's F1); or,
+    // checking older ones too, the turns further down are refused for the
+    // person
+    const refusedDeeper = olderToo && after.deeperRefused?.user === user && !bandRead
     const needOlder = TABS.some(tab => below[tab])
-    await recordViewerPaginationOutcome(viewer, (needOlder && !fresh && !kept) || refusedDeeper)
+    await recordViewerPaginationOutcome(viewer, (needOlder && !fresh && !kept && failedRun > 1) || refusedDeeper)
     const listing = {
         items: new Map<string, any>([
             ...comments.items,
