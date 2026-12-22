@@ -1,4 +1,4 @@
-Reveddit real-time watches the posts and comments you make on reddit, plus any others you subscribe to, and tells you when one is removed, locked, reapproved or unlocked. If you turn it on, it also keeps a private copy of the posts and comments you read on new and old reddit, only in your browser, shows your saved copy in place of any that moderators or reddit remove later, and lists them by community. You can also watch people you choose and be told when their posts or comments are removed.
+Reveddit real-time watches the posts and comments you make on reddit, plus any others you follow, and tells you when one is removed, locked, reapproved or unlocked. If you turn it on, it also keeps a private copy of the posts and comments you read on new and old reddit, only in your browser, shows your saved copy in place of any that moderators or reddit remove later, and lists them by community. You can also watch people you choose and be told when their posts or comments are removed.
 
 Features:
 
@@ -14,7 +14,7 @@ Features:
 
 Upon installing the extension, it automatically watches the account you're logged in to reddit with. To monitor another account, create a separate browser profile, log into reddit as that account, and install the extension there.
 
-To monitor additional comments or posts, click the subscribe button beneath the item (a bell on new reddit), or right-click on a link and choose `reveddit subscribe`. Note that subscribing to a post does not subscribe to its comments, only the post itself.
+To follow other comments or posts, click the bell beneath the item on new reddit or `follow-rev` on old reddit, or right-click a link to it and choose `reveddit follow`. Following a post doesn't follow its comments, only the post itself.
 
 Reveddit real-time is developed independently and is not officially endorsed by or affiliated with reddit. Enhancements will be added as they are developed. You can support this work through a non-tax-deductible donation:
 

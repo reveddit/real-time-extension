@@ -17,7 +17,7 @@ To show Reddit users what moderators or Reddit removed: it notifies them about t
 
 HOST PERMISSIONS
 
-reddit.com: its background fetches reddit pages and JSON to check the user's own and subscribed posts and comments for removal: their listing and subscribed items with their login, their own items logged out or as their optional second account. Its content script shows removal status and subscribe buttons and, if turned on, keeps copies of posts and comments read, only in the browser, to show removed ones. To check one, it reads its page signed in if it can. Every six hours it reads and keeps the newest posts and comments of people the user watches, signed in. reveddit.com: its content script tells its pages the extension is installed, adds subscribe links and marks items seen. Those pages can ask it for a fixed list of public reddit paths, read with the user's login, and get the data, never the login. With copies on, they can ask which of the removed comments they show it kept, and get one's words on a click. It also downloads a settings file, and makes no requests to other sites.
+reddit.com: its background fetches reddit pages and JSON to check the user's own posts and comments, and ones they follow, for removal: with their login, and their own also logged out or as their optional second account. Its content script shows removal status and follow buttons and, if turned on, keeps copies of posts and comments read, only in the browser, to show removed ones. To check one, it reads its page signed in if it can. Every six hours it reads and keeps the newest posts and comments of people the user watches, signed in. reveddit.com: its content script tells its pages the extension is installed, adds follow links and marks items seen. Those pages can ask it for a fixed list of public reddit paths, read with the user's login, and get the data, never the login. With copies on, they can ask which of the removed comments they show it kept, and get one's words on a click. It also downloads a settings file, and makes no requests to other sites.
 
 
 COOKIES
@@ -55,7 +55,7 @@ Keeps user preferences, subscribed and watched usernames, subscribed content IDs
 
 CONTEXTMENUS
 
-Adds a "reveddit subscribe" item to the right-click menu on links to reddit and reveddit posts, comments and user profiles, so the user can monitor that post or comment for removal, or open a page asking whether to watch that person's posts and comments for removals.
+Adds two items to the right-click menu on links to reddit and reveddit. "reveddit follow", on links to posts and comments, has the extension check that post or comment for removal. "reveddit watch", on links to user profiles, opens a page asking whether to watch that person's posts and comments for removals.
 
 
 NOTIFICATIONS

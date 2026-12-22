@@ -31,7 +31,7 @@ interface IssueDraft {
 
 // What the log field says when the popup couldn't copy the log
 export const LOG_NOT_COPIED =
-    'The extension could not copy its log. In its options, press "copy log" under Diagnostics, ' +
+    'The extension could not copy its log. In its options, press "Copy the log" under Troubleshooting, ' +
     "then paste it here in place of this text. If GitHub says it's too long, keep only its last part."
 
 // Issue form fields fill from query parameters named by their ids
