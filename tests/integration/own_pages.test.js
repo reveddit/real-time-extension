@@ -1525,11 +1525,16 @@ describe("review 2's mediums", () => {
 
         it('read empty again 5 minutes on, takes them off then, not before', async () => {
             reddit.ownPosts = () => page(ownPage([], { route: 'profile_posts' }))
-            for (let m = 0; m <= 4; m++) {
-                await checkAt(T0 + m * MIN)
+            // The first check reads the post's own page in the hourly turn, as
+            // one the JSON gave marked removed (review 4's low 1), so the
+            // posts tab is read first at minute 1, and again at 6
+            const read = []
+            for (let m = 0; m <= 5; m++) {
+                if ((await checkAt(T0 + m * MIN)).includes('own:submitted')) read.push(m)
                 expect(listed(post)).toMatchObject(marks)
             }
-            await checkAt(T0 + 5 * MIN)
+            expect(read).toEqual([1])
+            expect(await checkAt(T0 + 6 * MIN)).toContain('own:submitted')
             expect(listed(post)).toBeUndefined()
             // The comments tab, read with its item, keeps its own
             expect(listed('t1_a')).toBeDefined()
@@ -1559,7 +1564,9 @@ describe("review 2's mediums", () => {
             reddit.ownPosts = () => page(ownPage([card()], { route: 'profile_posts' }))
             reddit.publicComments = thingIdEl('t1_c') + thingIdEl('t1_b') + thingIdEl('t1_a')
             const made = [await checkAt(T0), await checkAt(T0 + MIN)]
-            expect(made.map(ownOf)[1]).toEqual(['own:batch'])
+            // The posts tab waited a check for the post's own page, read in
+            // the hourly turn (review 4's low 1)
+            expect(made.map(ownOf)[1]).toEqual(['own:submitted', 'own:batch'])
             expect(remembered().items.map(item => item.name)).toEqual(['t1_c', 't1_b', 't1_a', post])
         })
     })
@@ -1878,8 +1885,8 @@ describe("review 3's findings on the person's own pages", () => {
     }
 
     // F3: an older batch that fails for itself is asked again 10 minutes on,
-    // and left after its fifth failure in a row; what the check reads after
-    // it goes on
+    // and after its fifth failure in a row hourly, then every 6 hours, its
+    // place kept (review 4's M2); what the check reads after it goes on
     describe("a list that starts empty, its comments tab's older batch failing for itself (F3)", () => {
         const names = Array.from({ length: 12 }, (_, i) => `t1_${(900 - i).toString(36)}`)
         const card = i => ownComment(names[i], { created: at(10 * (i + 1)) })
@@ -1925,13 +1932,15 @@ describe("review 3's findings on the person's own pages", () => {
             ['a challenge it never solves', () => page(CHALLENGE)],
             ['a 502', () => res(502, '')],
         ])(
-            "%s: asked again 10 minutes on, left after its fifth failure in a row, and the older post's hourly read tells its removal",
+            "%s: asked again 10 minutes on, then hourly after its fifth failure in a row, its place kept, and the older post's hourly read tells its removal",
             async (_, answer) => {
                 reddit.ownBatch = answer
                 const { batches, items } = await run(180)
-                expect(batches).toEqual([1, 11, 21, 31, 41])
-                expect(await logLines('next older batch failed 5 times in a row')).toHaveLength(1)
-                expect(state().comments).not.toHaveProperty('more')
+                expect(batches).toEqual([1, 11, 21, 31, 41, 101, 161])
+                expect(await logLines('next older batch failed 5 times in a row')).toEqual([
+                    expect.stringContaining("it's asked for again hourly, then every 6 hours"),
+                ])
+                expect(state().comments.more).toMatchObject({ fails: 7, failedAt: around(T0 + 161 * MIN) })
                 // Its hourly read at 61 finds the removal, which its count's
                 // read of its own page confirms at 62
                 expect(items).toEqual([1, 61, 62, 121])
@@ -2003,8 +2012,9 @@ describe("review 3's findings on the person's own pages", () => {
                 await checkAt(T0 + m * MIN)
                 expect(ownAddresses()).toBeLessThanOrEqual(2)
             }
-            // A turn each, the posts tab's to its end at 90, and the comments
-            // tab's left after its fifth failure at 120
+            // A turn each, the posts tab's to its end at 90, which ends its
+            // place, and the comments tab's fifth failure at 120, which
+            // keeps it, to be asked for again an hour on
             expect(turns).toEqual([
                 [15, 'comments'],
                 [30, 'posts'],
@@ -2020,7 +2030,8 @@ describe("review 3's findings on the person's own pages", () => {
                     .items.filter(item => item.name.startsWith('t3_'))
                     .map(item => item.name),
             ).toEqual(posts)
-            expect(state().comments).not.toHaveProperty('more')
+            expect(state().submitted).not.toHaveProperty('more')
+            expect(state().comments.more).toMatchObject({ fails: 5, failedAt: around(T0 + 120 * MIN) })
         }, 30000)
 
         it('a batch read signed out stops the reads after it in its check, as before', async () => {
@@ -2032,6 +2043,89 @@ describe("review 3's findings on the person's own pages", () => {
             expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:batch'])
             // Asked again at the next check: it wasn't the batch's own failure
             expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:batch'])
+        })
+
+        // Review 4's M2: whatever the failure, its place is kept and asked for
+        // again less often, and the list fills once it answers
+        // The batch after a card: the next card, and where more follow
+        const nextBatch = url => {
+            const after = Buffer.from(
+                decodeURIComponent(new URL(url).searchParams.get('after') || ''),
+                'base64',
+            ).toString()
+            const i = names.indexOf(after) + 1
+            if (i <= 0 || i >= names.length) return page('<faceplate-batch></faceplate-batch>')
+            return page(
+                `<faceplate-batch>${card(i)}` +
+                    (i + 1 < names.length
+                        ? `<faceplate-partial slot="load-after" src="/svc/x?after=${encodeURIComponent(b64(names[i]))}"></faceplate-partial>`
+                        : '') +
+                    '</faceplate-batch>',
+            )
+        }
+        const comments = () =>
+            remembered()
+                .items.filter(item => item.name.startsWith('t1_'))
+                .map(item => item.name)
+        const NO_ANSWER = () => Promise.reject(new TypeError('Failed to fetch'))
+
+        it('no answer from minute 1 to 50: asked again at 101, and the list fills once it answers (review 4’s M2)', async () => {
+            reddit.ownBatch = url => (Date.now() < T0 + 50 * MIN ? NO_ANSWER() : nextBatch(url))
+            const { batches } = await run(130)
+            expect(batches.slice(0, 6)).toEqual([1, 11, 21, 31, 41, 101])
+            // Its tab's end read, its place goes: that's the answer about it
+            expect(comments()).toEqual(names)
+            expect(state().comments).not.toHaveProperty('more')
+            expect(state().failed).toBe(0)
+        })
+
+        it.each([
+            ['no answer', NO_ANSWER],
+            ['a 503', () => res(503, '')],
+            ['a block page', () => blockPage()],
+            ['a challenge it never solves', () => page(CHALLENGE)],
+            ['a page it can’t read', () => page('<html><body>a page</body></html>')],
+        ])(
+            '%s for 13 hours: its place kept, asked again 10 minutes on, then hourly, then every 6 hours, and read once it answers (review 4’s M2)',
+            async (_, answer) => {
+                __getSyncStorage().options.interval = 5
+                const until = T0 + 13 * 60 * MIN
+                reddit.ownBatch = url => (Date.now() < until ? answer() : nextBatch(url))
+                const tries = []
+                for (let m = 0; m <= 20 * 60; m += 5) {
+                    if (ownOf(await checkAt(T0 + m * MIN)).includes('own:batch')) tries.push(m)
+                    if (m > 0 && Date.now() < until) expect(state().comments.more).toBeDefined()
+                    expect(ownAddresses()).toBeLessThanOrEqual(2)
+                }
+                // 5 tries 10 minutes apart, then 6 an hour apart, then 6 hours
+                // on, the first once it answers
+                expect(tries.slice(0, 13)).toEqual([5, 15, 25, 35, 45, 105, 165, 225, 285, 345, 405, 765, 1125])
+                expect(comments()).toEqual(names)
+                expect(state().comments).not.toHaveProperty('more')
+                expect(state().failed).toBe(0)
+                expect(await logLines('next older batch failed')).toHaveLength(1)
+            },
+            30000,
+        )
+
+        it.each([
+            ['a 429', () => res(429, '')],
+            [
+                'a login wall',
+                () => ({
+                    ...page('<html>log in</html>'),
+                    redirected: true,
+                    url: 'https://www.reddit.com/login/?dest=x',
+                }),
+            ],
+        ])('%s for 2 hours: its place kept, and read once it answers (review 4’s M2)', async (_, answer) => {
+            reddit.ownBatch = url => (Date.now() < T0 + 120 * MIN ? answer() : nextBatch(url))
+            for (let m = 0; m < 120; m++) {
+                await checkAt(T0 + m * MIN)
+                if (m > 0) expect(state().comments.more).toBeDefined()
+            }
+            for (let m = 120; m <= 150; m++) await checkAt(T0 + m * MIN)
+            expect(comments()).toEqual(names)
         })
     })
 
@@ -2116,6 +2210,197 @@ describe("review 3's findings on the person's own pages", () => {
             await run(11)
             expect(changes()).toEqual([['t1_zz', REMOVED]])
         })
+
+        it('block pages from 5 h 50 to 8 h 25, checks 15 minutes apart: the warning at the fifth refused read, gone at the first read after (review 4’s M3)', async () => {
+            __getSyncStorage().options.interval = 15
+            const refusing = () => Date.now() >= T0 + 350 * MIN && Date.now() < T0 + 505 * MIN
+            reddit.publicItem = () => (refusing() ? blockPage() : res(200, NSFW_GATE))
+            const reads = []
+            const streak = []
+            const warned = []
+            for (let m = 0; m <= 600; m += 15) {
+                if (publicOf(await checkAt(T0 + m * MIN)).includes('public:item')) {
+                    reads.push(m)
+                    streak.push(local().absent_verify_consecutive_failures)
+                }
+                if (local().error_status === 'absent_verify_unavailable') warned.push(m)
+            }
+            // The gate at 0, kept 6 hours; then each refused read counted, half
+            // an hour apart, and the gate again once Reddit answers
+            expect(reads).toEqual([0, 360, 390, 420, 450, 480, 510])
+            expect(streak).toEqual([undefined, 1, 2, 3, 4, 5, undefined])
+            expect(warned).toEqual([480, 495])
+            expect(changes()).toEqual([])
+        }, 30000)
+    })
+
+    // Review 4's M4 and M3, signed out: the same comment with nothing from
+    // r/nsfwx on the list tagged NSFW, so no hint, as for most who comment
+    // there once the JSON is gone. Its own page loads and says nothing twice
+    // in a row, and from then its verdict is gated, as a hinted one's.
+    describe('a new comment in r/nsfwx with nothing on the list tagged NSFW, behind the over-18 gate signed out (review 4’s M4)', () => {
+        // Made up, as F4's
+        const NSFW_GATE =
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+        // The challenge a page solves once and never gets past, as F3's
+        const CHALLENGE_PAGE =
+            '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
+            '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
+        const ZZ = 't1_zz'
+        // Another comment, in r/pics, which its author may delete
+        const X = 't1_x1'
+        let withX
+        beforeEach(() => {
+            withX = false
+            local()[LIST] = { id: ID, items: [kept('t1_a')] }
+            local().items_u_alice = { t1_a: record('t1_a') }
+            reddit.ownComments = () =>
+                page(
+                    ownPage([
+                        ownComment(ZZ, { created: at(3), subreddit: 'nsfwx', post: 't3_def456' }),
+                        ...(withX ? [ownComment(X, { created: at(30) })] : []),
+                        ownComment('t1_a'),
+                    ]),
+                )
+            reddit.publicComments = thingIdEl('t1_a')
+            reddit.publicItem = () => res(200, NSFW_GATE)
+        })
+        const run = async (minutes, interval = 1) => {
+            const reads = []
+            const warnings = []
+            for (let m = 0; m < minutes; m += interval) {
+                const made = await checkAt(T0 + m * MIN)
+                if (publicOf(made).includes('public:item')) reads.push(m)
+                warnings.push([m, local().error_status])
+            }
+            return { reads, warned: warnings.filter(([, w]) => w).map(([m]) => m) }
+        }
+        const verdict = () => local().www_absent_item_verdicts?.[ZZ]
+
+        it.each([
+            ['default settings', 1, false],
+            ['every check chosen', 1, true],
+            ['checks 15 minutes apart', 15, false],
+        ])(
+            '%s, 7 hours: its own page read twice half an hour apart, then after 6 hours, and no warning',
+            async (_, interval, every) => {
+                __getSyncStorage().options.interval = interval
+                if (every) local().own_pages_every_check = true
+                const { reads, warned } = await run(7 * 60, interval)
+                expect(reads).toEqual([0, 30, 390])
+                expect(warned).toEqual([])
+                expect(verdict()).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+                // The first read counted, as any page that says nothing; the
+                // second, gated, ends the count, as nothing else is left
+                expect(local().absent_verify_consecutive_failures).toBeUndefined()
+                expect(changes()).toEqual([])
+            },
+            30000,
+        )
+
+        it('a page that shows its thread without it still tells its removal', async () => {
+            reddit.publicItem = () => res(200, commentsPage('', ZZ))
+            await run(11)
+            expect(changes()).toEqual([[ZZ, REMOVED]])
+        })
+
+        it('a page that shows it between two that say nothing starts the two again', async () => {
+            reddit.publicItem = () =>
+                Date.now() >= T0 + 30 * MIN && Date.now() < T0 + 31 * MIN
+                    ? res(200, commentsPage(commentEl(ZZ, USER), ZZ))
+                    : res(200, NSFW_GATE)
+            // Live at 30, read again 10 minutes on, as a young comment is
+            const { reads } = await run(75)
+            expect(reads).toEqual([0, 30, 40, 70])
+            expect(verdict()).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+        })
+
+        it.each([
+            ['a block page', () => blockPage(), 60],
+            ['a challenge it never solves', () => page(CHALLENGE_PAGE), 60],
+            // Which rests the pages an hour (www-fetcher.ts LOGIN_WALL_REST_MS)
+            [
+                'a login wall',
+                () => ({
+                    ...page('<html>log in</html>'),
+                    redirected: true,
+                    url: 'https://www.reddit.com/login/?dest=x',
+                }),
+                90,
+            ],
+            ['a 502', () => res(502, ''), 60],
+            ['no answer', () => Promise.reject(new TypeError('Failed to fetch')), 60],
+        ])(
+            '%s between two loads of the gate: no count toward the two',
+            async (_, refusal, second) => {
+                __getSyncStorage().options.interval = 15
+                reddit.publicItem = () =>
+                    Date.now() >= T0 + 30 * MIN && Date.now() < T0 + 45 * MIN ? refusal() : res(200, NSFW_GATE)
+                const { reads, warned } = await run(second + 6 * 60 + 15, 15)
+                // The gate at 0, the refusal at 30, the gate again, which makes
+                // two, and then 6 hours on
+                expect(reads).toEqual([0, 30, second, second + 360])
+                expect(warned).toEqual([])
+                expect(verdict()).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+                expect(local().absent_verify_consecutive_failures).toBeUndefined()
+            },
+            30000,
+        )
+
+        it('the refused read between counts toward the warning', async () => {
+            __getSyncStorage().options.interval = 15
+            reddit.publicItem = () =>
+                Date.now() >= T0 + 30 * MIN && Date.now() < T0 + 45 * MIN ? blockPage() : res(200, NSFW_GATE)
+            await checkAt(T0)
+            expect(local().absent_verify_consecutive_failures).toBe(1)
+            await checkAt(T0 + 30 * MIN)
+            expect(local().absent_verify_consecutive_failures).toBe(2)
+            expect(verdict()).toMatchObject({ v: 'unknown', q: 1 })
+            expect(verdict()).not.toHaveProperty('h')
+            await checkAt(T0 + 60 * MIN)
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
+        })
+
+        it("with the remote option absentUnverifiedIsUnknown on, a thread without it isn't nothing: read every half hour, and the warning at the fifth", async () => {
+            local()[NEWS_CACHE_KEY] = {
+                feed: { options: { mechanisms: { absentUnverifiedIsUnknown: 'on' } } },
+                lastFetched: T0,
+            }
+            __getSyncStorage().options.interval = 15
+            reddit.publicItem = () => res(200, commentsPage('', ZZ))
+            const { reads, warned } = await run(150, 15)
+            expect(reads).toEqual([0, 30, 60, 90, 120])
+            expect(warned[0]).toBe(120)
+            expect(verdict()).not.toHaveProperty('h')
+            expect(changes()).toEqual([])
+        }, 30000)
+
+        it('block pages once its gated verdict runs out, checks 15 minutes apart: the warning at the fifth refused read, gone at the first read after (review 4’s M3)', async () => {
+            __getSyncStorage().options.interval = 15
+            const refusing = () => Date.now() >= T0 + 380 * MIN && Date.now() < T0 + 535 * MIN
+            reddit.publicItem = () => (refusing() ? blockPage() : res(200, NSFW_GATE))
+            const { reads, warned } = await run(10 * 60, 15)
+            expect(reads).toEqual([0, 30, 390, 420, 450, 480, 510, 540])
+            expect(warned).toEqual([510, 525])
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
+        }, 30000)
+
+        it("another comment's reads refused till the warning, then deleted by its author: the warning goes at the next check, its gated verdict all that's left (review 4’s M3)", async () => {
+            __getSyncStorage().options.interval = 15
+            withX = true
+            reddit.publicItem = url => (url.includes('/x1') ? blockPage() : res(200, NSFW_GATE))
+            const { warned } = await run(135, 15)
+            expect(warned).toEqual([120])
+            expect(local().absent_verify_consecutive_failures).toBe(5)
+            expect(verdict()).toMatchObject({ h: 1 })
+            // Gone from the tab
+            withX = false
+            await checkAt(T0 + 135 * MIN)
+            expect(remembered().items.map(item => item.name)).not.toContain(X)
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
+            expect(local().error_status).toBeUndefined()
+        }, 30000)
     })
 
     // The shadowban answer: an empty profile signed out, and a comment read
@@ -2200,6 +2485,79 @@ describe("review 3's findings on the person's own pages", () => {
         })
     })
 
+    // Review 4's M1: a comment whose removal is being counted when the profile
+    // turns empty to others keeps its cached verdict, so the shadowban answer
+    // reads its own page once in the verdict's 2 hours, not at every check
+    describe('a removal being counted as the profile turns empty to others (review 4’s M1)', () => {
+        const A = 't1_c1'
+        const B = 't1_c2'
+        const who = url => (url.includes(`/${A.slice(3)}`) ? A : url.includes(`/${B.slice(3)}`) ? B : '')
+        // A, removed by a moderator before the first check: its thread signed
+        // out without it. B public until the check at emptyAt, then deleted by
+        // its author, so the profile signed out is in its empty state.
+        const run = async ({ minutes, emptyAt = 1 }) => {
+            local()[LIST] = { id: ID, items: [kept(B, { fromPage: true }), kept(A, { fromPage: true })] }
+            local().items_u_alice = { [A]: record(A), [B]: record(B) }
+            __getSyncStorage().approved_u_alice = Object.fromEntries(
+                [A, B].map(id => [id, { c: Math.floor(CREATED / 1000), u: false, p: 't3_abc123' }]),
+            )
+            let gone = false
+            reddit.ownComments = () => page(ownPage(gone ? [ownComment(A)] : [ownComment(B), ownComment(A)]))
+            reddit.ownItem = url =>
+                page(who(url) === A ? commentsPage(commentEl(A, USER), A) : commentsPage(commentEl(B, '[deleted]'), B))
+            reddit.publicItem = url =>
+                who(url) === A
+                    ? res(200, commentsPage('', A))
+                    : res(200, gone ? commentsPage('', B) : commentsPage(commentEl(B, USER), B))
+            const readA = []
+            const warned = []
+            for (const m of minutes) {
+                gone = m >= emptyAt
+                reddit.publicComments = gone ? emptyStatePage('comments') : thingIdEl(B)
+                await checkAt(T0 + m * MIN)
+                const items = globalThis.fetch.mock.calls.filter(([url, init]) => kindOf(url, init) === 'public:item')
+                if (items.some(([url]) => who(String(url)) === A)) readA.push(m)
+                if (local().error_status === 'profile_publicly_empty') warned.push(m)
+            }
+            return { readA, warned }
+        }
+        const upTo = last => Array.from({ length: last + 1 }, (_, m) => m)
+
+        it('read once, its cached removal then giving the warning at every check, and read again 2 hours on', async () => {
+            const { readA, warned } = await run({ minutes: [...upTo(30), 119, 121, 122] })
+            // Read at the first check, which starts its count; from the next,
+            // the profile empty, its cached 'removed' gives the shadowban
+            // answer with no read, until the verdict's 2 hours are up
+            expect(readA).toEqual([0, 121])
+            expect(warned).toEqual([...upTo(30).slice(1), 119, 121, 122])
+            // Alerts paused while the warning is up, as for any empty profile
+            expect(local().items_u_alice[A].r).toBe(1)
+            expect(changes()).toEqual([])
+        })
+
+        it('checks 15 minutes apart: read at the first check, then 2 hours on', async () => {
+            __getSyncStorage().options.interval = 15
+            const { readA, warned } = await run({ minutes: upTo(12).map(k => k * 15), emptyAt: 15 })
+            expect(readA).toEqual([0, 120])
+            expect(warned).toEqual(
+                upTo(12)
+                    .slice(1)
+                    .map(k => k * 15),
+            )
+            expect(changes()).toEqual([])
+        })
+
+        it('while the profile shows others the comment that is left, its removal is read at each check and told, as before', async () => {
+            const { readA, warned } = await run({ minutes: upTo(10), emptyAt: Infinity })
+            // A read at each check of its count, 3 to 5 of them, then told
+            expect(readA).toEqual(upTo(readA.length - 1))
+            expect(readA.length).toBeGreaterThanOrEqual(3)
+            expect(readA.length).toBeLessThanOrEqual(5)
+            expect(warned).toEqual([])
+            expect(changes()).toEqual([[A, REMOVED]])
+        })
+    })
+
     // F5: a post marked removed on the pages goes first in the hourly turn of
     // posts' own pages, whatever its age, so its approval is told once its
     // card is off the first page
@@ -2221,18 +2579,21 @@ describe("review 3's findings on the person's own pages", () => {
         const idOf = url => 't3_' + (/comments\/([a-z0-9]+)\//.exec(url) || [])[1]
         let approveAt
         let olderPosts
+        // Older posts removed for good, marked on the list (review 4's M5)
+        let removedPosts
         const held = () => Date.now() < approveAt
         beforeEach(() => {
             approveAt = Infinity
             olderPosts = []
+            removedPosts = []
             local()[LIST] = { id: ID, items: [kept('t1_a')] }
             // The posts tab: the newest 3 posted so far, and a cursor where more follow
             const cardOf = id =>
-                olderPosts.includes(id)
-                    ? ownPost(id, { created: T0 - 3 * 86400 * 1000 })
+                olderPosts.includes(id) || removedPosts.includes(id)
+                    ? ownPost(id, { created: T0 - 3 * 86400 * 1000, removed: removedPosts.includes(id) })
                     : ownPost(id, { created: postedAt[id], removed: id === P && held() })
             const posted = () => [...NEW].reverse().filter(id => Date.now() >= postedAt[id])
-            const all = () => [...posted(), P, ...olderPosts]
+            const all = () => [...posted(), P, ...removedPosts, ...olderPosts]
             reddit.ownPosts = () => {
                 const first = all().slice(0, 3)
                 return page(
@@ -2256,7 +2617,10 @@ describe("review 3's findings on the person's own pages", () => {
                 configurable: true,
             })
             reddit.publicItem = url => livePost(idOf(url))
-            reddit.ownItem = url => (idOf(url) === P && held() ? heldPost(P) : livePost(idOf(url)))
+            reddit.ownItem = url =>
+                (idOf(url) === P && held()) || removedPosts.includes(idOf(url))
+                    ? heldPost(idOf(url))
+                    : livePost(idOf(url))
         })
         const run = async checks => {
             const items = []
@@ -2317,6 +2681,66 @@ describe("review 3's findings on the person's own pages", () => {
                 expect(items[i][0] - items[i - 1][0]).toBeGreaterThanOrEqual(60)
                 expect(items[i][0] - items[i - 1][0]).toBeLessThanOrEqual(61)
             }
+        })
+
+        it.each([3, 8])(
+            '%i older posts removed for good, marked on the list: they take the older posts’ turn, and the approval at minute 60 is told at the marked turn after (review 4’s M5)',
+            async k => {
+                removedPosts = Array.from({ length: k }, (_, i) => `t3_${(1000000 - i).toString(36)}`)
+                const created = Math.floor((T0 - 3 * 86400 * 1000) / 1000)
+                local()[LIST].items.push(
+                    ...removedPosts.map(name =>
+                        kept(name, {
+                            created_utc: created,
+                            permalink: `/r/pics/comments/${name.slice(3)}/a_title/`,
+                            fromPage: true,
+                            is_robot_indexable: false,
+                            cardMark: true,
+                        }),
+                    ),
+                )
+                // Their removals told long ago
+                for (const name of removedPosts) {
+                    local().items_u_alice[name] = { t: 'A post', o: 1, c: created, n: 0, r: 0, s: 'pics' }
+                }
+                __getSyncStorage().removed_u_alice = Object.fromEntries(
+                    removedPosts.map(name => [name, { c: created, u: false }]),
+                )
+                approveAt = T0 + 60 * MIN
+                const items = await run(130)
+                // The first removed for good at 0, in the older posts' turn;
+                // the held post, marked at 1, at 60 in the marked turn, which
+                // finds it approved; and the next removed for good at 120
+                expect(items).toEqual([
+                    [0, removedPosts[0]],
+                    [60, P],
+                    [120, removedPosts[1]],
+                ])
+                expect(changes()).toEqual([
+                    [P, REMOVED],
+                    [P, APPROVED],
+                ])
+            },
+            30000,
+        )
+
+        it('a post the JSON listed, held when it stopped answering, approved once off the first page: told at the hourly read after (review 4’s low 1)', async () => {
+            // On the list from the JSON's last answer, so not first read on the pages
+            local()[LIST].items.unshift(
+                kept(P, { created_utc: Math.floor(postedAt[P] / 1000), permalink: '/r/pics/comments/p100/a_title/' }),
+            )
+            approveAt = T0 + 60 * MIN
+            const items = await run(75)
+            expect(listed(P)).not.toHaveProperty('fromPage')
+            expect(items).toEqual([
+                [1, P],
+                [61, P],
+            ])
+            expect(changes()).toEqual([
+                [P, REMOVED],
+                [P, APPROVED],
+            ])
+            expect(told()).toEqual(['Your post in r/pics was removed.', 'Your post in r/pics was reapproved.'])
         })
     })
 })

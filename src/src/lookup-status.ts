@@ -213,7 +213,9 @@ export const absentLiveTtl = (createdUtc: number | undefined, nowMs: number): nu
 // is invisible: removals in profile-hidden subs simply stop being detected.
 // Mirrors recordWwwDetectOutcome; any fresh definitive verdict from a page
 // fetch resets the streak.
-// Cycles that fetch nothing (all verdicts cached) are neutral.
+// Cycles that fetch nothing (all verdicts cached) are neutral, but for one
+// whose items are all decided or gated, which resets it (page-verify.ts,
+// review 4's M3).
 export const ABSENT_VERIFY_UNAVAILABLE = 'absent_verify_unavailable'
 
 const ABSENT_VERIFY_FAILURES_KEY = 'absent_verify_consecutive_failures'

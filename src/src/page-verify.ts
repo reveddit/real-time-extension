@@ -241,8 +241,11 @@ const ABSENT_VERDICT_UNKNOWN_TTL_MS = 30 * 60 * 1000
 // A comment in a community with NSFW threads on the list whose own page read
 // and said nothing (h), likely Reddit's over-18 gate, which a signed-out read
 // never passes: read again only after 6 hours, and no failure of the channel
-// (review 3's F4)
-const ABSENT_VERDICT_GATED_TTL_MS = 6 * 3600 * 1000
+// (review 3's F4). The same for any comment of unknown class whose own page
+// loaded and said nothing at two reads in a row, as the gate's does at every
+// read, whatever its community (review 4's M4): a comment no page shows gets
+// no warning then, which the owner accepted (12-20).
+export const ABSENT_VERDICT_GATED_TTL_MS = 6 * 3600 * 1000
 
 const ABSENT_VERDICT_CACHE_MAX = 200
 
@@ -270,8 +273,12 @@ interface AbsentVerdictEntry {
     // POST_CLASSIFIER, for a post
     k?: number
     // an 'unknown' read from a page of a comment in a community with NSFW
-    // threads (ABSENT_VERDICT_GATED_TTL_MS)
+    // threads, or of one whose page twice in a row loaded and said nothing
+    // (ABSENT_VERDICT_GATED_TTL_MS)
     h?: 1
+    // reads in a row, up to 2, that loaded a class-unknown comment's own page
+    // and said nothing of it; a read that failed leaves the count as it was
+    q?: number
 }
 
 // Remote gate for the whole feed-absent verification path. Default: enabled
@@ -389,37 +396,47 @@ export const fetchAndClassifyItemPage = async (
     return verdict
 }
 
+// profileEmpty: the profile reads empty to others this check. A removal being
+// counted then keeps its cached verdict, as the shadowban answer it gives
+// (requests.ts) holds the count where it is: its page is read once in the
+// verdict's life, not at every check (review 4's M1).
 export const verifyFeedAbsentItems = async (
     ids: string[],
     authItemsMeta: AuthItemsMeta,
     fetchHtml: FetchHtml,
     mayRead: () => boolean = () => true,
     restBegan = 0,
+    profileEmpty = false,
 ): Promise<Record<string, PostPageStatus>> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
     const verdicts: Record<string, PostPageStatus> = {}
     const toFetch: string[] = []
     let recentUnknownSkipped = 0
+    // Items whose verdict is gated (h): kept, or read this cycle
+    let gatedItems = 0
     for (const id of ids) {
         const cached = cache[id]
         const meta = authItemsMeta[id]
         if (
             cached &&
             !isStalePostVerdict(id, cached) &&
-            !isConfirmingRemoval(cached, meta) &&
+            !(isConfirmingRemoval(cached, meta) && !profileEmpty) &&
             !isLiveFromBeforeRemoval(cached, meta, restBegan)
         ) {
+            const gated = !!cached.h && !!meta?.class_unknown
             const ttl =
                 cached.v === 'live'
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
                     : cached.v === 'removed'
                       ? ABSENT_VERDICT_ADVERSE_TTL_MS
-                      : cached.h && meta?.nsfw_community
+                      : gated
                         ? ABSENT_VERDICT_GATED_TTL_MS
                         : ABSENT_VERDICT_UNKNOWN_TTL_MS
             if (isFresh(cached.t, ttl, nowMs)) {
-                if (cached.v === 'unknown') {
+                if (cached.v === 'unknown' && gated) {
+                    gatedItems++
+                } else if (cached.v === 'unknown') {
                     // Recently confirmed unreadable — pace instead of retrying
                     // every cycle. Stays out of `verdicts` (callers treat it as
                     // unresolved, fail-open).
@@ -439,8 +456,8 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
-    // Reads that say how the channel does: not a page that said nothing of a
-    // comment that may be behind the over-18 gate
+    // Reads that say how the channel does: not a gated one, a page that said
+    // nothing of a comment that may be behind the over-18 gate
     let counted = 0
     for (const id of toFetch) {
         if (fetched >= budget.maxPerCycle || !mayRead()) {
@@ -450,12 +467,25 @@ export const verifyFeedAbsentItems = async (
             await new Promise(r => setTimeout(r, budget.delayMs))
         }
         fetched++
+        const blanks = cache[id]?.q || 0
         try {
             const verdict = await fetchAndClassifyItemPage(id, authItemsMeta[id] || {}, fetchHtml, scaffoldAbsence)
             dlog('verify', `[reveddit] absent item verdict ${id}: ${verdict}`)
-            const gated = verdict === 'unknown' && !!authItemsMeta[id]?.nsfw_community
-            cache[id] = { v: verdict, t: nowMs, ...classifierMark(id), ...(gated && { h: 1 as const }) }
-            if (!gated) counted++
+            // A class-unknown comment's own page loaded and said nothing (a
+            // read that fails throws). The remote option's thread without the
+            // comment isn't nothing, though it reads 'unknown' too.
+            const blank = verdict === 'unknown' && !!authItemsMeta[id]?.class_unknown && scaffoldAbsence === 'removed'
+            const q = blank ? Math.min(2, blanks + 1) : 0
+            const gated = verdict === 'unknown' && (!!authItemsMeta[id]?.nsfw_community || q >= 2)
+            cache[id] = {
+                v: verdict,
+                t: nowMs,
+                ...classifierMark(id),
+                ...(gated && { h: 1 as const }),
+                ...(q > 0 && { q }),
+            }
+            if (gated) gatedItems++
+            else counted++
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
                 freshDefinitive++
@@ -465,7 +495,7 @@ export const verifyFeedAbsentItems = async (
             dlog('verify', `[reveddit] absent item verification failed ${id}:`, String(err?.message || err))
             // Paced like an unreadable page. A wall on every route (the
             // captcha, the block page) must not be retried every cycle.
-            cache[id] = { v: 'unknown', t: nowMs, ...classifierMark(id) }
+            cache[id] = { v: 'unknown', t: nowMs, ...classifierMark(id), ...(blanks > 0 && { q: blanks }) }
             // One hit an item: a 429 on its partial has already started the
             // backoff, and two would double the wait
             if (!(await isRateLimitedNow())) {
@@ -487,6 +517,11 @@ export const verifyFeedAbsentItems = async (
     }
     if (counted > 0) {
         await recordAbsentVerifyOutcome(freshDefinitive > 0)
+    } else if (gatedItems > 0 && gatedItems + Object.keys(verdicts).length === ids.length) {
+        // Every item decided or gated: as with nothing absent (requests.ts),
+        // nothing is left to warn about, so a streak of failed reads ends once
+        // Reddit answers again, though only gated items are absent (review 4's M3)
+        await recordAbsentVerifyOutcome(true)
     }
     if (fetched > 0) {
         const entries = Object.entries(cache).sort((a, b) => b[1].t - a[1].t)

@@ -1,0 +1,256 @@
+// Whole checks while Reddit refuses the person's list as JSON, so it's read on
+// their own profile pages (own-pages.ts), with the logged-out view checking
+// their items, or a second account on its own pages while its JSON rests
+// (viewer-lookup.ts): the fake Reddit the rules on the JSON backup run on
+// (rule_backup_*.test.js), in the shape of own_pages.test.js's and
+// viewer_pages.test.js's, whose tests go further into each. Every page is made
+// up, in the shape of the saves of 12-19 (tests/reddit-markup.js). Import
+// chrome-api.js first, as for any source import.
+
+import { vi, expect } from 'vitest'
+import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from './webextension-polyfill.js'
+import { json, res, blockPage } from './responses.js'
+import { cookie, fill, cookiesApi } from './cookies.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl } from './public-profile.js'
+import { checkForChanges } from '../../src/src/monitoring'
+import { getUserInit } from '../../src/src/storage'
+import { viewerCheckedLast, viewerRestingFor } from '../../src/src/lookup-status'
+import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
+import { _viewerTiming } from '../../src/src/viewer-lookup'
+import { _wwwRouteTiming } from '../../src/src/www-fetcher'
+import { _viewerFetchState, toStoredCookie, VIEWER_KEY } from '../../src/src/viewer'
+import { clearDiagLog } from '../../src/src/diaglog'
+import { CAPABILITY_REST_KEY } from '../../src/src/news'
+import { OWN_LIST_REFUSALS_KEY, ownListKey } from '../../src/src/own-pages'
+import { profileBatch, profileComment, profileFeed } from '../reddit-markup.js'
+
+export const USER = 'alice'
+const USER_ID = 't2_alice1'
+const VIEWER = 'bob'
+const VIEWER_ID = 't2_bob1'
+const TOKEN = 'cd'.repeat(16)
+export const MIN = 60 * 1000
+export const DAY = 24 * 60 * MIN
+const iso = ms => new Date(ms).toISOString().replace('Z', '000+0000')
+const b64 = s => Buffer.from(s).toString('base64')
+
+// Reddit's over-18 gate on an NSFW comment's own page, made up as
+// own_pages.test.js's: no save shows one
+export const NSFW_GATE =
+    '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+    '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+
+// Each request, by who makes it, as own_pages.test.js and viewer_pages.test.js
+// tell them apart: the person's login (own), signed out (public), or the
+// second account (viewer)
+export const kindOf = (url, init) => {
+    const { hostname, pathname } = new URL(url)
+    if (!hostname.endsWith('reddit.com')) return 'other'
+    const viewer = url.includes('rv_viewer=')
+    if (pathname === '/api/me.json') return viewer ? 'viewer:me' : 'login'
+    if (viewer && pathname.endsWith('.json')) return 'viewer:json'
+    if (pathname === '/user/me.json') return 'json'
+    const who = viewer ? 'viewer' : init?.credentials === 'include' ? 'own' : 'public'
+    if (pathname === `/user/${USER}/comments/`) return `${who}:comments`
+    if (pathname === `/user/${USER}/submitted/`) return `${who}:submitted`
+    if (pathname.startsWith('/user/reddit/')) return `${who}:control`
+    if (pathname.startsWith('/svc/shreddit/profiles/')) return `${who}:batch`
+    return `${who}:item`
+}
+
+const page = html => res(200, html, 'text/html; charset=utf-8')
+// A tab's page as a login reads it: its frame names its reader. after: the
+// id its next batch starts after.
+const tabPage = (cards, { reader, name, after, route = 'profile_comments' }) =>
+    `<!DOCTYPE html><html lang="en"><head><title>u/${USER}</title></head><body>` +
+    `<shreddit-app routeName="${route}" user-logged-in="true" logged-in-user-id="${reader}">` +
+    `<shreddit-app-attrs logged-in-username="${name}"></shreddit-app-attrs>` +
+    (cards.length
+        ? profileFeed(cards, { ...(after && { after: encodeURIComponent(b64(after)) }) })
+        : '<shreddit-feed><div id="empty-feed-content">nothing yet</div></shreddit-feed>') +
+    `</shreddit-app></body></html>`
+const forbidden = () => json(403, { message: 'Forbidden', error: 403 })
+
+// The run's state: its clock, the person's comments, and what Reddit refuses
+let T0 = Date.UTC(2027, 2, 1, 12, 0, 0)
+let comments = []
+let older = []
+let refusing = () => false
+
+// A comment of the person's, made at created: in r/pics on post abc123 unless
+// told another, shown on the profile to others (shown) or not, and its own
+// page: 'live' shows it in its thread, 'gate' is the over-18 gate
+export const commentOf = (
+    id,
+    created,
+    { subreddit = 'pics', post = 't3_abc123', shown = true, own = 'live' } = {},
+) => ({
+    id,
+    subreddit,
+    post,
+    created,
+    shown,
+    own,
+})
+const cardOf = (c, reader) =>
+    profileComment(c.id, {
+        author: USER,
+        authorId: USER_ID,
+        reader,
+        created: iso(c.created),
+        subreddit: c.subreddit,
+        post: c.post,
+    })
+const itemPage = url => {
+    const c = [...comments, ...older].find(c =>
+        new RegExp(`/${c.id.slice(3)}(/|\\?|$)`).test(new URL(url).pathname + '?'),
+    )
+    if (!c) return page('<html><body>nothing here</body></html>')
+    return page(c.own === 'gate' ? NSFW_GATE : commentsPage(commentEl(c.id, USER), c.id))
+}
+// The batch after the last card of the comments tab's first page: the older
+// comments, ending the tab
+const batch = reader => page(profileBatch(older.map(c => cardOf(c, reader))))
+
+const answers = {
+    login: forbidden,
+    json: forbidden,
+    'own:comments': () =>
+        page(
+            tabPage(
+                comments.map(c => cardOf(c, USER_ID)),
+                { reader: USER_ID, name: USER, after: older.length ? comments.at(-1).id : undefined },
+            ),
+        ),
+    'own:submitted': () => page(tabPage([], { reader: USER_ID, name: USER, route: 'profile_posts' })),
+    'own:batch': () => batch(USER_ID),
+    'own:item': itemPage,
+    'public:comments': () =>
+        res(
+            200,
+            comments
+                .filter(c => c.shown)
+                .map(c => thingIdEl(c.id))
+                .join('') || emptyStatePage('comments'),
+        ),
+    'public:submitted': () => res(200, emptyStatePage('posts')),
+    'public:item': itemPage,
+    'viewer:me': () => json(200, { data: { name: VIEWER, id: 'bob1' } }),
+    'viewer:json': forbidden,
+    'viewer:comments': () =>
+        page(
+            tabPage(
+                [...comments, ...older].filter(c => c.shown).map(c => cardOf(c, VIEWER_ID)),
+                { reader: VIEWER_ID, name: VIEWER },
+            ),
+        ),
+    'viewer:submitted': () => page(tabPage([], { reader: VIEWER_ID, name: VIEWER, route: 'profile_posts' })),
+    'viewer:control': () => page(tabPage([], { reader: VIEWER_ID, name: VIEWER })),
+    'viewer:batch': () => batch(VIEWER_ID),
+    'viewer:item': itemPage,
+}
+
+const requests = () => globalThis.fetch.mock.calls.map(([url, init]) => kindOf(String(url), init))
+
+// A run from a new T0, 3 days after the last, as monitoring keeps when the
+// last check ended: the person's comments (newest first) and the older ones
+// past their first page's last card, each made from T0, and what local
+// storage holds besides (local(T0)). Reddit answers every read until refuse
+// says otherwise.
+export const setUp = ({
+    viewer = false,
+    everyCheck = false,
+    interval = 1,
+    comments: theirs,
+    older: olderOnes = () => [],
+    local = () => ({}),
+}) => {
+    T0 += 3 * DAY
+    vi.setSystemTime(T0)
+    comments = theirs(T0)
+    older = olderOnes(T0)
+    refusing = () => false
+    __resetStorage(
+        {
+            options: {
+                interval,
+                removal_status: { track: true, notify: true },
+                lock_status: { track: true, notify: true },
+                collapse_status: { track: false },
+            },
+            user_subscriptions: {},
+            other_subscriptions: {},
+            ...structuredClone(getUserInit(USER)),
+        },
+        {
+            last_logged_in_user: USER,
+            [ownListKey(USER)]: { id: USER_ID, items: [] },
+            // On the pages since 20 minutes ago, its JSON resting through the
+            // run, as the second account's when there's one
+            [CAPABILITY_REST_KEY]: {
+                own_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 - 20 * MIN },
+                ...(viewer && { viewer_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 - 20 * MIN } }),
+            },
+            [OWN_LIST_REFUSALS_KEY]: { n: 20, since: T0 - 40 * MIN, why: '403', at: T0 - MIN },
+            ...(everyCheck && { own_pages_every_check: true }),
+            ...(viewer && {
+                [VIEWER_KEY]: {
+                    name: VIEWER,
+                    token: TOKEN,
+                    cookies: [cookie('reddit_session', 'B-SESSION'), cookie('token_v2', 'B-TOKEN')].map(toStoredCookie),
+                    connectedAt: 1,
+                },
+            }),
+            ...local(T0),
+        },
+    )
+    fill([cookie('reddit_session', 'A-SESSION')])
+    browserMock.cookies = cookiesApi
+    globalThis.chrome.cookies = { getAll: (query, callback) => callback([]) }
+    // Only Date is faked: the pauses between routes and reads would be real
+    _viewerTiming.delayMs = 0
+    _wwwRouteTiming.switchDelayMs = 0
+    Object.assign(_viewerFetchState, { preferredCacheMode: {}, latestMode: {}, doubleBlockAt: {} })
+    viewerCheckedLast.clear()
+    viewerRestingFor.clear()
+    _resetLoggedInFetchState()
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url, init) => {
+            const kind = kindOf(String(url), init)
+            if (kind === 'other') return json(200, {})
+            if (refusing(kind)) return blockPage()
+            const answer = answers[kind]
+            if (!answer) throw new Error(`unexpected request: ${kind} ${url}`)
+            return answer(String(url), init)
+        }),
+    )
+    return clearDiagLog()
+}
+
+const PAUSES = { viewer: _viewerTiming.delayMs, route: _wwwRouteTiming.switchDelayMs }
+export const tearDown = () => {
+    _viewerTiming.delayMs = PAUSES.viewer
+    _wwwRouteTiming.switchDelayMs = PAUSES.route
+    delete browserMock.cookies
+    delete globalThis.chrome.cookies
+}
+
+// Reddit refuses the reads refused(kind) says, with its block page, until
+// it's told otherwise
+export const refuse = refused => (refusing = refused)
+
+// One check at T0 plus minutes, to its end: its work goes on after
+// checkForChanges returns. Its reads, by kind; a backoff a 429 started is
+// ended, so the next check runs.
+export const checkAt = async minutes => {
+    vi.setSystemTime(T0 + minutes * MIN)
+    const sync = __getSyncStorage()
+    delete sync.last_check
+    globalThis.fetch.mockClear()
+    await checkForChanges()
+    await vi.waitFor(() => expect(sync.last_check).toBeDefined(), { timeout: 5000, interval: 5 })
+    const made = requests()
+    delete __getLocalStorage().rate_limit_until
+    return made
+}

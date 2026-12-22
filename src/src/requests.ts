@@ -296,7 +296,14 @@ export const lookupItemsByID_fromPublicProfile = async (
     }
     const absentVerdicts =
         absentToVerify.length && !rateLimited
-            ? await verifyFeedAbsentItems(absentToVerify, authItemsMeta, fetchHtml, mayReadOwnPage, restBegan)
+            ? await verifyFeedAbsentItems(
+                  absentToVerify,
+                  authItemsMeta,
+                  fetchHtml,
+                  mayReadOwnPage,
+                  restBegan,
+                  !!profile.emptyProfile,
+              )
             : {}
     // An empty profile, and a comment read on a profile page (class unknown)
     // whose own page, signed out, shows it gone: that page opens to anyone,

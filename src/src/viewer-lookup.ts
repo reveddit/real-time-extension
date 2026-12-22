@@ -61,6 +61,7 @@ import {
     postponeCapabilityRest,
 } from './request-gates'
 import {
+    ABSENT_VERDICT_GATED_TTL_MS,
     fetchAndClassifyItemPage,
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
@@ -219,11 +220,17 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
     return showsRemoved(id, data) ? 'removed' : 'live'
 }
 
-// l: read while the item was listed
+// l: read while the item was listed. h: gated, as the logged-out view's are
+// (page-verify.ts ABSENT_VERDICT_GATED_TTL_MS): a class-unknown comment whose
+// own page loaded and said nothing at two reads in a row (q counts them, up to
+// 2; a read that fails leaves the count), as an over-18 gate's does. It's kept
+// 6 hours and waits on nothing, so it's no failed cycle (review 4's M4).
 interface ViewerEntry {
     v: ViewerVerdict
     t: number
     l?: 1
+    h?: 1
+    q?: number
 }
 
 // After Reddit refuses its profile pages outright while its JSON rests, or
@@ -286,7 +293,11 @@ const isRefusal = (answer: { status?: number; error?: string }): boolean =>
 interface ItemReads {
     key: string
     what: string
-    read: (id: string, postId: string, meta: AuthItemMeta) => Promise<{ v: ViewerVerdict; stop?: string } | 'limited'>
+    read: (
+        id: string,
+        postId: string,
+        meta: AuthItemMeta,
+    ) => Promise<{ v: ViewerVerdict; stop?: string; blank?: true } | 'limited'>
     spent: (read: number) => number
 }
 const jsonItems = (viewer: ViewerAccount): ItemReads => ({
@@ -312,13 +323,13 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 
 // Each item through its own thread, as the second account: cached verdicts
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
-// read, resolved (fresh verdicts) and pending (items still without one) are
-// for recordViewerThreadOutcome. A 'live' lasts as long as the logged-out
-// view's does for a missing item (absentLiveTtl: sooner for young items, when
-// removals happen), and ends when an item read live while listed drops out of
-// the listing, which is how a removal shows. A 'removed' isn't reused while
-// monitoring counts it (isConfirmingRemoval), nor a 'live' from before a
-// removal the other view recorded since this one last took over
+// read, resolved (fresh verdicts) and pending (items still without one, a
+// gated one aside) are for recordViewerThreadOutcome. A 'live' lasts as long
+// as the logged-out view's does for a missing item (absentLiveTtl: sooner for
+// young items, when removals happen), and ends when an item read live while
+// listed drops out of the listing, which is how a removal shows. A 'removed'
+// isn't reused while monitoring counts it (isConfirmingRemoval), nor a 'live'
+// from before a removal the other view recorded since this one last took over
 // (isLiveFromBeforeRemoval, restBegan).
 const readViewerThreads = async (
     viewer: ViewerAccount,
@@ -330,13 +341,18 @@ const readViewerThreads = async (
 ): Promise<{ verdicts: Record<string, ViewerVerdict>; read: number; resolved: number; pending: number }> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
     const verdicts: Record<string, ViewerVerdict> = {}
+    // Items whose verdict is gated (h), kept or read now
+    const gatedIds = new Set<string>()
     const now = Date.now()
+    const gated = (id: string, entry: ViewerEntry) => !!entry.h && !!authItemsMeta[id]?.class_unknown
     const ttl = (id: string, entry: ViewerEntry) =>
-        entry.v !== 'live'
-            ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
-            : entry.l && !listed.has(id)
-              ? 0
-              : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
+        gated(id, entry)
+            ? ABSENT_VERDICT_GATED_TTL_MS
+            : entry.v !== 'live'
+              ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
+              : entry.l && !listed.has(id)
+                ? 0
+                : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
     const due = ids.filter(id => {
         const entry = cache[id]
         const meta = authItemsMeta[id]
@@ -348,6 +364,8 @@ const readViewerThreads = async (
         ) {
             if (entry.v !== 'unknown') {
                 verdicts[id] = entry.v
+            } else if (gated(id, entry)) {
+                gatedIds.add(id)
             }
             return false
         }
@@ -377,9 +395,19 @@ const readViewerThreads = async (
             read--
             break
         }
-        const { v, stop } = answer
+        const { v, stop, blank } = answer
         said.push(v)
-        cache[id] = { v, t: Date.now(), ...(!stop && listed.has(id) && { l: 1 as const }) }
+        const blanks = cache[id]?.q || 0
+        const q = v !== 'unknown' ? 0 : blank && authItemsMeta[id]?.class_unknown ? Math.min(2, blanks + 1) : blanks
+        const h = !!blank && q >= 2
+        if (h) gatedIds.add(id)
+        cache[id] = {
+            v,
+            t: Date.now(),
+            ...(!stop && listed.has(id) && { l: 1 as const }),
+            ...(h && { h: 1 as const }),
+            ...(q > 0 && { q }),
+        }
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
@@ -391,7 +419,13 @@ const readViewerThreads = async (
     }
     if (read) {
         const kept = Object.entries(cache)
-            .filter(([, entry]) => isFresh(Number(entry?.t), VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0, Date.now()))
+            .filter(([, entry]) =>
+                isFresh(
+                    Number(entry?.t),
+                    entry?.h ? ABSENT_VERDICT_GATED_TTL_MS : (VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0),
+                    Date.now(),
+                ),
+            )
             .sort((a, b) => b[1].t - a[1].t)
             .slice(0, VIEWER_VERDICTS_MAX)
         await browser.storage.local.set({ [how.key]: Object.fromEntries(kept) }).catch(() => null)
@@ -402,7 +436,7 @@ const readViewerThreads = async (
             (['live', 'removed', 'unknown'] as const).map(v => `${said.filter(s => s === v).length} ${v}`).join(', ') +
             `)${note}`,
     )
-    return { verdicts, read, resolved, pending: ids.filter(id => !verdicts[id]).length }
+    return { verdicts, read, resolved, pending: ids.filter(id => !verdicts[id] && !gatedIds.has(id)).length }
 }
 
 // --- Its own profile pages while its JSON rests (step 8) ---
@@ -572,7 +606,11 @@ const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
                 const verdict = await fetchAndClassifyItemPage(id, meta, fetchHtml, scaffold, true)
                 const v = verdict === 'held' ? 'removed' : verdict
                 // A 429 on a comment's partial, which its page read past
-                return (await isRateLimitedNow()) ? { v, stop: 'a 429' } : { v }
+                if (await isRateLimitedNow()) return { v, stop: 'a 429' }
+                // Else its page loaded, as a read that fails throws: one that
+                // said nothing is blank. The remote option's thread without
+                // the comment isn't nothing, though it reads 'unknown' too.
+                return { v, ...(v === 'unknown' && scaffold === 'removed' && { blank: true as const }) }
             } catch (err) {
                 if (failedStatus(err) === 429) {
                     if (!(await isRateLimitedNow())) noteRateLimited(err)

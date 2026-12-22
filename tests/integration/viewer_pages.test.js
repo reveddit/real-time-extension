@@ -35,6 +35,7 @@ import {
     VIEWER_PAGINATION_KEY,
     VIEWER_PAGINATION_UNAVAILABLE,
     VIEWER_SIGNED_OUT,
+    VIEWER_THREAD_FAILURES_KEY,
     VIEWER_UNAVAILABLE,
     viewerCheckedLast,
 } from '../../src/src/lookup-status'
@@ -808,6 +809,123 @@ describe('items read on their own pages', () => {
         await lookup(['t1_zzzz', 't1_g1', 't1_g2'])
         expect(local().rate_limit_until).toBeGreaterThan(Date.now())
         expect(local().viewer_thread_consecutive_failures).toBeUndefined()
+    })
+})
+
+// Review 4's M4 on the second account's pages: a comment read from the
+// person's pages (class unknown) in an all-NSFW community, missing from the
+// second account's view of the profile, its own page the over-18 gate, as an
+// account with mature content off gets it (made up, as the logged-out view's
+// in own_pages.test.js). Twice in a row its page loads and says nothing, and
+// from then its verdict is gated: kept 6 hours, and no failed cycle.
+describe('a comment of unknown class whose own page loads and says nothing (review 4’s M4)', () => {
+    beforeEach(() => refuse())
+    const GATE =
+        '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+        '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+    const NSFW = 't1_nsfw'
+    const extra = {
+        [NSFW]: { link_id: 't3_def456', permalink: '/r/nsfwx/comments/def456/a_title/nsfw/', class_unknown: true },
+    }
+    const isNsfw = url => url.includes('/nsfw')
+    const failures = () => local()[VIEWER_THREAD_FAILURES_KEY]?.failures
+    // Lookups a minute apart from T0: when each read the comment's page, the
+    // thread-read streak after each of those, and when the warning was due
+    const run = async (ids, minutes) => {
+        const reads = []
+        const streak = []
+        const warned = []
+        for (let m = 1; m <= minutes; m++) {
+            at(T0 + m * MIN)
+            globalThis.fetch.mockClear()
+            await lookupItemsByID(ids, USER, meta(ids, extra))
+            if (requests().some((kind, i) => kind === 'page:item' && isNsfw(globalThis.fetch.mock.calls[i][0]))) {
+                reads.push(m)
+                streak.push(failures())
+            }
+            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+        }
+        return { reads, streak, warned }
+    }
+    beforeEach(() => {
+        reddit['page:comments'] = () => page(tabPage([card('t1_live')]))
+    })
+
+    it('read at minutes 1 and 31, then 6 hours on, its first read a failed cycle and none after', async () => {
+        reddit['page:item'] = url => (isNsfw(url) ? page(GATE) : itemLive('t1_x'))
+        const { reads, streak, warned } = await run(['t1_live', NSFW], 400)
+        expect(reads).toEqual([1, 31, 391])
+        expect(streak).toEqual([1, undefined, undefined])
+        expect(warned).toEqual([])
+        expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+    }, 30000)
+
+    it('kept its 6 hours through the saves of other reads', async () => {
+        // A comment in a community the profile hides, live on its own page,
+        // read again every 10 to 25 minutes
+        reddit['page:item'] = url => (isNsfw(url) ? page(GATE) : itemLive('t1_hid'))
+        const { reads } = await run(['t1_live', NSFW, 't1_hid'], 180)
+        expect(reads).toEqual([1, 31])
+    }, 30000)
+
+    it('a block page between two loads: no count toward the two, and a failed cycle', async () => {
+        reddit['page:item'] = url =>
+            isNsfw(url)
+                ? Date.now() >= T0 + 31 * MIN && Date.now() < T0 + 32 * MIN
+                    ? blockPage()
+                    : page(GATE)
+                : itemLive('t1_x')
+        const { reads, streak } = await run(['t1_live', NSFW], 120)
+        expect(reads).toEqual([1, 31, 61])
+        expect(streak).toEqual([1, 2, undefined])
+        expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ h: 1, q: 2 })
+    }, 30000)
+
+    it("with the remote option absentUnverifiedIsUnknown on, a thread without it isn't nothing: read every half hour, and the warning at the fifth", async () => {
+        local()[NEWS_CACHE_KEY] = {
+            feed: { messages: [], options: { mechanisms: { absentUnverifiedIsUnknown: 'on' } } },
+            lastFetched: Date.now(),
+        }
+        reddit['page:item'] = url => (isNsfw(url) ? itemGone(NSFW) : itemLive('t1_x'))
+        const { reads, warned } = await run(['t1_live', NSFW], 130)
+        expect(reads).toEqual([1, 31, 61, 91, 121])
+        expect(warned[0]).toBe(121)
+        expect(local().viewer_page_verdicts[NSFW]).not.toHaveProperty('h')
+    }, 30000)
+
+    it("another comment's reads refused till the warning, then deleted by its author: the warning goes with the next lookup, the gated verdict all that's left", async () => {
+        reddit['page:item'] = url => (isNsfw(url) ? page(GATE) : blockPage())
+        const { warned } = await run(['t1_live', NSFW, 't1_xx'], 121)
+        expect(warned).toEqual([121])
+        expect(failures()).toBe(5)
+        // t1_xx gone from the person's list
+        at(T0 + 122 * MIN)
+        await lookupItemsByID(['t1_live', NSFW], USER, meta(['t1_live', NSFW], extra))
+        expect(failures()).toBeUndefined()
+        expect(await lookupWarningToKeep(USER)).toBeNull()
+    }, 30000)
+
+    it('a page that shows it between two that say nothing starts the two again', async () => {
+        reddit['page:item'] = url =>
+            isNsfw(url)
+                ? Date.now() >= T0 + 31 * MIN && Date.now() < T0 + 32 * MIN
+                    ? itemLive(NSFW)
+                    : page(GATE)
+                : itemLive('t1_x')
+        // Live at 31, read again an eighth of its age on, as a young comment
+        // is, then half an hour on, and gated
+        const { reads } = await run(['t1_live', NSFW], 90)
+        expect(reads.slice(0, 2)).toEqual([1, 31])
+        expect(reads).toHaveLength(4)
+        expect(reads[3] - reads[2]).toBe(30)
+        expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+    }, 30000)
+
+    it('a page that shows its thread without it still reads removed', async () => {
+        later()
+        reddit['page:item'] = url => (isNsfw(url) ? itemGone(NSFW) : itemLive('t1_x'))
+        const { results } = await lookup(['t1_live', NSFW], extra)
+        expect(results.find(result => result.data.name === NSFW)?.data).toMatchObject({ body: '[removed]' })
     })
 })
 

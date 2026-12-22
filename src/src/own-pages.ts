@@ -748,19 +748,26 @@ const OWN_PAGES_READS = 2
 const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
 // An item's own page that read nothing is read again only after this, so one
 // Reddit won't let through costs a read every 10 minutes, not every check. An
-// older batch that fails for itself is asked again as seldom, and no more
-// after its fifth failure in a row (review 3's F3).
+// older batch that fails for itself is asked again as seldom (review 3's F3),
+// and after its fifth failure in a row hourly, 6 times, then every 6 hours for
+// as long as it fails. Its place is kept through any failure: only an answer
+// about the place itself ends it, a page saying the tab ends there (review
+// 4's M2).
 const ITEM_RETRY_MS = 10 * MINUTE_MS
 const MORE_TRIES = 5
+const MORE_HOURLY_TRIES = 6
+const moreRetryMs = (fails = 0) =>
+    fails < MORE_TRIES ? ITEM_RETRY_MS : fails < MORE_TRIES + MORE_HOURLY_TRIES ? 60 * MINUTE_MS : 6 * 60 * MINUTE_MS
 // Posts this old aren't read again signed out (page-verify.ts
 // verifyFeedPresentPosts), and one removed can linger in the listing, so their
 // own pages are read in turn, one an hour. Reddit's own removals show on the
 // author's card (has-post-removal); whether a moderator's do isn't known yet
 // (json-backup-build/STEP-3.md). Once one is seen to, these reads can go. A
-// post first read on the pages and marked removed there is read in the same
-// hourly turn, whatever its age, first, taking turns with the older ones, as
-// only its own page can tell its approval once its card is off the first page
-// (review 3's F5).
+// post younger than that marked removed is read in the same hourly turn,
+// first, taking turns with the older ones, as only its own page can tell its
+// approval once its card is off the first page (review 3's F5); older, it
+// goes back to the older ones' turn, so posts removed for good don't hold up
+// a new one's (review 4's M5).
 const OLDER_POST_SECONDS = 48 * 3600
 const OLDER_POST_EVERY_MS = 60 * MINUTE_MS
 
@@ -832,23 +839,27 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const confirming = [...ctx.counting].filter(
         id => !state.seen[id] && known.has(id) && !isFresh(tried[id] || 0, ITEM_RETRY_MS, now),
     )
-    // Posts first read on the pages and marked removed there, by a card or
-    // their own page, whatever their age (review 3's F5), and the other posts
-    // older than 48 hours
+    // Posts younger than 48 hours marked removed, by a card or their own
+    // page, or by the JSON before the pages (review 3's F5, review 4's M5 and
+    // its low 1), newest first as the list is, and the posts older than that,
+    // marked or not
     const markedPosts = (before?.items || []).filter(
-        item => item.name.startsWith('t3_') && item.fromPage && item.is_robot_indexable === false,
-    )
-    const olderPosts = (before?.items || []).filter(
         item =>
             item.name.startsWith('t3_') &&
-            now / 1000 - item.created_utc > OLDER_POST_SECONDS &&
-            !markedPosts.includes(item),
+            item.is_robot_indexable === false &&
+            now / 1000 - item.created_utc <= OLDER_POST_SECONDS,
+    )
+    const olderPosts = (before?.items || []).filter(
+        item => item.name.startsWith('t3_') && now / 1000 - item.created_utc > OLDER_POST_SECONDS,
     )
     const postDue =
         (olderPosts.length > 0 || markedPosts.length > 0) && !isFresh(state.postAt, OLDER_POST_EVERY_MS, now)
-    // A tab's older batch, while one is wanted, and not within 10 minutes of
-    // failing for itself
-    const moreDue = (tab: Tab) => !!tabs[tab].more && !isFresh(tabs[tab].more!.failedAt || 0, ITEM_RETRY_MS, now)
+    // A tab's older batch, while one is wanted, and not within its spacing of
+    // failing for itself (moreRetryMs)
+    const moreDue = (tab: Tab) => {
+        const more = tabs[tab].more
+        return !!more && !isFresh(more.failedAt || 0, moreRetryMs(more.fails), now)
+    }
     const othersWait = confirming.length > 0 || TABS.some(moreDue) || postDue
     // A tab is due at the refresh's pace; one whose warning is up, its reads
     // having failed 5 times in a row, is asked again every 5 minutes, not at
@@ -995,8 +1006,8 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // backlog item 8, a cursor the reader can't read). Only a 429, or a page
     // read signed out or as another account, stops the reads after it; a
     // batch that fails for itself is asked again 10 minutes on, the other
-    // tab's next, and left after its fifth failure in a row, the batch it put
-    // off read in its place (review 3's F3).
+    // tab's next (review 3's F3), and after its fifth failure in a row less
+    // often, its place kept (moreRetryMs, review 4's M2).
     const wanting = TABS.filter(moreDue)
     const next = wanting.find(tab => tab !== state.lastMore) || wanting[0]
     let batch: ProfileWalk | undefined
@@ -1011,14 +1022,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         if (failed && ('limited' in failed || signIn)) failure = failed
         else if (failed) {
             const fails = (from.fails || 0) + 1
-            if (fails < MORE_TRIES) tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
-            else {
-                const { more: _left, resume, ...rest } = tabs[next]
-                tabs[next] = { ...rest, ...(resume && { more: resume }) }
+            tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
+            if (fails === MORE_TRIES) {
                 dlogSummary(
                     'feed',
                     `[reveddit] own pages: the ${next === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
-                        `failed ${fails} times in a row (${describe(failed)}); it isn't asked for again`,
+                        `failed ${fails} times in a row (${describe(failed)}); it's asked for again hourly, then every 6 hours`,
                 )
             }
         }
@@ -1038,9 +1047,9 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         }
     }
 
-    // 4. An older post's own page, or one's marked removed on the pages, once
-    // an hour: the marked ones first, then each kind in its turn, and each
-    // post in turn within its kind
+    // 4. An older post's own page, or a younger one's marked removed, once an
+    // hour: the marked ones first, then each kind in its turn, and each post
+    // in turn within its kind
     if (postDue && (await go())) {
         const marked = markedPosts.length > 0 && (!state.markedTurn || !olderPosts.length)
         const posts = marked ? markedPosts : olderPosts
