@@ -14,7 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { json, res, blockPage } from '../mocks/responses.js'
 import { cookie, fill, cookiesApi } from '../mocks/cookies.js'
-import { thingIdEl, emptyStatePage, commentsPage, commentEl } from '../mocks/public-profile.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from '../mocks/public-profile.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getUserInit, OWN_ITEMS_CHECK_KEY } from '../../src/src/storage'
@@ -31,6 +31,7 @@ import {
     OWN_PAGES_KEY,
     OWN_PAGES_ON_KEY,
     ownListKey,
+    readOwnPages,
 } from '../../src/src/own-pages'
 import { oldPost, oldProfilePage, oldThread, profileComment, profileFeed, profilePost } from '../reddit-markup.js'
 
@@ -1053,6 +1054,7 @@ describe('removals found from the pages', () => {
         const reads = []
         for (let m = 0; m <= 3; m++) reads.push(ownOf(await checkAt(T0 + m * MIN)))
         expect(reads).toEqual([['own:comments', 'own:submitted'], ['own:batch'], ['own:batch'], []])
+        // Each marked as the logged-out view lists it (review 5's N1)
         expect(remembered()).toEqual({
             id: ID,
             items: ['t1_c', 't1_b', 't1_a'].map((name, i) => ({
@@ -1060,6 +1062,7 @@ describe('removals found from the pages', () => {
                 created_utc: Math.floor(at(10 * (i + 1)) / 1000),
                 permalink: `/r/pics/comments/abc123/a_title/${name.slice(3)}/`,
                 fromPage: true,
+                listedOut: true,
             })),
         })
         expect(__getSyncStorage().removed_u_alice).toEqual({})
@@ -2131,7 +2134,8 @@ describe("review 3's findings on the person's own pages", () => {
 
     // F4: a comment in a community with NSFW threads on the list, behind
     // Reddit's over-18 gate signed out: a page that says nothing is no failure
-    // and is read again after 6 hours, and its absence alone is no removal
+    // and is read again after 6 hours, and its absence alone is no removal.
+    // The logged-out view never lists it (review 5's N1).
     describe('a new comment in r/nsfwx on a thread of its own, an older one there tagged NSFW, behind the over-18 gate signed out (F4)', () => {
         // Made up: no save shows what an NSFW comment's own page looks like signed out
         const NSFW_GATE =
@@ -2237,7 +2241,10 @@ describe("review 3's findings on the person's own pages", () => {
     // Review 4's M4 and M3, signed out: the same comment with nothing from
     // r/nsfwx on the list tagged NSFW, so no hint, as for most who comment
     // there once the JSON is gone. Its own page loads and says nothing twice
-    // in a row, and from then its verdict is gated, as a hinted one's.
+    // in a row, and from then its verdict is gated, as a hinted one's. It's
+    // never listed: the logged-out view's listing shows t1_a only, so no view
+    // has listed it (review 5's N1), and its blank loads count toward no
+    // streak, the first included (review 5's N2).
     describe('a new comment in r/nsfwx with nothing on the list tagged NSFW, behind the over-18 gate signed out (review 4’s M4)', () => {
         // Made up, as F4's
         const NSFW_GATE =
@@ -2291,9 +2298,10 @@ describe("review 3's findings on the person's own pages", () => {
                 expect(reads).toEqual([0, 30, 390])
                 expect(warned).toEqual([])
                 expect(verdict()).toMatchObject({ v: 'unknown', h: 1, q: 2 })
-                // The first read counted, as any page that says nothing; the
-                // second, gated, ends the count, as nothing else is left
+                // Neither read counted: the first is no failed read either
+                // (review 5's N2), and the second gates it
                 expect(local().absent_verify_consecutive_failures).toBeUndefined()
+                expect(remembered().items.find(item => item.name === ZZ)).not.toHaveProperty('listedOut')
                 expect(changes()).toEqual([])
             },
             30000,
@@ -2348,14 +2356,17 @@ describe("review 3's findings on the person's own pages", () => {
             30000,
         )
 
-        it('the refused read between counts toward the warning', async () => {
+        // The first load no failed read (review 5's N2): round 5 counted it, 1
+        // then 2 here
+        it('the refused read between counts toward the warning, and neither load does', async () => {
             __getSyncStorage().options.interval = 15
             reddit.publicItem = () =>
                 Date.now() >= T0 + 30 * MIN && Date.now() < T0 + 45 * MIN ? blockPage() : res(200, NSFW_GATE)
             await checkAt(T0)
-            expect(local().absent_verify_consecutive_failures).toBe(1)
+            expect(verdict()).toMatchObject({ v: 'unknown', q: 1 })
+            expect(local().absent_verify_consecutive_failures).toBeUndefined()
             await checkAt(T0 + 30 * MIN)
-            expect(local().absent_verify_consecutive_failures).toBe(2)
+            expect(local().absent_verify_consecutive_failures).toBe(1)
             expect(verdict()).toMatchObject({ v: 'unknown', q: 1 })
             expect(verdict()).not.toHaveProperty('h')
             await checkAt(T0 + 60 * MIN)
@@ -2742,5 +2753,218 @@ describe("review 3's findings on the person's own pages", () => {
             ])
             expect(told()).toEqual(['Your post in r/pics was removed.', 'Your post in r/pics was reapproved.'])
         })
+    })
+})
+
+// Review 5's N1 and N2 on the person's own pages, signed out. N1: a comment
+// the logged-out view has listed, now missing, is the removal case whatever
+// its own page shows, so a page that says nothing is a failed read, read every
+// half hour and never gated, and the warning comes as in round 4. N2: a page
+// that loads and says nothing of a comment no view has listed is no failed
+// read, the first load included.
+describe("review 5's findings on the person's own pages, signed out", () => {
+    beforeEach(() => {
+        refuseJsonOnce()
+        // A rest of 4 hours: no try of the JSON comes before minute 240
+        onPagesSince(T0, 5)
+    })
+    const listed = name => remembered().items.find(item => item.name === name)
+    const verdictOf = name => local().www_absent_item_verdicts?.[name]
+    // Checks every interval minutes from T0 up to minutes: those that read a
+    // comment's own page signed out, and those the "can't confirm" warning
+    // was up at
+    const run = async (minutes, interval = 1, from = 0) => {
+        const reads = []
+        const warned = []
+        for (let m = from; m < minutes; m += interval) {
+            const made = await checkAt(T0 + m * MIN)
+            if (publicOf(made).includes('public:item')) reads.push(m)
+            if (local().error_status === 'absent_verify_unavailable') warned.push(m)
+        }
+        return { reads, warned }
+    }
+    const every = (from, to, step) => Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => from + i * step)
+
+    // A comment in r/pics read from the person's pages, so of unknown class,
+    // on the profile to everyone until minute 20, from then missing, as a
+    // removal shows; its own page signed out Reddit's front page served in
+    // its place (issue #14), which says nothing
+    describe('a comment the logged-out view listed until minute 20, then missing, its own page saying nothing (N1)', () => {
+        const C = 't1_cc'
+        let shownUntil
+        beforeEach(() => {
+            shownUntil = T0 + 20 * MIN
+            local()[LIST] = { id: ID, items: [kept('t1_a')] }
+            local().items_u_alice = { t1_a: record('t1_a') }
+            reddit.ownComments = () => page(ownPage([ownComment(C, { created: at(120) }), ownComment('t1_a')]))
+            Object.defineProperty(reddit, 'publicComments', {
+                get: () => (Date.now() < shownUntil ? thingIdEl(C) : '') + thingIdEl('t1_a'),
+                configurable: true,
+            })
+            reddit.publicItem = () => res(200, FRONT_PAGE)
+        })
+
+        it.each([
+            ['default settings', 1, false, 20, 140],
+            ['every check chosen', 1, true, 20, 140],
+            ['checks 15 minutes apart', 15, false, 30, 150],
+        ])(
+            '%s, 4 hours: read every half hour once missing, never gated, and the warning at the fifth, as in round 4',
+            async (_, interval, everyCheck, first, warnedAt) => {
+                __getSyncStorage().options.interval = interval
+                if (everyCheck) local().own_pages_every_check = true
+                const { reads, warned } = await run(240, interval)
+                expect(reads).toEqual(every(first, 240, 30))
+                expect(warned).toEqual(every(warnedAt, 240, interval))
+                expect(listed(C)).toMatchObject({ fromPage: true, listedOut: true })
+                // A failed read leaves the count of blank loads as it was
+                expect(verdictOf(C)).toEqual(expect.objectContaining({ v: 'unknown' }))
+                expect(verdictOf(C)).not.toHaveProperty('h')
+                expect(verdictOf(C)).not.toHaveProperty('q')
+                expect(changes()).toEqual([])
+            },
+            30000,
+        )
+
+        it('the front page only from minute 15 to 65, then its thread without it: told at the read after, as in round 4', async () => {
+            reddit.publicItem = () =>
+                Date.now() < T0 + 65 * MIN ? res(200, FRONT_PAGE) : res(200, commentsPage('', C))
+            let toldAt
+            for (let m = 0; m < 150 && toldAt === undefined; m++) {
+                await checkAt(T0 + m * MIN)
+                if (changes().length) toldAt = m
+            }
+            expect(changes()).toEqual([[C, REMOVED]])
+            // Read at 20, 50 and 80, its removal counted from 80, once its tab
+            // has shown it again (read every 5 minutes), 3 to 5 checks
+            expect(toldAt).toBeGreaterThanOrEqual(82)
+            expect(toldAt).toBeLessThanOrEqual(90)
+        }, 30000)
+
+        it('its mark stays on the list through the checks, written once, and goes with the comment', async () => {
+            const set = vi.spyOn(browserMock.storage.local, 'set')
+            await run(25)
+            const writes = set.mock.calls.filter(([items]) => LIST in items)
+            // Once as the first check adds the comment, once as the logged-out
+            // view marks it, and never again while nothing changes
+            expect(writes).toHaveLength(2)
+            expect(writes[1][0][LIST].items.find(item => item.name === C)).toMatchObject({ listedOut: true })
+            expect(listed(C)).toMatchObject({ listedOut: true })
+            // Deleted by its author: gone from their tab, so from the list
+            reddit.ownComments = () => page(ownPage([ownComment('t1_a')]))
+            await checkAt(T0 + 25 * MIN)
+            expect(listed(C)).toBeUndefined()
+        })
+
+        it('its marks stay on the list as the pages are read again, out of what monitoring gets of it', async () => {
+            vi.setSystemTime(T0)
+            const token = 'cd'.repeat(16)
+            local()[LIST] = {
+                id: ID,
+                items: [
+                    kept(C, {
+                        created_utc: Math.floor(at(120) / 1000),
+                        fromPage: true,
+                        listedOut: true,
+                        listedBy: token,
+                    }),
+                    kept('t1_a', { listedOut: true }),
+                ],
+            }
+            local().items_u_alice[C] = record(C, { created: at(120) })
+            const check = await readOwnPages({
+                user: USER,
+                reads: 0,
+                counting: new Set(),
+                records: local().items_u_alice,
+                stillGo: async () => true,
+            })
+            expect(check.listing.map(item => item.name)).toEqual(['t1_a', C])
+            for (const item of check.listing) {
+                expect(item).not.toHaveProperty('listedOut')
+                expect(item).not.toHaveProperty('listedBy')
+            }
+            expect(listed(C)).toMatchObject({ fromPage: true, listedOut: true, listedBy: token })
+            expect(listed('t1_a')).toMatchObject({ listedOut: true })
+        })
+
+        it('one gated before any view listed it, then listed and missing again: its gated verdict counts for nothing, and it is read every half hour', async () => {
+            // On the list from before, never listed, gated 10 minutes ago, as
+            // round 5 left it and any list kept before this round (no mark)
+            local()[LIST].items.unshift(kept(C, { created_utc: Math.floor(at(120) / 1000), fromPage: true }))
+            local().items_u_alice[C] = record(C, { created: at(120) })
+            local().www_absent_item_verdicts = { [C]: { v: 'unknown', t: T0 - 10 * MIN, h: 1, q: 2 } }
+            const { reads, warned } = await run(150)
+            expect(reads).toEqual([20, 50, 80, 110, 140])
+            expect(warned[0]).toBe(140)
+            expect(verdictOf(C)).not.toHaveProperty('h')
+        }, 30000)
+
+        it('never listed, as by a list kept before this round: gated after two loads, as round 5 had it', async () => {
+            local()[LIST].items.unshift(kept(C, { created_utc: Math.floor(at(120) / 1000), fromPage: true }))
+            local().items_u_alice[C] = record(C, { created: at(120) })
+            shownUntil = 0
+            const { reads, warned } = await run(150)
+            expect(reads).toEqual([0, 30])
+            expect(warned).toEqual([])
+            expect(verdictOf(C)).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+            expect(listed(C)).not.toHaveProperty('listedOut')
+        }, 30000)
+    })
+
+    // Comments in r/nsfwx no view lists, each page the over-18 gate (made up,
+    // as review 4's M4 tests have it), and t1_x1 in r/pics, also missing, its
+    // page refused
+    describe('blank loads of comments no view has listed, beside reads refused (N2)', () => {
+        const GATE =
+            '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+            '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+        const X = 't1_x1'
+        const ZZ = 't1_zz'
+        let tab
+        beforeEach(() => {
+            __getSyncStorage().options.interval = 15
+            local().own_pages_every_check = true
+            local()[LIST] = { id: ID, items: [kept('t1_a')] }
+            local().items_u_alice = { t1_a: record('t1_a') }
+            // What the person's tab shows, by the minute
+            tab = () => [X]
+            reddit.ownComments = () =>
+                page(
+                    ownPage([
+                        ...tab(Math.round((Date.now() - T0) / MIN)).map(id =>
+                            ownComment(id, id === ZZ ? { created: at(3), subreddit: 'nsfwx', post: 't3_def456' } : {}),
+                        ),
+                        ownComment('t1_a'),
+                    ]),
+                )
+            reddit.publicComments = thingIdEl('t1_a')
+            reddit.publicItem = url => (url.includes('/x1') ? blockPage() : res(200, GATE))
+        })
+        const streak = () => local().absent_verify_consecutive_failures
+
+        it("a check whose only read is a first blank load is no failed check, and leaves another's count where it was", async () => {
+            tab = m => (m >= 15 ? [ZZ, X] : [X])
+            await checkAt(T0)
+            expect(streak()).toBe(1)
+            await checkAt(T0 + 15 * MIN)
+            expect(verdictOf(ZZ)).toMatchObject({ v: 'unknown', q: 1 })
+            expect(streak()).toBe(1)
+            await checkAt(T0 + 30 * MIN)
+            expect(streak()).toBe(2)
+            // Its second, gated, with X's read waiting
+            await checkAt(T0 + 45 * MIN)
+            expect(verdictOf(ZZ)).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+            expect(streak()).toBe(2)
+        })
+
+        it("another comment's reads refused till the warning, then deleted by its author as a new one's page first loads blank: the warning goes at that check", async () => {
+            tab = m => (m >= 135 ? [ZZ] : [X])
+            const { warned } = await run(150, 15)
+            expect(warned).toEqual([120])
+            expect(verdictOf(ZZ)).toMatchObject({ v: 'unknown', q: 1 })
+            expect(streak()).toBeUndefined()
+            expect(local().error_status).toBeUndefined()
+        }, 30000)
     })
 })

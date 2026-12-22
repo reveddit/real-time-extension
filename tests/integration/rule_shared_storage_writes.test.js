@@ -57,7 +57,12 @@ import {
 } from '../../src/src/storage'
 import { noteCapabilityRefused, noteCapabilityWorked, dropRetiredRests } from '../../src/src/request-gates'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
-import { setCurrentStateForId, _checkForChanges_thing_byId, checkForChanges, LOGIN_SEEN_KEY } from '../../src/src/monitoring'
+import {
+    setCurrentStateForId,
+    _checkForChanges_thing_byId,
+    checkForChanges,
+    LOGIN_SEEN_KEY,
+} from '../../src/src/monitoring'
 import { CHECK_GATED_KEY, CHECK_REST_LOGIN_KEY, CHECK_REST_VIEWER_KEY } from '../../src/src/archive-check'
 import { FOLLOWED_POST_IDS_KEY, _followedTiming } from '../../src/src/followed-lookup'
 import { lookupItemsByID, OLDER_PAGES_KEY } from '../../src/src/requests'
@@ -78,6 +83,7 @@ import {
     OWN_PAGES_KEY,
     OWN_PAGES_ON_KEY,
     noteOwnListAnswer,
+    noteListed,
     ownListKey,
     readOwnPages,
     rememberOwnList,
@@ -406,7 +412,7 @@ const overlaps = [
         expect: () => expect(Object.keys(__getLocalStorage()[CAPABILITY_REST_KEY])).toEqual(['thread_json']),
     },
     {
-        name: "the capability rests keep a refusal a check notes while an update drops the retired rests",
+        name: 'the capability rests keep a refusal a check notes while an update drops the retired rests',
         local: { [CAPABILITY_REST_KEY]: { legacy: rest() } },
         keys: CAPABILITY_REST_KEY,
         first: () => dropRetiredRests(),
@@ -555,7 +561,7 @@ const overlaps = [
     // ... and two fetchers at once: a lookup's, and a clicked check's
     // (archive-check.ts), each saving inside oneAtATime
     {
-        name: "the www route memory keeps what a lookup and a clicked check, saving at once, each learned",
+        name: 'the www route memory keeps what a lookup and a clicked check, saving at once, each learned',
         setup: async context => {
             vi.stubGlobal('fetch', async () => res(200, '<html><body>a page</body></html>'))
             context.lookup = await getWwwHtmlFetcher()
@@ -669,6 +675,66 @@ const overlaps = [
             ]),
     },
 
+    // The own list's marks of what a view lists (own-pages.ts noteListed,
+    // review 5's N1), written by a check's lookup while an overlapping check
+    // keeps the list from the profile pages
+    {
+        name: "the own list keeps the logged-out view's mark while an overlapping check on the profile pages adds to it",
+        setup: () => {
+            fill([cookie('reddit_session', 'S1')])
+            const frame = (feed, route) =>
+                `<html><body><shreddit-app routeName="${route}" user-logged-in="true" logged-in-user-id="t2_alice1">` +
+                `<shreddit-app-attrs logged-in-username="${USER}"></shreddit-app-attrs>${feed}</shreddit-app></body></html>`
+            const card = id =>
+                profileComment(id, {
+                    author: USER,
+                    authorId: 't2_alice1',
+                    reader: 't2_alice1',
+                    created: '2026-12-01T00:00:00.000000+0000',
+                })
+            vi.stubGlobal('fetch', async url =>
+                res(
+                    200,
+                    String(url).includes('/comments/')
+                        ? frame(profileFeed([card('t1_c'), card('t1_b')]), 'profile_comments')
+                        : frame('<shreddit-feed><div id="empty-feed-content"></div></shreddit-feed>', 'profile_posts'),
+                    'text/html',
+                ),
+            )
+        },
+        local: {
+            last_logged_in_user: USER,
+            [ownListKey(USER)]: {
+                id: 't2_alice1',
+                items: [
+                    {
+                        name: 't1_b',
+                        created_utc: Math.floor(Date.parse('2026-12-01') / 1000),
+                        permalink: '/r/pics/comments/abc123/a_title/b/',
+                        fromPage: true,
+                    },
+                ],
+            },
+        },
+        keys: ownListKey(USER),
+        first: () => noteListed(USER, ['t1_b']),
+        second: () =>
+            readOwnPages({
+                user: USER,
+                reads: 0,
+                counting: new Set(),
+                records: {},
+                stillGo: async () => true,
+            }),
+        expect: () =>
+            expect(
+                __getLocalStorage()[ownListKey(USER)].items.map(item => [item.name, !!item.fromPage, !!item.listedOut]),
+            ).toEqual([
+                ['t1_c', true, false],
+                ['t1_b', true, true],
+            ]),
+    },
+
     // personal_archive (storage.ts setArchiveSettings): the options page's
     // controls, the invites on the popup and the what's-new page, and the
     // background's Clear
@@ -693,7 +759,8 @@ const overlaps = [
         local: { [ARCHIVE_SETTINGS_KEY]: { on: true, days: 90, resetAt: 0 } },
         keys: ARCHIVE_SETTINGS_KEY,
         page: '../../src/src/storage',
-        first: () => background.send({ action: 'archive-clear' }, { url: 'chrome-extension://fakeid/src/options.html' }),
+        first: () =>
+            background.send({ action: 'archive-clear' }, { url: 'chrome-extension://fakeid/src/options.html' }),
         second: ({ page }) => page.setArchiveSettings({ days: 7 }),
         expect: () => {
             const settings = __getLocalStorage()[ARCHIVE_SETTINGS_KEY]

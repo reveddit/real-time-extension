@@ -14,7 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { json, res, blockPage } from '../mocks/responses.js'
 import { cookie, fill, cookiesApi } from '../mocks/cookies.js'
-import { thingIdEl, emptyStatePage, commentsPage, commentEl } from '../mocks/public-profile.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from '../mocks/public-profile.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { lookupItemsByID } from '../../src/src/requests'
@@ -40,6 +40,7 @@ import {
     viewerCheckedLast,
 } from '../../src/src/lookup-status'
 import { OLDER_TOO_KEY } from '../../src/src/own-pages-pace'
+import { ownListKey } from '../../src/src/own-pages'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { profileComment, profileFeed, profileBatch, profilePost } from '../reddit-markup.js'
@@ -817,7 +818,11 @@ describe('items read on their own pages', () => {
 // second account's view of the profile, its own page the over-18 gate, as an
 // account with mature content off gets it (made up, as the logged-out view's
 // in own_pages.test.js). Twice in a row its page loads and says nothing, and
-// from then its verdict is gated: kept 6 hours, and no failed cycle.
+// from then its verdict is gated: kept 6 hours, and no failed cycle. It's
+// never listed: on the person's list, but missing from the second account's
+// view at every lookup, and no logged-out lookup runs while it checks, so no
+// view has listed it (review 5's N1); and none of its blank loads is a failed
+// read, the first included (review 5's N2).
 describe('a comment of unknown class whose own page loads and says nothing (review 4’s M4)', () => {
     beforeEach(() => refuse())
     const GATE =
@@ -849,15 +854,28 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
     }
     beforeEach(() => {
         reddit['page:comments'] = () => page(tabPage([card('t1_live')]))
+        local()[ownListKey(USER)] = {
+            id: USER_ID,
+            items: [
+                {
+                    name: NSFW,
+                    created_utc: Math.floor(CREATED / 1000),
+                    permalink: extra[NSFW].permalink,
+                    fromPage: true,
+                },
+            ],
+        }
     })
 
-    it('read at minutes 1 and 31, then 6 hours on, its first read a failed cycle and none after', async () => {
+    // Round 5 counted its first read, a failed cycle: streak 1, then none
+    it('read at minutes 1 and 31, then 6 hours on, none of its reads a failed cycle', async () => {
         reddit['page:item'] = url => (isNsfw(url) ? page(GATE) : itemLive('t1_x'))
         const { reads, streak, warned } = await run(['t1_live', NSFW], 400)
         expect(reads).toEqual([1, 31, 391])
-        expect(streak).toEqual([1, undefined, undefined])
+        expect(streak).toEqual([undefined, undefined, undefined])
         expect(warned).toEqual([])
         expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+        expect(local()[ownListKey(USER)].items[0]).not.toHaveProperty('listedBy')
     }, 30000)
 
     it('kept its 6 hours through the saves of other reads', async () => {
@@ -868,7 +886,8 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
         expect(reads).toEqual([1, 31])
     }, 30000)
 
-    it('a block page between two loads: no count toward the two, and a failed cycle', async () => {
+    // Round 5: streak 1, 2, then none, its first load counted
+    it('a block page between two loads: no count toward the two, and a failed cycle, the loads none', async () => {
         reddit['page:item'] = url =>
             isNsfw(url)
                 ? Date.now() >= T0 + 31 * MIN && Date.now() < T0 + 32 * MIN
@@ -877,7 +896,7 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
                 : itemLive('t1_x')
         const { reads, streak } = await run(['t1_live', NSFW], 120)
         expect(reads).toEqual([1, 31, 61])
-        expect(streak).toEqual([1, 2, undefined])
+        expect(streak).toEqual([undefined, 1, undefined])
         expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ h: 1, q: 2 })
     }, 30000)
 
@@ -926,6 +945,233 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
         reddit['page:item'] = url => (isNsfw(url) ? itemGone(NSFW) : itemLive('t1_x'))
         const { results } = await lookup(['t1_live', NSFW], extra)
         expect(results.find(result => result.data.name === NSFW)?.data).toMatchObject({ body: '[removed]' })
+    })
+})
+
+// Review 5's N1 and N2 on the second account's pages. N1: a comment of
+// unknown class an outside view has listed, now missing from this account's
+// view, is the removal case whatever its own page shows: a page that says
+// nothing is a failed read, read every half hour and never gated, and the
+// warning comes at the fifth failed lookup, as in round 4. The logged-out
+// view's listing counts here; another second account's doesn't, and this
+// one's doesn't count signed out. N2: a load that says nothing of a comment
+// no view has listed is no failed read, the first included, and a lookup
+// whose only reads were such loads is no failed cycle.
+describe("review 5's findings on the second account's pages", () => {
+    const GATE =
+        '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
+        '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+    // A comment in r/pics, and one in the all-NSFW r/nsfwx, both read from
+    // the person's pages (class unknown)
+    const C = 't1_qlst'
+    const NSFW = 't1_nsfw'
+    const X = 't1_xx'
+    const extra = {
+        [C]: { class_unknown: true },
+        [NSFW]: { link_id: 't3_def456', permalink: '/r/nsfwx/comments/def456/a_title/nsfw/', class_unknown: true },
+    }
+    // Another connection's token: another second account's, or this one's
+    // before it reconnected
+    const OTHER = 'ef'.repeat(16)
+    const isOf = (url, id) => url.includes(`/${id.slice(3)}`)
+    const failures = () => local()[VIEWER_THREAD_FAILURES_KEY]?.failures
+    // The person's list as the pages left it, each item with its marks
+    const remember = (...items) => {
+        local()[ownListKey(USER)] = {
+            id: USER_ID,
+            items: items.map(([name, marks]) => ({
+                name,
+                created_utc: Math.floor(CREATED / 1000),
+                permalink: meta([name], extra)[name].permalink,
+                fromPage: true,
+                ...marks,
+            })),
+        }
+    }
+    const kept = name => local()[ownListKey(USER)].items.find(item => item.name === name)
+    // A moderator's view: its card with the tools, its page showing it whole
+    const tools = '<shreddit-mod-inline-actions mod-mode></shreddit-mod-inline-actions>'
+    const moderated = id => card(id).replace('</shreddit-comment-action-row>', `${tools}</shreddit-comment-action-row>`)
+    const modPage = id =>
+        page(
+            `<html><body><shreddit-comment-tree thingId="${id}"><shreddit-comment thingId="${id}" author="${USER}" mod-mode` +
+                ` moderation-verdict="" post-id="t3_abc123" permalink="/r/pics/comments/abc123/comment/${id.slice(3)}/">` +
+                '<div slot="comment">Words</div></shreddit-comment></shreddit-comment-tree></body></html>',
+        )
+    // Lookups a minute apart, from minute from to minute to, of the items
+    // monitoring has at each: when each read one item's own page (as the
+    // second account or signed out), the thread-read streak after each, and
+    // when the warning was due
+    const run = async (idsAt, to, item, from = 1, more = extra) => {
+        const reads = []
+        const streak = {}
+        const warned = []
+        for (let m = from; m <= to; m++) {
+            at(T0 + m * MIN)
+            globalThis.fetch.mockClear()
+            const ids = idsAt(m)
+            await lookupItemsByID(ids, USER, meta(ids, more))
+            if (
+                globalThis.fetch.mock.calls.some(
+                    ([url, init]) => ['page:item', 'out:item'].includes(kindOf(url, init)) && isOf(url, item),
+                )
+            ) {
+                reads.push(m)
+            }
+            streak[m] = failures()
+            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+        }
+        return { reads, streak, warned }
+    }
+
+    describe('a comment an outside view listed, then missing, its own page saying nothing (N1)', () => {
+        it("listed by it until minute 20, its page then Reddit's front page: a failed lookup every half hour, never gated, and the warning at the fifth, as in round 4", async () => {
+            await refuse()
+            remember([C])
+            reddit['page:comments'] = () =>
+                page(tabPage([...(Date.now() < T0 + 20 * MIN ? [card(C)] : []), card('t1_live')]))
+            reddit['page:item'] = url => (isOf(url, C) ? page(FRONT_PAGE) : itemLive('t1_x'))
+            const set = vi.spyOn(browserMock.storage.local, 'set')
+            const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C)
+            expect(reads).toEqual([20, 50, 80, 110, 140])
+            expect(reads.map(m => streak[m])).toEqual([1, 2, 3, 4, 5])
+            expect(warned[0]).toBe(140)
+            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown' })
+            expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
+            expect(kept(C)).toMatchObject({ listedBy: TOKEN })
+            expect(kept(C)).not.toHaveProperty('listedOut')
+            // Marked once, as it first lists it, and not at each lookup after
+            expect(set.mock.calls.filter(([items]) => ownListKey(USER) in items)).toHaveLength(1)
+        }, 30000)
+
+        it('listed by the logged-out view before it connected, and never by it: its loads saying nothing failed reads here too, and the warning at the fifth', async () => {
+            delete local()[VIEWER_KEY]
+            remember([C])
+            reddit['out:comments'] = () => res(200, thingIdEl(C) + thingIdEl('t1_live'))
+            await lookupItemsByID(['t1_live', C], USER, meta(['t1_live', C], extra))
+            expect(kept(C)).toMatchObject({ listedOut: true })
+            connect()
+            await refuse()
+            reddit['page:item'] = url => (isOf(url, C) ? page(FRONT_PAGE) : itemLive('t1_x'))
+            const { reads, streak, warned } = await run(() => ['t1_live', C], 130, C)
+            expect(reads).toEqual([1, 31, 61, 91, 121])
+            expect(reads.map(m => streak[m])).toEqual([1, 2, 3, 4, 5])
+            expect(warned[0]).toBe(121)
+            expect(kept(C)).not.toHaveProperty('listedBy')
+        }, 30000)
+
+        it('listed only by another second account, or by this one before it reconnected: not listed here, so gated after two loads, and no failed lookup', async () => {
+            await refuse()
+            remember([C, { listedBy: OTHER }])
+            reddit['page:item'] = url => (isOf(url, C) ? page(FRONT_PAGE) : itemLive('t1_x'))
+            const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C)
+            expect(reads).toEqual([1, 31])
+            expect(reads.map(m => streak[m])).toEqual([undefined, undefined])
+            expect(warned).toEqual([])
+            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+            expect(kept(C)).toMatchObject({ listedBy: OTHER })
+        }, 30000)
+
+        // K2: a mark would make each read of its page, which shows it whole to
+        // a moderator, a failed lookup every half hour
+        it("in a community it moderates, listed by the logged-out view: its page decides only a removal, so it's gated after two loads as in round 5, and no failed lookup (K2)", async () => {
+            await refuse()
+            remember([C, { listedOut: true }])
+            reddit['page:comments'] = () => page(tabPage([moderated(C), card('t1_live')]))
+            reddit['page:item'] = url => (isOf(url, C) ? modPage(C) : itemLive('t1_x'))
+            const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C)
+            expect(reads).toEqual([1, 31])
+            expect(reads.map(m => streak[m])).toEqual([undefined, undefined])
+            expect(warned).toEqual([])
+            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+        }, 30000)
+
+        // F4's hint is a guess that its page may be behind the over-18 gate: a
+        // comment the logged-out view has listed isn't
+        it("signed out, in a community with NSFW threads on the list (F4's hint), listed by the logged-out view until minute 20, its page then Reddit's front page: a failed read every half hour, never gated, and the warning at the fifth", async () => {
+            delete local()[VIEWER_KEY]
+            remember([C])
+            reddit['out:comments'] = () =>
+                res(200, (Date.now() < T0 + 20 * MIN ? thingIdEl(C) : '') + thingIdEl('t1_live'))
+            reddit['out:item'] = url => (isOf(url, C) ? res(200, FRONT_PAGE) : blockPage())
+            const hinted = { [C]: { class_unknown: true, nsfw_community: true } }
+            const streak = []
+            const reads = []
+            for (let m = 1; m <= 150; m++) {
+                at(T0 + m * MIN)
+                globalThis.fetch.mockClear()
+                await lookupItemsByID(['t1_live', C], USER, meta(['t1_live', C], hinted))
+                if (
+                    globalThis.fetch.mock.calls.some(([url, init]) => kindOf(url, init) === 'out:item' && isOf(url, C))
+                ) {
+                    reads.push(m)
+                    streak.push(local().absent_verify_consecutive_failures)
+                }
+            }
+            expect(reads).toEqual([20, 50, 80, 110, 140])
+            expect(streak).toEqual([1, 2, 3, 4, 5])
+            expect(local().error_status).toBe('absent_verify_unavailable')
+            expect(local().www_absent_item_verdicts[C]).not.toHaveProperty('h')
+            expect(kept(C)).toMatchObject({ listedOut: true })
+        }, 30000)
+
+        it('listed by it in an all-NSFW community, then it disconnects: the logged-out view, which never lists it, gates it after two loads, with no failed read', async () => {
+            await refuse()
+            remember([NSFW])
+            reddit['page:comments'] = () => page(tabPage([card(NSFW), card('t1_live')]))
+            await run(() => ['t1_live', NSFW], 5, NSFW)
+            expect(kept(NSFW)).toMatchObject({ listedBy: TOKEN })
+            await disconnectViewer()
+            reddit['out:item'] = url => (isOf(url, NSFW) ? res(200, GATE) : blockPage())
+            const reads = []
+            const streak = []
+            for (let m = 6; m <= 160; m++) {
+                at(T0 + m * MIN)
+                globalThis.fetch.mockClear()
+                await lookupItemsByID(['t1_live', NSFW], USER, meta(['t1_live', NSFW], extra))
+                if (
+                    globalThis.fetch.mock.calls.some(
+                        ([url, init]) => kindOf(url, init) === 'out:item' && isOf(url, NSFW),
+                    )
+                ) {
+                    reads.push(m)
+                    streak.push(local().absent_verify_consecutive_failures)
+                }
+            }
+            expect(reads).toEqual([6, 36])
+            expect(streak).toEqual([undefined, undefined])
+            expect(local().www_absent_item_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+            expect(kept(NSFW)).not.toHaveProperty('listedOut')
+        }, 30000)
+    })
+
+    // Comments in r/nsfwx no view lists, each page the over-18 gate (made up,
+    // as review 4's M4 tests have it), and t1_xx in r/pics, also missing, its
+    // page refused
+    describe('loads saying nothing of a comment no view has listed, beside reads refused (N2)', () => {
+        beforeEach(async () => {
+            await refuse()
+            remember([NSFW])
+            reddit['page:item'] = url => (isOf(url, NSFW) ? page(GATE) : isOf(url, X) ? blockPage() : itemLive('t1_x'))
+        })
+
+        it("a lookup whose only read is such a load, first or second, is no failed cycle while another item waits: the warning at that item's fifth failed read", async () => {
+            const { reads, streak, warned } = await run(m => ['t1_live', ...(m >= 16 ? [NSFW] : []), X], 121, NSFW)
+            expect(reads).toEqual([16, 46])
+            // t1_xx refused at 1, 31, 61, 91 and 121
+            expect([1, 16, 31, 46, 61, 91, 121].map(m => streak[m])).toEqual([1, 1, 2, 2, 3, 4, 5])
+            expect(warned[0]).toBe(121)
+            expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', h: 1, q: 2 })
+        }, 30000)
+
+        it("another comment's reads refused till the warning, then deleted by its author as a new one's page first loads and says nothing: the warning goes with that lookup", async () => {
+            const { warned, streak } = await run(m => ['t1_live', ...(m > 121 ? [NSFW] : [X])], 122, NSFW)
+            expect(warned).toEqual([121])
+            expect(streak[121]).toBe(5)
+            expect(streak[122]).toBeUndefined()
+            expect(local().viewer_page_verdicts[NSFW]).toMatchObject({ v: 'unknown', q: 1 })
+            expect(local().viewer_page_verdicts[NSFW]).not.toHaveProperty('h')
+        }, 30000)
     })
 })
 

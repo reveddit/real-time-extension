@@ -11,7 +11,7 @@ import { vi, expect } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from './webextension-polyfill.js'
 import { json, res, blockPage } from './responses.js'
 import { cookie, fill, cookiesApi } from './cookies.js'
-import { thingIdEl, emptyStatePage, commentsPage, commentEl } from './public-profile.js'
+import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from './public-profile.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getUserInit } from '../../src/src/storage'
 import { viewerCheckedLast, viewerRestingFor } from '../../src/src/lookup-status'
@@ -39,6 +39,9 @@ const b64 = s => Buffer.from(s).toString('base64')
 export const NSFW_GATE =
     '<!DOCTYPE html><html><body><shreddit-app><xpromo-nsfw-blocking-container><h1>You must be 18+ to view this community</h1>' +
     '</xpromo-nsfw-blocking-container></shreddit-app></body></html>'
+// A page with no comment tree at all, as a JS shell of Reddit's would be
+export const NO_TREE =
+    '<!DOCTYPE html><html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>'
 
 // Each request, by who makes it, as own_pages.test.js and viewer_pages.test.js
 // tell them apart: the person's login (own), signed out (public), or the
@@ -78,20 +81,29 @@ let older = []
 let refusing = () => false
 
 // A comment of the person's, made at created: in r/pics on post abc123 unless
-// told another, shown on the profile to others (shown) or not, and its own
-// page: 'live' shows it in its thread, 'gate' is the over-18 gate
+// told another; shown on the profile to others signed out or not, and seen on
+// the second account's view of it (as shown unless told); its own page
+// signed out and to the second account: 'live' shows it in its thread,
+// 'removed' its thread without it, 'gate' is the over-18 gate, 'front'
+// Reddit's front page served in its place (issue #14), 'notree' a page with
+// no comment tree; and posted, from when it's on the person's own tab. Each
+// but posted may be a function of the time.
 export const commentOf = (
     id,
     created,
-    { subreddit = 'pics', post = 't3_abc123', shown = true, own = 'live' } = {},
+    { subreddit = 'pics', post = 't3_abc123', shown = true, seen, own = 'live', posted = -Infinity } = {},
 ) => ({
     id,
     subreddit,
     post,
     created,
     shown,
+    seen,
     own,
+    posted,
 })
+const now = value => (typeof value === 'function' ? value(Date.now()) : value)
+const posted = list => list.filter(c => Date.now() >= c.posted)
 const cardOf = (c, reader) =>
     profileComment(c.id, {
         author: USER,
@@ -101,12 +113,22 @@ const cardOf = (c, reader) =>
         subreddit: c.subreddit,
         post: c.post,
     })
-const itemPage = url => {
+const PAGES = {
+    live: c => commentsPage(commentEl(c.id, USER), c.id),
+    removed: c => commentsPage(commentEl('t1_other1', 'someone'), c.id),
+    gate: () => NSFW_GATE,
+    front: () => FRONT_PAGE,
+    notree: () => NO_TREE,
+}
+// author: as the person's login reads it, which sees their comment whatever
+// others see, the over-18 gate aside
+const itemPage = author => url => {
     const c = [...comments, ...older].find(c =>
         new RegExp(`/${c.id.slice(3)}(/|\\?|$)`).test(new URL(url).pathname + '?'),
     )
     if (!c) return page('<html><body>nothing here</body></html>')
-    return page(c.own === 'gate' ? NSFW_GATE : commentsPage(commentEl(c.id, USER), c.id))
+    const own = now(c.own)
+    return page(PAGES[author && own !== 'gate' ? 'live' : own](c))
 }
 // The batch after the last card of the comments tab's first page: the older
 // comments, ending the tab
@@ -118,36 +140,38 @@ const answers = {
     'own:comments': () =>
         page(
             tabPage(
-                comments.map(c => cardOf(c, USER_ID)),
+                posted(comments).map(c => cardOf(c, USER_ID)),
                 { reader: USER_ID, name: USER, after: older.length ? comments.at(-1).id : undefined },
             ),
         ),
     'own:submitted': () => page(tabPage([], { reader: USER_ID, name: USER, route: 'profile_posts' })),
     'own:batch': () => batch(USER_ID),
-    'own:item': itemPage,
+    'own:item': itemPage(true),
     'public:comments': () =>
         res(
             200,
-            comments
-                .filter(c => c.shown)
+            posted(comments)
+                .filter(c => now(c.shown))
                 .map(c => thingIdEl(c.id))
                 .join('') || emptyStatePage('comments'),
         ),
     'public:submitted': () => res(200, emptyStatePage('posts')),
-    'public:item': itemPage,
+    'public:item': itemPage(false),
     'viewer:me': () => json(200, { data: { name: VIEWER, id: 'bob1' } }),
     'viewer:json': forbidden,
     'viewer:comments': () =>
         page(
             tabPage(
-                [...comments, ...older].filter(c => c.shown).map(c => cardOf(c, VIEWER_ID)),
+                posted([...comments, ...older])
+                    .filter(c => now(c.seen ?? c.shown))
+                    .map(c => cardOf(c, VIEWER_ID)),
                 { reader: VIEWER_ID, name: VIEWER },
             ),
         ),
     'viewer:submitted': () => page(tabPage([], { reader: VIEWER_ID, name: VIEWER, route: 'profile_posts' })),
     'viewer:control': () => page(tabPage([], { reader: VIEWER_ID, name: VIEWER })),
     'viewer:batch': () => batch(VIEWER_ID),
-    'viewer:item': itemPage,
+    'viewer:item': itemPage(false),
 }
 
 const requests = () => globalThis.fetch.mock.calls.map(([url, init]) => kindOf(String(url), init))

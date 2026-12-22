@@ -44,6 +44,7 @@ import {
 } from './page-verify'
 import { lookupOtherItemsByID_authed } from './followed-lookup'
 import { lookupItemsByID_fromViewer, viewerRestUntil, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
+import { noteListed } from './own-pages'
 
 const PROFILE_CONTROL_KEY = 'public_profile_control'
 
@@ -294,11 +295,24 @@ export const lookupItemsByID_fromPublicProfile = async (
     if (rateLimited) {
         dlog('feed', `[reveddit] ${absentToVerify.length} feed-absent items not verified: rate limited`)
     }
+    // Comments of unknown class this view lists, now or at an earlier check
+    // (own-pages.ts noteListed, review 5's N1)
+    const unclassed = ids.filter(id => authItemsMeta[id]?.class_unknown)
+    const marked = unclassed.length
+        ? await noteListed(
+              username,
+              unclassed.filter(id => profile.items.has(id)),
+          )
+        : new Set<string>()
+    const withMarks: AuthItemsMeta = { ...authItemsMeta }
+    for (const id of unclassed) {
+        if (marked.has(id)) withMarks[id] = { ...authItemsMeta[id], was_listed: true }
+    }
     const absentVerdicts =
         absentToVerify.length && !rateLimited
             ? await verifyFeedAbsentItems(
                   absentToVerify,
-                  authItemsMeta,
+                  withMarks,
                   fetchHtml,
                   mayReadOwnPage,
                   restBegan,

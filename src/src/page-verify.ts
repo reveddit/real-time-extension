@@ -413,7 +413,8 @@ export const verifyFeedAbsentItems = async (
     const verdicts: Record<string, PostPageStatus> = {}
     const toFetch: string[] = []
     let recentUnknownSkipped = 0
-    // Items whose verdict is gated (h): kept, or read this cycle
+    // Items whose verdict is gated (h), kept or read this cycle, and the
+    // blank loads read this cycle of comments no outside view has listed
     let gatedItems = 0
     for (const id of ids) {
         const cached = cache[id]
@@ -424,7 +425,7 @@ export const verifyFeedAbsentItems = async (
             !(isConfirmingRemoval(cached, meta) && !profileEmpty) &&
             !isLiveFromBeforeRemoval(cached, meta, restBegan)
         ) {
-            const gated = !!cached.h && !!meta?.class_unknown
+            const gated = !!cached.h && !!meta?.class_unknown && !meta.was_listed
             const ttl =
                 cached.v === 'live'
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
@@ -456,8 +457,10 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
-    // Reads that say how the channel does: not a gated one, a page that said
-    // nothing of a comment that may be behind the over-18 gate
+    // Reads that say how the channel does: not a page that loaded and said
+    // nothing of a comment that may be behind the over-18 gate, gated or not
+    // yet (review 5's N2), unless an outside view has listed it, as then it
+    // may be the removal (N1)
     let counted = 0
     for (const id of toFetch) {
         if (fetched >= budget.maxPerCycle || !mayRead()) {
@@ -475,8 +478,11 @@ export const verifyFeedAbsentItems = async (
             // read that fails throws). The remote option's thread without the
             // comment isn't nothing, though it reads 'unknown' too.
             const blank = verdict === 'unknown' && !!authItemsMeta[id]?.class_unknown && scaffoldAbsence === 'removed'
-            const q = blank ? Math.min(2, blanks + 1) : 0
-            const gated = verdict === 'unknown' && (!!authItemsMeta[id]?.nsfw_community || q >= 2)
+            // A listed comment's is a failed read: it leaves the count, and
+            // nothing gates it
+            const listed = !!authItemsMeta[id]?.was_listed
+            const q = blank && !listed ? Math.min(2, blanks + 1) : blank ? blanks : 0
+            const gated = verdict === 'unknown' && !listed && (!!authItemsMeta[id]?.nsfw_community || q >= 2)
             cache[id] = {
                 v: verdict,
                 t: nowMs,
@@ -484,7 +490,7 @@ export const verifyFeedAbsentItems = async (
                 ...(gated && { h: 1 as const }),
                 ...(q > 0 && { q }),
             }
-            if (gated) gatedItems++
+            if (gated || (blank && !listed)) gatedItems++
             else counted++
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
@@ -520,7 +526,9 @@ export const verifyFeedAbsentItems = async (
     } else if (gatedItems > 0 && gatedItems + Object.keys(verdicts).length === ids.length) {
         // Every item decided or gated: as with nothing absent (requests.ts),
         // nothing is left to warn about, so a streak of failed reads ends once
-        // Reddit answers again, though only gated items are absent (review 4's M3)
+        // Reddit answers again, though only gated items are absent (review 4's
+        // M3). A blank load of a comment no view has listed counts as gated,
+        // from the first (review 5's N2); a listed one's never does (N1).
         await recordAbsentVerifyOutcome(true)
     }
     if (fetched > 0) {

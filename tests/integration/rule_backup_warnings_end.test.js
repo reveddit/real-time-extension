@@ -9,11 +9,18 @@
 // own pages, and refusing every read. The shadowban warning is about the
 // profile, not Reddit answering, so it isn't one of these.
 //
-// A read that succeeds is one that tells something: a comment of unknown
-// class whose page says nothing tells nothing the first time, and the second
-// time in a row it's taken as Reddit's over-18 gate (review 4's M4, the owner,
-// 12-20), so where its page hadn't loaded before the outage, the warning goes
-// at its second load after it.
+// A read that succeeds is one that tells something, and a comment of unknown
+// class whose page loads and says nothing, which no outside view has listed,
+// tells that it may be behind Reddit's over-18 gate: no failed read from the
+// first load, and gated from the second in a row (review 4's M4 and review
+// 5's N2, the owner, 12-20 and 12-21), so the warning goes at its first load
+// after the outage, wherever its verdict stood.
+//
+// From the other side: while Reddit answers every read, and the only pages
+// that say nothing are those of comments no view has listed, none of these
+// warnings comes at all, however many such comments are due at once or
+// arrive one after another, and no such page counts toward one (review 5's
+// N2).
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -73,7 +80,7 @@ const SCENARIOS = [
     ],
     [
         'its page never loaded before',
-        { own: 'gate', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 2 },
+        { own: 'gate', verdict: T0 => ({ v: 'unknown', t: T0 + 4 * MIN - 30 * MIN }), loads: 1 },
     ],
 ]
 const OUTAGES = {
@@ -155,4 +162,84 @@ describe.each(CONTEXTS)('%s', (_, context) => {
     it("Reddit refusing every read from minute 1 to 150, Z's gated verdict running out: every warning goes with the reads it's about", async () => {
         await run({ context, scenario: SCENARIOS[0][1], outage: 'every read' })
     }, 30000)
+})
+
+// --- From the other side: no warning while every read is answered ---
+
+// Comments in r/nsfwx, each on a thread of its own, read from the person's
+// pages so their class is unknown, that no view lists: missing from the
+// profile signed out and from the second account's view of it, as for an
+// account with mature content off. Each one's own page is the over-18 gate.
+// PUB, in r/pics, is listed and live. Due together: on the list with their
+// records from the start, so the first check finds them all missing, as when
+// a second account is connected, or Reddit starts refusing its JSON, while
+// the list holds such comments. Signed out only the 6: up to 20 pages a check
+// are read there, half a second apart in real time. Arriving: each new on the
+// person's tab 15 or 25 minutes after the one before.
+const unlisted =
+    (n, posted = () => -Infinity) =>
+    T0 => [
+        ...Array.from({ length: n }, (_, i) =>
+            commentOf(`t1_q${String(i).padStart(2, '0')}`, T0 - DAY + i * MIN, {
+                subreddit: 'nsfwx',
+                post: `t3_n${String(i).padStart(2, '0')}`,
+                shown: false,
+                own: 'gate',
+                posted: posted(T0, i),
+            }),
+        ).reverse(),
+        commentOf(PUB, T0 - 3 * DAY),
+    ]
+const ARRIVALS = [0, 15, 40, 55, 80]
+const QUIET = [
+    ...[6, 11, 25, 40].map(n => [
+        `${n} due together`,
+        { comments: unlisted(n), records: n, minutes: [120, 300], signedOut: n === 6 },
+    ]),
+    [
+        '5 arriving 15 and 25 minutes apart',
+        {
+            comments: unlisted(ARRIVALS.length, (T0, i) => T0 + ARRIVALS[ARRIVALS.length - 1 - i] * MIN),
+            records: 0,
+            minutes: [240, 300],
+            signedOut: true,
+        },
+    ],
+]
+
+// The failed reads in a row that lead to the warning about items' own pages,
+// in each view
+const streakOf = viewer => (viewer ? 'viewer_thread_consecutive_failures' : 'absent_verify_consecutive_failures')
+
+describe.each(CONTEXTS)('%s, every read answered', (_, context) => {
+    it.each(QUIET.filter(([, row]) => context.viewer || row.signedOut))(
+        '%s, none listed, each page the over-18 gate: no warning at any check, and no page counted toward one',
+        async (__, { comments: theirs, records: n, minutes }) => {
+            await setUp({
+                ...context,
+                comments: theirs,
+                local: T0 => ({
+                    items_u_alice: Object.fromEntries([
+                        [PUB, record(T0 - 3 * DAY, 't3_abc123', 'pics')],
+                        ...theirs(T0)
+                            .slice(0, n)
+                            .map(c => [c.id, record(c.created, c.post, c.subreddit)]),
+                    ]),
+                }),
+            })
+            const about = aboutOf(context.viewer)
+            const warned = []
+            const counted = []
+            const until = minutes[context.interval === 15 ? 1 : 0]
+            for (let m = 0; m <= until; m += context.interval) {
+                await checkAt(m)
+                const warning = __getLocalStorage().error_status
+                if (about[warning]) warned.push([m, warning])
+                if (__getLocalStorage()[streakOf(context.viewer)]) counted.push(m)
+            }
+            expect(warned).toEqual([])
+            expect(counted).toEqual([])
+        },
+        120000,
+    )
 })

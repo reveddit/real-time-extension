@@ -176,7 +176,8 @@ export const OWN_LIST_MAX = 100
 // own view says, and out of search, which says removed too. fromPage: first
 // read on a profile page, where these marks don't all show (readOwnPages).
 // cardMark: out of search only because a post card's removal mark said so,
-// which a later card can take back (listedCard)
+// which a later card can take back (listedCard). listedOut, listedBy: an
+// outside view has listed it (noteListed)
 export interface RememberedItem {
     name: string
     created_utc: number
@@ -189,6 +190,8 @@ export interface RememberedItem {
     is_robot_indexable?: false
     cardMark?: true
     fromPage?: true
+    listedOut?: true
+    listedBy?: string
 }
 
 export interface RememberedList {
@@ -587,6 +590,8 @@ const listedCard = (card: ProfileCard, before: RememberedItem | undefined): Reme
         ...((kept || marked) && { is_robot_indexable: false as const }),
         ...(!kept && marked && { cardMark: true as const }),
         ...((before ? before.fromPage : true) && { fromPage: true as const }),
+        ...(before?.listedOut && { listedOut: true as const }),
+        ...(before?.listedBy && { listedBy: before.listedBy }),
     }
 }
 
@@ -654,6 +659,41 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
     }
 }
 
+// The comments an outside view has listed at some check, for the reads of
+// their own pages (review 5's N1): only a comment no view has listed is gated
+// where its page says nothing, and one listed and now missing is the removal
+// case (page-verify.ts, viewer-lookup.ts). Each view marks what it lists here,
+// on the list's item, so a mark goes with its item; the list is written only
+// when a mark is new. The logged-out view's listing counts for every check;
+// the second account's (token: its connection's, viewer.ts) only for its own
+// reads, as one that sees mature content lists what no one signed out sees.
+// Gives the items marked for that view.
+export const noteListed = async (user: string, shown: string[], token = ''): Promise<Set<string>> => {
+    const key = ownListKey(user)
+    const marked = (item: RememberedItem) => (token ? item.listedBy === token : !!item.listedOut)
+    const now = new Set(shown)
+    const list = await oneAtATime(key, async () => {
+        const kept = await readLocal<RememberedList | null>(key, null)
+        if (!kept || !Array.isArray(kept.items) || !kept.items.some(item => now.has(item.name) && !marked(item))) {
+            return kept
+        }
+        const items = kept.items.map(item =>
+            !now.has(item.name) || marked(item)
+                ? item
+                : token
+                  ? { ...item, listedBy: token }
+                  : { ...item, listedOut: true as const },
+        )
+        await browser.storage.local.set({ [key]: { ...kept, items } }).catch(() => null)
+        return { ...kept, items }
+    }).catch(() => null)
+    return new Set(
+        (Array.isArray(list?.items) ? list.items : [])
+            .filter(item => item.listedOut || (token && item.listedBy === token))
+            .map(item => item.name),
+    )
+}
+
 // The marks the list knows for items first read on a page, whose own marks a
 // card doesn't show (plan item 8): by community, only what holds for the
 // whole community, quarantined or private; NSFW only by thread, from the post
@@ -702,7 +742,7 @@ const jsonItem = (
 ): any => {
     const [post, , , sub = ''] = getFullIDsFromPath(item.permalink)
     const subreddit = record?.s || card?.subreddit || sub
-    const { name, created_utc, permalink, fromPage, cardMark: _card, ...marks } = item
+    const { name, created_utc, permalink, fromPage, cardMark: _card, listedOut: _out, listedBy: _by, ...marks } = item
     const thread = name.startsWith('t1_') ? record?.p || card?.link_id || post : name
     const fromList = fromPage && {
         ...known.communities.get(subreddit.toLowerCase()),

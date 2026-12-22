@@ -57,6 +57,11 @@ export interface AuthItemMeta {
     // its own page may be Reddit's over-18 gate, so that page saying nothing is
     // no failure, and its absence alone is no removal (review 3's F4)
     nsfw_community?: boolean
+    // Such a comment an outside view has listed at some check, as the lookup
+    // reading its page counts them (own-pages.ts noteListed). Missing now, it's
+    // the removal case: its page saying nothing is a failed read, and it's
+    // never gated (review 5's N1). Set by the lookup, not by monitoring.
+    was_listed?: boolean
 }
 
 export type AuthItemsMeta = Record<string, AuthItemMeta>

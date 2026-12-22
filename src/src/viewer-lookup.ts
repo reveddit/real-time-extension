@@ -13,7 +13,7 @@ import { fullnameValue } from './parse_html/new'
 import { ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/profile-cards'
 import { isBlockPageByWords } from './logged-in-fetch'
 import { CAPABILITY_REST_KEY, MECHANISM_VIEWER_PAGES } from './news'
-import { DEV_VIEWER_PAGES_KEY, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
+import { DEV_VIEWER_PAGES_KEY, noteListed, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
 import { checksOlderToo, OLDER_TOO_KEY, VIEWER_PAGES_KEY } from './own-pages-pace'
 import { OLDER_PAGES_MS } from './read-pace'
 import { oneAtATime } from './one-at-a-time'
@@ -324,13 +324,14 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 // Each item through its own thread, as the second account: cached verdicts
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
 // read, resolved (fresh verdicts) and pending (items still without one, a
-// gated one aside) are for recordViewerThreadOutcome. A 'live' lasts as long
-// as the logged-out view's does for a missing item (absentLiveTtl: sooner for
-// young items, when removals happen), and ends when an item read live while
-// listed drops out of the listing, which is how a removal shows. A 'removed'
-// isn't reused while monitoring counts it (isConfirmingRemoval), nor a 'live'
-// from before a removal the other view recorded since this one last took over
-// (isLiveFromBeforeRemoval, restBegan).
+// gated one aside) are for recordViewerThreadOutcome: a blank load of a
+// comment no view has listed is neither read nor pending. A 'live' lasts as
+// long as the logged-out view's does for a missing item (absentLiveTtl: sooner
+// for young items, when removals happen), and ends when an item read live
+// while listed drops out of the listing, which is how a removal shows. A
+// 'removed' isn't reused while monitoring counts it (isConfirmingRemoval), nor
+// a 'live' from before a removal the other view recorded since this one last
+// took over (isLiveFromBeforeRemoval, restBegan).
 const readViewerThreads = async (
     viewer: ViewerAccount,
     ids: string[],
@@ -344,7 +345,9 @@ const readViewerThreads = async (
     // Items whose verdict is gated (h), kept or read now
     const gatedIds = new Set<string>()
     const now = Date.now()
-    const gated = (id: string, entry: ViewerEntry) => !!entry.h && !!authItemsMeta[id]?.class_unknown
+    // A comment of unknown class no outside view has listed (review 5's N1)
+    const unlisted = (id: string) => !!authItemsMeta[id]?.class_unknown && !authItemsMeta[id]?.was_listed
+    const gated = (id: string, entry: ViewerEntry) => !!entry.h && unlisted(id)
     const ttl = (id: string, entry: ViewerEntry) =>
         gated(id, entry)
             ? ABSENT_VERDICT_GATED_TTL_MS
@@ -376,6 +379,9 @@ const readViewerThreads = async (
     let note = ''
     // What each read said, for the log
     const said: ViewerVerdict[] = []
+    // Reads of a page that loaded and said nothing of such a comment, gated or
+    // not: none is a failed read, from the first (review 5's N2)
+    const blankIds = new Set<string>()
     for (const id of due) {
         if (how.spent(read) >= VIEWER_THREAD_READS_PER_CYCLE) {
             break
@@ -398,9 +404,12 @@ const readViewerThreads = async (
         const { v, stop, blank } = answer
         said.push(v)
         const blanks = cache[id]?.q || 0
-        const q = v !== 'unknown' ? 0 : blank && authItemsMeta[id]?.class_unknown ? Math.min(2, blanks + 1) : blanks
-        const h = !!blank && q >= 2
+        // A listed comment's blank load is a failed read: it leaves the count
+        const quiet = v === 'unknown' && !!blank && unlisted(id)
+        const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
+        const h = quiet && q >= 2
         if (h) gatedIds.add(id)
+        if (quiet) blankIds.add(id)
         cache[id] = {
             v,
             t: Date.now(),
@@ -436,7 +445,12 @@ const readViewerThreads = async (
             (['live', 'removed', 'unknown'] as const).map(v => `${said.filter(s => s === v).length} ${v}`).join(', ') +
             `)${note}`,
     )
-    return { verdicts, read, resolved, pending: ids.filter(id => !verdicts[id] && !gatedIds.has(id)).length }
+    return {
+        verdicts,
+        read: read - blankIds.size,
+        resolved,
+        pending: ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id)).length,
+    }
 }
 
 // --- Its own profile pages while its JSON rests (step 8) ---
@@ -1051,6 +1065,25 @@ export const lookupItemsByID_fromViewer = async (
     if (blocked) {
         dlog('feed', `[reveddit] second account: ${blocked} listed items read [unavailable] (a block)`)
     }
+    // Comments of unknown class an outside view has listed: the logged-out
+    // view, or this account's, now or at an earlier check (own-pages.ts
+    // noteListed, review 5's N1). Not one whose card shows it's in a community
+    // the account moderates: its page then decides only a removal, which a
+    // mark would make a failed read every half hour (K2).
+    const unclassed = ids.filter(id => authItemsMeta[id]?.class_unknown)
+    const marked = unclassed.length
+        ? await noteListed(
+              username,
+              unclassed.filter(id => listed.has(id)),
+              viewer.token,
+          )
+        : new Set<string>()
+    const withMarks: AuthItemsMeta = { ...authItemsMeta }
+    for (const id of unclassed) {
+        if (marked.has(id) && !reading.profile.items.get(id)?.moderated) {
+            withMarks[id] = { ...authItemsMeta[id], was_listed: true }
+        }
+    }
     const meta = (id: string) => authItemsMeta[id] || {}
     const covered = reading.covers
     const authSaysRemoved = (id: string) => authSaysPostRemoved(id, meta(id))
@@ -1072,7 +1105,7 @@ export const lookupItemsByID_fromViewer = async (
                     (young(id) || meta(id).known_removed),
             ),
         ],
-        authItemsMeta,
+        withMarks,
         listed,
         Math.max(restBegan, since),
         onPages ? await pageItems(viewer) : jsonItems(viewer),
