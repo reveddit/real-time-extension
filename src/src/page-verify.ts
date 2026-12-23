@@ -113,6 +113,13 @@ export const isLiveFromBeforeRemoval = (
     )
 }
 
+// What a kept answer says. A 'live' from before the item's removal was told,
+// as another computer on the same browser account may tell it, is no approval:
+// the removal stands till that answer runs out and the item is read again. So
+// that costs no read, and the item's locks are told meanwhile.
+export const keptVerdict = <V extends string>(entry: { v: V; t: number }, meta: AuthItemMeta | undefined) =>
+    entry.v === 'live' && entry.t < (meta?.removal_told_utc || 0) * 1000 ? 'removed' : entry.v
+
 // The page verdicts, and the posts owed one that got none this cycle (paced
 // after an 'unknown', undecided, or past the cycle's reads). mayRead is asked
 // before each page, here and for the absent items: read-pace.ts's ownPagePace.
@@ -161,7 +168,7 @@ export const verifyFeedPresentPosts = async (
                 // A recent 'unknown' is paced, not returned: callers treat a
                 // missing verdict as unresolved
                 if (cached.v !== 'unknown') {
-                    verdicts[id] = cached.v
+                    verdicts[id] = keptVerdict(cached, m)
                 }
                 continue
             }
@@ -487,7 +494,7 @@ export const verifyFeedAbsentItems = async (
                     // unresolved, fail-open).
                     recentUnknownSkipped++
                 } else {
-                    verdicts[id] = cached.v
+                    verdicts[id] = keptVerdict(cached, meta)
                 }
                 continue
             }

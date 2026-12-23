@@ -111,12 +111,13 @@ let refusing = () => false
 // community that keeps the reader out, 'front' Reddit's front page
 // served in its place (issue #14), 'notree' a page with no comment tree,
 // 'mod' a moderator's view, which shows it whole whatever others see (K2);
-// and posted, from when it's on the person's own tab. Each but posted may be
-// a function of the time.
+// posted, from when it's on the person's own tab; and locked, and by, who took
+// a post down, as their JSON alone says. Each but posted may be a function of
+// the time.
 export const commentOf = (
     id,
     created,
-    { subreddit = 'pics', post = 't3_abc123', shown = true, seen, own = 'live', posted = -Infinity } = {},
+    { subreddit = 'pics', post = 't3_abc123', shown = true, seen, own = 'live', posted = -Infinity, locked, by } = {},
 ) => ({
     id,
     subreddit,
@@ -126,6 +127,8 @@ export const commentOf = (
     seen,
     own,
     posted,
+    locked,
+    by,
 })
 const now = value => (typeof value === 'function' ? value(Date.now()) : value)
 const posted = list => list.filter(c => Date.now() >= c.posted)
@@ -208,8 +211,9 @@ export const requests = () => globalThis.fetch.mock.calls.map(([url, init]) => k
 // A run from a new T0, 3 days after the last, as monitoring keeps when the
 // last check ended: the person's comments (newest first) and the older ones
 // past their first page's last card, each made from T0, and what local
-// storage holds besides (local(T0)). Reddit answers every read until refuse
-// says otherwise, as given(kind, url) does where it has an answer.
+// storage holds besides (local(T0)). viewer has a second account, on its pages
+// or, as 'json', on its JSON, which given answers. Reddit answers every read
+// until refuse says otherwise, as given(kind, url) does where it has an answer.
 export const setUp = ({
     viewer = false,
     everyCheck = false,
@@ -243,7 +247,8 @@ export const setUp = ({
             // run, as the second account's when there's one
             [CAPABILITY_REST_KEY]: {
                 own_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 - 20 * MIN },
-                ...(viewer && { viewer_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 - 20 * MIN } }),
+                ...(viewer &&
+                    viewer !== 'json' && { viewer_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 - 20 * MIN } }),
             },
             [OWN_LIST_REFUSALS_KEY]: { n: 20, since: T0 - 40 * MIN, why: '403', at: T0 - MIN },
             ...(everyCheck && { own_pages_every_check: true }),

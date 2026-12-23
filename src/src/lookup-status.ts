@@ -46,6 +46,10 @@ export interface AuthItemMeta {
     // before then knows nothing of the removal (page-verify.ts
     // isLiveFromBeforeRemoval). Unknown while removals go untracked.
     removal_recorded_utc?: number
+    // When its removal was last told, by this computer or another one that
+    // shares the synced lists (page-verify.ts keptVerdict). A post's only by
+    // another: this one may have told it, and its end, from the author's view.
+    removal_told_utc?: number
     // Who the author's own view says wrote it: whoever the browser is signed
     // in as, even when login detection fell back to the cached username
     author?: string

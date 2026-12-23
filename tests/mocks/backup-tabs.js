@@ -1,9 +1,9 @@
 // The two tabs of the person's profile at their full length, 25 cards a page
 // and a batch, for the whole checks of backup-checks.js, whose own fake has a
 // short comments tab and no posts: as their own login reads them, signed out,
-// and as a second account does on its pages, and, while theirs.json is set,
-// their list as Reddit's JSON gives it. Import chrome-api.js first, as for any
-// source import.
+// and as a second account does, on its pages or its JSON, and, while theirs.json
+// is set, their list as Reddit's JSON gives it. Import chrome-api.js first, as
+// for any source import.
 
 import { vi } from 'vitest'
 import { json, res } from './responses.js'
@@ -23,14 +23,20 @@ import { OWN_LIST_REFUSALS_KEY } from '../../src/src/own-pages'
 import { postElement, profileBatch, profileComment, profilePost } from '../reddit-markup.js'
 
 // What the person has on Reddit now, newest first. A test deletes an item by
-// taking it off its list, and has Reddit refuse the JSON by clearing json.
-export const theirs = { comments: [], posts: [], json: false }
+// taking it off its list, pins a post to the profile, above the others on the
+// first page alone, by setting its pinned, and has Reddit refuse the JSON by
+// clearing json.
+export const theirs = { comments: [], posts: [], json: false, viewerJson: false }
 
 // A post of theirs, as commentOf makes a comment
 export const postOf = (id, created, options) => commentOf(id, created, { post: id, ...options })
 
 const VIEWER = { reader: 't2_bob1', name: 'bob' }
+// How many cards a batch has, and a tab's first page unless a test says it's
+// Reddit's own size (SMALL)
 const PAGE = 25
+export const SMALL = { comments: 8, posts: 3 }
+let first = {}
 const iso = ms => new Date(ms).toISOString().replace('Z', '000+0000')
 const b64 = s => Buffer.from(s).toString('base64')
 const page = html => res(200, html, 'text/html; charset=utf-8')
@@ -43,7 +49,7 @@ const cardOf = (item, reader) =>
               author: USER,
               subreddit: item.subreddit,
               created: iso(item.created),
-              attributes: `author-id="${USER_ID}" user-id="${reader}"`,
+              attributes: `author-id="${USER_ID}" user-id="${reader}"${item.pinned ? ' stickied' : ''}`,
           })
         : profileComment(item.id, {
               author: USER,
@@ -61,16 +67,18 @@ const SEES = {
     public: item => now(item.shown),
     viewer: item => now(item.seen ?? item.shown),
 }
-const part = (who, list, after) => {
-    const all = list.filter(item => Date.now() >= item.posted && SEES[who](item))
+const part = (who, kind, after) => {
+    const there = theirs[kind].filter(item => Date.now() >= item.posted && SEES[who](item))
+    const all = [...there.filter(item => item.pinned), ...there.filter(item => !item.pinned)]
     const from = after ? all.findIndex(item => item.id === after) + 1 : 0
-    const cards = all.slice(from, from + PAGE)
-    return { cards, after: all.length > from + PAGE ? cards.at(-1).id : undefined }
+    const to = from + ((!after && first[kind]) || PAGE)
+    const cards = all.slice(from, to)
+    return { cards, after: all.length > to ? cards.at(-1).id : undefined }
 }
 const signedOut = ({ cards, after }) => cards.map(({ id }) => thingIdEl(id)).join('') + (after ? loadMoreEl(after) : '')
 
 const tab = (who, kind) => {
-    const { cards, after } = part(who, theirs[kind])
+    const { cards, after } = part(who, kind)
     if (who === 'public') return res(200, signedOut({ cards, after }) || emptyStatePage(kind))
     const reader = who === 'viewer' ? VIEWER : { reader: USER_ID, name: USER }
     return page(
@@ -82,7 +90,7 @@ const tab = (who, kind) => {
 }
 const batch = (who, url) => {
     const cursor = Buffer.from(new URL(url).searchParams.get('after'), 'base64').toString()
-    const { cards, after } = part(who, cursor.startsWith('t3_') ? theirs.posts : theirs.comments, cursor)
+    const { cards, after } = part(who, cursor.startsWith('t3_') ? 'posts' : 'comments', cursor)
     if (who === 'public') return res(200, signedOut({ cards, after }))
     const reader = who === 'viewer' ? VIEWER.reader : USER_ID
     return page(
@@ -114,6 +122,7 @@ const itemPage = (url, author) => {
     return page(
         `<html><body>${postElement(id, {
             author: item ? USER : '[deleted]',
+            postTitle: 'A post of theirs',
             authorDeleted: !item,
             ...(item && { subreddit: item.subreddit }),
             ...(banner && { banner }),
@@ -127,7 +136,10 @@ const jsonOf = item => ({
     created_utc: Math.floor(item.created / 1000),
     subreddit: item.subreddit,
     permalink: `/r/${item.subreddit}/comments/${item.post.slice(3)}/a_title/${isPost(item) ? '' : `${item.id.slice(3)}/`}`,
-    ...(isPost(item) ? { title: 'A post of theirs' } : { link_id: item.post, body: 'Words' }),
+    locked: !!now(item.locked),
+    ...(isPost(item)
+        ? { title: 'A post of theirs', removed_by_category: now(item.by) ?? null }
+        : { link_id: item.post, body: 'Words' }),
 })
 const listing = () => {
     const all = [...theirs.comments, ...theirs.posts].filter(item => Date.now() >= item.posted)
@@ -136,8 +148,37 @@ const listing = () => {
     return json(200, { kind: 'Listing', data: { after: null, children } })
 }
 
+const deletedPost = name => ({
+    name,
+    author: '[deleted]',
+    is_robot_indexable: false,
+    removed_by_category: 'deleted',
+})
+
+// What a second account's JSON says: the person's two tabs, and an item's own
+// page, a comment's thread without it, or a post marked, once it's removed or
+// its author has deleted it
+const viewerJson = url => {
+    const { pathname } = new URL(url)
+    const [, list] = /^\/user\/\w+\/(comments|submitted)\.json/.exec(pathname) || []
+    const [, post, comment] = /^\/comments\/(\w+)(?:\/_\/(\w+))?/.exec(pathname) || []
+    const items = list && theirs[list === 'comments' ? list : 'posts'].filter(SEES.viewer)
+    const own = [...theirs.comments, ...theirs.posts].find(
+        ({ id }) => id === (comment ? `t1_${comment}` : `t3_${post}`),
+    )
+    const taken = now(own?.own) === 'removed'
+    const listings = items
+        ? [items.map(jsonOf)]
+        : comment
+          ? [[{ name: `t3_${post}` }], taken || !own ? [] : [jsonOf(own)]]
+          : [[own ? { ...jsonOf(own), is_robot_indexable: !taken } : deletedPost(`t3_${post}`)], []]
+    const answers = listings.map(all => ({ data: { after: null, children: all.map(data => ({ data })) } }))
+    return json(200, items ? answers[0] : answers)
+}
+
 const answer = (kind, url) => {
     const [who, what] = kind.split(':')
+    if (kind === 'viewer:json') return theirs.viewerJson ? viewerJson(url) : undefined
     if (kind === 'login') return theirs.json ? json(200, { data: { name: USER } }) : undefined
     if (kind === 'json') return theirs.json ? listing() : undefined
     if (what === 'comments') return tab(who, 'comments')
@@ -154,16 +195,32 @@ export const quickReads = () => {
 }
 
 // A run as backup-checks.js sets one up, with these tabs: comments(T0) and
-// posts(T0), and, with json, Reddit's JSON working from the start, though not
-// the second account's
-export const setUpTabs = ({ comments = () => [], posts = () => [], json = false, local = () => ({}), ...rest }) =>
-    setUpChecks({
+// posts(T0), their first pages as long as firstPage says, and, with json,
+// Reddit's JSON working from the start, though not the second account's unless
+// viewer is 'json'
+export const setUpTabs = ({
+    comments = () => [],
+    posts = () => [],
+    firstPage = {},
+    json = false,
+    local = () => ({}),
+    ...rest
+}) => {
+    first = firstPage
+    return setUpChecks({
         ...rest,
-        comments: T0 => Object.assign(theirs, { comments: comments(T0), posts: posts(T0), json }).comments,
+        comments: T0 =>
+            Object.assign(theirs, {
+                comments: comments(T0),
+                posts: posts(T0),
+                json,
+                viewerJson: rest.viewer === 'json',
+            }).comments,
         local: T0 => ({
             ...(json && {
                 [CAPABILITY_REST_KEY]: {
-                    ...(rest.viewer && { viewer_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 } }),
+                    ...(rest.viewer &&
+                        rest.viewer !== 'json' && { viewer_json: { refusals: 10, until: T0 + 3 * DAY, since: T0 } }),
                 },
                 [OWN_LIST_REFUSALS_KEY]: null,
             }),
@@ -171,3 +228,4 @@ export const setUpTabs = ({ comments = () => [], posts = () => [], json = false,
         }),
         given: answer,
     })
+}

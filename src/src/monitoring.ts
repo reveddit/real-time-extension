@@ -1000,7 +1000,9 @@ const checkForChanges_thing_byId = async (
     const username = isUser ? thing : ''
     const authItemsMeta: Record<string, any> = {}
     if (isUser) {
-        const knownRemovedHash = storage[getObjectNamesForThing(thing, isUser)['removed']] || {}
+        const keys = getObjectNamesForThing(thing, isUser)
+        const knownRemovedHash = storage[keys['removed']] || {}
+        const removedAt = lastRemovals(storage[keys['changes']])
         // The user's records, read to tell the lookup which removals are being
         // confirmed. A check that overlaps this one may save them while the
         // lookup runs, so they're read again after it.
@@ -1014,6 +1016,7 @@ const checkForChanges_thing_byId = async (
         }
         for (const [name, authItem] of Object.entries(itemLookup)) {
             const recorded = name in knownRemovedHash
+            const told = (recorded && removedAt.get(name)) || 0
             authItemsMeta[name] = {
                 locked: !!authItem.locked,
                 created_utc: authItem.created_utc,
@@ -1040,6 +1043,7 @@ const checkForChanges_thing_byId = async (
                 // When its removal, or a later change to it, was recorded
                 // (markChanges). Unknown while removals go untracked.
                 removal_recorded_utc: (recorded && records?.[name]?.o) || undefined,
+                ...(told > (isComment(name) ? 0 : records?.[name]?.o || 0) && { removal_told_utc: told }),
                 // Whoever the browser is signed in as (lookupItemsByID)
                 author: authItem.author,
                 // Read on a profile page, where its class doesn't show
@@ -1348,6 +1352,11 @@ const checkForChanges_thing_byId = async (
 }
 // For tests
 export const _checkForChanges_thing_byId = checkForChanges_thing_byId
+
+// When each item's removal was last told. The changes are synced, so another
+// computer may have told it.
+const lastRemovals = (changes: any[] = []): Map<string, number> =>
+    new Map(changes.filter(({ g }) => g === REMOVED).map(({ i, o }) => [i, o]))
 
 const changeIsPreviouslyRecorded = (name: string, change_type: number | string, changes: any[]) => {
     for (const change of changes) {

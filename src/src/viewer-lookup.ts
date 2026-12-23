@@ -66,6 +66,7 @@ import {
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
+    keptVerdict,
     PageVisit,
 } from './page-verify'
 
@@ -345,6 +346,7 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 // removal shows. A 'removed' isn't reused while monitoring counts it
 // (isConfirmingRemoval), nor a 'live' from before a removal the other view
 // recorded since this one last took over (isLiveFromBeforeRemoval, restBegan).
+// One from before another computer told the removal is no approval (keptVerdict).
 const readViewerThreads = async (
     viewer: ViewerAccount,
     ids: string[],
@@ -386,7 +388,7 @@ const readViewerThreads = async (
             !isLiveFromBeforeRemoval(entry, meta, restBegan)
         ) {
             if (entry.v !== 'unknown') {
-                verdicts[id] = entry.v
+                verdicts[id] = keptVerdict(entry, meta)
             } else if (gated(id, entry)) {
                 gatedIds.add(id)
             }

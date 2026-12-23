@@ -9,6 +9,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 
+import { LOCKED, REMOVED } from '../../src/src/common'
 import { _checkForChanges_thing_byId } from '../../src/src/monitoring'
 import { lookupItemsByID, lookupItemsByID_fromPublicProfile } from '../../src/src/requests'
 import { getObjectNamesForThing, getOldestDateKey, getPublicLiveKey } from '../../src/src/storage'
@@ -36,7 +37,7 @@ beforeEach(() => {
     })
 })
 
-const seed = ({ removed = {}, records = {}, oldest = null, track = true } = {}) =>
+const seed = ({ removed = {}, records = {}, changes = [], oldest = null, track = true } = {}) =>
     __resetStorage(
         {
             options: { removal_status: { track, notify: true }, lock_status: { track: true, notify: true } },
@@ -46,7 +47,7 @@ const seed = ({ removed = {}, records = {}, oldest = null, track = true } = {}) 
             [keys.approved]: {},
             [keys.locked]: {},
             [keys.unlocked]: {},
-            [keys.changes]: [],
+            [keys.changes]: changes,
         },
         { ['items_u_' + USER]: records, ...(oldest && { [getOldestDateKey(USER, true)]: oldest }) },
     )
@@ -144,6 +145,29 @@ describe('when a removal was recorded', () => {
         seed({ removed: { t1_gone: { c: CREATED, u: true } }, records })
         await check(['t1_gone', 't1_live'])
         expect(told()).toEqual({ t1_gone: CREATED + 120, t1_live: undefined })
+    })
+
+    // On any computer, as the list of changes is synced (keptVerdict). A post's
+    // only on another: this one may know its removal, and its end, from the
+    // author's own view.
+    it('is also when it was last told, of a post on another computer alone', async () => {
+        const at = CREATED + 120
+        const change = (i, o, g = REMOVED) => ({ i, o, g, n: null })
+        const told = { t1_gone: at + 60, t1_mine: at, t3_gone: at + 60, t3_mine: at, t1_live: at + 60 }
+        const { t1_live, ...removed } = told
+        seed({
+            removed: Object.fromEntries(Object.keys(removed).map(id => [id, { c: CREATED, u: true }])),
+            records: Object.fromEntries(Object.keys(told).map(id => [id, { ...record(0), o: at }])),
+            changes: [
+                change('t1_gone', at - 60),
+                ...Object.entries(told).map(([id, o]) => change(id, o)),
+                change('t1_gone', at + 90, LOCKED),
+            ],
+        })
+        await check(Object.keys(told))
+        const { authItemsMeta } = lookups.at(-1)
+        const known = Object.fromEntries(Object.entries(authItemsMeta).map(([id, m]) => [id, m.removal_told_utc]))
+        expect(known).toEqual({ ...told, t3_mine: undefined, t1_live: undefined })
     })
 
     it('is unknown while removals go untracked, when no approval is recorded either', async () => {
