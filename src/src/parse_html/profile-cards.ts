@@ -265,7 +265,8 @@ const oldThing = (tagAttrs: string, inner: string): ProfileCard | undefined => {
               }
             : { title: titleText, ...(url && { url: absolute(url) }) }),
         ...(!classes.includes('score-hidden') && SCORE.test(score) && { score: Number(score) }),
-        ...(classes.includes('stickied') && { stickied: true as const }),
+        // On a comment the class says a moderator pinned it to its thread
+        ...(!comment && classes.includes('stickied') && { stickied: true as const }),
         ...((value('data-nsfw') === 'true' || /\bclass="[^"]*\bnsfw-stamp\b/.test(inner)) && {
             over_18: true as const,
         }),

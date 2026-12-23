@@ -1,0 +1,363 @@
+// While Reddit refuses the person's list as JSON, their own profile pages give
+// it (own-pages.ts): a tab's first page, 8 comments or 3 posts, then a batch at
+// a time further down. A first page that shows only new items leaves a gap
+// under it, which older batches fill, in turn with whatever else waits; and
+// before they have, the next first page may leave another. Each gap is read in
+// its turn while its items are among the newest 100, so the removals in it are
+// told. Round 10's review found that a third gap took the place of the second,
+// and that batches got one in three of the reads that wait: at checks 90 minutes
+// or more apart, someone who writes 20 comments a day lost a fifth of their
+// removals (118 of 585), with no warning.
+// Whole checks on tests/mocks/backup-tabs.js's fake Reddit.
+
+// Install chrome global BEFORE any source import
+import '../mocks/chrome-api.js'
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
+import { res } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, DAY, MIN, tearDown } from '../mocks/backup-checks.js'
+import { postOf, quickReads, setUpTabs, SMALL, theirs } from '../mocks/backup-tabs.js'
+import { REMOVED } from '../../src/src/common'
+
+const HOUR = 60 * MIN
+const KINDS = { comments: ['t1_', commentOf], posts: ['t3_', postOf] }
+// Minutes between two checks, and how many checks it takes at most for a tab's
+// first page to be read again
+const PACES = {
+    'default settings': [1, 10],
+    'checks 15 minutes apart': [15, 2],
+    'checks an hour apart': [60, 2],
+    'checks 4 hours apart': [240, 2],
+}
+const VIEWS = { 'signed out': false, 'with a second account': true }
+const cases = Object.keys(KINDS).flatMap(kind =>
+    Object.keys(PACES).flatMap(pace => Object.keys(VIEWS).map(view => [kind, pace, view])),
+)
+
+// Items that come at once, more than a first page holds. A batch reaches past
+// what the first page left of one burst into what it left of the burst before,
+// though not to its end: its oldest item, removed as it's posted.
+const SIZE = { comments: 18, posts: 17 }
+const burst = (kind, n, posted) => {
+    const [prefix, make] = KINDS[kind]
+    return Array.from({ length: SIZE[kind] }, (_, i) =>
+        make(`${prefix}d${n}${String(SIZE[kind] - i).padStart(2, '0')}`, posted - (i + 1) * 100, {
+            posted,
+            ...(i === SIZE[kind] - 1 && { shown: false, own: 'removed' }),
+        }),
+    )
+}
+
+let check
+let interval
+// How many batches were read since they're answered
+let batches
+const run = async checks => {
+    batches = 0
+    for (const end = check + checks; check < end; check++) {
+        const own = (await checkAt(check * interval)).filter(read => read.startsWith('own:'))
+        const older = own.filter(read => read === 'own:batch').length
+        expect(own.length).toBeLessThanOrEqual(2)
+        expect(older).toBeLessThanOrEqual(1)
+        batches += older
+    }
+}
+// Bursts of a kind, each before its tab's first page is read again. Reddit
+// answers no batch till the last has come, so every gap is open at once, unless
+// it answers them from the start: then one opens while an older one is read.
+const openGaps = async (
+    kind,
+    count,
+    pace = 'checks an hour apart',
+    { viewer = false, answered = false, pinned = '', older = 4 } = {},
+) => {
+    const [every, apart] = PACES[pace]
+    interval = every
+    check = 0
+    const bursts = T0 =>
+        Array.from({ length: count }, (_, n) => burst(kind, n, T0 + (1 + n * apart) * interval * MIN - MIN / 2))
+            .toReversed()
+            .flat()
+            .map(item => ({ ...item, pinned: item.id === pinned }))
+    setUpTabs({
+        interval,
+        viewer,
+        firstPage: SMALL,
+        comments: T0 => [
+            ...(kind === 'comments' ? bursts(T0) : []),
+            ...Array.from({ length: older }, (_, i) => commentOf(`t1_c${100 + older - i}`, T0 - (i + 1) * HOUR)),
+        ],
+        // One more than two days old, whose own page is read once an hour
+        posts: T0 => [...(kind === 'posts' ? bursts(T0) : []), postOf('t3_c100', T0 - 3 * DAY)],
+    })
+    let refused = !answered
+    answering(read => (read === 'own:batch' && refused ? res(503, '') : undefined))
+    await run(1 + count * apart)
+    refused = false
+}
+const changes = () => (__getSyncStorage().changes_u_alice || []).map(change => [change.i, change.g])
+const taken = () => [...theirs.comments, ...theirs.posts].filter(item => item.own === 'removed')
+const listed = () => __getLocalStorage().own_list_u_alice.items.map(item => item.name)
+const newest = () =>
+    [...theirs.comments, ...theirs.posts]
+        .sort((a, b) => b.created - a.created)
+        .slice(0, 100)
+        .map(item => item.id)
+const tabOf = kind => __getLocalStorage().own_pages[kind === 'posts' ? 'submitted' : kind]
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    quickReads()
+})
+afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    tearDown()
+})
+
+describe('the gaps new items leave under one first page after another', () => {
+    it.each(cases)('%s, %s, %s: each is read, and its removal told', async (kind, pace, view) => {
+        await openGaps(kind, 3, pace, { viewer: VIEWS[view] })
+        await run(30)
+        expect(listed()).toEqual(newest())
+        expect(changes().sort()).toEqual(
+            taken()
+                .map(item => [item.id, REMOVED])
+                .sort(),
+        )
+    })
+
+    it.each(cases.filter(([, , view]) => view === 'signed out'))(
+        '%s, %s: one that opens as an older one is read costs neither',
+        async (kind, pace) => {
+            await openGaps(kind, 4, pace, { answered: true })
+            await run(30)
+            expect(listed()).toEqual(newest())
+        },
+    )
+
+    it.each(['comments', 'posts'])(
+        '%s: a batch that reads into the next gap goes on from there, and costs no read twice',
+        async kind => {
+            await openGaps(kind, 3)
+            await run(30)
+            expect(listed()).toEqual(newest())
+            expect(batches).toBe(2)
+            expect(tabOf(kind)).not.toHaveProperty('more')
+        },
+    )
+
+    it('nor does it down to the tab’s end, past the gap a list that began empty left', async () => {
+        await openGaps('comments', 2, 'checks an hour apart', { older: 30 })
+        await run(30)
+        expect(listed()).toEqual(newest())
+        // The 66 but the 8 on the newest first page, 25 a batch
+        expect(batches).toBe(3)
+    })
+
+    it('one past the newest 100 is left, as the JSON’s list would', async () => {
+        await openGaps('comments', 7)
+        await run(30)
+        expect(listed()).toEqual(newest())
+        // The 100 but the 8 on the newest first page, 25 a batch
+        expect(batches).toBe(4)
+        expect(tabOf('comments')).not.toHaveProperty('more')
+    })
+
+    it('every other read is a batch, while an older post and a comment asked about before wait too', async () => {
+        await openGaps('comments', 5)
+        // Its author deletes it, and its own page never says so
+        theirs.comments = theirs.comments.filter(item => item.id !== 't1_c101')
+        const waited = []
+        answering((read, url) => {
+            if (read === 'own:batch') waited.push('batch')
+            if (read !== 'own:item') return undefined
+            waited.push(url.includes('/c100/') ? 'post' : 'again')
+            return url.includes('/c101/') ? res(403, '') : undefined
+        })
+        await run(12)
+        expect(waited.join(' ')).toContain('batch post batch again batch post')
+    })
+
+    // A first page that ends where a gap starts, or past there as one of the
+    // newest was deleted, or a batch that ends in the next gap
+    it.each([
+        ['a first page', 'own:comments', 0, SMALL.comments],
+        ['a first page that goes past one', 'own:comments', 1, SMALL.comments],
+        ['a batch', 'own:batch', 0, SMALL.comments + 25],
+    ])('none goes with %s that says, once, that the tab ends there', async (_, kind, deleted, end) => {
+        await openGaps('comments', 3)
+        const all = (theirs.comments = theirs.comments.slice(deleted))
+        let said = 0
+        answering(read => {
+            if (read !== kind || said++) return
+            theirs.comments = all.slice(0, end)
+            queueMicrotask(() => (theirs.comments = all))
+        })
+        await run(30)
+        expect(said).toBeGreaterThan(1)
+        expect(listed()).toEqual(newest())
+    })
+
+    // A post in a gap is known once it's pinned to the profile, above the
+    // others. Unpinned, it's back among its neighbors, still unknown.
+    it.each([
+        ['a first page', 1, 't3_d015'],
+        ['a batch', 2, 't3_d010'],
+    ])('none goes with %s that shows a post in it that was pinned', async (_, count, pinned) => {
+        await openGaps('posts', count, 'checks an hour apart', { pinned })
+        theirs.posts.find(item => item.id === pinned).pinned = false
+        await run(30)
+        expect(listed()).toEqual(newest())
+    })
+
+    // One read in its place, before it was pinned or since, joins the list
+    it.each(['before', 'since'])('no batch goes to one read in its place %s it was pinned', async when => {
+        await openGaps('posts', 1, 'checks an hour apart', { pinned: when === 'since' && 't3_d017' })
+        const [top] = theirs.posts
+        const pin = async pinned => {
+            top.pinned = pinned
+            await run(30)
+        }
+        await pin(false)
+        if (when === 'before') await pin(true)
+        const newer = ['t3_e002', 't3_e001'].map((id, i) => postOf(id, Date.now() + (2 - i) * MIN))
+        theirs.posts = [...newer, ...theirs.posts]
+        await pin(false)
+        expect(listed()).toEqual(newest())
+        expect(batches).toBe(0)
+    })
+
+    // It kept the older by itself, and neither with its oldest item. At the
+    // default settings another first page is read before the older's turn.
+    it('two that 0.0.6.3 kept are both read', async () => {
+        await openGaps('comments', 2, 'default settings')
+        const tab = tabOf('comments')
+        delete tab.more.oldest
+        delete tab.resume[0].oldest
+        tab.resume = tab.resume[0]
+        await run(30)
+        expect(listed()).toEqual(newest())
+    })
+})
+
+// Posts pinned to the profile, up to four, come first on its posts tab, whose
+// first page has three cards: with three pinned it shows no other post, and
+// says nothing of the ones after them. The max review of 0.0.6.4 found every
+// newer post taken off the list then, and none found again.
+describe('three or four posts pinned to the profile', () => {
+    // Twelve known posts, the newest, the oldest and ones between them pinned
+    const pinSome = async (pins, every, viewer = false) => {
+        interval = every
+        check = 0
+        const pinned = [0, 5, 11, 8].slice(0, pins)
+        const known = T0 => Array.from({ length: 12 }, (_, i) => postOf(`t3_b${20 - i}`, T0 - (i + 1) * 5 * HOUR))
+        setUpTabs({
+            interval,
+            viewer,
+            firstPage: SMALL,
+            comments: T0 => [commentOf('t1_c100', T0 - HOUR)],
+            posts: T0 => known(T0).map((post, i) => ({ ...post, pinned: pinned.includes(i) })),
+            local: T0 => ({
+                own_list_u_alice: {
+                    id: 't2_alice1',
+                    items: known(T0).map(({ id, created }) => ({
+                        name: id,
+                        created_utc: created / 1000,
+                        permalink: `/r/pics/comments/${id.slice(3)}/a_title/`,
+                    })),
+                },
+            }),
+        })
+    }
+    const post = async () => {
+        const item = postOf('t3_c050', Date.now(), { posted: Date.now() })
+        theirs.posts = [item, ...theirs.posts]
+        return item
+    }
+
+    const views = { ...VIEWS, "with a second account's JSON": 'json' }
+    const some = Object.keys(PACES).flatMap(pace => Object.keys(views).map(view => [pace, view]))
+    it.each([3, 4].flatMap(pins => some.map(row => [pins, ...row])))(
+        '%i pinned, %s, %s: the others stay on the list, a new one joins it, and its removal is told',
+        async (pins, pace, view) => {
+            await pinSome(pins, PACES[pace][0], views[view])
+            await run(3)
+            expect(listed().sort()).toEqual(newest().sort())
+            const item = await post()
+            await run(20)
+            expect(listed().sort()).toEqual(newest().sort())
+            Object.assign(item, { shown: false, own: 'removed' })
+            // One its author deletes is no removal
+            theirs.posts = theirs.posts.filter(({ id }) => id !== 't3_b19')
+            await run(30)
+            expect(changes()).toEqual([['t3_c050', REMOVED]])
+        },
+    )
+
+    // At checks 5 minutes or more apart, both reads of each go out either way
+    it.each([1, 2, 3, 4])(
+        'checks %i minutes apart: costs no more reads with their login than none pinned',
+        async every => {
+            const ownReads = async pins => {
+                await pinSome(pins, every)
+                let reads = 0
+                answering(read => void (read.startsWith('own:') && reads++))
+                await run(120)
+                return reads
+            }
+            const none = await ownReads(0)
+            tearDown()
+            expect(await ownReads(3)).toBeLessThanOrEqual(none)
+        },
+    )
+
+    // Their tab is refreshed at every other time it's due, but not one time
+    // later once the computer has slept, here before the next was passed over
+    it.each([
+        [1, 12],
+        [4, 10],
+    ])('checks %i minutes apart: their page is read in the first two after a night', async (every, before) => {
+        await pinSome(3, every)
+        await run(before)
+        check += (8 * 60) / every
+        const reads = [...(await checkAt(check++ * every)), ...(await checkAt(check++ * every))]
+        expect(reads).toContain('own:submitted')
+    })
+
+    // A refresh passed over is no failed one: with the comments tab failing,
+    // the posts on the list are looked up at every check all the same, and none
+    // counts as a check whose reads all failed
+    it.each([2, 4])('checks %i minutes apart, the comments tab failing: each check looks them up', async every => {
+        await pinSome(3, every)
+        await run(2)
+        answering(read => (read === 'own:comments' ? res(503, '') : undefined))
+        const idle = []
+        const failed = []
+        for (const end = check + 40; check < end; check++) {
+            const reads = await checkAt(check * every)
+            if (reads.every(read => read.startsWith('own:'))) idle.push(check)
+            if (__getLocalStorage().own_pages.failed) failed.push(check)
+        }
+        expect({ idle, failed }).toEqual({ idle: [], failed: [] })
+    })
+
+    it('the batch after them, while it fails, is asked for no more often than any other', async () => {
+        await pinSome(3, 1)
+        const asked = []
+        let refused = true
+        answering(read => {
+            if (read !== 'own:batch') return undefined
+            asked.push(check)
+            return refused ? res(503, '') : undefined
+        })
+        await run(150)
+        // Every 10 minutes 5 times, then hourly
+        expect(asked.map((at, i) => at - (asked[i - 1] ?? at))).toEqual([0, 10, 10, 10, 10, 60])
+        refused = false
+        await post()
+        await run(90)
+        expect(listed().sort()).toEqual(newest().sort())
+    })
+})

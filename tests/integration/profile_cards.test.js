@@ -298,6 +298,16 @@ describe('a thing on old reddit', () => {
         })
     })
 
+    // Old Reddit gives a comment a moderator pinned to its thread the same class
+    // (its lists of comments outside a thread show it), which says nothing of
+    // a profile: only posts are pinned there
+    it('takes no comment for one pinned to the profile', () => {
+        const thing = oldComment('t1_o4q', { author: OWNER, stickied: true })
+        const card = onlyCard(oldPage(oldProfilePage([thing])))
+        expect(card.name).toBe('t1_o4q')
+        expect(card).not.toHaveProperty('stickied')
+    })
+
     it("gives a post's marks: pinned, NSFW, locked and private", () => {
         const thing = oldPost('t3_o2q', { author: OWNER, stickied: true, nsfw: true, locked: true, type: 'private' })
         expect(onlyCard(oldPage(oldProfilePage([thing])))).toMatchObject({
