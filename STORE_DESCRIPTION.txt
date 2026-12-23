@@ -24,6 +24,9 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
+2026/12/22 - 0.0.6.4
+- the icon's count, popup and History now include accounts you signed in to after installing
+
 2026/12/22 - 0.0.6.3
 - a new Options page, and checks that keep going when Reddit refuses them
 
