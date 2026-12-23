@@ -2,9 +2,10 @@
 // says they've stopped (round 7's M6). Every warning is here, with what its
 // own words say, and what the screens then say of the checks: in the popup,
 // its two quiet lines about the profile pages; in Options, the two chips in
-// "When Reddit stops answering the usual way" and the second account's
-// section. The list and the second account's reads are both on the profile
-// pages here, so each of those places has something to say.
+// "When Reddit stops answering the usual way", the words of the choice under
+// the first, and the second account's section. The list and the second
+// account's reads are both on the profile pages here, so each of those places
+// has something to say.
 //
 // Add every new warning. What it says goes by its words:
 //   stopped: that nothing is checked.
@@ -93,9 +94,10 @@ const openPopup = async local => {
     }
 }
 
-// Options: each chip's words and its look, and the second account's section
-const openOptions = async local => {
-    const page = await openPage(() => import('../../src/src/options.tsx'), SYNC, local)
+// Options: each chip's words and its look, the words of the choice about new
+// posts and comments, and the second account's section
+const openOptions = async (local, sync = SYNC) => {
+    const page = await openPage(() => import('../../src/src/options.tsx'), sync, local)
     const { document } = page
     await vi.waitFor(() => expect(document.getElementById('checking')).toBeTruthy())
     await settled()
@@ -107,12 +109,15 @@ const openOptions = async local => {
         ...page,
         chips: () => [chip('Your posts and comments').textContent, chip('Second account').textContent],
         chip,
+        choice: () => chip('Your posts and comments').parentElement.nextElementSibling.textContent,
         section: () => document.getElementById('second-account').textContent,
     }
 }
 const USUAL = ['Checked the usual way', 'Reads the usual way']
 const ON_PAGES = [/^Checked through your profile page since /, /^Reading your profile pages since /]
 const THROUGH_IT = 'Your posts and comments are checked through it.'
+// What says, of the pace, that the checks go on
+const GOES_ON = /noticed at every check|join (the|your) list/
 
 // What the second account's chip says while it isn't read through
 const SECOND_WHEN_STOPPED = { viewer_signed_out: 'Signed out of Reddit' }
@@ -146,11 +151,32 @@ describe('a warning, and what the screens say of the checks under it', () => {
         // What the table says of it is what its words say
         expect(SAYS_STOPPED.test(popup.warning())).toBe(WARNINGS[status] === 'stopped')
         expect(popup.lines()).toEqual(stopped ? [] : [PAGES_LINE, OLDER_LINE])
-        const { chips, section } = await openOptions(local)
+        const { chips, choice, section } = await openOptions(local)
         expect(chips()).toEqual(expectedChips(status, stopped))
+        expect(GOES_ON.test(choice())).toBe(!stopped)
         // Its section says it's read through only where its chip does
         expect(section().includes(THROUGH_IT)).toBe(!stopped && status !== 'viewer_unavailable')
     })
+
+    it.each([
+        ['1 minute apart', 1, false, 'downloads about 290 MB a day instead of about 58 MB'],
+        ['1 minute apart, new ones picked up sooner', 1, true, 'downloads about 290 MB a day instead of about 58 MB'],
+        ['10 minutes apart', 10, false, 'Your checks are 5 minutes or more apart'],
+        ['10 minutes apart, new ones picked up sooner', 10, true, 'Your checks are 5 minutes or more apart'],
+    ])(
+        'checks %s: the choice about new ones says what it does, not that they join the list',
+        async (_, interval, on, says) => {
+            const sync = { ...SYNC, options: { interval } }
+            for (const [status, stopped] of [
+                ['needs_user', true],
+                ['', false],
+            ]) {
+                const { choice } = await openOptions({ ...stored(status, READ_THEM), own_pages_every_check: on }, sync)
+                expect(choice()).toContain(says)
+                expect(GOES_ON.test(choice())).toBe(!stopped)
+            }
+        },
+    )
 
     it('with no warning up, both say how the checks go on, though the last one read none', async () => {
         const local = stored('', READ_NONE)
@@ -178,14 +204,16 @@ describe('while the screens are open', () => {
     })
 
     it('the chips and the section say it as such a warning comes, and go back as it goes', async () => {
-        const { chips, section, storageChanged } = await openOptions(stored('', READ_THEM))
+        const { chips, choice, section, storageChanged } = await openOptions(stored('', READ_THEM))
         const goesOn = () => {
             expect(chips()).toEqual(expectedChips('', false))
+            expect(choice()).toMatch(GOES_ON)
             expect(section()).toContain(THROUGH_IT)
         }
         goesOn()
         storageChanged({ error_status: { newValue: 'rate_limited' } }, 'local')
         await vi.waitFor(() => expect(chips()).toEqual(['Not being checked right now', 'Connected']))
+        expect(choice()).not.toMatch(GOES_ON)
         expect(section()).not.toContain(THROUGH_IT)
         storageChanged({ error_status: { oldValue: 'rate_limited' } }, 'local')
         await vi.waitFor(goesOn)

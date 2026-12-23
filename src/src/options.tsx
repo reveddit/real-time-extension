@@ -457,7 +457,8 @@ function OptionsPage() {
   const ownSince = sinceOf(ownPages)
   const viewerOnPages = !!viewerToken && viewerPages?.token === viewerToken && viewerPages?.view === 'pages'
   const viewerSince = viewerOnPages ? sinceOf(viewerPages) : 0
-  // While a warning says the checks have stopped, neither chip says they go on.
+  // While a warning says the checks have stopped, neither chip says they go on,
+  // nor does the choice about new posts and comments, which says what it changes.
   // The second account's says why it isn't read through, in its section's
   // words, and that section says its reads go on only where the chip does.
   const stopped = haveChecksStopped(warning, itemsCheck)
@@ -688,9 +689,9 @@ function OptionsPage() {
                 <Row
                   id="every-check"
                   label="Pick up new posts and comments within a check or two"
-                  hint={paceMatters ? `${pace.now} ${pace.cost}` : undefined}
+                  hint={paceMatters ? (stopped ? pace.cost : `${pace.now} ${pace.cost}`) : undefined}
                   dim={!paceMatters}
-                  why={pace.now}
+                  why={stopped ? 'Your checks are 5 minutes or more apart, so this makes no difference.' : pace.now}
                   paused={everyCheck && pauses.ownPages}
                 >
                   <Switch

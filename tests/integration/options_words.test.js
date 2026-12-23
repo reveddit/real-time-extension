@@ -155,6 +155,11 @@ const STATES = [
         'Your checks are 5 minutes or more apart',
     ],
     [
+        'the same while a warning says the checks have stopped',
+        { options: { interval: 10 }, local: { error_status: 'needs_user' } },
+        'so this makes no difference.',
+    ],
+    [
         'a second account Reddit signed out',
         { local: { ...VIEWER, viewer_identity: { token: 'tok', result: 'signed_out' } } },
         'Connect it again',
