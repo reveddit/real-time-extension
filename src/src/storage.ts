@@ -173,11 +173,18 @@ const getStatusListKeys = (thing: string, isUser: boolean): Record<string, strin
     return keys
 }
 
-// Each subscribed account, then followed items
-export const subscribedThings = (users: Record<string, unknown>): { thing: string; isUser: boolean }[] => [
-    ...Object.keys(users).map(thing => ({ thing, isUser: true })),
-    { thing: 'other', isUser: false },
-]
+// Each account, then followed items. The accounts: those subscribed, and those
+// with lists, as checks keep them for whoever is signed in, subscribed or not
+// (addMissingUserLists). storage: all of sync storage.
+const ACCOUNT_LIST = getObjectName('removed', '', true)
+export const trackedThings = (storage: Record<string, any>): { thing: string; isUser: boolean }[] => {
+    const lists = Object.keys(storage).filter(key => key.startsWith(ACCOUNT_LIST))
+    const accounts = new Set([
+        ...Object.keys(storage.user_subscriptions || {}),
+        ...lists.map(key => key.slice(ACCOUNT_LIST.length)),
+    ])
+    return [...[...accounts].map(thing => ({ thing, isUser: true })), { thing: 'other', isUser: false }]
+}
 
 // The user's items monitoring's last pass saw in the logged-out view,
 // { ids, t } in local storage (bridge.ts reads it)
@@ -218,8 +225,7 @@ const getStorageInit = () => {
 
 // Each thing's lists in their turn (markThingSeen)
 export const markEverythingAsSeen = async () => {
-    const { user_subscriptions } = (await browser.storage.sync.get('user_subscriptions')) as Record<string, any>
-    for (const { thing, isUser } of subscribedThings(user_subscriptions)) {
+    for (const { thing, isUser } of trackedThings(await browser.storage.sync.get(null))) {
         await markThingSeen(thing, isUser)
     }
     updateBadgeUnseenCount()
@@ -430,7 +436,13 @@ export const markThingSeen = (
     oneAtATime(statusListsLock(thing, isUser), async () => {
         const storage = (await browser.storage.sync.get(null)) as Record<string, any>
         const unseen = getUnseenIDs_thing(thing, isUser, storage)
-        await browser.storage.sync.set(markThingAsSeen(storage, thing, isUser)).catch(onRefused)
+        const marked = markThingAsSeen(storage, thing, isUser)
+        // A list last saved before checks left room for the marks
+        // (SYNC_ITEM_MARGIN_BYTES) may be too big once marked: it's cut to fit
+        await browser.storage.sync
+            .set(marked)
+            .catch(() => browser.storage.sync.set(fitStatusLists(marked, storage, getStatusListKeys(thing, isUser))))
+            .catch(onRefused)
         return unseen
     })
 
@@ -439,14 +451,14 @@ const markSeenForStorageKey = (
     storage_keys: Record<string, string>,
     key: string,
     ids: Record<string, any>,
-    is_user: boolean,
+    adds: boolean,
 ) => {
     const storage_item = storage[storage_keys[key]]
     if (!storage_item) return
     Object.keys(ids).forEach(id => {
         if (id in storage_item) {
             storage_item[id].u = false
-        } else if (is_user) {
+        } else if (adds) {
             storage_item[id] = new ItemForStorage(ids[id], false)
         }
     })
@@ -467,14 +479,16 @@ export const markIDsAsSeenHere = (
     oneAtATime(statusListsLock(user, is_user), async () => {
         const storage_keys = getStatusListKeys(user, is_user)
         const storage = await syncGet(undefined)
-        const user_subscribed = storage?.user_subscriptions?.[user]
-        if (!storage || !(user_subscribed || !is_user)) {
+        if (!storage || !trackedThings(storage).some(({ thing, isUser }) => thing === user && isUser === is_user)) {
             return false
         }
-        markSeenForStorageKey(storage, storage_keys, 'removed', removed_ids, is_user)
-        markSeenForStorageKey(storage, storage_keys, 'approved', approved_ids, is_user)
-        markSeenForStorageKey(storage, storage_keys, 'locked', locked_ids, is_user)
-        markSeenForStorageKey(storage, storage_keys, 'unlocked', unlocked_ids, is_user)
+        // What no check has recorded yet is added, as seen, for an account
+        // subscribed only: for one that just has lists, a check still tells it
+        const adds = is_user && !!storage.user_subscriptions?.[user]
+        markSeenForStorageKey(storage, storage_keys, 'removed', removed_ids, adds)
+        markSeenForStorageKey(storage, storage_keys, 'approved', approved_ids, adds)
+        markSeenForStorageKey(storage, storage_keys, 'locked', locked_ids, adds)
+        markSeenForStorageKey(storage, storage_keys, 'unlocked', unlocked_ids, adds)
         // The entries added here have to fit like the monitoring save's
         const lists = Object.fromEntries(
             Object.values(storage_keys)
@@ -607,7 +621,7 @@ export const getSubscribedUsers_withSeenAndUnseenIDs = (
             storage.options = storage.options || { removal_status: { track: true }, lock_status: { track: true } }
         }
         const users_withIDs: Record<string, any> = {}
-        subscribedThings(storage.user_subscriptions).forEach(({ thing, isUser }) => {
+        trackedThings(storage).forEach(({ thing, isUser }) => {
             users_withIDs[notificationName(thing, isUser)] = getIDs_thing(thing, isUser, storage)
         })
         callback(users_withIDs, storage)
@@ -618,7 +632,7 @@ const getSubscribedUsers_withUnseenIDs = (callback: (users_withIDs: Record<strin
     // A failed read counts nothing, and a warning still shows
     chrome.storage.sync.get(undefined as any, (storage = {}) => {
         const users_withIDs: Record<string, any> = {}
-        subscribedThings(storage.user_subscriptions || {}).forEach(({ thing, isUser }) => {
+        trackedThings(storage).forEach(({ thing, isUser }) => {
             users_withIDs[notificationName(thing, isUser)] = getUnseenIDs_thing(thing, isUser, storage)
         })
         callback(users_withIDs)
@@ -718,25 +732,13 @@ export const getItemFromLocalStorage = (
 }
 
 export const getAllChanges = (callback: (changesByUser: Record<string, any[]>) => void) => {
-    chrome.storage.sync.get('user_subscriptions', result => {
-        const otherKey = getObjectName('changes', 'other', false)
-        const keys = [otherKey]
-        const keyToUser_lookup: Record<string, string> = { [otherKey]: FOLLOWED_NOTIFICATION }
-
-        Object.keys(result.user_subscriptions).forEach(user => {
-            const key = getObjectName('changes', user, true)
-            keys.push(key)
-            keyToUser_lookup[key] = user
+    chrome.storage.sync.get(undefined as any, (storage = {}) => {
+        const changesByUser: Record<string, any[]> = {}
+        trackedThings(storage).forEach(({ thing, isUser }) => {
+            const changes = storage[getObjectName('changes', thing, isUser)] as any[] | undefined
+            if (changes?.length) changesByUser[notificationName(thing, isUser)] = changes
         })
-        chrome.storage.sync.get(keys, res2 => {
-            const changesByUser: Record<string, any[]> = {}
-            keys.forEach(key => {
-                if (key in res2 && res2[key].length) {
-                    changesByUser[keyToUser_lookup[key]] = res2[key]
-                }
-            })
-            callback(changesByUser)
-        })
+        callback(changesByUser)
     })
 }
 

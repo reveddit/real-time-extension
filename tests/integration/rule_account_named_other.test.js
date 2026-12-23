@@ -172,7 +172,7 @@ const check = async (isUser, name) => {
 }
 
 // The popup over the install, as popup_page.test.js opens it
-const openPopup = () =>
+const openPopup = (signedIn = ACCOUNT) =>
     openPage(
         () => {
             vi.stubGlobal('__LATEST_RELEASE__', null)
@@ -183,7 +183,7 @@ const openPopup = () =>
             return import('../../src/src/popup.tsx')
         },
         SYNC,
-        LOCAL,
+        { ...LOCAL, last_logged_in_user: signedIn },
     )
 // Its two rows for the thing "other": the account's, which reads "other", then
 // followed items', which reads "followed" (12-19)
@@ -265,10 +265,10 @@ const rows = [
             expect(users[FOLLOWED_NOTIFICATION].unseen).toEqual([FOLLOWED])
         },
     ],
-    [
-        "the popup shows the account's count with a link to history, and followed items' with a link to them alone",
+    ...[ACCOUNT, 'carol'].map(signedIn => [
+        `the popup shows the account's count with a link to history, and followed items' with a link to them alone, signed in as ${signedIn}`,
         async () => {
-            const { document } = await openPopup()
+            const { document } = await openPopup(signedIn)
             const shown = () => otherRows(document).map(a => [a.getAttribute('href'), a.children[1].textContent])
             await vi.waitFor(() =>
                 expect(shown()).toEqual([
@@ -277,7 +277,7 @@ const rows = [
                 ]),
             )
         },
-    ],
+    ]),
     [
         "the toolbar badge counts both: the account's two and followed items' one",
         async () => {
@@ -329,7 +329,11 @@ const rows = [
         async () => {
             const both = await openContentScript(REVEDDIT, SYNC, { extensionSaysNoSubscriptions: 'true' })
             expect(both.page.has('extensionSaysNoSubscriptions')).toBe(false)
-            const followedOnly = await openContentScript(REVEDDIT, { ...SYNC, user_subscriptions: {} })
+            const accountless = Object.entries(SYNC).filter(([key]) => !Object.values(mine).includes(key))
+            const followedOnly = await openContentScript(REVEDDIT, {
+                ...Object.fromEntries(accountless),
+                user_subscriptions: {},
+            })
             expect(followedOnly.page.get('extensionSaysNoSubscriptions')).toBe('true')
         },
     ],

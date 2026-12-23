@@ -19,6 +19,7 @@ import {
     trimDict_toFitSyncItem,
     fitDicts_toSyncTotal,
     markIDsAsSeenIfSubscribed,
+    markEverythingAsSeen,
     formatSyncUsage,
 } from '../../src/src/storage'
 import { REMOVED, APPROVED, trimDict_by_numberValuedAttribute } from '../../src/src/common'
@@ -194,6 +195,25 @@ describe('sync storage item limit (issue #15)', () => {
         for (const [key, value] of Object.entries(__getSyncStorage())) {
             expect(itemBytes(key, value)).toBeLessThanOrEqual(LIMIT)
         }
+    })
+})
+
+// "u":false is a byte longer than "u":true, so marking a full list seen takes it
+// further. Checks leave room for that, but only since 0.0.5.29, and an account
+// not signed in since may still have a list without it.
+describe('"mark all as seen" on a list from before checks left room for it', () => {
+    it('marks it all seen, cutting its oldest to fit', async () => {
+        const removed = {}
+        for (let i = 0; i < 130; i++) removed[`t1_c${String(i).padStart(6, '0')}`] = { c: OLD - i, u: true, p: 't3_1abcdef' }
+        for (let i = 0; itemBytes(keys.removed, removed) < 8187; i = (i + 1) % 130) {
+            Object.values(removed)[i].p += 'x'
+        }
+        __resetStorage({ options: OPTIONS, user_subscriptions: {}, [keys.removed]: removed, [keys.changes]: [] })
+        await markEverythingAsSeen()
+        const marked = __getSyncStorage()[keys.removed]
+        expect(Object.values(marked).filter(item => item.u)).toEqual([])
+        expect(Object.keys(marked)).toEqual(Object.keys(removed).slice(0, Object.keys(marked).length))
+        expect(Object.keys(marked).length).toBeGreaterThan(120)
     })
 })
 

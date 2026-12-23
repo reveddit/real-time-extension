@@ -873,6 +873,16 @@ function Popup() {
             onConnect={handleConnect}
           />
         )}
+        {/* The icon counts every account's changes: one not signed in now has a
+            row while it has some unseen, or the number leads nowhere */}
+        {currentUser !== undefined &&
+          Object.entries(userData?.users ?? {}).map(
+            ([name, { unseen }]) =>
+              name !== currentUser &&
+              unseen.length > 0 && (
+                <UnseenRow key={name} thing={name} isUser={true} unseenCount={unseen.length} url={historyUrl} />
+              ),
+          )}
         {userData && (
           <UnseenRow
             thing="other"

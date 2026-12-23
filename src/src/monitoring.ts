@@ -44,7 +44,7 @@ import {
     INTERVAL_DEFAULT,
     getCollapseStatus,
     getObjectNamesForThing,
-    subscribedThings,
+    trackedThings,
     getOldestDateKey,
     notificationName,
     getRateLimitBackoffRemainingMs,
@@ -1568,7 +1568,7 @@ export const getUnseenBacklogItemIds = (storage: Record<string, any>): string[] 
     const { removal: notifyRemoval, lock: notifyLock } = getNotifyFlags(storage.options || {})
 
     const ids: string[] = []
-    for (const { thing, isUser } of subscribedThings(storage.user_subscriptions || {})) {
+    for (const { thing, isUser } of trackedThings(storage)) {
         const keys = getObjectNamesForThing(thing, isUser)
         const typesToCount: string[] = []
         if (notifyRemoval) typesToCount.push(keys['removed'])
