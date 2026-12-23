@@ -1,8 +1,10 @@
 // The page that the popup's card for one release links to, the release news.ts
-// names in WHATS_NEW_RELEASE (no tab opens on update). For 0.0.6.3 it shows the
-// new options page, says what else is new, and near the end offers private
-// copies of what's read to people who haven't turned them on (the user's ask).
-// Earlier versions' notes are on the news page's version history, not here.
+// names in WHATS_NEW_RELEASE (no tab opens on update). The cards of those in
+// WHATS_NEW_ALSO_FROM do too, until that release's own card is closed. For
+// 0.0.6.3 it shows the new options page, says what else is new, and near the end
+// offers private copies of what's read to people who haven't turned them on (the
+// user's ask). Earlier versions' notes are on the news page's version history,
+// not here.
 import { useState } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'

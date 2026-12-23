@@ -6,6 +6,7 @@ import {
     MECHANISM_PUBLIC_COOKIES,
     compareVersions,
     WHATS_NEW_RELEASE,
+    WHATS_NEW_ALSO_FROM,
     linksWhatsNew,
     NEW_BADGE_RELEASE,
     bringsNewBadge,
@@ -95,10 +96,23 @@ describe('the release NEW announces', () => {
 })
 
 describe("the What's new page's release", () => {
-    // A later release's card would lead to an old page
-    it("is linked from its release's card alone", () => {
+    it("is linked from its own release's card", () => {
         expect(linksWhatsNew(WHATS_NEW_RELEASE)).toBe(true)
-        expect(linksWhatsNew(nextAfter(WHATS_NEW_RELEASE))).toBe(false)
+        expect(linksWhatsNew(WHATS_NEW_RELEASE, BEFORE)).toBe(true)
+    })
+
+    // 0.0.6.4 came a day or so after 0.0.6.3, whose card many hadn't seen (the user, 12-23)
+    it.each(WHATS_NEW_ALSO_FROM)("is linked from v%s's card too, until its own card has been closed", version => {
+        expect(linksWhatsNew(version)).toBe(true)
+        expect(linksWhatsNew(version, BEFORE)).toBe(true)
+        expect(linksWhatsNew(version, 42)).toBe(true)
+        expect(linksWhatsNew(version, WHATS_NEW_RELEASE)).toBe(false)
+        expect(linksWhatsNew(version, version)).toBe(false)
+    })
+
+    // A later release's card would lead to an old page
+    it("isn't linked from any other release's card", () => {
+        expect(linksWhatsNew(nextAfter(WHATS_NEW_ALSO_FROM.at(-1) || WHATS_NEW_RELEASE))).toBe(false)
         expect(linksWhatsNew(BEFORE)).toBe(false)
     })
 })

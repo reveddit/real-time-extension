@@ -6,6 +6,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
 import { releaseUrl } from '../../src/src/report'
+import { WHATS_NEW_RELEASE, WHATS_NEW_ALSO_FROM } from '../../src/src/news'
 import { openPage } from '../mocks/extension-page.js'
 
 const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
@@ -980,7 +981,6 @@ describe("the way to the What's new page", () => {
     }
 
     it("is a link on its release's card, which opens it in a tab", async () => {
-        const { WHATS_NEW_RELEASE } = await import('../../src/src/news')
         const { document } = await openPopup({
             release: { version: WHATS_NEW_RELEASE, description: 'Words of the release' },
             // The plain card, not the archive's invite in its place
@@ -988,8 +988,32 @@ describe("the way to the What's new page", () => {
         })
         await cardsUp(document)
         expect(document.querySelector('h4').textContent).toBe(`v${WHATS_NEW_RELEASE} released`)
+        expect(whatsNewLink(document).textContent).toBe("See what's new →")
         expect(whatsNewLink(document).getAttribute('href')).toBe(chrome.runtime.getURL('src/whatsnew.html'))
         expect(whatsNewLink(document).getAttribute('target')).toBe('_blank')
+    })
+
+    // It came so soon after the page's release that many never saw that one's card (the user, 12-23)
+    describe.each(WHATS_NEW_ALSO_FROM)("on v%s's card", version => {
+        const openCard = async closed => {
+            const { document } = await openPopup({
+                release: { version, description: 'Words of the release' },
+                local: { dismissed_archive_invite: true, ...(closed && { dismissed_release_version: closed }) },
+            })
+            await cardsUp(document)
+            expect(document.querySelector('h4').textContent).toBe(`v${version} released`)
+            return document
+        }
+
+        it.each([undefined, '0.0.5.39'])('is a link that names its release, with %s the card last closed', async closed => {
+            const link = whatsNewLink(await openCard(closed))
+            expect(link.textContent).toBe(`See what's new in v${WHATS_NEW_RELEASE} →`)
+            expect(link.getAttribute('href')).toBe(chrome.runtime.getURL('src/whatsnew.html'))
+        })
+
+        it("isn't there once its own release's card has been closed", async () => {
+            expect(whatsNewLink(await openCard(WHATS_NEW_RELEASE))).toBeUndefined()
+        })
     })
 
     it.each(['99.0.0.0', '0.0.5.39'])("isn't on another release's card, as v%s's", async version => {

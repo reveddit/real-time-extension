@@ -323,6 +323,7 @@ function Popup() {
   const [testSent, setTestSent] = useState(false)
   // undefined until the popup knows, so the invite knows where it goes (archiveRelease)
   const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
+  const [closedRelease, setClosedRelease] = useState<string>()
 
   const loadData = useCallback(() => {
     setUserData(null)
@@ -460,6 +461,7 @@ function Popup() {
   useEffect(() => {
     if (__LATEST_RELEASE__) {
       chrome.storage.local.get(['dismissed_release_version'], result => {
+        setClosedRelease(result?.dismissed_release_version)
         setShowRelease(result?.dismissed_release_version !== __LATEST_RELEASE__!.version)
       })
     }
@@ -798,7 +800,7 @@ function Popup() {
             onRelease={answer => (answer === 'dismissed' ? handleDismissRelease() : markReleaseSeen())}
           />
         ) : (
-          <ReleaseNotice release={__LATEST_RELEASE__} onDismiss={handleDismissRelease} />
+          <ReleaseNotice release={__LATEST_RELEASE__} closed={closedRelease} onDismiss={handleDismissRelease} />
         ))}
 
       {newsMessage && <NewsBanner message={newsMessage} onDismiss={handleDismissNews} />}

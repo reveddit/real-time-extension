@@ -236,9 +236,18 @@ export const compareVersions = (a: string, b: string): number => {
 // release's version when the page is rewritten for that release.
 export const WHATS_NEW_RELEASE = '0.0.6.3'
 
-// Whether a release's card in the popup links to the What's new page: that
-// release's alone, so a later small release's card doesn't lead to an old page
-export const linksWhatsNew = (version: string): boolean => compareVersions(version, WHATS_NEW_RELEASE) === 0
+// Releases after it whose cards link to that page too, for people who haven't
+// closed its own card: those that came so soon after it that many never saw that
+// card (the user, 12-23). Any other later release's card would lead to an old
+// page. Empty it when the page is rewritten.
+export const WHATS_NEW_ALSO_FROM: string[] = ['0.0.6.4']
+
+// Whether a release's card in the popup links to the What's new page. closed is
+// the release whose card the person closed last (dismissed_release_version).
+export const linksWhatsNew = (version: string, closed?: unknown): boolean =>
+    compareVersions(version, WHATS_NEW_RELEASE) === 0 ||
+    (WHATS_NEW_ALSO_FROM.includes(version) &&
+        !(isValidVersion(closed) && compareVersions(closed, WHATS_NEW_RELEASE) >= 0))
 
 // The last release announced by NEW on the toolbar icon, which stays until the
 // popup next opens. Chosen release by release, only with the user's yes
