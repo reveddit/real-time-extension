@@ -918,8 +918,13 @@ test.describe('the personal archive', () => {
         expect(await noteText(page)).toContain('Your copy is back in its place:')
         // A narrow column, where its line wraps
         await page.addStyleTag({ content: '.rev-archive-note { width: 320px }' })
-        const { lines, bullet } = await onNote(page, 'jump', bulletAndLines)
-        expect(lines.length).toBeGreaterThan(1)
+        // The note's list is drawn again just after its words appear, and a read
+        // of it just then is answered undefined
+        let read
+        await expect
+            .poll(async () => (read = await onNote(page, 'jump', bulletAndLines))?.lines.length)
+            .toBeGreaterThan(1)
+        const { lines, bullet } = read
         expect(bullet).toBeGreaterThan(lines[0].top)
         expect(bullet).toBeLessThan(lines[0].bottom)
     })
