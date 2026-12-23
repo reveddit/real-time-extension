@@ -1,24 +1,30 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // Publish the current version to each store, in the order shared.json lists them
-// (a store whose step waits for you goes before Firefox, whose step only waits on
-// AMO). The checks shared.json names (the preflight, say) run first. Each store
-// script builds its own fresh production artifact. A store that fails doesn't stop
-// the others, and each store that takes the version is recorded (common.mjs), so
-// running this again publishes only to the stores still missing it, and skips the
-// checks that passed for this code. Once every store has the version, it makes the
-// version's GitHub release (publish-release.mjs), on a rerun too, pushing the
-// commit the stores got to GitHub first when it isn't there yet. Ctrl+C, at a
-// store's prompt too, kills the current child and aborts.
-import { spawn, spawnSync } from 'child_process'
+// (a store whose step can wait for you goes before Firefox, whose step only waits on
+// AMO). What needs you is found first, and stops the run before any store gets the
+// version: a setting missing from .env, a login that ran out. Then the checks
+// shared.json names (the preflight, say) run. Each store script builds its own fresh
+// production artifact. A store that fails doesn't stop the others, and each store
+// that takes the version is recorded (common.mjs), so running this again publishes
+// only to the stores still missing it, and skips the checks that passed for this
+// code. Once every store has the version, it makes the version's GitHub release
+// (publish-release.mjs), on a rerun too, pushing the commit the stores got to GitHub
+// first when it isn't there yet. Ctrl+C, at a store's prompt too, kills the current
+// child and aborts. `--dry-run` (yarn publish:dry) goes through all of it, but stops
+// before each upload and makes no release. It exits 1 when a publish would stop, or
+// wait for you, somewhere.
+import { spawn } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
-    ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
-    descriptionChangedSince, assertVersionInDescription, assertCleanBuildInputs, assertSameCodeForVersion,
-    assertNodeVersion, installLockedDependencies, releaseEnv, logPublishEvent,
+    DRY_RUN, ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
+    descriptionChangedSince, assertArgs, assertSettings, assertVersionInDescription, assertPublishable, versionTaken,
+    installLockedDependencies, releaseEnv, succeeds, logPublishEvent, logStops, stop,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
+import { checkToken } from './chrome-api.mjs'
+import { checkDashboards, hasForms } from './listing.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const stores = SETTINGS.stores
@@ -36,6 +42,7 @@ function abort() {
     console.log('\n' + c.red('✖ Publishing aborted by user'))
     aborted = true
     current?.kill('SIGINT')
+    if (DRY_RUN) process.exit(130)
     const has = store => readPublishStatus().published[store]
     const done = stores.filter(has)
     const left = stores.filter(store => !has(store))
@@ -47,7 +54,11 @@ process.on('SIGINT', abort)
 
 const run = script =>
     new Promise((resolve, reject) => {
-        current = spawn(process.execPath, [path.join(HERE, script)], { stdio: 'inherit', cwd: ROOT })
+        current = spawn(process.execPath, [path.join(HERE, script), ...(DRY_RUN ? ['--dry-run'] : [])], {
+            stdio: 'inherit',
+            cwd: ROOT,
+            env: { ...process.env, PUBLISH_ALL: '1' },
+        })
         current.on('close', code => {
             current = null
             // Ctrl+C at a store's prompt reaches only its script, which exits 130
@@ -64,7 +75,7 @@ const run = script =>
 // One that passed, or was skipped with its skipFlag, for this exact code isn't run
 // again, so a rerun that only finishes the stores a failure left starts at once,
 // unless its `remember` is false: then it runs each time (it may cache itself).
-function runCheck(status, check) {
+async function runCheck(status, check) {
     const label = check.label || `yarn ${check.script}`
     const done = check.remember !== false && status.checks[check.script]
     if (done && !extensionChangedSince(done.commit)) {
@@ -78,10 +89,9 @@ function runCheck(status, check) {
         return
     }
     console.log(c.yellow(`Running yarn ${check.script}...`))
-    if (spawnSync('yarn', [check.script], { cwd: ROOT, stdio: 'inherit', env: releaseEnv() }).status !== 0) {
-        console.error(c.red(`${label} failed, so nothing was published.`))
-        if (check.skipFlag) console.error(`To publish without it, run ${c.bold(`yarn publish:all ${check.skipFlag}`)}.`)
-        process.exit(1)
+    if (!(await succeeds('yarn', [check.script], releaseEnv()))) {
+        const without = check.skipFlag ? `To publish without it, run ${c.bold(`yarn publish:all ${check.skipFlag}`)}.` : ''
+        stop(`${label} failed, so nothing was published.`, without, `${label} failed`)
     }
     pinResult(status, check, {})
 }
@@ -105,38 +115,52 @@ async function release() {
 function pinResult(status, check, result) {
     const head = headCommit()
     if (check.remember === false || extensionChangedSince(head)) return
+    // A check that passed has passed. Skipping one is for each publish to say.
+    if (DRY_RUN && result.skipped) return
     status.checks[check.script] = { commit: head, at: new Date().toISOString(), ...result }
     writePublishStatus(status)
 }
 
+assertArgs(SETTINGS.checks.flatMap(check => check.skipFlag || []))
 const { version } = getManifest()
 const publishedAt = store => readPublishStatus().published[store]
-console.log(c.cyan(`🚀 Publish all ${version}: ${stores.map(name).join(' → ')} (each builds fresh prod)\n`))
+console.log(c.cyan(`🚀 ${DRY_RUN ? 'Dry run: publish' : 'Publish'} all ${version}: ${stores.map(name).join(' → ')} (each builds fresh prod)\n`))
 
+logStops()
 // Before the checks, so a refusal comes at once (each store's script checks again)
 assertVersionInDescription(version)
-assertCleanBuildInputs()
-assertSameCodeForVersion()
-assertNodeVersion()
-if (stores.every(publishedAt)) {
+assertPublishable()
+const missing = stores.filter(store => !publishedAt(store))
+if (!missing.length && !DRY_RUN) {
     console.log(c.green(`✔ Every store already has ${version}.`))
     await release()
     process.exit(0)
 }
+// A dry run goes to the stores a publish would. With none left, or other code under the
+// version, the next publish is another version's, so it goes to them all.
+const taken = DRY_RUN && versionTaken()
+if (!missing.length && !taken) console.log(c.yellow(`⚠ Every store already has ${version}, so a publish would skip them all. This goes through their steps anyway.\n`))
+const due = DRY_RUN && (taken || !missing.length) ? stores : missing
+// Before the checks too, so what needs you is found while you're here, and before one
+// store has a version another can't get
+assertSettings(due)
+await checkDashboards(due.filter(hasForms))
+if (due.includes('chrome')) await checkToken()
 // The checks test the dependencies the stores' builds get
-installLockedDependencies()
+await installLockedDependencies()
 const status = readPublishStatus()
-for (const check of SETTINGS.checks) runCheck(status, check)
+for (const check of SETTINGS.checks) await runCheck(status, check)
 
 // The description reworded since a store got this version (the code is the same)
 const recorded = readPublishStatus().commit
 const reworded = !!recorded && descriptionChangedSince(recorded)
 
 const unconfirmed = []
+const failed = []
 for (const store of stores) {
     if (aborted) break
     const when = publishedAt(store)
-    if (when) {
+    if (when && !(DRY_RUN && due.includes(store))) {
         console.log(c.green(`✔ ${name(store)} already has ${version} (${when}), skipping`))
         if (reworded) console.log(c.yellow(`  Its listing text is from an earlier STORE_DESCRIPTION.txt: ${LISTING[store]}.`))
         continue
@@ -149,22 +173,34 @@ for (const store of stores) {
     } catch (error) {
         if (aborted) break
         // One store failing doesn't stop the others
-        console.error(c.red(`Failed: ${error.message}`))
+        if (!DRY_RUN) console.error(c.red(`Failed: ${error.message}`))
+        failed.push(name(store))
     }
+}
+
+if (DRY_RUN && !aborted) {
+    console.log('')
+    await run('publish-release.mjs').catch(() => failed.push('the GitHub release'))
+    console.log('')
+    if (failed.length) console.error(c.red(`✖ A publish would stop, or wait for you, at ${failed.join(', ')} (see above).`))
+    else console.log(c.green("✔ Every store's step got as far as its upload."))
+    if (taken) console.error(c.red(`✖ A publish would stop at its start: ${taken.slice(0, 2).join('\n  ')}`))
+    console.log('Nothing was uploaded, saved or submitted.')
+    process.exit(failed.length || taken ? 1 : 0)
 }
 
 if (!aborted) {
     // A store counts once its script recorded it, not because it exited cleanly
-    const missing = stores.filter(store => !publishedAt(store))
-    const notConfirmed = missing.filter(store => unconfirmed.includes(store))
-    const notPublished = missing.filter(store => !unconfirmed.includes(store))
+    const left = stores.filter(store => !publishedAt(store))
+    const notConfirmed = left.filter(store => unconfirmed.includes(store))
+    const notPublished = left.filter(store => !unconfirmed.includes(store))
     logPublishEvent({
         event: 'publish:all finished',
         published: stores.filter(publishedAt),
         ...(notPublished.length && { failed: notPublished }),
         ...(notConfirmed.length && { unconfirmed: notConfirmed }),
     })
-    if (!missing.length) {
+    if (!left.length) {
         console.log('\n' + c.green(`✔ Every store has ${version}!`))
         await release()
     } else {

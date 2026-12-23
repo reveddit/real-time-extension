@@ -18,7 +18,7 @@ const DEFAULT_BUILD = { chrome: 'build-chrome', edge: 'build-edge', firefox: 'bu
 // manifest's. The note is the line after it.
 export const VERSION_LINES = {
     version: line => line,
-    'date - version': line => line.match(/^[\d/]+\s*-\s*(.+)$/)?.[1],
+    'date - version': line => line.match(/^[\d/-]+\s*-\s*(.+)$/)?.[1],
     either: line => line.match(/^(?:\d{4}\/\d{2}\/\d{2} - )?(\d+(?:\.\d+)+)$/)?.[1],
 }
 
@@ -76,7 +76,7 @@ const RULES = {
     // test checks nothing reads when showsReleaseNotes is false
     notesGlobal: v => (isText(v) ? '' : 'notesGlobal must name the build-time global that holds the notes'),
     versionLine: v => (v in VERSION_LINES ? '' : `versionLine must be one of: ${Object.keys(VERSION_LINES).join(', ')}`),
-    // The store privacy answers, which Chrome's step points to for the Privacy tab
+    // The store privacy answers, which go in Chrome's and Edge's privacy forms
     privacyFile: v => (isText(v) ? '' : 'privacyFile must be a file name'),
     // The yarn script that makes each store's production build
     build: v =>
@@ -109,7 +109,8 @@ const RULES = {
     // The name of the source zip Firefox's reviewers get, and what it leaves out
     sourceZip: v => (isText(v) && /^[\w.-]+\.zip$/.test(v) ? '' : 'sourceZip must be a .zip file name'),
     sourceZipExcludes: v => (isTextList(v) ? '' : 'sourceZipExcludes must be a list of paths'),
-    // The /u/<n>/ of Chrome dashboard links, for a publisher account that isn't the browser's first
+    // The /u/<n>/ of the Chrome dashboard link opened in your own browser, for a
+    // publisher account that isn't its first
     chromeDashboardUser: v => (Number.isInteger(v) && v >= 0 ? '' : 'chromeDashboardUser must be a whole number'),
     // A command the publish log suggests for what each store serves now
     storeCheck: v => (isText(v) ? '' : 'storeCheck must be a command'),

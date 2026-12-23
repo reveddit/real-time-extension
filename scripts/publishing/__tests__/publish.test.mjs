@@ -1,10 +1,11 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The publish flow end to end, with nothing sent anywhere: the settings, the
-// checks, each store's step, yarn publish:all and the publish log. The GitHub
-// release's tests are in publish-release.test.mjs, so vitest runs the two files
-// side by side, and publish-harness.mjs has what they share: the scratch repo each
-// test runs the real publish scripts in, and the fakes they run against.
+// checks, each store's step, yarn publish:all and the publish log. The stores' forms
+// have their tests in publish-forms.test.mjs and the GitHub release has its own in
+// publish-release.test.mjs, so vitest runs the three files side by side, and
+// publish-harness.mjs has what they share: the scratch repo each test runs the real
+// publish scripts in, and the fakes they run against.
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'child_process'
 import fs from 'fs'
@@ -74,8 +75,8 @@ describe('versions and their notes', () => {
 
 describe.each(CASES)('publishing with $name', kase => {
     const {
-        settings, stores, checks, BUILD, sourceZip, FAIL, write, read, exists, git, commitAll, description, setVersion,
-        status, published, events, built, ran, sorted, outsideFiles, run, runInTerminal,
+        settings, stores, listing, checks, BUILD, sourceZip, FAIL, write, read, exists, git, commitAll, description, setVersion,
+        privacy, status, published, events, built, ran, submitted, sorted, outsideFiles, run, runInTerminal,
     } = publishCase(kase)
 
     it('are valid', () => {
@@ -128,6 +129,213 @@ describe.each(CASES)('publishing with $name', kase => {
             }
         })
 
+        it("stops on a word it doesn't know, since a mistyped --dry-run would publish", SLOW, () => {
+            const scripts = ['publish-all.mjs', 'publish-release.mjs', ...stores.map(store => `publish-${store}.mjs`)]
+            for (const [script, typo] of [...scripts.map(script => [script, '--dryrun']), ['publish-all.mjs', '--dry-run=true'], ['publish-all.mjs', 'dry-run']]) {
+                const r = run(script, {}, [typo])
+                expect(r.code).toBe(1)
+                expect(r.out).toContain(`This doesn't take ${typo}, so nothing was done.`)
+                expect(r.calls).toEqual([])
+            }
+            // npm keeps the word for itself, and only says so in the environment
+            const npm = { npm_config_dry_run: 'true' }
+            for (const script of scripts) {
+                const r = run(script, npm)
+                expect(r.code).toBe(1)
+                expect(r.out).toContain('npm kept --dry-run for itself')
+                expect(r.calls).toEqual([])
+            }
+            expect(run('publish-all.mjs', npm, ['--dry-run']).out).toContain('Nothing was uploaded, saved or submitted')
+            // A check's flag counts where shared.json has it
+            const flags = checks.flatMap(check => check.skipFlag || [])
+            const skipped = run('publish-all.mjs', { FAKE_FAILS: 'install' }, ['--skip-signin'])
+            expect(skipped.out.includes("doesn't take")).toBe(!flags.includes('--skip-signin'))
+            expect(events().filter(e => e.event !== 'publish:all stopped')).toEqual([])
+        })
+
+        // Every call that could change something: what a store got, saved or was sent, and
+        // whatever ran on this computer besides yarn. Asking Google for a token is a POST.
+        const changes = calls => calls.filter(line => !/^(yarn |fetch GET |fetch POST https:\/\/oauth2\.googleapis\.com\/token$|gh repo view )/.test(line))
+        const WOULD_STOP = 'A publish would stop'
+
+        it('with --dry-run goes through every step up to the uploads, and changes nothing', SLOW, () => {
+            const dry = run('publish-all.mjs', {}, ['--dry-run'])
+            expect(dry.code).toBe(0)
+            for (const check of checks) expect(ran(dry.calls, check.script)).toBe(true)
+            expect(built(dry.calls)).toEqual(stores)
+            expect(changes(dry.calls)).toEqual([])
+            expect(dry.out).toContain("Every store's step got as far as its upload")
+            expect(dry.out).toContain(`gh's account can make releases in ${settings.githubRelease}`)
+            expect(dry.out).toContain('Nothing was uploaded, saved or submitted')
+            expect(dry.out).not.toContain('⚠ A publish would')
+            expect(published()).toEqual([])
+            expect(events()).toEqual([])
+            expect(exists(sourceZip)).toBe(false)
+
+            // The publish after it needn't repeat the checks
+            const r = run('publish-all.mjs')
+            expect(r.code).toBe(0)
+            for (const check of checks) expect(ran(r.calls, check.script)).toBe(check.remember === false)
+            expect(published()).toEqual(sorted(stores))
+
+            // Nor does it need a new version, or the code the stores have
+            const recorded = [read('.publish-status.json'), read('.publish-log.jsonl')]
+            const again = run('publish-all.mjs', {}, ['--dry-run'])
+            expect(again.code).toBe(0)
+            expect(again.out).toContain(`Every store already has ${VERSION}, so a publish would skip them all`)
+            write('src/main.ts', 'export const main = 2\n')
+            commitAll('other code')
+            // That code can't go out under the version, which it says at once and at its end
+            const other = run('publish-all.mjs', {}, ['--dry-run', ...checks.flatMap(check => check.skipFlag || [])])
+            expect(other.code).toBe(1)
+            const taken = `${stores.map(s => NAMES[s]).join(', ')} already got ${VERSION}`
+            expect(other.out.split(taken)).toHaveLength(3)
+            expect(other.out).toContain(`A publish would stop here: ${taken}`)
+            expect(other.out).toContain(`A publish would stop at its start: ${taken}`)
+            expect(run(`publish-${stores[0]}.mjs`, {}, ['--dry-run'])).toMatchObject({ code: 1, out: expect.stringContaining(`A publish would stop here: ${taken}`) })
+            for (const later of [again, other]) {
+                expect(later.out).toContain("Every store's step got as far as its upload")
+                expect(built(later.calls)).toEqual(stores)
+                expect(changes(later.calls)).toEqual([])
+            }
+            // A check skipped in a dry run isn't skipped for the publish
+            expect(Object.values(status().checks).some(check => check.skipped)).toBe(false)
+            expect(status().published).toEqual(JSON.parse(recorded[0]).published)
+            expect(read('.publish-log.jsonl')).toBe(recorded[1])
+        })
+
+        it('with --dry-run says where a publish would fail, after trying every store', SLOW, () => {
+            const refusals = { edge: [{ FAKE_EDGE: 'unauthorized' }, 'API key is likely expired'], firefox: [{ FAKE_AMO_SIGNED: 'missing' }, 'AMO refused the keys'] }
+            for (const store of stores.filter(s => refusals[s])) {
+                const [refuses, why] = refusals[store]
+                const r = run('publish-all.mjs', refuses, ['--dry-run'])
+                expect(r.code).toBe(1)
+                expect(r.out).toContain(why)
+                expect(r.out).toContain(`A publish would stop, or wait for you, at ${NAMES[store]} (see above).`)
+                expect(r.out).toContain('Nothing was uploaded, saved or submitted.')
+                expect(built(r.calls)).toEqual(stores)
+                expect(changes(r.calls)).toEqual([])
+            }
+            const noAccess = run('publish-all.mjs', { FAKE_GH_PERMISSION: 'READ' }, ['--dry-run'])
+            expect(noAccess.code).toBe(1)
+            expect(noAccess.out).toContain('A publish would stop, or wait for you, at the GitHub release')
+            const stopped = run('publish-all.mjs', { FAKE_CTRL_C: '1' }, ['--dry-run'])
+            expect(stopped.code).toBe(130)
+            expect(stopped.out).not.toContain('Not published')
+            expect(events()).toEqual([])
+        })
+
+        it.runIf(stores.includes('chrome'))('with --dry-run says when Chrome has a version in review, which stops a publish of another', SLOW, () => {
+            const inReview = script => run(script, { FAKE_CHROME: 'in-review' }, ['--dry-run'])
+            const WHY = "Google won't take another upload until that review is over"
+            const alone = inReview('publish-chrome.mjs')
+            expect(alone.code).toBe(1)
+            expect(alone.out).toContain('Google takes the keys (live 1.2.1, in review 1.2.2)')
+            expect(alone.out).toContain(`${WOULD_STOP} here: ${WHY}`)
+            const all = inReview('publish-all.mjs')
+            expect(all.code).toBe(1)
+            expect(all.out).toContain('at Chrome (see above)')
+
+            // A publish would skip Chrome once it has this version
+            expect(run('publish-chrome.mjs').code).toBe(0)
+            const has = inReview('publish-chrome.mjs')
+            expect(has.code).toBe(0)
+            expect(has.out).toContain(`⚠ ${WHY}`)
+            expect(has.out).not.toContain(WOULD_STOP)
+
+            // Or one it has, but that isn't in the record here
+            setVersion('1.2.1')
+            commitAll('an older version')
+            const old = run('publish-chrome.mjs', {}, ['--dry-run'])
+            expect(old.code).toBe(1)
+            expect(old.out).toContain(`${WOULD_STOP} here: Google has 1.2.1 already, and takes only a newer version.`)
+        })
+
+        it('with --dry-run goes only to the stores a publish would, while some have the version', SLOW, () => {
+            const [first, ...left] = stores
+            expect(run(`publish-${first}.mjs`).code).toBe(0)
+            // Trouble at the one a publish would skip
+            const r = run('publish-all.mjs', { ...FAIL[first], CHROME_REFRESH_TOKEN: '' }, ['--dry-run'])
+            expect(r.code).toBe(0)
+            expect(r.out).toContain(`${NAMES[first]} already has ${VERSION}`)
+            expect(built(r.calls)).toEqual(left)
+            expect(published()).toEqual([first])
+
+            // Other code needs another version, which all of them are missing
+            write('src/main.ts', 'export const main = 2\n')
+            commitAll('other code')
+            const other = run('publish-all.mjs', {}, ['--dry-run'])
+            expect(other.code).toBe(1)
+            expect(built(other.calls)).toEqual(stores)
+        })
+
+        it('with --dry-run keeps the record of another version while that one is partly out, and only then', SLOW, () => {
+            const bump = version => {
+                setVersion(version)
+                commitAll('bump')
+            }
+            const rehearse = before => {
+                if (before) write('.publish-status.json', JSON.stringify(before))
+                expect(run('publish-all.mjs', {}, ['--dry-run']).code).toBe(0)
+            }
+            // The checks a rehearsal passed count for the publish after it
+            const counted = r => {
+                for (const check of checks) expect(ran(r.calls, check.script)).toBe(check.remember === false)
+            }
+
+            // Rehearsed, but never sent anywhere
+            rehearse()
+            bump('1.2.4')
+            rehearse()
+            counted(run('publish-all.mjs', { FAKE_GH_PERMISSION: 'READ' }))
+            const everywhere = status()
+            expect(everywhere).toMatchObject({ version: '1.2.4', published: Object.fromEntries(stores.map(store => [store, expect.any(String)])) })
+
+            bump('1.2.5')
+            const { commit, published: { [stores[0]]: at } } = everywhere
+            const release = { tag: 'v1.2.4', url: 'x' }
+            const partly = [
+                everywhere, // its GitHub release not made yet
+                { ...everywhere, published: { [stores[0]]: at }, release },
+                { version: '1.2.4', firefoxSubmissions: [{ commit, at }] }, // one that didn't finish, which AMO may have
+            ]
+            for (const before of partly) {
+                rehearse(before)
+                expect(status()).toEqual(before)
+            }
+            // A publish takes its place
+            expect(run(`publish-${stores[0]}.mjs`).code).toBe(0)
+            expect(status()).toMatchObject({ version: '1.2.5', published: { [stores[0]]: expect.any(String) } })
+
+            // Out everywhere
+            rehearse({ ...everywhere, release })
+            counted(run('publish-all.mjs'))
+        })
+
+        it("stops before the checks when a store's settings are missing, or Edge's API key has expired", SLOW, () => {
+            const needs = { chrome: ['CHROME_CLIENT_SECRET', 'CHROME_REFRESH_TOKEN'], edge: ['EDGE_CLIENT_ID', 'EDGE_API_KEY'], firefox: ['FIREFOX_JWT_ISSUER', 'FIREFOX_JWT_SECRET'] }
+            for (const store of stores) {
+                for (const name of needs[store]) {
+                    for (const script of ['publish-all.mjs', `publish-${store}.mjs`]) {
+                        const r = run(script, { [name]: '' })
+                        expect(r.code).toBe(1)
+                        expect(r.out).toContain(`missing environment variables: ${name}`)
+                        expect(r.calls).toEqual([])
+                    }
+                }
+            }
+            if (stores.includes('edge')) {
+                const r = run('publish-all.mjs', { EDGE_API_KEY_EXPIRY: '2020-01-01' })
+                expect(r.code).toBe(1)
+                expect(r.out).toContain('The Edge API key expired on 2020-01-01.')
+                expect(r.calls).toEqual([])
+                expect(events().at(-1)).toMatchObject({ event: 'publish:all stopped', reason: 'Edge API key expired' })
+            }
+            // Only the stores still missing the version count
+            expect(run(`publish-${stores[0]}.mjs`).code).toBe(0)
+            expect(run('publish-all.mjs', { [needs[stores[0]][0]]: '' }).code).toBe(0)
+        })
+
         it("never counts its own files as the extension's, whatever .gitignore says", SLOW, () => {
             const own = ['.publish-status.json', '.publish-log.jsonl', 'web-ext-artifacts/', 'release-files/']
             write('.gitignore', kase.gitignore.split('\n').filter(line => !own.includes(line)).join('\n'))
@@ -156,7 +364,7 @@ describe.each(CASES)('publishing with $name', kase => {
         })
 
         it("doesn't count changes to the files that aren't the extension's", SLOW, () => {
-            for (const file of outsideFiles()) write(file, 'edited\n')
+            for (const file of outsideFiles()) write(file, file === settings.privacyFile ? privacy('Edited.') : 'edited\n')
             if (settings.notBuildInputs.includes('scripts')) write('scripts/untracked.txt', 'untracked\n')
             if (settings.notBuildInputs.includes('.gitignore')) fs.appendFileSync(path.join(repo, '.gitignore'), '# edited\n')
             const r = run('publish-all.mjs')
@@ -208,7 +416,7 @@ describe.each(CASES)('publishing with $name', kase => {
             const r = run('publish-all.mjs', { FAKE_EDIT_DURING: BUILD[last] })
             for (const store of stores) expect(r.calls[r.calls.indexOf(`yarn ${BUILD[store]}`) - 1]).toBe('yarn install --immutable')
             // ...and the checks test those dependencies too
-            expect(r.calls[0]).toBe('yarn install --immutable')
+            expect(r.calls.find(line => line.startsWith('yarn'))).toBe('yarn install --immutable')
             expect(r.code).toBe(1)
             expect(r.out).toContain('changed while it was building')
             if (last === 'firefox') expect(r.calls.some(line => line.startsWith('sign'))).toBe(false)
@@ -312,6 +520,19 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.out).toContain(`${check.label || `yarn ${check.script}`} failed, so nothing was published.`)
             expect(built(r.calls)).toEqual([])
             expect(published()).toEqual([])
+            expect(events()).toMatchObject([{ event: 'publish:all stopped', reason: `${check.label || `yarn ${check.script}`} failed` }])
+        })
+
+        it('count as aborted, not failed, when Ctrl+C ends one, or a build', SLOW, () => {
+            for (const script of ['install', checks[0].script]) {
+                const r = run('publish-all.mjs', { FAKE_INTERRUPT: script })
+                expect(r.code).toBe(130)
+                expect(r.out).toContain('Publishing aborted by user')
+                expect(r.out).not.toContain('failed')
+            }
+            expect(events()).toEqual([])
+            expect(run('publish-all.mjs', { FAKE_INTERRUPT: BUILD[stores[0]] }).code).toBe(130)
+            expect(events().map(e => e.event)).toEqual(['started', 'aborted'])
         })
 
         it('run again once the code changes', SLOW, () => {
@@ -345,65 +566,45 @@ describe.each(CASES)('publishing with $name', kase => {
         })
     })
 
-    describe('a listing step', () => {
-        const listing = stores.filter(store => store !== 'firefox')
-        const urls = {
-            chrome: `https://chrome.google.com/${settings.chromeDashboardUser == null ? '' : `u/${settings.chromeDashboardUser}/`}webstore/devconsole/ext/edit`,
-            edge: 'https://partner.microsoft.com/en-us/dashboard/microsoftedge/product/listings',
-        }
-
-        it.runIf(listing.length).each(listing)('copies the description and opens the dashboard, then submits after ENTER (%s)', SLOW, async store => {
-            const r = await runInTerminal(`publish-${store}.mjs`)
-            expect(r.code).toBe(0)
-            expect(r.prompts).toBe(1)
-            expect(r.calls).toContain('pbcopy')
-            expect(r.calls).toContain(`open ${urls[store]}`)
-            const submit = r.calls.findIndex(line => line.endsWith('/publish') || line.endsWith('/submissions'))
-            expect(submit).toBeGreaterThan(r.calls.indexOf('pbcopy'))
-            if (store === 'chrome') {
-                expect(r.out).toContain('Save draft')
-                if (settings.privacyFile) expect(r.out).toContain(`paste it from ${settings.privacyFile}`)
-            }
-            expect(published()).toEqual([store])
-        })
-
-        it.runIf(listing.length && !settings.showsReleaseNotes).each(listing)(
-            'copies a description edited while it waits again, then submits (%s)',
-            SLOW,
-            async store => {
-                const r = await runInTerminal(`publish-${store}.mjs`, { FAKE_REWORD_ON_COPY: '1' }, 2)
-                expect(r.code).toBe(0)
-                expect(r.prompts).toBe(2)
-                expect(r.calls.filter(line => line === 'pbcopy')).toHaveLength(2)
-                expect(r.out).toContain('changed since it was copied')
-                expect(published()).toEqual([store])
-            },
-        )
-
-        it.runIf(listing.length && settings.showsReleaseNotes).each(listing)(
-            "stops before submitting when the description changes while it waits, since the package has the old note (%s)",
-            SLOW,
-            async store => {
-                const r = await runInTerminal(`publish-${store}.mjs`, { FAKE_REWORD_ON_COPY: '1' })
-                expect(r.code).toBe(1)
-                expect(r.out).toContain('the extension shows its release notes')
-                expect(r.calls.some(line => line.endsWith('/publish') || line.endsWith('/submissions'))).toBe(false)
-                expect(published()).toEqual([])
-                expect(events().at(-1)).toMatchObject({ store, event: 'failed', reason: 'description changed during the listing step' })
-            },
-        )
-    })
-
     describe.runIf(stores.includes('chrome'))('Chrome', () => {
         it.each(['503', '429', '401'])('stops on an upload Google answers with HTTP %s, before submitting', SLOW, code => {
             const r = run('publish-chrome.mjs', { FAKE_CHROME_UPLOAD: code })
             expect(r.code).toBe(1)
             expect(r.out).toContain(`Upload failed: HTTP ${code}`)
-            expect(r.out).toContain('Backend Error')
-            expect(r.out).not.toContain('Upload accepted')
-            expect(r.calls.some(line => line.endsWith('/publish'))).toBe(false)
+            expect(r.out).toContain('Backend Error\n  A_REASON\n  What it found.')
+            expect(r.out).not.toContain('✔ Uploaded')
+            expect(submitted(r.calls)).toBe(false)
             expect(published()).toEqual([])
             expect(events().at(-1)).toMatchObject({ store: 'chrome', event: 'failed', reason: `upload refused (HTTP ${code})` })
+        })
+
+        it("stops before the checks and the build when Google no longer takes the saved login", SLOW, async () => {
+            for (const script of ['publish-all.mjs', 'publish-chrome.mjs']) {
+                const r = run(script, { FAKE_TOKEN: 'expired' })
+                expect(r.code).toBe(1)
+                expect(r.out).toContain('has expired')
+                expect(r.out).toContain('yarn refresh:chrome')
+                expect(r.calls).toEqual(['fetch POST https://oauth2.googleapis.com/token'])
+            }
+            expect(events()).toMatchObject([
+                { event: 'publish:all stopped', reason: 'Chrome token expired' },
+                { store: 'chrome', event: 'started' },
+                { store: 'chrome', event: 'failed', reason: 'Chrome token expired' },
+            ])
+            // At a terminal it offers to renew it (there's no script to do it with here)
+            const asked = await runInTerminal('publish-chrome.mjs', { FAKE_TOKEN: 'expired' })
+            expect(asked.prompts).toBe(1)
+            expect(asked.out).toContain('Renew it now')
+            expect(asked.out).toContain('It was not renewed')
+            expect(asked.code).toBe(1)
+        })
+
+        it("fails alone when Google doesn't answer about the login", SLOW, () => {
+            const r = run('publish-all.mjs', { FAKE_TOKEN: 'down' })
+            expect(r.code).toBe(1)
+            expect(r.out).toContain("Can't check the login")
+            expect(published()).toEqual(sorted(stores.filter(store => store !== 'chrome')))
+            expect(events().filter(e => e.event === 'failed')).toMatchObject([{ store: 'chrome', reason: 'fetch failed' }])
         })
 
         it('stops on a submit Google answers with HTTP 503, saying so', SLOW, () => {
@@ -411,6 +612,20 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.code).toBe(1)
             expect(r.out).toContain('Submit failed: HTTP 503')
             expect(published()).toEqual([])
+        })
+
+        it("waits for an upload Google hasn't finished with, and passes on its warnings", SLOW, () => {
+            const slow = run('publish-chrome.mjs', { FAKE_CHROME: 'slow' })
+            expect(slow.code).toBe(0)
+            const item = 'https://chromewebstore.googleapis.com/v2/publishers/publisher/items/ext'
+            const asked = slow.calls.filter(line => line.startsWith('fetch') && !line.includes('oauth2'))
+            expect(asked).toEqual([`fetch POST ${item.replace('/v2/', '/upload/v2/')}:upload`, `fetch GET ${item}:fetchStatus`, `fetch POST ${item}:publish`])
+
+            fs.rmSync(path.join(repo, '.publish-status.json'))
+            const warned = run('publish-chrome.mjs', { FAKE_CHROME: 'warns' })
+            expect(warned.code).toBe(0)
+            expect(warned.out).toContain('Google says: A warning.')
+            expect(published()).toEqual(['chrome'])
         })
     })
 
@@ -433,7 +648,7 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.code).toBe(1)
             expect(r.out).toContain('refused the package')
             expect(r.out).toContain('The package is not valid.')
-            expect(r.calls.some(line => line.endsWith('/submissions'))).toBe(false)
+            expect(submitted(r.calls)).toBe(false)
             expect(published()).toEqual([])
         })
 
@@ -493,6 +708,11 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(built(r.calls)).toEqual([])
             expect(r.calls).toContain(`amo description ${JSON.stringify(read('STORE_DESCRIPTION.txt').trim())}`)
             expect(published()).toEqual([])
+
+            const dry = run('publish-firefox.mjs', { FIREFOX_EXTENSION_ID: 'test@example.com' }, ['--text-only', '--dry-run'])
+            expect(dry.code).toBe(0)
+            expect(dry.out).toContain('AMO takes the keys')
+            expect(dry.calls).toEqual([expect.stringMatching(/^fetch GET /)])
         })
 
         describe('after a run that stopped once AMO took the version', () => {
@@ -538,11 +758,15 @@ describe.each(CASES)('publishing with $name', kase => {
             run('publish-all.mjs', FAIL[stores[0]])
             run('publish-all.mjs')
             const seen = events().map(e => [e.store || '', e.event])
+            // The first run fills in the forms, and the second finds them filled in
+            const formsSaved = store => (listing.includes(store) ? [[store, 'forms saved']] : [])
             expect(seen).toEqual([
                 [stores[0], 'started'],
+                ...formsSaved(stores[0]),
                 [stores[0], 'failed'],
                 ...stores.slice(1).flatMap(store => [
                     [store, 'started'],
+                    ...formsSaved(store),
                     [store, 'published'],
                 ]),
                 ['', 'publish:all finished'],
@@ -553,12 +777,13 @@ describe.each(CASES)('publishing with $name', kase => {
                 ['github', 'released'],
             ])
             expect(events().find(e => e.event === 'published')).toMatchObject({ version: VERSION, commit: builtFrom })
-            expect(events()[3 + 2 * (stores.length - 1) - 1]).toMatchObject({ failed: [stores[0]] })
+            expect(events().find(e => e.event === 'publish:all finished')).toMatchObject({ failed: [stores[0]] })
 
             const printed = run('publish-log.mjs')
             expect(printed.code).toBe(0)
             expect(printed.out).toMatch(/when\s+version\s+store\s+event\s+commit\s+detail/)
             expect(printed.out).toContain('publish:all finished')
+            if (listing.length) expect(printed.out).toMatch(/forms saved .*Description/)
             if (settings.storeCheck) expect(printed.out).toContain(settings.storeCheck)
         })
     })
@@ -588,10 +813,13 @@ describe.each(CASES)('publishing with $name', kase => {
     describe.runIf(kase.repo)('in this repo', () => {
         it("names yarn scripts package.json has", () => {
             const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts || {}
-            // publish:all tells you to run publish:release when the release has to wait
-            for (const script of [...stores.map(store => BUILD[store]), ...checks.map(check => check.script), 'publish:release']) {
+            // publish:all tells you to run publish:release when the release has to wait, and
+            // publish:login when it can't fill in a store's forms
+            const told = ['publish:release', 'publish:dry', ...(listing.length ? ['publish:login', 'publish:forms'] : [])]
+            for (const script of [...stores.map(store => BUILD[store]), ...checks.map(check => check.script), ...told]) {
                 expect(scripts, `package.json has no "${script}" script`).toHaveProperty([script])
             }
+            expect(scripts['publish:dry']).toMatch(/publish-all\.mjs --dry-run$/)
         })
 
         it('points its README to the install steps and the latest release', () => {

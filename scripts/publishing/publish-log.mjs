@@ -41,6 +41,7 @@ const detail = e =>
         e.failed ? `failed: ${e.failed.join(', ')}` : '',
         e.unconfirmed ? `unconfirmed: ${e.unconfirmed.join(', ')}` : '',
         e.event === 'pushed' ? `${e.commits} commit${e.commits === 1 ? '' : 's'} to ${e.branch}` : '',
+        e.forms ? e.forms.join(', ') : '',
         e.url || '',
         e.note || '',
     ]

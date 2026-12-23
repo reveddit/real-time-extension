@@ -21,13 +21,12 @@ import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
 import {
-    ROOT, ARTIFACTS, DESCRIPTION, RELEASE_DIR, SETTINGS, c, getManifest, readDescription, readPublishStatus, writePublishStatus,
-    extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
-    finishRun, logPublishEvent, stop,
+    ROOT, ARTIFACTS, DESCRIPTION, RELEASE_DIR, SETTINGS, c, getManifest, assertArgs, readDescription, readPublishStatus,
+    writePublishStatus, extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
+    finishRun, logPublishEvent, stop, DRY_RUN,
 } from './common.mjs'
 import { STORE_NAMES, RELEASE_FILES, releaseNote, compareVersions } from './settings.mjs'
 
-const DRY_RUN = process.argv.includes('--dry-run')
 // How long to wait for Mozilla to sign the version, asking AMO this often. The
 // tests shorten both.
 const AMO_WAIT_MS = Number(process.env.RELEASE_AMO_WAIT_MS ?? 10 * 60 * 1000)
@@ -134,7 +133,7 @@ function pushCommit(commit, branch) {
 // The package `store` took, as kept when it took it. When no copy is kept (a
 // version published before copies were kept, say) and the extension's code is
 // still what the stores got, a fresh build of it.
-function storePackage(store, status, commit) {
+async function storePackage(store, status, commit) {
     const file = releaseFile(status.version, store)
     const kept = status.uploads?.[store]
     if (fs.existsSync(file)) {
@@ -157,7 +156,7 @@ function storePackage(store, status, commit) {
         )
     }
     console.log(c.yellow(`No copy of ${name(store)}'s package is kept here, so it's rebuilt from the same code (${short(commit)}).`))
-    buildFresh(store)
+    await buildFresh(store)
     const bytes = fs.readFileSync(ARTIFACTS[store])
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, bytes)
@@ -250,7 +249,19 @@ function assertReleaseFiles(tag, files) {
     if (others.length) stop(`GitHub's ${tag} release holds files this one doesn't: ${others.join(', ')}.`, 'Remove them there, then run it again.', 'release has other files')
 }
 
+// What GitHub says of the repo, once it's clear that gh's account can write to it
+function writableRepo() {
+    const repo = ghJson(['repo', 'view', REPO, '--json', 'viewerPermission,defaultBranchRef'], `Can't read ${REPO} on GitHub`)
+    if (['ADMIN', 'MAINTAIN', 'WRITE'].includes(repo.viewerPermission)) return repo
+    return stop(
+        `gh's account can't make releases in ${REPO} (its permission there: ${repo.viewerPermission || 'none'}).`,
+        'gh auth status shows the accounts it has, and gh auth switch picks another.',
+        'no write access to the repo',
+    )
+}
+
 async function main() {
+    assertArgs()
     setupAbortHandler()
     const { version } = getManifest()
     const tag = `v${version}`
@@ -258,6 +269,12 @@ async function main() {
     console.log(c.cyan(`🚀 GitHub release ${tag} in ${REPO}${DRY_RUN ? ' (dry run: nothing changes on GitHub)' : ''}`))
 
     const missing = SETTINGS.stores.filter(store => !status.published[store])
+    // The end of publish:all's dry run, with no release to make: whether gh could make one
+    if (DRY_RUN && process.env.PUBLISH_ALL && (missing.length || status.release)) {
+        writableRepo()
+        console.log(c.green(`✔ gh's account can make releases in ${REPO}`))
+        return
+    }
     if (missing.length) {
         stop(
             `${missing.map(name).join(', ')} ${missing.length > 1 ? "haven't" : "hasn't"} got ${version} yet, and the release holds what every store got.`,
@@ -271,16 +288,7 @@ async function main() {
     if (!DRY_RUN) startRun('github')
     const commit = status.commit
 
-    // The account gh uses can write to the repo
-    const repo = ghJson(['repo', 'view', REPO, '--json', 'viewerPermission,defaultBranchRef'], `Can't read ${REPO} on GitHub`)
-    if (!['ADMIN', 'MAINTAIN', 'WRITE'].includes(repo.viewerPermission)) {
-        stop(
-            `gh's account can't make releases in ${REPO} (its permission there: ${repo.viewerPermission || 'none'}).`,
-            'gh auth status shows the accounts it has, and gh auth switch picks another.',
-            'no write access to the repo',
-        )
-    }
-    const branch = repo.defaultBranchRef?.name
+    const branch = writableRepo().defaultBranchRef?.name
     if (!branch) stop(`${REPO} has no default branch on GitHub yet.`, 'Push its first commit, then run it again.', 'no default branch')
     // The commit the stores got, on GitHub's default branch: pushed there now when
     // it isn't yet
@@ -304,7 +312,7 @@ async function main() {
     const existing = found.ok ? JSON.parse(found.out) : null
 
     const files = []
-    for (const store of SETTINGS.stores) files.push(store === 'firefox' ? await signedPackage(version) : storePackage(store, status, commit))
+    for (const store of SETTINGS.stores) files.push(await (store === 'firefox' ? signedPackage(version) : storePackage(store, status, commit)))
 
     if (existing && !existing.isDraft) {
         // Made by hand, or by a run that stopped before recording it

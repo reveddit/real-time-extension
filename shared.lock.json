@@ -6,19 +6,25 @@
     },
     "publish": {
       "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
-      "scripts/lib/env.mjs": "10b75a4900e5bbe0ec0ebc2d4ff2fb18bc86679c4e50e5d1d678e4732c69816d",
-      "scripts/publishing/__tests__/publish-harness.mjs": "22fca4ff0fad81ac9cc4ccbc4fddd5595f9efbdfacf9b042c53737e805bf5d7e",
+      "scripts/lib/env.mjs": "90209d4390712182fda7c61f34fc6421f5b8fb95e5f6708260c9e07ae8548d64",
+      "scripts/publishing/__tests__/publish-forms.test.mjs": "96b87254fc9b30658e071b3e9c63168b0c0c40a6cf6a9b4a3dea6e2e2ebd075f",
+      "scripts/publishing/__tests__/publish-harness.mjs": "fbbc5d552fc0eb09397b36deca366de706ac79a063dee3b34858a4aaf5ae2bd1",
       "scripts/publishing/__tests__/publish-release.test.mjs": "2931d0922fe6b79b715b779afaf79daec07d04c9edf5204f0b91cb5f421825e8",
-      "scripts/publishing/__tests__/publish.test.mjs": "03e8aeb435420789e8136c8470c17630dca2201efe7885134a00ba1f7c9a0951",
-      "scripts/publishing/common.mjs": "11bab1f421797ddc9ef54835999212ac71227524d0ad3b97b6853b5bd6ff6e4d",
-      "scripts/publishing/publish-all.mjs": "c4d1cfbd9148fb92f9217bbf32a66565bfaa73c4c3b83fa27f5bbc00d01ae94c",
-      "scripts/publishing/publish-chrome.mjs": "25ad848cf8bdafd117d91b38e0aa385793fc960fb0afd202be8e03d0944965ed",
-      "scripts/publishing/publish-edge.mjs": "9689a2ed4d677e151ff13b937f431bb99258cf55c036dbcdcb96a509d91c2116",
-      "scripts/publishing/publish-firefox.mjs": "692d5eee22dc39fd94bc609a4b4299265ee6aff8f79ddfce0186958e0cb55795",
-      "scripts/publishing/publish-log.mjs": "0af7e6f94c22aa022b6823922c70f11b997348f63cd4dfa41fb62b378c076916",
-      "scripts/publishing/publish-release.mjs": "c27d60a1a71d6fc7983c620b228a83aa3ed801859f053c3b598d9b51df17a7f2",
+      "scripts/publishing/__tests__/publish.test.mjs": "afbf3155967432cea8530e02120a39aa8f5f52977481a3f76be0d38d38c83a9c",
+      "scripts/publishing/chrome-api.mjs": "3a4b86366c2a02a6b97ab47ac3d96f8e276b05bd3cda3754bd22a814e65cc6b2",
+      "scripts/publishing/common.mjs": "ebe0d658c65b45a458e082a614d2f7c95cd43503fb561e2c237fe933ef96fcbf",
+      "scripts/publishing/listing.mjs": "78a49879f7579d007e88c3e252bcc96eb3fb0f7ef82fae246b02d57c9057d61a",
+      "scripts/publishing/publish-all.mjs": "b3a29f14eec9fb6d99421de2e8a9e6aa5684a225aec86b94f480643f02392c55",
+      "scripts/publishing/publish-chrome.mjs": "448a669b9ffd5452385599dba899196395ea6404229db882e9f5f6c1ed22997b",
+      "scripts/publishing/publish-edge.mjs": "aead1bf1968f51672788c316db2ee63907b335dcea6dedfd316198f848992de4",
+      "scripts/publishing/publish-firefox.mjs": "8b34fb8a9464265b4bf6e9881f7824466942632e9914fc8e39e018faa94b699c",
+      "scripts/publishing/publish-forms.mjs": "cbae5b1c6c354f0113ae36e4c3689b6d8340cf9b386d13cd5c7cb495b7963efd",
+      "scripts/publishing/publish-log.mjs": "3a7fc2063ca033388ec4e54c9f70a8e0d9f47f14a0b376e421147c1437b15f75",
+      "scripts/publishing/publish-release.mjs": "fc9579e76e8e67c298700f7a77644e437eaa6f27fc4824797bcc1eefc315b156",
+      "scripts/publishing/publishing-chrome.mjs": "82a71528841dac257563511f7bc50859af5258fe2a512b0206881f28403004f8",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
-      "scripts/publishing/settings.mjs": "41ea51f6468f8e0677f4d1da5c64fce35b4346c16be186ffe3c894cf1bbe9380"
+      "scripts/publishing/settings.mjs": "5b475929c1a47102074ba44bc50debda64f1d123a3d91adfa93fd22e509327af",
+      "scripts/publishing/store-forms.mjs": "7406e32277fb91e2ec211adc15c1df6a7de8717fce011e17a13b18e0605b4c56"
     }
   }
 }

@@ -3,17 +3,20 @@
 // Firefox Add-ons (AMO): zip the source for review (a git archive of the commit
 // built: AMO needs readable source for webpack builds), sign and submit the listed
 // version through web-ext, then set the store description through the AMO API.
-// `--text-only` sets the description without publishing. The add-on id comes
-// from the built manifest's gecko id unless FIREFOX_EXTENSION_ID is set.
+// `--text-only` sets the description without publishing, and `--dry-run` stops before
+// AMO gets anything. The add-on id comes from the built manifest's gecko id unless
+// FIREFOX_EXTENSION_ID is set.
 import fs from 'fs'
 import path from 'path'
 import { execFileSync } from 'child_process'
 import webExt from 'web-ext'
 import {
-    ARTIFACTS, ROOT, SETTINGS, c, getManifest, readDescription, assertStore, assertVersionInDescription, amoJwt,
-    amoAddonId, requireEnv, setupAbortHandler, startRun, stop, buildFresh, markPublished, readPublishStatus,
-    writePublishStatus, extensionChangedSince,
+    ARTIFACTS, ROOT, SETTINGS, c, getManifest, readDescription, assertArgs, assertSettings, assertStore, assertVersionInDescription,
+    amoJwt, amoAddonId, setupAbortHandler, startRun, stop, buildFresh, markPublished, readPublishStatus,
+    writePublishStatus, extensionChangedSince, DRY_RUN,
 } from './common.mjs'
+
+const amoAuth = () => `JWT ${amoJwt(process.env.FIREFOX_JWT_ISSUER, process.env.FIREFOX_JWT_SECRET)}`
 
 function createSourceZip(commit) {
     console.log('\n' + c.yellow('[1/3] Zipping source for review...'))
@@ -61,7 +64,7 @@ async function updateStoreListing(version) {
         const res = await fetch(url, {
             method: 'PATCH',
             headers: {
-                Authorization: `JWT ${amoJwt(process.env.FIREFOX_JWT_ISSUER, process.env.FIREFOX_JWT_SECRET)}`,
+                Authorization: amoAuth(),
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ description: { 'en-US': description } }),
@@ -75,17 +78,28 @@ async function updateStoreListing(version) {
     }
 }
 
+// For a dry run: whether AMO takes the keys, asking for what only the add-on's
+// developers may see
+async function checkKeys() {
+    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/versions/?filter=all_with_unlisted&page_size=1`
+    const res = await fetch(url, { headers: { Authorization: amoAuth() } })
+    if (!res.ok) stop(`AMO refused the keys for this add-on: HTTP ${res.status} ${await res.text().catch(() => '')}`.trim())
+    console.log(c.green('✔ AMO takes the keys'))
+}
+
 async function main() {
+    assertArgs(['--text-only'])
     const textOnly = process.argv.includes('--text-only')
     if (textOnly) setupAbortHandler()
     else startRun('firefox')
     assertStore('firefox')
-    requireEnv(['FIREFOX_JWT_ISSUER', 'FIREFOX_JWT_SECRET'])
+    assertSettings(['firefox'])
     const version = getManifest().version
     assertVersionInDescription(version)
 
     if (textOnly) {
         console.log(c.cyan(`🚀 Updating the Firefox store description only (v${version})`))
+        if (DRY_RUN) return checkKeys()
         await updateStoreListing(version)
         return
     }
@@ -93,8 +107,12 @@ async function main() {
     console.log(c.cyan(`🚀 Firefox publish flow for v${version}`))
 
     // Always sign a freshly built dist-firefox: a stale one could be from an older commit
-    const commit = buildFresh('firefox')
+    const commit = await buildFresh('firefox')
     const sourceZip = createSourceZip(commit)
+    if (DRY_RUN) {
+        fs.rmSync(sourceZip, { force: true })
+        return checkKeys()
+    }
 
     // Each submission of this version is recorded before AMO sees it: when a run
     // stops after AMO has the version, the next run's "already exists" is checked

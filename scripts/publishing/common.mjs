@@ -3,8 +3,7 @@
 // What the store publish scripts share: the extension's settings (shared.json,
 // modules.publish), the checks a publish makes before it builds, the record of
 // which store has the current version (.publish-status.json), the packages kept
-// for its GitHub release (release-files/), the publish log (.publish-log.jsonl),
-// and the pause for a listing a store's API can't set.
+// for its GitHub release (release-files/), and the publish log (.publish-log.jsonl).
 // Nothing beyond node: .env through ../lib/env.mjs, the clipboard through
 // pbcopy, links through `open`, and AMO's JWT through node:crypto.
 import fs from 'fs'
@@ -13,7 +12,7 @@ import readline from 'readline'
 import crypto from 'crypto'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
-import { loadDotEnv } from '../lib/env.mjs'
+import { envForBrowser, loadDotEnv } from '../lib/env.mjs'
 import { STORE_NAMES, RELEASE_FILES, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -73,11 +72,34 @@ export const SETTINGS = (() => {
     return withDefaults(publish)
 })()
 
-// In CI and other runs with no terminal, the interactive steps (the listing
-// pause, the token refresh) are skipped or fail fast instead of hanging on a
-// prompt nobody will answer. PUBLISH_TEST_INTERACTIVE is for the tests, which
+// In CI and other runs with no terminal, the interactive steps (pasting a store's
+// forms, the token refresh) fail fast instead of hanging on a prompt nobody will
+// answer. PUBLISH_TEST_INTERACTIVE is for the tests, which
 // answer the prompts through a pipe.
 export const isInteractive = () => (process.stdin.isTTY || process.env.PUBLISH_TEST_INTERACTIVE === '1') && !process.env.CI
+
+// `--dry-run`: a publish script goes as far as its store's upload, and no further. It
+// changes nothing at a store, and the publish log leaves it out.
+export const DRY_RUN = process.argv.includes('--dry-run')
+
+// Stop on a word this script doesn't know: a mistyped --dry-run would publish. So would
+// one given to npm, which keeps it for itself.
+export function assertArgs(known = []) {
+    if (!DRY_RUN && process.env.npm_config_dry_run === 'true') {
+        stop('npm kept --dry-run for itself, so this would publish. Nothing was done.', `Run ${c.bold('yarn publish:dry')} instead.`)
+    }
+    const takes = ['--dry-run', ...known]
+    const unknown = process.argv.slice(2).filter(arg => !takes.includes(arg))
+    if (unknown.length) stop(`This doesn't take ${unknown.join(' ')}, so nothing was done.`, `It takes ${takes.join(', ')}.`)
+}
+
+// Says what a publish would stop at, in a store's step. A dry run looks on from there,
+// and exits 1 at its end. A store that has this version is one a publish would skip.
+export function wouldStop(why, store) {
+    const counts = DRY_RUN && !readPublishStatus().published[store]
+    console.log(c.yellow(`⚠ ${counts ? 'A publish would stop here: ' : ''}${why}`))
+    if (counts) process.exitCode = 1
+}
 
 let abortHandled = false
 export function setupAbortHandler() {
@@ -98,6 +120,32 @@ export function requireEnv(keys) {
             'missing environment variables',
         )
     }
+}
+
+// What each store's API needs
+const NEEDS = {
+    chrome: ['CHROME_EXTENSION_ID', 'CHROME_DASHBOARD_ID', 'CHROME_CLIENT_ID', 'CHROME_CLIENT_SECRET', 'CHROME_REFRESH_TOKEN'],
+    edge: ['EDGE_PRODUCT_ID', 'EDGE_CLIENT_ID', 'EDGE_API_KEY'],
+    firefox: ['FIREFOX_JWT_ISSUER', 'FIREFOX_JWT_SECRET'],
+}
+export const RENEW_EDGE_KEY =
+    'Renew the API key at https://partner.microsoft.com/en-us/dashboard/microsoftedge/publishapi, then update EDGE_API_KEY and EDGE_API_KEY_EXPIRY in .env.'
+
+// Stop unless .env has what these stores need, and Edge's API key hasn't run out
+export function assertSettings(stores) {
+    requireEnv(stores.flatMap(store => NEEDS[store]))
+    if (stores.includes('edge')) checkEdgeKeyExpiry()
+}
+
+// EDGE_API_KEY_EXPIRY, when it's set, warns two weeks ahead and stops once it's passed
+function checkEdgeKeyExpiry() {
+    const expiry = process.env.EDGE_API_KEY_EXPIRY
+    if (!expiry) return console.warn(c.yellow("Warning: EDGE_API_KEY_EXPIRY isn't set in .env, so the key's expiry can't be checked."))
+    const date = new Date(expiry)
+    if (isNaN(date)) return console.warn(c.yellow(`Warning: can't read EDGE_API_KEY_EXPIRY: "${expiry}"`))
+    const daysLeft = (date - Date.now()) / (24 * 60 * 60 * 1000)
+    if (daysLeft < 0) stop(`The Edge API key expired on ${expiry}.`, RENEW_EDGE_KEY, 'Edge API key expired')
+    if (daysLeft < 14) console.warn(c.yellow(`Warning: the Edge API key expires in ${Math.ceil(daysLeft)} day(s) (${expiry}). ${RENEW_EDGE_KEY}`))
 }
 
 export function getManifest() {
@@ -130,9 +178,21 @@ export function assertStore(store) {
     stop(`${STORE_NAMES[store]} isn't one of this extension's stores: shared.json's publish stores are ${SETTINGS.stores.join(', ')}.`)
 }
 
-export function prompt(query) {
+// Asks at the terminal. An ENTER pressed before the question shows isn't an answer to
+// it, so what was typed until then is dropped (a test makes that wait longer). `signal`
+// calls the question off, answering ''.
+export async function prompt(query, signal) {
+    process.stdin.resume()
+    await new Promise(resolve => setTimeout(resolve, Number(process.env.PUBLISH_PROMPT_WAIT_MS) || 50))
+    process.stdin.pause()
+    if (signal?.aborted) return ''
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
     return new Promise(resolve => {
+        signal?.addEventListener('abort', () => {
+            rl.close()
+            console.log('')
+            resolve('')
+        })
         rl.on('SIGINT', () => {
             rl.close()
             console.log('\n' + c.red('✖ Aborted'))
@@ -157,7 +217,8 @@ export function copyToClipboard(text, label = 'Text') {
 
 export function openUrl(url) {
     if (!isInteractive()) return
-    spawnSync('open', [url], { stdio: 'ignore' })
+    // A browser that wasn't running gets this environment
+    spawnSync('open', [url], { stdio: 'ignore', env: envForBrowser() })
 }
 
 // Which stores already have the current manifest version, so a publish:all that
@@ -202,7 +263,7 @@ function buildInputChanges() {
 
 // Stop unless the build inputs match HEAD, so HEAD is what a build ships (and the
 // Firefox source zip, made from that commit, matches the build).
-export function assertCleanBuildInputs() {
+function assertCleanBuildInputs() {
     const changes = buildInputChanges()
     if (!changes) return
     stop(
@@ -214,7 +275,7 @@ export function assertCleanBuildInputs() {
 
 // Stop unless this is the Node that .nvmrc names, which Mozilla's reviewers rebuild
 // with, so their build comes out the same.
-export function assertNodeVersion() {
+function assertNodeVersion() {
     let wanted = ''
     try {
         wanted = fs.readFileSync(path.join(ROOT, '.nvmrc'), 'utf8').trim().replace(/^v/, '')
@@ -230,51 +291,85 @@ export function assertNodeVersion() {
     )
 }
 
-// Stop when a store already has this version from other code: one version must
-// be the same code in every store.
-export function assertSameCodeForVersion() {
+// Why this code can't go out under this version, as stop()'s arguments, or null: one
+// version must be the same code in every store
+export function versionTaken() {
     const status = readPublishStatus()
     // AMO may hold a Firefox submission whose run stopped before recording it
     // (publish-firefox.mjs), so other code under this version can't go out
     const otherFirefox =
         !status.published.firefox && (status.firefoxSubmissions || []).find(s => extensionChangedSince(s.commit))
     if (otherFirefox) {
-        stop(
+        return [
             `A Firefox submission of ${status.version} from ${otherFirefox.commit?.slice(0, 7) || 'uncommitted files'} (${otherFirefox.at}) didn't finish, ` +
                 "so AMO may have that code, and the extension's files differ from it.",
             'Bump the version and add its VERSION HISTORY line. If you know AMO never got it, delete firefoxSubmissions from .publish-status.json.',
             'AMO may have this version from other code',
-        )
+        ]
     }
     const already = Object.keys(status.published)
     if (already.length && extensionChangedSince(status.commit)) {
-        stop(
+        return [
             `${already.map(s => STORE_NAMES[s] || s).join(', ')} already got ${status.version} from ${status.commit?.slice(0, 7)}, and the extension's files have changed since.`,
             'Bump the version and add its VERSION HISTORY line, so every store gets the same code for one version.',
             'another store has this version from other code',
-        )
+        ]
+    }
+    return null
+}
+
+// What .publish-status.json holds, whichever version it's about
+function recordedStatus() {
+    try {
+        return JSON.parse(fs.readFileSync(FILES.status, 'utf8')) || {}
+    } catch {
+        return {} // missing or unreadable: nothing recorded yet
     }
 }
 
 export function readPublishStatus() {
     const { version } = getManifest()
-    try {
-        const status = JSON.parse(fs.readFileSync(FILES.status, 'utf8'))
-        if (status.version === version) return { ...status, published: status.published || {}, checks: status.checks || {} }
-    } catch {
-        // missing or unreadable: nothing recorded yet
-    }
+    const status = recordedStatus()
+    if (status.version === version) return { ...status, published: status.published || {}, checks: status.checks || {} }
     return { version, published: {}, checks: {} }
 }
 
 export function writePublishStatus(status) {
+    // A dry run keeps another version's record while that one is partly out, since it
+    // says which stores have it
+    const { version, published = {}, firefoxSubmissions = [], release } = recordedStatus()
+    const isBegun = Object.keys(published).length || firefoxSubmissions.length
+    const isOut = release && SETTINGS.stores.every(store => published[store])
+    if (DRY_RUN && version !== status.version && isBegun && !isOut) return
     fs.writeFileSync(FILES.status, JSON.stringify(status, null, 2) + '\n')
+}
+
+// Whether a dry run has said the version is taken: publish:all says it for its stores' scripts
+let saidTaken = !!process.env.PUBLISH_ALL
+
+// What this computer can tell before anything's built or sent: the version is a
+// commit, no store has it from other code, and the build will be a reviewer's too
+export function assertPublishable() {
+    assertCleanBuildInputs()
+    const taken = versionTaken()
+    if (taken && !DRY_RUN) stop(...taken)
+    if (taken && !saidTaken) wouldStop(taken.slice(0, 2).join('\n  '))
+    saidTaken = true
+    assertNodeVersion()
+}
+
+// Runs a command here to its end: whether it worked. Ctrl+C meanwhile is for this
+// script too, whose own handler exits: it gets its turn before the script goes on.
+export async function succeeds(command, args, env = process.env) {
+    const { status } = spawnSync(command, args, { cwd: ROOT, stdio: 'inherit', env })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    return status === 0
 }
 
 // Install the dependencies yarn.lock names, which a reviewer's rebuild installs:
 // a merge or checkout can change yarn.lock without anyone running yarn install
-export function installLockedDependencies() {
-    if (spawnSync('yarn', ['install', '--immutable'], { cwd: ROOT, stdio: 'inherit' }).status === 0) return
+export async function installLockedDependencies() {
+    if (await succeeds('yarn', ['install', '--immutable'])) return
     stop(
         "yarn install --immutable failed, so the build wouldn't use the dependencies yarn.lock names.",
         '',
@@ -296,17 +391,14 @@ export function releaseEnv() {
 // can't give a store other code under a version another store has). Returns the
 // commit built, which the store script hands to markPublished: HEAD can move
 // while a store's step waits on you.
-export function buildFresh(store) {
-    assertCleanBuildInputs()
-    assertSameCodeForVersion()
-    assertNodeVersion()
+export async function buildFresh(store) {
+    assertPublishable()
     const commit = headCommit()
-    installLockedDependencies()
+    await installLockedDependencies()
     const script = SETTINGS.build[store]
     const artifact = store === 'firefox' ? path.join(ARTIFACTS.firefox, 'manifest.json') : ARTIFACTS[store]
     console.log(c.yellow(`Building fresh production package (yarn ${script})...`))
-    const build = spawnSync('yarn', [script], { cwd: ROOT, stdio: 'inherit', env: releaseEnv() })
-    if (build.status !== 0 || !fs.existsSync(artifact)) stop(`yarn ${script} failed.`, '', `yarn ${script} failed`)
+    if (!(await succeeds('yarn', [script], releaseEnv())) || !fs.existsSync(artifact)) stop(`yarn ${script} failed.`, '', `yarn ${script} failed`)
     // A file edited while the build ran may be in the build but not in the commit
     if (buildInputChanges() || extensionChangedSince(commit)) {
         stop(
@@ -324,6 +416,7 @@ export function buildFresh(store) {
 let publishedThisRun = false
 
 export function logPublishEvent(event) {
+    if (DRY_RUN) return
     try {
         const entry = { at: new Date().toISOString(), version: getManifest().version, commit: headCommit().slice(0, 7), ...event }
         fs.appendFileSync(FILES.log, JSON.stringify(entry) + '\n')
@@ -343,6 +436,12 @@ export function startRun(store) {
         const event = code === 0 ? 'unconfirmed' : code === 130 ? 'aborted' : 'failed'
         logPublishEvent({ store, event, exitCode: code, ...(failureReason && { reason: failureReason }) })
     })
+}
+
+// For publish:all: a run that stops before its stores (stop() with a reason) is in the
+// log too
+export function logStops() {
+    process.on('exit', () => failureReason && logPublishEvent({ event: 'publish:all stopped', reason: failureReason }))
 }
 
 // The end of a run that did its job: the log gets `event` in place of the failed
@@ -383,43 +482,6 @@ export function amoAddonId() {
         return dist.browser_specific_settings.gecko.id
     } catch {
         stop("Can't tell the AMO add-on id: build dist-firefox or set FIREFOX_EXTENSION_ID.")
-    }
-}
-
-// The listing step of a store whose API can't set the listing text: the
-// description goes to the clipboard, the dashboard opens, and this waits for
-// ENTER. `explain` lines say what the API can't do and `save` how to keep the
-// edit for the submission, `enter` is the prompt, and `later` what to check by
-// hand after a run with no terminal. A description edited during the pause (a
-// reworded note, say) is copied again, so the listing gets the new text. When the
-// extension shows its release notes, though, the package already uploaded was
-// built from `commit`'s description, so a change stops the run before it submits.
-export async function pauseForListing({ store, commit, url, explain, save, enter, later }) {
-    for (const line of explain) console.log(line)
-    if (!isInteractive()) {
-        console.log(c.yellow(`⚠ Non-interactive run: ${later} after this publish.`))
-        return
-    }
-    let description = readDescription()
-    if (description) copyToClipboard(description, 'Description')
-    console.log(c.magenta('📋 Dashboard: ') + url)
-    openUrl(url)
-    console.log(save)
-    for (;;) {
-        await prompt('\n' + c.bold(enter))
-        if (SETTINGS.showsReleaseNotes && descriptionChangedSince(commit)) {
-            stop(
-                `${DESCRIPTION} changed since the package was built, and the extension shows its release notes, ` +
-                    `so the package uploaded to ${STORE_NAMES[store]} has the old note. Nothing was submitted.`,
-                'Commit the change, then run it again: it builds and uploads the new note.',
-                'description changed during the listing step',
-            )
-        }
-        const now = readDescription()
-        if (now === description) return
-        console.log(c.yellow(`${DESCRIPTION} changed since it was copied.`))
-        if (now) copyToClipboard(now, 'The new description')
-        description = now
     }
 }
 
