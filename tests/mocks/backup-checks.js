@@ -22,7 +22,7 @@ import { _viewerFetchState, toStoredCookie, VIEWER_KEY } from '../../src/src/vie
 import { clearDiagLog } from '../../src/src/diaglog'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { OWN_LIST_REFUSALS_KEY, ownListKey } from '../../src/src/own-pages'
-import { profileBatch, profileComment, profileFeed } from '../reddit-markup.js'
+import { commentPage, profileBatch, profileComment, profileFeed } from '../reddit-markup.js'
 
 export const USER = 'alice'
 export const USER_ID = 't2_alice1'
@@ -61,6 +61,14 @@ export const closedCommunityPage = (community, says = `r/${community} is private
     `<div slot="title">${says}</div><p>Only some readers can see this community.</p>` +
     `<div slot="secondaryButton"><a href="https://www.reddit.com/login/">Log in</a></div></guard-community-modal>` +
     `</faceplate-tracker></shreddit-app></body></html>`
+// A comment's own page once Reddit has taken it down itself, as the save of
+// 12-04 shows it signed out: its author named, and in place of its words
+// Reddit's notice, or the one given
+export const takenPage = (id, { notice, ...options } = {}) => {
+    const drawn = commentPage(id, { author: USER, kind: 'reddit', ...options }).replaceAll('thingid=', 'thingId=')
+    const html = notice === undefined ? drawn : drawn.replace('Comment removed by Reddit', () => notice)
+    return `<!DOCTYPE html><html lang="en"><body><shreddit-app>${html}</shreddit-app></body></html>`
+}
 // A page with no comment tree at all, as a JS shell of Reddit's would be
 export const NO_TREE =
     '<!DOCTYPE html><html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>'
@@ -110,7 +118,9 @@ let refusing = () => false
 // 'gate2025' the element that names it alone, 'closed' the notice of a
 // community that keeps the reader out, 'front' Reddit's front page
 // served in its place (issue #14), 'notree' a page with no comment tree,
-// 'mod' a moderator's view, which shows it whole whatever others see (K2);
+// 'mod' a moderator's view, which shows it whole whatever others see (K2),
+// 'taken' Reddit's notice in place of its words, under its author's name, which
+// its author gets too;
 // posted, from when it's on the person's own tab; and locked, and by, who took
 // a post down, as their JSON alone says. Each but posted may be a function of
 // the time.
@@ -150,16 +160,17 @@ const PAGES = {
     front: () => FRONT_PAGE,
     notree: () => NO_TREE,
     mod: c => commentsPage(commentEl(c.id, USER).replace('score=', 'mod-mode moderation-verdict="" score='), c.id),
+    taken: c => takenPage(c.id, { post: c.post }),
 }
 // author: as the person's login reads it, which sees their comment whatever
-// others see, the over-18 page aside
+// others see, the over-18 page and Reddit's notice aside
 const itemPage = author => url => {
     const c = [...comments, ...older].find(c =>
         new RegExp(`/${c.id.slice(3)}(/|\\?|$)`).test(new URL(url).pathname + '?'),
     )
     if (!c) return page('<html><body>nothing here</body></html>')
     const own = now(c.own)
-    return page(PAGES[author && !own.startsWith('gate') ? 'live' : own](c))
+    return page(PAGES[author && !/^(gate|taken)/.test(own) ? 'live' : own](c))
 }
 // The batch after the last card of the comments tab's first page: the older
 // comments, ending the tab

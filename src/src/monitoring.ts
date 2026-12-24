@@ -21,7 +21,7 @@ import {
     noteItemsCheck,
     lookupWarningToKeep,
     publicViewUncheckedReason,
-    postRemovedByCategory,
+    authMarksRemoved,
     PROFILE_PUBLICLY_EMPTY,
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
@@ -116,6 +116,9 @@ const TARGET_SEEN_COUNT_FOR_PREVIOUSLY_RECORDED_CHANGE = Math.floor(Math.random(
 // to prevent false removal notifications from transient API failures or intermittent responses.
 // Randomized per extension instance (3-5 cycles) to thwart potential anti-extension fingerprinting.
 const REMOVAL_CONFIRMATION_THRESHOLD = Math.floor(Math.random() * 3) + 3
+// The seconds before one told by Reddit's mark is told again while another
+// computer calls it reapproved (isJustTold)
+const TAKEDOWN_RETOLD_AFTER = 24 * 3600
 
 const FULL_RESPONSE_ITEM_COUNT = 100
 
@@ -147,6 +150,8 @@ interface MarkChangesContext {
     target_seen_count: number
     oldestDateThreshold: number | null
     skipConfirmationThreshold: boolean
+    // Comments this check found Reddit took down itself, by its own mark
+    takenDown: Set<string>
 }
 
 interface MarkChangesResult {
@@ -822,12 +827,14 @@ const checkOwnListOnPages = async (
         ])
         const kept = stored || {}
         // Items whose removal is being counted and can still be recorded, as
-        // checkForChanges_thing_byId tells the lookup (confirming)
+        // checkForChanges_thing_byId tells the lookup (confirming). Not one
+        // counted by Reddit's own mark (m), which names its author: it's no
+        // deletion of theirs, so its own page needn't say so.
         const records = storage.options?.removal_status?.track ? kept : {}
         const recorded = storage[getObjectNamesForThing(user, true)['removed']] || {}
         const counting = new Set(
             Object.keys(records).filter(
-                id => records[id]?.r > 0 && !(id in recorded) && !isTooOld(records[id]?.c, oldest),
+                id => records[id]?.r > 0 && !records[id].m && !(id in recorded) && !isTooOld(records[id]?.c, oldest),
             ),
         )
         const stillGo = async () => !(await isViewerConnecting())
@@ -866,7 +873,16 @@ const checkOwnListOnPages = async (
             updateBadgeUnseenCount()
             return true
         }
-        const itemLookup = Object.fromEntries(check.listing.map(item => [item.name, item]))
+        // The mark the JSON last gave a comment Reddit took down, which its card
+        // can't show gone, keeps a removal that's told or being counted. It
+        // starts none, as another computer may have told since that it's back.
+        const markStands = (name: string) => name in recorded || records[name]?.r > 0
+        const itemLookup = Object.fromEntries(
+            check.listing.map(({ removal_reason, ...item }) => [
+                item.name,
+                { ...item, ...(removal_reason && markStands(item.name) && { removal_reason }) },
+            ]),
+        )
         await checkForChanges_thing_byId(
             Object.keys(itemLookup),
             user,
@@ -921,17 +937,19 @@ const notePubliclyLive = async (user: string, ids: string[]) => {
 // (publicViewUncheckedReason). Those count as approved ('unchecked': bodies
 // still get cached, no false removal alerts), except a removal already
 // recorded, which stays as recorded until they can be checked again ('skip')
-// rather than reading as approved. A post's own author view is that check
-// when it showed the removal (removed_by_category, marked a: 1 in the entry):
-// once it stops showing it, the post counts as approved again. Results from
-// any other view are read as they are.
+// rather than reading as approved. An item's own author view is that check
+// when it showed the removal (authMarksRemoved, marked a: 1 in the entry):
+// once it stops showing it, the item counts as approved again. Not on their
+// profile pages (onPages) one told by Reddit's mark on a comment (m), which
+// those can't show. Results from any other view are read as they are.
 export const readLookupResult = (
     item: any,
     authItem: any,
-    knownRemoved: { a?: number } | undefined,
+    knownRemoved: { a?: number; m?: number } | undefined,
+    onPages = false,
 ): 'removed' | 'approved' | 'unchecked' | 'skip' => {
     if (item._public_view && authItem && publicViewUncheckedReason(item.name, authItem)) {
-        return knownRemoved && !knownRemoved.a ? 'skip' : 'unchecked'
+        return knownRemoved && (!knownRemoved.a || (onPages && knownRemoved.m)) ? 'skip' : 'unchecked'
     }
     return isRemovedItem(item) ? 'removed' : 'approved'
 }
@@ -1063,6 +1081,7 @@ const checkForChanges_thing_byId = async (
         }
         for (const [name, authItem] of Object.entries(itemLookup)) {
             const recorded = name in knownRemovedHash
+            const { a: byAuthor, m: byMark } = knownRemovedHash[name] || {}
             const told = (recorded && removedAt.get(name)) || 0
             authItemsMeta[name] = {
                 locked: !!authItem.locked,
@@ -1071,6 +1090,9 @@ const checkForChanges_thing_byId = async (
                 // confirm post removals the public feed hides during the grace period.
                 is_robot_indexable: authItem.is_robot_indexable,
                 removed_by_category: authItem.removed_by_category,
+                // Reddit's own mark on a comment, which others' profile view
+                // may list on, or can't judge
+                removal_reason: authItem.removal_reason,
                 // For verifying feed-absent comments against their own logged-out
                 // page (profile-hidden subreddits vanish from the public feed).
                 permalink: authItem.permalink,
@@ -1084,6 +1106,10 @@ const checkForChanges_thing_byId = async (
                 // age — feed presence must not flip a recorded removal back to
                 // approved without a page verdict.
                 known_removed: recorded,
+                // Told by Reddit's own mark (markChanges). Its author's JSON
+                // ends that by no longer showing the mark, where it showed it
+                // (a); a profile page can't say.
+                ...(byMark && (onPages || !byAuthor) && { known_takedown: true }),
                 // Its removal is being counted (r, markChanges) and isn't
                 // recorded yet, which it still can be
                 confirming: !recorded && records?.[name]?.r > 0 && !isTooOld(authItem.created_utc, oldestDateThreshold),
@@ -1183,15 +1209,17 @@ const checkForChanges_thing_byId = async (
                 unlocked: string[] = [],
                 // seen live in the logged-out view this pass
                 publiclyLive: string[] = []
+            const takenDown = new Set<string>()
             items.forEach((itemWrap: any) => {
                 const item = itemWrap.data
                 if (!isUser) {
                     itemLookup[item.name] = item
                 }
                 const authItem = isUser ? itemLookup[item.name] : null
-                const reading = readLookupResult(item, authItem, known_removed[item.name])
+                const reading = readLookupResult(item, authItem, known_removed[item.name], onPages)
                 if (reading === 'removed') {
                     removed.push(item.name)
+                    if (item._taken_down) takenDown.add(item.name)
                 } else if (reading === 'unchecked') {
                     approved.push(item.name)
                 } else if (reading === 'approved') {
@@ -1240,6 +1268,7 @@ const checkForChanges_thing_byId = async (
                 target_seen_count,
                 oldestDateThreshold,
                 skipConfirmationThreshold,
+                takenDown,
             }
             if (removal_status.track) {
                 mergeResult(
@@ -1436,6 +1465,7 @@ function markChanges(
         target_seen_count,
         oldestDateThreshold,
         skipConfirmationThreshold,
+        takenDown,
     }: MarkChangesContext,
 ) {
     const { current: alert_current_list, type: alert_type, known: alert_known_hash } = alert
@@ -1452,19 +1482,29 @@ function markChanges(
     // Removal and lock tracking share one record per item, and each keeps its
     // own counts there, so an item can be approved while it stays locked
     const [seen_key, alert_key] = alert_type === REMOVED ? (['n', 'r'] as const) : (['ln', 'lr'] as const)
+    // Told here by Reddit's mark (m), and called reapproved since by another
+    // computer. On a version before 0.0.6.5, that one can't see the mark, and
+    // does so for as long as the removal stands: it's told again once a day.
+    const isJustTold = (name: string, record: LocalStorageItem) =>
+        alert_type === REMOVED &&
+        takenDown.has(name) &&
+        !!record.m &&
+        !record.getCount('r') &&
+        now - (lastRemovals(changes).get(name) || 0) < TAKEDOWN_RETOLD_AFTER
     // With what this check has done so far: the removal pass runs first
     const currentRecord = (name: string) =>
         new LocalStorageItem({ object: newLocalStorageItems[name] || existingLocalStorageItems[name] })
     // A change's record holds the item as it is now, but for words Reddit has
-    // taken down. This track's counts start over, and the other track's carry on.
+    // taken down. This track's counts start over, and the other track's carry on,
+    // the removal's with its mark.
     const changeRecord = (name: string) => {
         const had = currentRecord(name)
-        const { n, r, ln, lr } = had
+        const { n, r, m, ln, lr } = had
         const record = new LocalStorageItem({ item: itemLookup[name], observed_utc: now })
         // Someone else's item comes here only while it isn't removed, so what
         // it says then is its author's doing
         if (isUser) keepTakenWords(name, record, had)
-        return Object.assign(record, alert_type === REMOVED ? { ln, lr } : { n, r })
+        return Object.assign(record, alert_type === REMOVED ? { ln, lr } : { n, r, m })
     }
 
     alert_current_list.forEach(name => {
@@ -1472,7 +1512,8 @@ function markChanges(
         // 1. in the case of a non-userpage-tracked (isUser=false) removed comment, don't overwrite local storage b/c
         // if it were overwritten, body would appear on history page as [removed]
         // 2. in the case of userpage tracking (isUser=true), only need to save the text in local storage
-        // when there is a change. user page lookup (itemLookup) will have original text
+        // when there is a change. user page lookup (itemLookup) will have original text, but for words
+        // Reddit took down itself (keepTakenWords)
         const existingLocalStorageItem = existingLocalStorageItems[name]
         if (!isUser && !existingLocalStorageItem) {
             newLocalStorageItems[name] = new LocalStorageItem({ item: item, observed_utc: now })
@@ -1482,17 +1523,31 @@ function markChanges(
             if (name in alert_known_hash) {
                 // Recorded already, so its alert count is never read: the
                 // record is saved only when its seen count starts over, and
-                // most checks of it write nothing
-                if (newLocalStorageItem.getCount(seen_key) > 0) {
+                // most checks of it write nothing. But a count by Reddit's
+                // mark, which another computer told first, starts over too:
+                // what's kept of the mark would go on with it once that one
+                // tells it's back (isPastNotice, markStands).
+                const cutShort =
+                    alert_type === REMOVED && !!newLocalStorageItem.m && newLocalStorageItem.getCount('r') > 0
+                if (newLocalStorageItem.getCount(seen_key) > 0 || cutShort) {
                     newLocalStorageItem.resetCount(seen_key)
+                    if (cutShort) newLocalStorageItem.resetCount('r')
                     newLocalStorageItems[name] = newLocalStorageItem
                 }
+            } else if (isJustTold(name, newLocalStorageItem)) {
+                return
             } else {
                 newLocalStorageItem.resetCount(seen_key)
                 // Track how many consecutive times this item has been observed as removed or locked.
                 // Only fire an alert after REMOVAL_CONFIRMATION_THRESHOLD consecutive observations,
                 // which prevents false alerts from transient API failures or intermittent data.
                 const alert_count = newLocalStorageItem.incrementCount(alert_key)
+                // Whether by Reddit's own mark, as of this check (checkOwnListOnPages,
+                // isJustTold)
+                if (alert_type === REMOVED) {
+                    if (takenDown.has(name)) newLocalStorageItem.m = 1
+                    else delete newLocalStorageItem.m
+                }
                 newLocalStorageItems[name] = newLocalStorageItem
                 if (!skipConfirmationThreshold && alert_count < REMOVAL_CONFIRMATION_THRESHOLD) {
                     return // skip this item — not yet confirmed
@@ -1530,13 +1585,17 @@ function markChanges(
             }
             if (isUser) {
                 newLocalStorageItems[name] = changeRecord(name)
+                if (alert_type === REMOVED && takenDown.has(name)) newLocalStorageItems[name].m = 1
             }
         }
-        // A removal the post's own author view shows is marked so: when that
+        // A removal the item's own author view shows is marked so: when that
         // view stops showing it, it ends, even where nothing else can see the
-        // post (readLookupResult)
-        if (alert_type === REMOVED && isUser && name in alert_known_hash && postRemovedByCategory(name, item)) {
-            alert_known_hash[name].a = 1
+        // item (readLookupResult). So is one told by Reddit's own mark on a
+        // comment (m), which a listing that can't show the mark never ends
+        // (known_takedown).
+        if (alert_type === REMOVED && isUser && name in alert_known_hash) {
+            if (authMarksRemoved(name, item)) alert_known_hash[name].a = 1
+            if (takenDown.has(name)) alert_known_hash[name].m = 1
         }
     })
     normal_current_list.forEach(name => {
@@ -1549,8 +1608,10 @@ function markChanges(
         // so transient false alerts don't accumulate across separate incidents
         if (existingLocalStorageItems[name]) {
             const lsi = currentRecord(name)
-            if (lsi.getCount(alert_key) > 0) {
+            const marked = alert_type === REMOVED && !!lsi.m
+            if (lsi.getCount(alert_key) > 0 || marked) {
                 lsi.resetCount(alert_key)
+                if (marked) delete lsi.m
                 // Preserve this in newLocalStorageItems so it gets saved
                 newLocalStorageItems[name] = lsi
             }

@@ -361,8 +361,9 @@ describe('Reddit takes the words down itself and gives its notice in their place
         expect(inHistory(id)).toEqual(words)
     })
 
-    it('a lock told then: History keeps the words it had', async () => {
-        await after(COMMENT, { locked: true, fields: TAKEN })
+    // Their JSON without Reddit's mark, which would tell the removal too
+    it('a lock alone told then: History keeps the words it had', async () => {
+        await after(COMMENT, { locked: true, fields: { body: NOTICE } })
         expect(changes()).toEqual([[COMMENT, LOCKED]])
         expect(inHistory(COMMENT)).toEqual(['Words'])
     })

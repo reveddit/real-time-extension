@@ -22,6 +22,8 @@ export interface AuthItemMeta {
     created_utc?: number
     is_robot_indexable?: boolean
     removed_by_category?: string | null
+    // Reddit's own mark on an item it took down itself (isTakenDown)
+    removal_reason?: string | null
     // permalink/link_id: for building a comment's own logged-out page URL when
     // it's absent from the public feed (see verifyFeedAbsentItems).
     permalink?: string
@@ -37,6 +39,10 @@ export interface AuthItemMeta {
     // post, removed a day earlier, still listed), so feed presence must never
     // flip a recorded removal back to approved without a page verdict.
     known_removed?: boolean
+    // That removal was told by Reddit's own mark on a comment, and the author's
+    // own view can't end it in this check (monitoring.ts): a listing of it, as
+    // of a live one, says nothing
+    known_takedown?: boolean
     // Monitoring is counting this item's removal and can still record it, so a
     // cached 'removed' or 'held' isn't reused: its page is read again, and a
     // read that decides nothing is cached as 'unknown', paced like any other
@@ -82,16 +88,25 @@ export const publiclyInvisibleReason = (meta: AuthItemMeta | undefined): string 
     return ''
 }
 
-// A post whose author's own view says it was removed. It needs no public view
-// to judge, and monitoring marks such a recorded removal (a: 1) so that view
-// can end it. is_robot_indexable === false alone doesn't count here: it hasn't
-// been checked on NSFW posts that weren't removed.
-export const postRemovedByCategory = (id: string, meta: AuthItemMeta | undefined): boolean =>
-    id.startsWith('t3_') && !!meta?.removed_by_category
+// A comment Reddit took down itself, by its mark in the JSON (removal_reason).
+// Its words are Reddit's notice then, but its author's name stays, so nothing
+// else tells it from a live one, or from one whose author typed that notice.
+// The site's old public code gives the mark to whoever asks, its author too,
+// and only for such a takedown (r2/lib/jsontemplates.py, "legal").
+export const isTakenDown = (id: string, item: { removal_reason?: string | null } | undefined): boolean =>
+    id.startsWith('t1_') && !!item?.removal_reason
 
-// The author's own view already shows the post removed, which is final
-export const authSaysPostRemoved = (id: string, meta: AuthItemMeta | undefined): boolean =>
-    id.startsWith('t3_') && (meta?.is_robot_indexable === false || !!meta?.removed_by_category)
+// An item whose author's own view says it was removed: a post, or a comment
+// Reddit took down. It needs no public view to judge, and monitoring marks such
+// a recorded removal (a: 1) so that view can end it. is_robot_indexable ===
+// false alone doesn't count here: it hasn't been checked on NSFW posts that
+// weren't removed.
+export const authMarksRemoved = (id: string, meta: AuthItemMeta | undefined): boolean =>
+    isTakenDown(id, meta) || (id.startsWith('t3_') && !!meta?.removed_by_category)
+
+// The author's own view already shows the item removed, which is final
+export const authSaysItemRemoved = (id: string, meta: AuthItemMeta | undefined): boolean =>
+    authMarksRemoved(id, meta) || (id.startsWith('t3_') && meta?.is_robot_indexable === false)
 
 // Whether a post is young enough that its listing may still hold it back
 export const isYoungPost = (meta: AuthItemMeta | undefined): boolean =>
@@ -185,7 +200,7 @@ export const withOlderPages = <P extends Listed>(profile: P, older: OlderRead, a
 
 // Why the public view can't judge an item, '' when it can
 export const publicViewUncheckedReason = (id: string, meta: AuthItemMeta | undefined): string =>
-    postRemovedByCategory(id, meta) ? '' : publiclyInvisibleReason(meta)
+    authMarksRemoved(id, meta) ? '' : publiclyInvisibleReason(meta)
 
 export const PROFILE_PUBLICLY_EMPTY = 'profile_publicly_empty'
 

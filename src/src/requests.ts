@@ -18,7 +18,8 @@ import {
     notePublicProfileUnavailable,
     recordPaginationOutcome,
     recordAbsentVerifyOutcome,
-    authSaysPostRemoved,
+    authSaysItemRemoved,
+    isTakenDown,
     publicViewUncheckedReason,
     notePublicViewUnchecked,
     viewerCheckedLast,
@@ -169,9 +170,10 @@ const readPublicProfile = async (
 }
 
 // Primary detection path: compare the requested (authenticated) ids against the
-// logged-out www.reddit.com profile. Present → not removed. Missing within the
-// paginated coverage window → removed. Missing below the window → status unknown,
-// omitted entirely so the caller neither alerts nor resets removal counts.
+// logged-out www.reddit.com profile. Present → not removed, but for a comment
+// Reddit took down itself (isTakenDown). Missing within the paginated coverage
+// window → removed. Missing below the window → status unknown, omitted entirely
+// so the caller neither alerts nor resets removal counts.
 // restBegan: when the resting second account's rest began, for the item
 // pages read in its place (page-verify.ts isLiveFromBeforeRemoval)
 export const lookupItemsByID_fromPublicProfile = async (
@@ -281,7 +283,7 @@ export const lookupItemsByID_fromPublicProfile = async (
             return false
         }
         const meta = authItemsMeta[id] || {}
-        if (authSaysPostRemoved(id, meta)) {
+        if (authSaysItemRemoved(id, meta)) {
             return false
         }
         if (publiclyInvisibleReason(meta)) {
@@ -347,6 +349,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     const results: { data: Record<string, any> }[] = []
     for (const id of ids) {
         const meta = authItemsMeta[id] || {}
+        const takenDown = isTakenDown(id, meta) || absentVerdicts[id] === 'reddit'
         const carried = {
             locked: !!meta.locked,
             ...(meta.created_utc !== undefined && { created_utc: meta.created_utc }),
@@ -355,10 +358,23 @@ export const lookupItemsByID_fromPublicProfile = async (
             // visible in that view, so their "missing" must not count as removed —
             // the classification loop uses this flag to exempt them.
             _public_view: true,
+            // Removed by Reddit's own mark (monitoring.ts markChanges)
+            ...(takenDown && { _taken_down: true }),
+        }
+        // The synthetic removed shape passes isRemovedComment (author+body
+        // start with '[') and isRemovedPost (is_robot_indexable === false).
+        const syntheticRemoved = {
+            data: {
+                name: id,
+                author: '[deleted]',
+                body: '[removed]',
+                is_robot_indexable: false,
+                ...carried,
+            },
         }
         const isPost = id.startsWith('t3_')
         // The author's own view is authoritative when it already shows removal.
-        const authSaysRemoved = authSaysPostRemoved(id, meta)
+        const authSaysRemoved = authSaysItemRemoved(id, meta)
         const publicItem = profile.items.get(id)
         if (
             keptOnly.has(id) &&
@@ -373,8 +389,12 @@ export const lookupItemsByID_fromPublicProfile = async (
         }
         if (publicItem) {
             if (!isPost) {
-                // Present comment → live (removed comments vanish from the feed).
-                results.push({ data: { ...publicItem, ...carried } })
+                // Present comment → live (removed comments vanish from the
+                // feed), but for one Reddit took down itself, which the feed
+                // lists on: removed by its author's own view, and no news of
+                // one told before that this view can't end
+                if (authSaysRemoved) results.push(syntheticRemoved)
+                else if (!meta.known_takedown) results.push({ data: { ...publicItem, ...carried } })
             } else if (authSaysRemoved) {
                 // In the public feed but the authenticated view already flags it
                 // removed (modqueue/spam grace period). is_robot_indexable:false
@@ -415,20 +435,9 @@ export const lookupItemsByID_fromPublicProfile = async (
         } else {
             const covered = covers(id)
             const publiclyInvisible = !!publiclyInvisibleReason(meta)
-            // The synthetic removed shape passes isRemovedComment (author+body
-            // start with '[') and isRemovedPost (is_robot_indexable === false).
-            const syntheticRemoved = {
-                data: {
-                    name: id,
-                    author: '[deleted]',
-                    body: '[removed]',
-                    is_robot_indexable: false,
-                    ...carried,
-                },
-            }
             if (authSaysRemoved) {
-                // The auth view already flags it removed — authoritative. For a
-                // post nobody logged out can see, only by removed_by_category
+                // The auth view already flags it removed — authoritative. For an
+                // item nobody logged out can see, only by its own mark
                 // (publicViewUncheckedReason).
                 results.push(syntheticRemoved)
             } else if (covered && publiclyInvisible) {
@@ -456,7 +465,7 @@ export const lookupItemsByID_fromPublicProfile = async (
                         // Renders on its own page → not removed; it's absent from
                         // the feed because its subreddit is hidden from the profile.
                         results.push({ data: { name: id, author: username, is_robot_indexable: true, ...carried } })
-                    } else if (verdict === 'removed' || verdict === 'held') {
+                    } else if (verdict === 'removed' || verdict === 'held' || verdict === 'reddit') {
                         results.push(syntheticRemoved)
                     }
                     // No verdict ('unknown' or over the per-cycle budget) → omit:

@@ -35,7 +35,8 @@ import {
     recordWwwDetectOutcome,
     recordUnreadableTabOutcome,
     notePublicProfileUnavailable,
-    authSaysPostRemoved,
+    authSaysItemRemoved,
+    isTakenDown,
     isYoungPost,
     publiclyInvisibleReason,
     recordViewerThreadOutcome,
@@ -66,8 +67,10 @@ import {
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
+    isPastNotice,
     keptVerdict,
     PageVisit,
+    takedownTtl,
 } from './page-verify'
 
 // The second account's view of the user's own items (viewer.ts): what other
@@ -97,11 +100,15 @@ const VIEWER_VERDICTS_MAX = 300
 
 export const _viewerTiming = { delayMs: 500 }
 
-type ViewerVerdict = 'live' | 'removed' | 'unknown'
+// 'reddit': a comment Reddit took down itself (page-verify.ts ItemPageStatus)
+type ViewerVerdict = 'live' | 'removed' | 'reddit' | 'unknown'
 
+// The longest each is kept: less by the item's age for 'live' (absentLiveTtl)
+// and 'reddit' (takedownTtl)
 const VIEWER_VERDICT_TTL_MS: Record<ViewerVerdict, number> = {
     live: 6 * 3600 * 1000,
     removed: 2 * 3600 * 1000,
+    reddit: 6 * 3600 * 1000,
     unknown: 30 * 60 * 1000,
 }
 
@@ -219,7 +226,7 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
     if (isViewerBlockedItem(data) || (!id.startsWith('t3_') && isUserDeletedComment(data))) {
         return 'unknown'
     }
-    return showsRemoved(id, data) ? 'removed' : 'live'
+    return isTakenDown(id, data) ? 'reddit' : showsRemoved(id, data) ? 'removed' : 'live'
 }
 
 // l: read while the item was listed. h: gated, as the logged-out view's are
@@ -346,7 +353,8 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 // removal shows. A 'removed' isn't reused while monitoring counts it
 // (isConfirmingRemoval), nor a 'live' from before a removal the other view
 // recorded since this one last took over (isLiveFromBeforeRemoval, restBegan).
-// One from before another computer told the removal is no approval (keptVerdict).
+// One from before another computer told the removal is no approval (keptVerdict),
+// nor Reddit's notice from before it was told back a removal (isPastNotice).
 const readViewerThreads = async (
     viewer: ViewerAccount,
     ids: string[],
@@ -363,7 +371,7 @@ const readViewerThreads = async (
 }> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
     const verdicts: Record<string, ViewerVerdict> = {}
-    // Items whose verdict is gated (h), kept or read now
+    // Items whose verdict is gated (h), kept or read now, or a past notice
     const gatedIds = new Set<string>()
     const now = Date.now()
     const unclassed = (id: string) => !!authItemsMeta[id]?.class_unknown
@@ -373,11 +381,13 @@ const readViewerThreads = async (
     const ttl = (id: string, entry: ViewerEntry) =>
         gated(id, entry)
             ? ABSENT_VERDICT_GATED_TTL_MS
-            : entry.v !== 'live'
-              ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
-              : entry.l && !listed.has(id)
-                ? 0
-                : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
+            : entry.v === 'reddit' && !isPastNotice(entry, authItemsMeta[id])
+              ? takedownTtl(authItemsMeta[id]?.created_utc, now)
+              : entry.v !== 'live' && entry.v !== 'reddit'
+                ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
+                : entry.l && !listed.has(id)
+                  ? 0
+                  : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
     const due = ids.filter(id => {
         const entry = cache[id]
         const meta = authItemsMeta[id]
@@ -387,10 +397,10 @@ const readViewerThreads = async (
             !isConfirmingRemoval(entry, meta) &&
             !isLiveFromBeforeRemoval(entry, meta, restBegan)
         ) {
-            if (entry.v !== 'unknown') {
-                verdicts[id] = keptVerdict(entry, meta)
-            } else if (gated(id, entry)) {
+            if (isPastNotice(entry, meta) || (entry.v === 'unknown' && gated(id, entry))) {
                 gatedIds.add(id)
+            } else if (entry.v !== 'unknown') {
+                verdicts[id] = keptVerdict(entry, meta)
             }
             return false
         }
@@ -426,7 +436,7 @@ const readViewerThreads = async (
             break
         }
         const { v, stop, blank, visit } = answer
-        said.push(v)
+        said.push(v === 'reddit' ? 'removed' : v)
         const blanks = cache[id]?.q || 0
         const gate = v === 'unknown' && !!visit?.gate
         // A listed comment's blank load is a failed read: it leaves the count.
@@ -1120,7 +1130,7 @@ export const lookupItemsByID_fromViewer = async (
     }
     const meta = (id: string) => authItemsMeta[id] || {}
     const covered = reading.covers
-    const authSaysRemoved = (id: string) => authSaysPostRemoved(id, meta(id))
+    const authSaysRemoved = (id: string) => authSaysItemRemoved(id, meta(id))
     const young = (id: string) => isYoungPost(meta(id))
     // Missing items first, each a possible removal; then listed posts a
     // listing can't clear
@@ -1157,17 +1167,19 @@ export const lookupItemsByID_fromViewer = async (
     const results: { data: Record<string, any> }[] = []
     for (const id of ids) {
         const m = meta(id)
+        const item = listed.get(id)
+        const verdict = verdicts[id]
+        const takenDown = isTakenDown(id, m) || isTakenDown(id, item) || verdict === 'reddit'
         // As the public view marks its results (lookupItemsByID_fromPublicProfile)
         const carried = {
             locked: !!m.locked,
             ...(m.created_utc !== undefined && { created_utc: m.created_utc }),
             _public_view: true,
+            ...(takenDown && { _taken_down: true }),
         }
         const syntheticRemoved = {
             data: { name: id, author: '[deleted]', body: '[removed]', is_robot_indexable: false, ...carried },
         }
-        const item = listed.get(id)
-        const verdict = verdicts[id]
         if (
             reading.keptOnly.has(id) &&
             (m.known_removed || m.confirming) &&
@@ -1179,8 +1191,11 @@ export const lookupItemsByID_fromViewer = async (
             // (requests.ts lookupItemsByID_fromPublicProfile)
             continue
         }
-        if (authSaysRemoved(id) || (item && showsRemoved(id, item)) || verdict === 'removed') {
+        if (authSaysRemoved(id) || takenDown || (item && showsRemoved(id, item)) || verdict === 'removed') {
             results.push(syntheticRemoved)
+        } else if (item && onPages && m.known_takedown) {
+            // Its card can't say whether Reddit's notice is gone, as its JSON
+            // can: no news, as the logged-out view has it
         } else if (item) {
             if (!id.startsWith('t3_') || verdict === 'live') {
                 results.push({ data: { ...item, ...carried } })

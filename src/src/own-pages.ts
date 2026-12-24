@@ -181,7 +181,8 @@ export const OWN_LIST_MAX = 100
 
 // One item, in the JSON's own words, with its marks only where they're set:
 // NSFW, quarantined, in a private community, locked, removed as the author's
-// own view says, and out of search, which says removed too. fromPage: first
+// own view says, a comment's by Reddit itself (removal_reason), and out of
+// search, which says removed too. fromPage: first
 // read on a profile page, where these marks don't all show (readOwnPages).
 // cardMark: out of search only because a post card's removal mark said so,
 // which a later card can take back (listedCard). pinned: known only from its
@@ -196,6 +197,7 @@ export interface RememberedItem {
     subreddit_type?: 'private'
     locked?: true
     removed_by_category?: string
+    removal_reason?: string
     is_robot_indexable?: false
     cardMark?: true
     pinned?: true
@@ -224,6 +226,7 @@ const rememberedItem = (item: any): RememberedItem => ({
     ...(item.subreddit_type === 'private' && { subreddit_type: 'private' as const }),
     ...(item.locked && { locked: true as const }),
     ...(item.removed_by_category && { removed_by_category: String(item.removed_by_category) }),
+    ...(item.removal_reason && { removal_reason: String(item.removal_reason) }),
     ...(item.is_robot_indexable === false && { is_robot_indexable: false as const }),
 })
 
@@ -602,11 +605,11 @@ interface Shown {
 
 // A card on the list. Marks a page doesn't show stay as known: a lock (a card
 // without one says nothing, decision 6), NSFW, quarantine, a private
-// community, and a removal the JSON or the post's own page last gave
-// (removed_by_category, is_robot_indexable), until the JSON or that page says
-// otherwise. A card's removal mark (has-post-removal) says removed, never
-// whose removal it was, and is the card's own (cardMark): a later card of the
-// post with its overflow menu and no mark takes it back, as Reddit does once
+// community, and a removal, until what gave it says otherwise: the JSON, or for
+// a post its own page too (removed_by_category, removal_reason,
+// is_robot_indexable). A card's removal mark (has-post-removal) says removed,
+// never whose removal it was, and is the card's own (cardMark): a later card of
+// the post with its overflow menu and no mark takes it back, as Reddit does once
 // the post is approved (review 2's M1). A card without the menu says nothing.
 const listedCard = (card: ProfileCard, before: RememberedItem | undefined): RememberedItem => {
     const kept = before?.is_robot_indexable === false && !before.cardMark
@@ -620,6 +623,7 @@ const listedCard = (card: ProfileCard, before: RememberedItem | undefined): Reme
         ...((before?.subreddit_type || card.subreddit_type) === 'private' && { subreddit_type: 'private' as const }),
         ...((before?.locked || card.locked) && { locked: true as const }),
         ...(before?.removed_by_category && { removed_by_category: before.removed_by_category }),
+        ...(before?.removal_reason && { removal_reason: before.removal_reason }),
         ...((kept || marked) && { is_robot_indexable: false as const }),
         ...(!kept && marked && { cardMark: true as const }),
         ...(card.stickied && (!before || before.pinned) && { pinned: true as const }),
@@ -888,7 +892,8 @@ interface CheckContext {
     test?: boolean
     // Reads with the login this check made already (the JSON's try)
     reads: number
-    // Items whose removal is being counted, not recorded yet (r above 0)
+    // Items whose removal is being counted, not recorded yet (r above 0), but
+    // for a comment counted by Reddit's own mark
     counting: Set<string>
     // The stored records of the person's items (items_u_<name>)
     records: Record<string, any>

@@ -284,10 +284,14 @@ export const sortDict_by_numberValuedAttribute = (
     return Object.entries(dict).sort((a, b) => b[1][numberValuedAttribute] - a[1][numberValuedAttribute])
 }
 
+// In the list of removals, its own author view showed one marked a: 1, and
+// Reddit's own mark on a comment one marked m: 1 (monitoring.ts markChanges)
 export class ItemForStorage {
     c: number
     u: boolean
     p?: string
+    a?: 1
+    m?: 1
     constructor(created_utc: number, unseen: boolean, post_id?: string) {
         this.c = created_utc
         this.u = unseen
@@ -353,6 +357,9 @@ export class LocalStorageItem {
     p?: string
     b?: string // post selftext body (comments store body in `t`)
     s?: string // subreddit name
+    // By Reddit's own mark on it, its removal is being counted (r), or was told
+    // here, and nothing here has shown it live since (monitoring.ts markChanges)
+    m?: 1
     constructor({
         item = null,
         observed_utc = null,
@@ -374,6 +381,7 @@ export class LocalStorageItem {
             if (typeof object.p !== 'undefined') this.p = object.p
             if (typeof object.b !== 'undefined') this.b = object.b
             if (typeof object.s !== 'undefined') this.s = object.s
+            if (object.m) this.m = 1
         } else {
             let text = ''
             if (item && isComment(item.name)) {

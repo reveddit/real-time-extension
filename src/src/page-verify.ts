@@ -14,6 +14,7 @@ import {
     describePageForDiag,
     solveChallenge,
     isModeratorView,
+    isTakenDownPage,
     readOwnComment,
     readOwnPostPage,
 } from './parse_html/new'
@@ -24,7 +25,7 @@ import { newReddit } from './parse_html/common'
 import {
     AuthItemsMeta,
     isYoungPost,
-    authSaysPostRemoved,
+    authSaysItemRemoved,
     AuthItemMeta,
     absentLiveTtl,
     recordAbsentVerifyOutcome,
@@ -37,6 +38,12 @@ import {
     isFresh,
     isMechanismDisabled,
 } from './request-gates'
+
+// What an item's own page says. 'reddit', of a comment: Reddit took it down
+// itself and left its author's name on it (parse_html/new.ts isTakenDownPage).
+// It's told as a removal, and its page read as seldom as a live one's, which it
+// was taken for before (takedownTtl), counting it too (isConfirmingRemoval).
+export type ItemPageStatus = PostPageStatus | 'reddit'
 
 export const isAbsentUnverifiedUnknown = async (): Promise<boolean> =>
     (await getRemoteMechanism(MECHANISM_ABSENT_UNVERIFIED_UNKNOWN).catch(() => 'auto')) === 'on'
@@ -52,7 +59,7 @@ const POST_VERDICT_CACHE_MAX = 200
 const POST_VERIFY_MAX_PER_CYCLE = 10
 
 interface PostVerdictEntry {
-    v: PostPageStatus
+    v: ItemPageStatus
     t: number // epoch ms of verification
     // Once held or removed: an 'unknown' since keeps the post re-verified at any age
     adverse?: boolean
@@ -66,7 +73,7 @@ interface PostVerdictEntry {
 // a verdict is read again rather than reused.
 const POST_CLASSIFIER = 2
 
-const isStalePostVerdict = (id: string, entry: { v: PostPageStatus; k?: number }): boolean =>
+const isStalePostVerdict = (id: string, entry: { v: ItemPageStatus; k?: number }): boolean =>
     id.startsWith('t3_') && (entry.v === 'removed' || entry.v === 'held') && entry.k !== POST_CLASSIFIER
 
 const classifierMark = (id: string) => (id.startsWith('t3_') ? { k: POST_CLASSIFIER } : {})
@@ -120,6 +127,14 @@ export const isLiveFromBeforeRemoval = (
 export const keptVerdict = <V extends string>(entry: { v: V; t: number }, meta: AuthItemMeta | undefined) =>
     entry.v === 'live' && entry.t < (meta?.removal_told_utc || 0) * 1000 ? 'removed' : entry.v
 
+// A kept read of Reddit's notice on a comment that's neither told removed nor
+// being counted. The check that made it began the count that told it, so it's
+// from before another view or computer told it's back, or from while removals
+// went untracked. It starts no removal: it says nothing till the comment is read
+// again, as soon as a live one is.
+export const isPastNotice = (entry: { v: string }, meta: AuthItemMeta | undefined): boolean =>
+    entry.v === 'reddit' && !meta?.known_removed && !meta?.confirming
+
 // The page verdicts, and the posts owed one that got none this cycle (paced
 // after an 'unknown', undecided, or past the cycle's reads). mayRead is asked
 // before each page, here and for the absent items: read-pace.ts's ownPagePace.
@@ -131,10 +146,10 @@ export const verifyFeedPresentPosts = async (
     fetchHtml: FetchHtml,
     mayRead: () => boolean = () => true,
     restBegan = 0,
-): Promise<{ verdicts: Record<string, PostPageStatus>; owed: Set<string> }> => {
+): Promise<{ verdicts: Record<string, ItemPageStatus>; owed: Set<string> }> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
-    const verdicts: Record<string, PostPageStatus> = {}
+    const verdicts: Record<string, ItemPageStatus> = {}
     // The posts only their page decides
     const needed: string[] = []
     const toFetch: string[] = []
@@ -145,7 +160,7 @@ export const verifyFeedPresentPosts = async (
         const m = authItemsMeta[id]
         // Auth view already flags it removed → the caller uses that directly; no
         // page fetch needed.
-        if (authSaysPostRemoved(id, m)) {
+        if (authSaysItemRemoved(id, m)) {
             continue
         }
         const cached = cache[id]
@@ -238,6 +253,11 @@ const ABSENT_VERDICT_CACHE_KEY = 'www_absent_item_verdicts'
 
 const ABSENT_VERDICT_ADVERSE_TTL_MS = 2 * 3600 * 1000
 
+// A comment Reddit took down itself is read again no sooner than a removed one,
+// nor than a live one of its age
+export const takedownTtl = (createdUtc: number | undefined, nowMs: number): number =>
+    Math.max(ABSENT_VERDICT_ADVERSE_TTL_MS, absentLiveTtl(createdUtc, nowMs))
+
 // 'unknown' is cached too, briefly: when the channel is dead (unreadable pages,
 // issue #14) an uncached unknown means the same newest-N items are re-fetched
 // every cycle forever (~29k requests/day at the 1-min interval) while items
@@ -291,7 +311,7 @@ export const computeAbsentVerifyBudget = (
 }
 
 interface AbsentVerdictEntry {
-    v: PostPageStatus
+    v: ItemPageStatus
     t: number // epoch ms of verification
     // POST_CLASSIFIER, for a post
     k?: number
@@ -341,7 +361,7 @@ export const fetchAndClassifyItemPage = async (
     scaffoldAbsence: 'removed' | 'unknown' = 'removed',
     signedIn = false,
     visit: PageVisit = {},
-): Promise<PostPageStatus> => {
+): Promise<ItemPageStatus> => {
     // URLs reddit answers without a redirect. A background fetch loses its
     // solved challenge on one and gets a new challenge (2026-10-17), so
     // /comments/<id>/ is the fallback for posts: it 301s to the permalink.
@@ -364,13 +384,15 @@ export const fetchAndClassifyItemPage = async (
     } else {
         return 'unknown'
     }
-    const classify = (html: string): PostPageStatus => {
+    const classify = (html: string): ItemPageStatus => {
         if (signedIn && isModeratorView(html)) {
             visit.moderated = true
             const read = id.startsWith('t3_') ? readOwnPostPage(html, id) : readOwnComment(html, id)
             return read.verdict === 'removed' ? 'removed' : 'unknown'
         }
-        return id.startsWith('t3_') ? classifyPostPage(html, id).status : classifyCommentPage(html, id, scaffoldAbsence)
+        if (id.startsWith('t3_')) return classifyPostPage(html, id).status
+        const read = classifyCommentPage(html, id, scaffoldAbsence)
+        return read === 'live' && isTakenDownPage(html, id) ? 'reddit' : read
     }
     // A page that doesn't decide this item is a route the fetcher should move
     // off (see FetchHtml). Judged on the page itself: a thread served without
@@ -456,14 +478,14 @@ export const verifyFeedAbsentItems = async (
     mayRead: () => boolean = () => true,
     restBegan = 0,
     profileEmpty = false,
-): Promise<Record<string, PostPageStatus>> => {
+): Promise<Record<string, ItemPageStatus>> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
-    const verdicts: Record<string, PostPageStatus> = {}
+    const verdicts: Record<string, ItemPageStatus> = {}
     const toFetch: string[] = []
     let recentUnknownSkipped = 0
-    // Items whose verdict is gated (h), kept or read this cycle, and the
-    // blank loads read this cycle of comments no outside view has listed
+    // Items whose verdict is gated (h), kept or read this cycle, the blank loads
+    // read this cycle of comments no outside view has listed, and past notices
     let gatedItems = 0
     for (const id of ids) {
         const cached = cache[id]
@@ -475,18 +497,21 @@ export const verifyFeedAbsentItems = async (
             !isLiveFromBeforeRemoval(cached, meta, restBegan)
         ) {
             const gated = cached.h === 2 || (!!cached.h && !!meta?.class_unknown && !wasSeen(meta))
+            const past = isPastNotice(cached, meta)
             const ttl =
-                cached.v === 'live'
+                cached.v === 'live' || past
                     ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
-                    : cached.v === 'removed'
-                      ? ABSENT_VERDICT_ADVERSE_TTL_MS
-                      : cached.h === 2 && meta?.class_unknown && !meta.was_listed
-                        ? GATED_NEVER_SHOWN_TTL_MS
-                        : gated
-                          ? ABSENT_VERDICT_GATED_TTL_MS
-                          : ABSENT_VERDICT_UNKNOWN_TTL_MS
+                    : cached.v === 'reddit'
+                      ? takedownTtl(authItemsMeta[id]?.created_utc, nowMs)
+                      : cached.v === 'removed'
+                        ? ABSENT_VERDICT_ADVERSE_TTL_MS
+                        : cached.h === 2 && meta?.class_unknown && !meta.was_listed
+                          ? GATED_NEVER_SHOWN_TTL_MS
+                          : gated
+                            ? ABSENT_VERDICT_GATED_TTL_MS
+                            : ABSENT_VERDICT_UNKNOWN_TTL_MS
             if (isFresh(cached.t, ttl, nowMs)) {
-                if (cached.v === 'unknown' && gated) {
+                if (past || (cached.v === 'unknown' && gated)) {
                     gatedItems++
                 } else if (cached.v === 'unknown') {
                     // Recently confirmed unreadable — pace instead of retrying

@@ -1,8 +1,9 @@
 // How monitoring reads one lookup result. Quarantined, NSFW and
 // private-community items never show logged out, so the public-view
 // comparison can't judge them: a removal already recorded must stay recorded
-// instead of reading as approved, and a post's own author view still says
-// when it was removed, and when that removal ends.
+// instead of reading as approved, and an item's own author view still says
+// when it was removed, and when that removal ends: a post's by its category, a
+// comment's by Reddit's mark on what it took down itself.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -47,15 +48,36 @@ describe('readLookupResult', () => {
         expect(readLookupResult(synthetic('t3_p'), authItem, KNOWN)).toBe('skip')
     })
 
+    it('on their profile pages, which can’t show Reddit’s mark on a comment, that view doesn’t end one it told', () => {
+        const byMark = { ...KNOWN_FROM_AUTHOR_VIEW, m: 1 }
+        const read = (name, known, onPages) =>
+            readLookupResult(synthetic(name), { name, over_18: true }, known, onPages)
+        expect(read('t1_a', byMark, true)).toBe('skip')
+        expect(read('t1_a', byMark, false)).toBe('unchecked')
+        // A post's card shows its removal
+        expect(read('t3_p', KNOWN_FROM_AUTHOR_VIEW, true)).toBe('unchecked')
+    })
+
     it('is_robot_indexable alone does not make an NSFW post removed', () => {
         const authItem = { name: 't3_p', over_18: true, is_robot_indexable: false }
         expect(readLookupResult(synthetic('t3_p'), authItem, undefined)).toBe('unchecked')
         expect(readLookupResult(synthetic('t3_p'), authItem, KNOWN)).toBe('skip')
     })
 
-    it('a comment has no author-side removal signal', () => {
-        const authItem = { name: 't1_a', over_18: true, removed_by_category: 'moderator' }
-        expect(readLookupResult(synthetic('t1_a'), authItem, KNOWN)).toBe('skip')
+    it('a comment’s own author view says it was removed by Reddit’s own mark alone', () => {
+        const read = (marks, known) =>
+            readLookupResult(synthetic('t1_a'), { name: 't1_a', over_18: true, ...marks }, known)
+        for (const known of [undefined, KNOWN]) expect(read({ removal_reason: 'legal' }, known)).toBe('removed')
+        expect(read({ removed_by_category: 'moderator' }, undefined)).toBe('unchecked')
+        expect(read({ removed_by_category: 'moderator' }, KNOWN)).toBe('skip')
+        // Once it no longer shows the mark
+        expect(read({ removal_reason: null }, KNOWN_FROM_AUTHOR_VIEW)).toBe('unchecked')
+        expect(read({ removal_reason: null }, KNOWN)).toBe('skip')
+    })
+
+    it('Reddit’s mark on a post says nothing: its category does', () => {
+        const authItem = { name: 't3_p', over_18: true, removal_reason: 'legal' }
+        expect(readLookupResult(synthetic('t3_p'), authItem, undefined)).toBe('unchecked')
     })
 
     it('reads publicly visible results by their shape', () => {

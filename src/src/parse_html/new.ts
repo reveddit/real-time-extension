@@ -647,8 +647,8 @@ const slotWords = (own: string, slots: string[]): SlotWords => {
 // classes), with no slot on that same element. A live comment's words box is
 // a div.md too, carrying its slot (saves 50 and 51 of 12-04).
 const DIV_TAG_REGEX = /<div(?![\w-])([^>]*)>/gi
-const hasNoticeBox = (own: string): boolean =>
-    [...own.matchAll(DIV_TAG_REGEX)].some(
+const noticeBox = (own: string): RegExpMatchArray | undefined =>
+    [...own.matchAll(DIV_TAG_REGEX)].find(
         m => !hasBareAttr(m[1], 'slot') && (ownAttr(lowercaseAttrs(m[1]), 'class') || '').split(/\s+/).includes('md'),
     )
 // The edit a comment's row shows: Reddit's row (commentMeta) gives the time it
@@ -705,7 +705,7 @@ const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnCommentRead
         const words = slotWords(own, markup.commentTextSlots)
         if (words === 'words') return { verdict: 'live' }
         if (words === 'erased') return { verdict: 'deleted' }
-        return words === 'none' && tombstone && hasNoticeBox(own)
+        return words === 'none' && tombstone && noticeBox(own)
             ? { verdict: 'reddit', edited: editOf(own) }
             : { verdict: 'unknown' }
     }
@@ -772,6 +772,22 @@ export const readOwnComment = (html: string, commentId: string): OwnCommentRead 
 }
 export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict =>
     readOwnComment(html, commentId).verdict
+
+// Whether a comment's own page, which classifyCommentPage reads as live by its
+// author's name, shows that Reddit took it down itself (readCommentTag's
+// 'reddit'), for monitoring's checks (page-verify.ts). An alert hangs on it, so
+// it asks more: that the notice names Reddit, as it does in any language, some
+// of which inflect the name, since what else Reddit may put there, as for an
+// account the reader blocked, isn't known; and that it's Reddit's own paragraph,
+// one with a class, as each of the 54 notices saved is and none of the 1,721
+// paragraphs people wrote. So should Reddit draw comments without a slot, one
+// whose words name Reddit reads live.
+const REDDITS_NOTICE_REGEX = /<p\s[^>]*\bclass="[^"]*"[^>]*>[^<]*\breddit(?!or)/i
+export const isTakenDownPage = (html: string, commentId: string): boolean => {
+    const tag = ownCommentTag(html, commentId)
+    const box = tag && readCommentTag(tag).verdict === 'reddit' ? noticeBox(tag.own) : undefined
+    return !!tag && !!box && REDDITS_NOTICE_REGEX.test(elementInner(tag.own, (box.index || 0) + box[0].length, 'div'))
+}
 
 // A post's own page, for the personal archive's check of a post a community's
 // new posts no longer list (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md), in

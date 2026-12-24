@@ -25,7 +25,8 @@ import { postElement, profileBatch, profileComment, profilePost } from '../reddi
 // What the person has on Reddit now, newest first. A test deletes an item by
 // taking it off its list, pins a post to the profile, above the others on the
 // first page alone, by setting its pinned, has an item's JSON say something else
-// by its fields, and has Reddit refuse the JSON by clearing json.
+// by its fields, or only the second account's by its seenFields, and has Reddit
+// refuse the JSON by clearing json.
 export const theirs = { comments: [], posts: [], json: false, viewerJson: false }
 
 // A post of theirs, as commentOf makes a comment
@@ -129,7 +130,7 @@ const itemPage = (url, author) => {
         })}<shreddit-comment-tree id="comment-tree" post-id="${id}"></shreddit-comment-tree></body></html>`,
     )
 }
-const jsonOf = item => ({
+const jsonOf = (item, fields = item.fields) => ({
     name: item.id,
     author: USER,
     author_fullname: USER_ID,
@@ -140,7 +141,7 @@ const jsonOf = item => ({
     ...(isPost(item)
         ? { title: 'A post of theirs', removed_by_category: now(item.by) ?? null }
         : { link_id: item.post, body: 'Words' }),
-    ...now(item.fields),
+    ...now(fields),
 })
 const listing = () => {
     const all = [...theirs.comments, ...theirs.posts].filter(item => Date.now() >= item.posted)
@@ -156,6 +157,8 @@ const deletedPost = name => ({
     removed_by_category: 'deleted',
 })
 
+const seenJsonOf = item => jsonOf(item, item.seenFields ?? item.fields)
+
 // What a second account's JSON says: the person's two tabs, and an item's own
 // page, a comment's thread without it, or a post marked, once it's removed or
 // its author has deleted it
@@ -169,10 +172,10 @@ const viewerJson = url => {
     )
     const taken = now(own?.own) === 'removed'
     const listings = items
-        ? [items.map(jsonOf)]
+        ? [items.map(seenJsonOf)]
         : comment
-          ? [[{ name: `t3_${post}` }], taken || !own ? [] : [jsonOf(own)]]
-          : [[own ? { ...jsonOf(own), is_robot_indexable: !taken } : deletedPost(`t3_${post}`)], []]
+          ? [[{ name: `t3_${post}` }], taken || !own ? [] : [seenJsonOf(own)]]
+          : [[own ? { ...seenJsonOf(own), is_robot_indexable: !taken } : deletedPost(`t3_${post}`)], []]
     const answers = listings.map(all => ({ data: { after: null, children: all.map(data => ({ data })) } }))
     return json(200, items ? answers[0] : answers)
 }

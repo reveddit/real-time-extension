@@ -25,7 +25,7 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 VERSION HISTORY:
 
 2026/12/23 - 0.0.6.5
-- the History page shows a removed comment's words, where it could show only an ID
+- tells you when Reddit itself removes your comment, and keeps what it said in History
 
 2026/12/23 - 0.0.6.4
 - the icon's count, popup and History now include accounts you signed in to after installing

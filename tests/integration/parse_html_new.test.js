@@ -15,11 +15,13 @@ import {
     sitePermalink,
     buildCommentPartialUrl,
     classifyCommentPage,
+    isTakenDownPage,
     describePageForDiag,
     fullnameValue,
     isCaptchaPage,
     isSolvedChallengeUrl,
 } from '../../src/src/parse_html/new'
+import { comment, commentPage } from '../reddit-markup.js'
 
 // HTML fragments modeled on live www.reddit.com responses (verified 2026-07-01)
 
@@ -405,6 +407,67 @@ describe('classifyCommentPage', () => {
         expect(buildCommentPageUrl('t1_ouz0d47', 't3_1u1u4am')).toBe(
             'https://www.reddit.com/comments/1u1u4am/comment/ouz0d47/',
         )
+    })
+})
+
+// Its two real pages are saves 50 and 51 of 12-04 (reddit-markup.js)
+describe('isTakenDownPage', () => {
+    const ID = 't1_target1'
+    // The id's attribute as Reddit writes it
+    const pageOf = options => commentPage(ID, options).replaceAll('thingid=', 'thingId=')
+    const taken = options => pageOf({ kind: 'reddit', ...options })
+    const saying = notice => taken().replace('Comment removed by Reddit', notice)
+
+    it.each([
+        ['Reddit’s notice in place of its words', taken()],
+        ['the notice in another language', saying('Von Reddit entfernter Kommentar')],
+        ['the notice in a language that inflects the name', saying('Komentarz usunięty przez Reddita')],
+        ['the notice with a reply below it', taken({ replies: comment('t1_reply', { parent: ID }) })],
+    ])('is so of %s', (_, html) => {
+        expect(isTakenDownPage(html, ID)).toBe(true)
+        expect(classifyCommentPage(html, ID)).toBe('live')
+    })
+
+    // Reddit's markup as it might be one day, the words in a box with no slot
+    const slotless = words =>
+        taken().replace('<p class="text-neutral-content-weak">Comment removed by Reddit</p>', words)
+    it.each([
+        ['a live comment', pageOf()],
+        ['the notice typed as its words', pageOf({ text: 'Comment removed by Reddit' })],
+        ['the JSON’s notice typed as its words', pageOf({ text: '[ Removed by Reddit ]' })],
+        ['a moderator’s tombstone', pageOf({ kind: 'removed' })],
+        ['its author’s deletion', pageOf({ kind: 'deleted' })],
+        ['a notice that doesn’t name Reddit', saying('Comment from a user you blocked')],
+        ['a notice about a redditor', saying('Comment from a redditor you blocked')],
+        [
+            'such a notice, with Reddit’s on a reply below it',
+            taken({ replies: comment('t1_reply', { parent: ID, kind: 'reddit' }) }).replace(
+                'Comment removed by Reddit',
+                'Comment from a user you blocked',
+            ),
+        ],
+        [
+            'such a notice, with Reddit named elsewhere in the comment',
+            saying('Comment from a user you blocked').replace(
+                '</shreddit-comment>',
+                '<div><p class="text-12">Reddit may label AI content</p></div></shreddit-comment>',
+            ),
+        ],
+        ['the notice under no real author', taken({ author: '[unavailable]' })],
+        ['words that name Reddit, should they lose their slot', slotless('<p>Reddit removed my post</p>')],
+        [
+            'a link that names Reddit, should the words lose their slot',
+            slotless('<p>See <a class="underline" href="https://www.reddit.com/">Reddit</a></p>'),
+        ],
+        ['a page without the comment', '<html><body>error page</body></html>'],
+    ])('isn’t so of %s', (_, html) => {
+        expect(isTakenDownPage(html, ID)).toBe(false)
+    })
+
+    it('takes a reply’s notice for the reply’s alone', () => {
+        const html = pageOf({ replies: comment('t1_reply', { parent: ID, kind: 'reddit' }) })
+        expect(isTakenDownPage(html, ID)).toBe(false)
+        expect(isTakenDownPage(html, 't1_reply')).toBe(true)
     })
 })
 
