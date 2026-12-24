@@ -63,6 +63,7 @@ import {
     setWarningBadge,
     statusListsLock,
     addMissingUserLists,
+    forgetApprovals,
     inContentScript,
     byBackground,
 } from './storage'
@@ -158,7 +159,8 @@ interface MarkChangesContext {
 interface MarkChangesResult {
     num_changes: number
     told: Told[]
-    backlogCount: number
+    // Older items not told of, which only the icon counts
+    backlog: string[]
 }
 
 // Stores the oldest date a full listing of the user's items showed as the
@@ -589,7 +591,12 @@ const checkForChanges_loggedInUser = async (
                     answer = GOOD
                 }
                 said = either(said, answer)
-                if (answer === GOOD) await rememberOwnList(loggedInUser, listing)
+                if (answer === GOOD) {
+                    // Older ones of these are told as an install's older finds
+                    // are, not as news
+                    const takenBefore = await rememberOwnList(loggedInUser, listing)
+                    if (takenBefore.length) await forgetApprovals(loggedInUser, takenBefore).catch(() => {})
+                }
                 ;(listing as any[]).forEach((item: any) => {
                     if (item.data && item.data.name) {
                         // format from reddit
@@ -1257,8 +1264,11 @@ const checkForChanges_thing_byId = async (
             const mergeResult = (r: MarkChangesResult) => {
                 num_changes += r.num_changes
                 told.push(...r.told)
-                backlogCount += r.backlogCount
+                backlogCount += r.backlog.length
+                return r
             }
+            // Older comments that Reddit itself had taken down
+            let olderTakedowns: string[] = []
             const context: MarkChangesContext = {
                 changes,
                 itemLookup,
@@ -1272,14 +1282,14 @@ const checkForChanges_thing_byId = async (
                 takenDown,
             }
             if (removal_status.track) {
-                mergeResult(
+                olderTakedowns = mergeResult(
                     markChanges(
                         { current: removed, type: REMOVED, known: known_removed },
                         { current: approved, type: APPROVED, known: known_approved },
                         removal_status.notify,
                         context,
                     ),
-                )
+                ).backlog.filter(id => takenDown.has(id))
             }
             if (lock_status.track && !onPages) {
                 mergeResult(
@@ -1319,7 +1329,7 @@ const checkForChanges_thing_byId = async (
                 mergeResult({
                     num_changes: ids.length,
                     told: collapse_status.notify ? ids.map(id => ({ id, type: COLLAPSED })) : [],
-                    backlogCount: 0,
+                    backlog: [],
                 })
             }
             if (isUser && !onPages) {
@@ -1352,6 +1362,12 @@ const checkForChanges_thing_byId = async (
                     },
                     'recent',
                 )
+            }
+            if (olderTakedowns.length && removal_status.notify) {
+                // An install's summary has them while it's still to come
+                getBacklogSummaryState().then(({ summarySent }) => {
+                    if (summarySent) announceBacklog(`${olderTakedowns.length} older`, 'removed', olderTakedowns)
+                })
             }
             if (backlogCount > 0) {
                 console.log(
@@ -1674,16 +1690,16 @@ function markChanges(
         ...normal_unseen_ids.map(id => ({ id, type: normal_type })),
     ]
     const told: Told[] = []
-    let backlogCount = 0
+    const backlog: string[] = []
     for (const change of allUnseen) {
         const created = itemLookup[change.id]?.created_utc
         if (created && now - created > BACKLOG_AGE_THRESHOLD_SECONDS && !seenBefore.has(change.id)) {
-            backlogCount++
+            backlog.push(change.id)
         } else if (notify) {
             told.push(change)
         }
     }
-    return { num_changes: allUnseen.length, told, backlogCount } as MarkChangesResult
+    return { num_changes: allUnseen.length, told, backlog } as MarkChangesResult
 }
 
 // Ids that the backlog notifications may announce — a type counts only when

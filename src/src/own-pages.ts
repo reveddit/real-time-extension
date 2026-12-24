@@ -55,7 +55,13 @@ import {
 import type { CheckVerdict } from './archive-messages'
 import { getFullIDsFromPath } from './common'
 import { lookupItemsByLoggedInUserWithAuth } from './reddit-auth'
-import { endOwnTabStreaks, ownTabWarned, publiclyInvisibleReason, recordOwnTabOutcome } from './lookup-status'
+import {
+    endOwnTabStreaks,
+    isTakenDown,
+    ownTabWarned,
+    publiclyInvisibleReason,
+    recordOwnTabOutcome,
+} from './lookup-status'
 import {
     EVERY_CHECK_KEY,
     OWN_PAGES_REFRESH_MS,
@@ -211,6 +217,9 @@ export interface RememberedList {
     id: string
     // Newest first
     items: RememberedItem[]
+    // The JSON has given it to a version that reads Reddit's mark on a comment
+    // (removal_reason), as 0.0.6.4 and earlier didn't
+    marks?: true
 }
 
 // Kept by account name, in any letter case, as Reddit names are. Not under
@@ -246,7 +255,9 @@ const rememberedCount = async (user: string): Promise<number> => {
 // minute, and most find the list as the last one did. Only the person's own
 // items go on it. Written in turn, so two checks at once can't mix their reads
 // and writes. A refusal never comes here, so it never overwrites the list.
-export const rememberOwnList = async (user: string, listing: any[]): Promise<void> => {
+// Answers, for the first list with Reddit's marks alone, with the comments that
+// Reddit had already taken down.
+export const rememberOwnList = async (user: string, listing: any[]): Promise<string[]> => {
     const lower = user.toLowerCase()
     const theirs = listing
         .map(item => item?.data || item)
@@ -255,14 +266,15 @@ export const rememberOwnList = async (user: string, listing: any[]): Promise<voi
     const id = String(theirs.find(item => item.author_fullname)?.author_fullname || '')
     const key = ownListKey(user)
     try {
-        await oneAtATime(key, async () => {
+        return await oneAtATime(key, async () => {
             const kept = await readLocal<RememberedList | null>(key, null)
-            const list: RememberedList = { id: id || kept?.id || '', items }
-            if (JSON.stringify(kept) === JSON.stringify(list)) return
-            await browser.storage.local.set({ [key]: list })
+            const list: RememberedList = { id: id || kept?.id || '', items, marks: true }
+            if (JSON.stringify(kept) !== JSON.stringify(list)) await browser.storage.local.set({ [key]: list })
+            return kept?.marks ? [] : items.filter(item => isTakenDown(item.name, item)).map(({ name }) => name)
         })
     } catch {
-        /* ignored: the next good answer keeps it */
+        // The next good answer keeps it
+        return []
     }
 }
 
@@ -683,6 +695,7 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
         return {
             id: kept?.id || changes.id || '',
             items: [...items.values()].sort(newestFirst).slice(0, OWN_LIST_MAX),
+            ...(kept?.marks && { marks: true as const }),
         }
     }
     try {

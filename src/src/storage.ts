@@ -594,6 +594,18 @@ export const addMissingUserLists = (user: string): Promise<void> =>
         }
     })
 
+// Takes some of an account's items off its approved list, as if they had never
+// been seen standing: a version before 0.0.6.5 approved the comments that Reddit
+// had taken down itself, as it couldn't tell
+export const forgetApprovals = (user: string, ids: string[]): Promise<void> =>
+    oneAtATime(statusListsLock(user, true), async () => {
+        const key = getObjectNamesForThing(user)['approved']
+        const approved = (await syncGet(key))[key] || {}
+        if (!ids.some(id => id in approved)) return
+        for (const id of ids) delete approved[id]
+        await syncSet({ [key]: approved })
+    })
+
 // Answers with why it didn't subscribe, when it didn't. The subscription and
 // the account's lists each in their own turn, so it never waits on two.
 export const subscribeUserHere = async (user: string): Promise<string | undefined> => {

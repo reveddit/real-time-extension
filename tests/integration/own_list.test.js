@@ -201,13 +201,13 @@ describe('the stored cookies’ read of the own list, with no Reddit tab', () =>
 
     it("the person's own list ends the count and is kept", async () => {
         await runRow({ effect: 'ends' })
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
     })
 
     it('an empty list ends the count when no good list had items, and is kept as the last good list', async () => {
         reddit.list = () => listing([])
         await runRow({ effect: 'ends', remembered: null })
-        expect(remembered()).toEqual({ id: '', items: [] })
+        expect(remembered()).toEqual({ id: '', items: [], marks: true })
     })
 
     it('a read the deadline cuts off says nothing', async () => {
@@ -272,7 +272,7 @@ describe("the Reddit tab's read of the own list", () => {
     it("the person's own list ends the count and is kept", async () => {
         openTab(async () => children([mine('t1_a')]))
         await runRow({ effect: 'ends' })
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
     })
 
     it("a refusal, then the stored cookies' read of the person's own list: the good answer decides", async () => {
@@ -345,7 +345,7 @@ describe('the login check, and a list read under the remembered name', () => {
     it("the login check refused, and the person's own list: the count ends", async () => {
         reddit.login = blockPage
         await runRow({ effect: 'ends' })
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
     })
 
     it('a refusal while the browser holds no login cookie is not counted, but a good answer still ends a count', async () => {
@@ -487,7 +487,7 @@ describe('the remembered list', () => {
         __getLocalStorage()[LIST] = structuredClone(REMEMBERED)
         reddit.list = () => listing([mine('t1_a', { author_fullname: undefined })])
         await check()
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
     })
 
     it('is written only when something in it changes', async () => {
@@ -529,7 +529,7 @@ describe('the remembered list', () => {
         }
         reddit.list = () => listing([mine('t1_a')])
         await check()
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
     })
 })
 
@@ -696,7 +696,7 @@ describe('an empty list under the name the login check gave', () => {
         const t = Date.now() + 3 * HOUR
         const { refusals, list, local } = await runAt(t, before)
         expect(refusals).toBeUndefined()
-        expect(list).toEqual({ id: before?.id ?? '', items: [] })
+        expect(list).toEqual({ id: before?.id ?? '', items: [], marks: true })
         expect(local.error_status).toBeUndefined()
         expect(local.check_consecutive_failures).toBeUndefined()
         markedFrom(local, t)
@@ -745,7 +745,7 @@ describe('an empty list under the name the login check gave', () => {
         await check()
         const local = __getLocalStorage()
         expect(counted()).toBeUndefined()
-        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')] })
+        expect(remembered()).toEqual({ id: 't2_alice1', items: [kept('t1_a')], marks: true })
         expect(local.error_status).toBeUndefined()
         expect(local.check_consecutive_failures).toBeUndefined()
         markedFrom(local, t + 60 * 1000)

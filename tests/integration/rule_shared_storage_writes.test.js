@@ -637,6 +637,7 @@ const overlaps = [
                     { name: 't1_b', created_utc: NOW - 60, permalink: '/b/' },
                     { name: 't1_a', created_utc: NOW - 600, permalink: '/a/' },
                 ],
+                marks: true,
             }),
     },
 

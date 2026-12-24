@@ -16,7 +16,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, MIN, takenPage, tearDown, USER } from '../mocks/backup-checks.js'
+import { answering, checkAt, commentOf, MIN, refuse, takenPage, tearDown, USER } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
 import { APPROVED, ChangeForStorage, REMOVED } from '../../src/src/common'
 import { toRow } from '../../src/src/history-rows'
@@ -190,6 +190,117 @@ describe('a comment Reddit takes down is told once', () => {
             ])
         },
     )
+})
+
+// 0.0.6.4 and earlier took one for standing, so an approval of theirs says
+// nothing of it. The first list of a version that can tell shows the ones already
+// down: an older one of those is told as an install's older finds are, not as
+// news, though it was taken down years ago (the review of 0.0.6.5)
+describe('one that was down before the update', () => {
+    const OLDER = '1 older removed posts or comments found in your history. Click to review.'
+    const DAYS = { age: 72 }
+    // What they leave: the comment approved, and a list with none of Reddit's
+    // marks, which those before 0.0.6.4 don't keep at all. An update sends no
+    // summary of an install's (background.ts onInstalled).
+    const FROM = {
+        '0.0.6.4': local => delete local.own_list_u_alice.marks,
+        'an earlier version': local => delete local.own_list_u_alice,
+    }
+    const update = (version = '0.0.6.4') => {
+        const local = __getLocalStorage()
+        FROM[version](local)
+        local.backlog_summary = { initialBacklogNotified: true, summarySent: true }
+    }
+    const onIcon = () => recorded()?.[COMMENT]?.u
+
+    it.each(each(Object.keys(FROM), Object.keys(VIEWS), SHOWN))(
+        'is told once, as an older find: from %s, %s, %s',
+        async (version, view, shown) => {
+            await setUp({ view, shown, ...DAYS })
+            await run(0, TAKEN)
+            takeDown(BY_OWN_JSON)
+            update(version)
+            await run(TAKEN, 200)
+            expect(told()).toEqual([[COMMENT, REMOVED, TOLD]])
+            expect(said()).toEqual([OLDER])
+            expect(onIcon()).toBe(true)
+        },
+    )
+    it.each([
+        ['is news when it’s under two days old', { age: 47 }],
+        ['is news when it was put back meanwhile', DAYS, 40],
+    ])('%s', async (_, age, back) => {
+        await setUp(age)
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        update()
+        if (back) {
+            // One check has seen it down, and the next ones see it up
+            await run(TAKEN, TAKEN + EVERY)
+            putBack()
+            await run(TAKEN + EVERY, back)
+            takeDown(BY_OWN_JSON)
+        }
+        await run(back || TAKEN, 100)
+        expect(said()).toEqual([REMOVAL])
+    })
+    it('leaves one taken down after that first list news, whatever its age', async () => {
+        await setUp(DAYS)
+        await run(0, TAKEN)
+        update()
+        await run(TAKEN, 30)
+        takeDown(BY_OWN_JSON)
+        await run(30, 100)
+        expect(said()).toEqual([REMOVAL])
+    })
+    it('nor does a time on their profile pages make a later one old', async () => {
+        await setUp(DAYS)
+        await run(0, TAKEN)
+        theirs.json = false
+        await run(TAKEN, 40)
+        expect(__getLocalStorage().own_list_on_pages).toBeTruthy()
+        takeDown(BY_OWN_JSON)
+        theirs.json = true
+        await run(40, 400)
+        expect(said()).toEqual([REMOVAL])
+    })
+    it.each([
+        ['others’ view fails at that first list', () => refuse(kind => /^public:/.test(kind)), () => refuse(() => false)],
+        ['Reddit refuses their JSON until later', () => (theirs.json = false), () => (theirs.json = true)],
+    ])('is still an older find where %s', async (_, refused, answered) => {
+        await setUp(DAYS)
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        update()
+        refused()
+        await run(TAKEN, 40)
+        expect(said()).toEqual([])
+        answered()
+        await run(40, 400)
+        expect(said()).toEqual([OLDER])
+    })
+    it('is only counted on the icon where removals don’t notify', async () => {
+        await setUp(DAYS)
+        __getSyncStorage().options.removal_status.notify = false
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        update()
+        await run(TAKEN, 100)
+        expect([said(), onIcon()]).toEqual([[], true])
+    })
+    it('is told of apart from an older one moderators removed, which the icon alone counts, as before', async () => {
+        await setUp({ ...DAYS, shown: 'hidden', own: 'removed' })
+        update()
+        await run(0, 100)
+        expect([said(), onIcon()]).toEqual([[], true])
+    })
+    it('is in an install’s summary alone while that one is still to come', async () => {
+        await setUp(DAYS)
+        __getLocalStorage().backlog_summary = { installedAt: Date.now() }
+        takeDown(BY_OWN_JSON)
+        await run(0, 200)
+        expect(said()).toEqual([OLDER.replace('removed', 'removed/locked')])
+    })
 })
 
 describe('one told is called reapproved only once it’s back', () => {
