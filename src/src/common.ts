@@ -528,7 +528,7 @@ export const createNotification = ({
             const uniqueId = baseId.includes('|') ? baseId : `${baseId}|${Date.now()}`
             const options = {
                 type: 'basic',
-                iconUrl: chrome.runtime.getURL('icons/128.png'),
+                iconUrl: chrome.runtime.getURL('icons/96.png'),
                 title: title,
                 message: message,
             }
@@ -539,7 +539,7 @@ export const createNotification = ({
                     if (swRegistration && swRegistration.showNotification) {
                         swRegistration.showNotification(title, {
                             body: message,
-                            icon: chrome.runtime.getURL('icons/128.png'),
+                            icon: chrome.runtime.getURL('icons/96.png'),
                             data: baseId,
                         })
                     }

@@ -518,7 +518,7 @@ function OptionsPage() {
   return (
     <Shell>
       <Header>
-        <img src="/icons/48.png" alt="" />
+        <img src="/icons/icon.svg" alt="" />
         <div>
           <h1>Reveddit Real-Time options</h1>
           <HeaderSub>Changes save as you make them.</HeaderSub>

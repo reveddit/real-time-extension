@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+    <!-- An r that is also a periscope, standing in water -->
+    <clipPath id="tile"><rect width="96" height="96" rx="21"/></clipPath>
+    <clipPath id="water"><path d="M0 73.5C19.5 64.5 33 79.5 55.5 73.5S84 67.5 96 71.2V96H0Z"/></clipPath>
+    <g clip-path="url(#tile)">
+        <path fill="#2f8bd8" d="M0 0H96V96H0Z"/>
+        <path fill="#fff" d="M18 16H36V96H18ZM36 32C41.6 20.4 51.8 14 65 14V45L48.4 44C40.1 47 36 54.2 36 64.7Z"/>
+        <circle fill="#fff" cx="65" cy="34" r="20"/>
+        <circle fill="#071c30" cx="67" cy="34" r="9.4"/>
+        <g clip-path="url(#water)">
+            <path fill="#0f5aa9" d="M0 60H96V96H0Z"/>
+            <path fill="#79bdf0" d="M18 60H36V96H18Z"/>
+        </g>
+    </g>
+</svg>

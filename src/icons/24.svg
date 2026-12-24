@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <clipPath id="tile"><rect width="24" height="24" rx="5.25"/></clipPath>
+    <clipPath id="water"><path d="M0 18.4C4.5 16.5 8.1 19.5 13.5 18.4S21 16.8 24 17.8V24H0Z"/></clipPath>
+    <g clip-path="url(#tile)">
+        <path fill="#2f8bd8" d="M0 0H24V24H0Z"/>
+        <path fill="#fff" d="M4 3H9V24H4ZM9 7.8C10.5 4.5 12.7 2.9 16 2.9V8.3L11.6 11.2C10 12 9 13.6 9 16.6Z"/>
+        <circle fill="#fff" cx="16" cy="8.4" r="5.5"/>
+        <circle fill="#071c30" cx="16.5" cy="8.5" r="2.5"/>
+        <g clip-path="url(#water)">
+            <path fill="#0f5aa9" d="M0 15H24V24H0Z"/>
+            <path fill="#79bdf0" d="M4 15H9V24H4Z"/>
+        </g>
+    </g>
+</svg>

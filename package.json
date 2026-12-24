@@ -66,6 +66,7 @@
     "lint:fix": "eslint src/ --fix",
     "format": "prettier --write 'src/**/*.{js,ts,html,css}'",
     "format:check": "prettier --check 'src/**/*.{js,ts,html,css}'",
+    "icons": "node scripts/make-icons.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -364,7 +364,7 @@ function WhatsNew() {
           <Notices className="picture" role="img" aria-label={`Three notifications: ${NOTICES.join(' ')}`}>
             {NOTICES.map(message => (
               <div key={message}>
-                <img src="/icons/128.png" width="32" height="32" alt="" />
+                <img src="/icons/96.png" width="32" height="32" alt="" />
                 <div>
                   <strong>{PRODUCT_NAME}</strong>
                   {message}

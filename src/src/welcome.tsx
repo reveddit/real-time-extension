@@ -181,7 +181,7 @@ function Welcome() {
   return (
     <Page>
       <Header>
-        <Logo src="/icons/128.png" alt="Reveddit" />
+        <Logo src="/icons/icon.svg" alt="Reveddit" />
         <Title>Welcome to reveddit real-time</Title>
         <Subtitle>
           This extension monitors your Reddit comments and posts in real time,
