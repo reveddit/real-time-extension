@@ -288,6 +288,7 @@ describe('an item whose record has no words gets them from', () => {
 describe('Reddit takes the words down itself and gives its notice in their place', () => {
     const NOTICE = '[ Removed by Reddit ]'
     const LONGER = '[ Removed by Reddit on account of violating the [content policy](/help/contentpolicy). ]'
+    const IN_GERMAN = '[ Von Reddit entfernt ]'
     const TAKEN = { body: NOTICE, removal_reason: 'legal' }
     const few = {
         json: true,
@@ -320,6 +321,29 @@ describe('Reddit takes the words down itself and gives its notice in their place
         ],
         ['a comment moderators had removed', COMMENT, { ...gone, fields: TAKEN }, {}, ['Words']],
         ['a comment, the notice giving a reason', COMMENT, { ...gone, fields: { body: LONGER } }, {}, ['Words']],
+        // As a browser in another language may get it, its brackets escaped
+        ['a comment, the notice in German', COMMENT, { fields: { ...TAKEN, body: IN_GERMAN } }, {}, ['Words']],
+        [
+            'a comment, the notice in German, its brackets escaped',
+            COMMENT,
+            { fields: { ...TAKEN, body: String.raw`\[ Von Reddit entfernt \]` } },
+            {},
+            ['Words'],
+        ],
+        [
+            'a post, its title and text in German',
+            POST,
+            { ...gone, fields: { title: IN_GERMAN, selftext: '[entfernt]', removal_reason: 'legal' } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why'],
+        ],
+        [
+            'a post, its text alone in German',
+            POST,
+            { ...gone, fields: { selftext: IN_GERMAN, removal_reason: 'legal' } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why'],
+        ],
         [
             'a post, its title and text',
             POST,
@@ -391,6 +415,8 @@ describe('Reddit takes the words down itself and gives its notice in their place
     it.each([
         ['other words', { body: 'Other words' }, ['Other words']],
         ['nothing but “[deleted]”', { body: '[deleted]' }, ['[deleted]']],
+        ['words in brackets, on an item without Reddit’s mark', { body: '[ see below ]' }, ['[ see below ]']],
+        ['other words, on one with it', { ...TAKEN, body: 'Other words [1]' }, ['Other words [1]']],
     ])('their author’s own edit leaves %s: History has it as it is', async (_, fields, words) => {
         await after(COMMENT, { ...gone, fields })
         expect(changes()).toEqual([[COMMENT, REMOVED]])

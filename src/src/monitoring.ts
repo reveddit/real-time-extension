@@ -768,12 +768,15 @@ const saveFirstRecords = (items: any[], user: string) => {
 // Where Reddit took the person's words down itself, it may give them its notice
 // too, and their record then has the only copy left, so it keeps them: a
 // comment's, a post's title, with its text where that's gone too ("[removed]"
-// or none), or a post's text alone.
-const keepTakenWords = (name: string, record: LocalStorageItem, { t, b }: LocalStorageItem) => {
-    if (t && (isComment(name) ? isRedditRemovalText(record.t) : isTitleStandIn(record.t))) {
+// or none), or a post's text alone. On an item with Reddit's mark, any text in
+// brackets is that notice, as it comes in the browser's own language.
+const keepTakenWords = (record: LocalStorageItem, { t, b }: LocalStorageItem, item: any) => {
+    const isNotice = (text = '') =>
+        isRedditRemovalText(text) || (!!item.removal_reason && /^\[.*\]$/.test(text.replace(/\\/g, '')))
+    if (t && (isNotice(record.t) || (!isComment(item.name) && isTitleStandIn(record.t)))) {
         record.t = t
-        if (!record.b || isPlaceholderText(record.b)) record.b = b
-    } else if (b && isRedditRemovalText(record.b)) record.b = b
+        if (!record.b || isPlaceholderText(record.b) || isNotice(record.b)) record.b = b
+    } else if (b && isNotice(record.b)) record.b = b
 }
 // So a record follows its author's edits, as the JSON gives them, till History
 // has a change of its item: the words kept are then as they last were, and none
@@ -791,7 +794,7 @@ const followEdits = (
         const had = newLocalStorageItems[name] || kept[name]
         if (!had || inHistory.has(name)) continue
         const record = new LocalStorageItem({ item })
-        keepTakenWords(name, record, had)
+        keepTakenWords(record, had, item)
         const { t, b } = record
         if (t && (t !== had.t || b !== had.b)) {
             newLocalStorageItems[name] = Object.assign(new LocalStorageItem({ object: had }), { t, b })
@@ -1520,7 +1523,7 @@ function markChanges(
         const record = new LocalStorageItem({ item: itemLookup[name], observed_utc: now })
         // Someone else's item comes here only while it isn't removed, so what
         // it says then is its author's doing
-        if (isUser) keepTakenWords(name, record, had)
+        if (isUser) keepTakenWords(record, had, itemLookup[name])
         return Object.assign(record, alert_type === REMOVED ? { ln, lr } : { n, r, m })
     }
 
