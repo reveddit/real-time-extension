@@ -253,10 +253,11 @@ export const linksWhatsNew = (version: string, closed?: unknown): boolean =>
 // popup next opens. Chosen release by release, only with the user's yes
 // (12-05): for something a person can act on, like turning on 0.0.6.0's
 // archive, or an important fix to something that was broken, never for every
-// release. A release not announced leaves this as it is. No tab opens on update
-// (the user, 12-05): 0.0.6.0's came up over what people were doing, restoring
-// minimized windows, and read as spam.
-export const NEW_BADGE_RELEASE = '0.0.6.1'
+// release. 0.0.6.5's is so that people who look for the old icon find the new
+// one (the user, 12-24). A release not announced leaves this as it is. No tab
+// opens on update (the user, 12-05): 0.0.6.0's came up over what people were
+// doing, restoring minimized windows, and read as spam.
+export const NEW_BADGE_RELEASE = '0.0.6.5'
 
 // An update from before the announced release to it or past it, so an update
 // that skips over it counts too
