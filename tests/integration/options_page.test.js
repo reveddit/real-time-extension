@@ -424,19 +424,29 @@ describe('troubleshooting', () => {
         expect(window.close).not.toHaveBeenCalled()
     })
 
-    // The options page is a tab of its own, which the report doesn't close
-    it('opens a report and stays open', async () => {
+    // The options page is a tab of its own, which the report doesn't close. A
+    // report is public: its log follows the switch that hides the ids, and never
+    // has the username, which can only be added to a copy.
+    it.each([
+        ['with its ids', false],
+        ['with its ids hidden once the switch says so', true],
+    ])('opens a report with the log, %s, and stays open', async (_, hideIds) => {
         const sent = []
         const create = vi.fn()
-        const { button, window } = await open({
+        const { control, flip, button, window } = await open({
             load: () => {
                 answering(sent)()
                 chrome.tabs.create = create
             },
         })
-        globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
+        const writeText = vi.fn(() => Promise.resolve())
+        globalThis.navigator.clipboard = { writeText }
+        flip(control('Include your username'))
+        if (hideIds) flip(control('Hide post and comment ids'))
         button('Report a problem ↗').click()
         await vi.waitFor(() => expect(create).toHaveBeenCalled())
+        expect(sent.filter(m => m.action === 'get-diag-log')).toMatchObject([{ includeUsername: false, hideIds }])
+        expect(writeText).toHaveBeenCalledWith('line 1\nline 2')
         expect(create.mock.calls[0][0].url).toContain('github.com')
         expect(window.close).not.toHaveBeenCalled()
     })

@@ -183,9 +183,10 @@ test.describe('Popup page', () => {
         expect(url.searchParams.has('log')).toBe(false)
         expect(await page.evaluate(() => window.__copied)).toMatch(/^reveddit real-time diagnostic log\n/)
 
-        // GitHub turns away an issue past 65,536 characters: the log is cut to fit
+        // GitHub turns away an issue past 65,536 characters: the log is cut to fit.
+        // The popup has no switch that hides the ids, so they stay in.
         const asked = await page.evaluate(() => window.__sent.find(m => m.action === 'get-diag-log'))
-        expect(asked).toMatchObject({ includeUsername: false, maxChars: 50000 })
+        expect(asked).toMatchObject({ includeUsername: false, hideIds: false, maxChars: 50000 })
         const cut = await page.evaluate(
             () =>
                 new Promise(resolve =>
@@ -464,26 +465,32 @@ test.describe('Options page', () => {
 })
 
 test.describe('Options page: troubleshooting', () => {
-    test('copying the log keeps post and comment ids unless asked to hide them', async ({ openPage }) => {
+    test('copying the log and reporting a problem keep post and comment ids unless asked to hide them', async ({
+        openPage,
+    }) => {
         const page = await openPage('options.html')
         await expect(page.getByRole('heading', { name: 'Troubleshooting' })).toBeVisible({ timeout: 10000 })
         await page.evaluate(() => {
+            // The report's GitHub page, which isn't opened here
+            chrome.tabs.create = () => {}
             navigator.clipboard.writeText = async text => {
                 window.__copied = text
             }
         })
-        const copied = async () => {
+        const copiedBy = async name => {
             await page.evaluate(() => (window.__copied = undefined))
-            await page.getByRole('button', { name: 'Copy the log' }).click()
+            await page.getByRole('button', { name }).click()
             await expect.poll(() => page.evaluate(() => typeof window.__copied)).toBe('string')
             return page.evaluate(() => window.__copied)
         }
+        const buttons = ['Copy the log', 'Report a problem']
         const hide = page.getByLabel('Hide post and comment ids')
         await expect(hide).not.toBeChecked()
-        expect(await copied()).not.toContain('ids: hidden')
+        for (const name of buttons) expect(await copiedBy(name)).not.toContain('ids: hidden')
         await hide.check()
         // The background marks a copy whose ids it hid
-        expect(await copied()).toContain('ids: hidden; c_ and p_ are stand-ins for comment and post ids')
+        for (const name of buttons)
+            expect(await copiedBy(name)).toContain('ids: hidden; c_ and p_ are stand-ins for comment and post ids')
     })
 })
 

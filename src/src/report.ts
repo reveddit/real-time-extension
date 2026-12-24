@@ -1,10 +1,11 @@
-// The popup's "report a problem": the repository's issue form
-// (.github/ISSUE_TEMPLATE/problem.yml) with the version and browser filled in.
-// The popup has just copied the diagnostic log to the clipboard for its log
-// field, which says so. The log goes by clipboard, not in the URL: it runs to
-// thousands of lines, and GitHub turns away very long issue URLs. It's the
-// options page's default copy (no username, item ids kept, and the form says
-// so), cut to its newest lines to fit an issue.
+// "Report a problem", in the popup and in the options page: the repository's
+// issue form (.github/ISSUE_TEMPLATE/problem.yml) with the version and browser
+// filled in. The page has just copied the diagnostic log to the clipboard for
+// its log field, which says so. The log goes by clipboard, not in the URL: it
+// runs to thousands of lines, and GitHub turns away very long issue URLs. It
+// has no username, but item ids unless the options page's switch hides them,
+// and the form says what they give away. It's cut to its newest lines to fit an
+// issue.
 //
 // Import-free, so tests and any page can use it.
 
@@ -29,7 +30,7 @@ interface IssueDraft {
     logCopied: boolean
 }
 
-// What the log field says when the popup couldn't copy the log
+// What the log field says when the log couldn't be copied
 export const LOG_NOT_COPIED =
     'The extension could not copy its log. In its options, press "Copy the log" under Troubleshooting, ' +
     "then paste it here in place of this text. If GitHub says it's too long, keep only its last part."

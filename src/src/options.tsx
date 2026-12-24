@@ -803,15 +803,16 @@ function OptionsPage() {
                 <Button variant="secondary" onClick={runCheckNow}>
                   Check now
                 </Button>
-                <Button variant="secondary" onClick={() => reportProblem(false)}>
+                <Button variant="secondary" onClick={() => reportProblem({ closeWindow: false, hideIds })}>
                   Report a problem ↗
                 </Button>
                 {diagNote && <ActionNote role="status">{diagNote}</ActionNote>}
               </Actions>
               <h3>The log</h3>
               <CardLead>
-                The log stays on this device, and nothing is sent by itself. It lists the ids of your recent posts and
-                comments, which let the developer check what happened to them, so leave them in if you can.
+                The log stays on this device until you paste it somewhere. It lists the ids of your recent posts and
+                comments, which help the developer see what was missed. Your username is left out, but anyone can find it
+                from those ids, and reports on GitHub are public.
               </CardLead>
               <Row
                 id="include-user"
@@ -823,7 +824,7 @@ function OptionsPage() {
               <Row
                 id="hide-ids"
                 label="Hide post and comment ids"
-                hint={`Each becomes a stand-in that can't be traced back, as long as your username stays out too. "Report a problem" copies them as they are.`}
+                hint='Swaps each id for a stand-in, in "Report a problem" too, until you close this page. Leave the ids in if you can: without them, a missed removal is harder to look into.'
               >
                 <Switch id="hide-ids" checked={hideIds} onChange={setHideIds} />
               </Row>

@@ -450,7 +450,7 @@ export const formatTieredDiagLog = (
 export const buildDiagReport = async (opts: {
     includeUsername?: boolean
     extraHeaderLines?: string[]
-    // The popup's report a problem: cut to fit an issue (report.ts)
+    // A problem report's copy: cut to fit an issue (report.ts)
     maxChars?: number
     // The options page's choice: post and comment ids as stand-ins (idHider)
     hideIds?: boolean
