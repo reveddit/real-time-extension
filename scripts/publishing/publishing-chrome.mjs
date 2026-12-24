@@ -27,8 +27,9 @@ const QUIET = ['--no-first-run', '--no-default-browser-check']
 const KEEP_LOGINS = '--restore-last-session'
 // A page in a window behind others keeps its normal speed
 const AWAKE = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling']
-// The longest Chrome gets to answer one command
+// The longest Chrome gets to answer one command, and a page to open its file chooser
 const ANSWER_MS = 60_000
+const CHOOSER_MS = 5_000
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -118,7 +119,8 @@ function speak({ child, gone }) {
 
 // Starts it for a script, with one page. `page.goto(url)` opens an address in it,
 // and `page.run(fn, ...args)` runs `fn` inside that page and returns its answer:
-// the page gets fn's text, so fn can use nothing from outside itself.
+// the page gets fn's text, so fn can use nothing from outside itself. When that made
+// the page ask for a file, `page.choose(file)` hands it one.
 export async function openPublishingChrome({ flags = [] } = {}) {
     const chrome = start(['--remote-debugging-pipe', '--no-startup-window', ...AWAKE, ...flags], ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'])
     const { send, listen, closed } = speak(chrome)
@@ -132,12 +134,19 @@ export async function openPublishingChrome({ flags = [] } = {}) {
             if (method !== 'Page.javascriptDialogOpening' || from !== sessionId) return
             tell('Page.handleJavaScriptDialog', { accept: params.type === 'beforeunload' }).catch(() => {})
         })
+        // The box a file chooser would fill, which this does in its place
+        let fileBox = null
+        listen(({ method, params, sessionId: from }) => {
+            if (method === 'Page.fileChooserOpened' && from === sessionId) fileBox = params.backendNodeId
+        })
         await tell('Page.enable')
+        await tell('Page.setInterceptFileChooserDialog', { enabled: true })
         const run = async (fn, ...args) => {
             const { result, exceptionDetails } = await tell('Runtime.evaluate', {
                 expression: `(${fn})(...${JSON.stringify(args)})`,
                 awaitPromise: true,
                 returnByValue: true,
+                userGesture: true, // a page opens a file chooser only for a person
             })
             if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text)
             return result.value
@@ -145,6 +154,7 @@ export async function openPublishingChrome({ flags = [] } = {}) {
         const goto = async url => {
             // Marks the page being left, which can go on answering for a moment
             await run(() => void (window.beingLeft = true)).catch(() => {})
+            fileBox = null
             const { errorText } = await tell('Page.navigate', { url })
             // Aborted: the page sent the browser on to another address itself
             if (errorText && errorText !== 'net::ERR_ABORTED') throw new Error(`${new URL(url).host} didn't open: ${errorText}`)
@@ -155,7 +165,15 @@ export async function openPublishingChrome({ flags = [] } = {}) {
                 await sleep(50)
             }
         }
-        return { page: { goto, run, closed }, close }
+        // False when the page asked for none
+        const choose = async file => {
+            for (const deadline = Date.now() + CHOOSER_MS; !fileBox; await sleep(50)) if (Date.now() > deadline) return false
+            const box = fileBox
+            fileBox = null
+            await tell('DOM.setFileInputFiles', { files: [file], backendNodeId: box })
+            return true
+        }
+        return { page: { goto, run, choose, closed }, close }
     } catch (error) {
         chrome.child.kill()
         throw error

@@ -5,25 +5,29 @@
 // against a fake yarn (the checks and the builds), fake pbcopy and open, a fake gh
 // for the GitHub release, a bare repo standing in for GitHub's copy of the code,
 // which the release pushes to, a fake web-ext package for AMO, a fake Chrome with
-// the stores' forms in it, and a fetch stub for the stores' APIs. The shared source runs them with each case in
-// PUBLISH_TEST_CASES instead. The tests are in three files, which vitest runs side by
-// side: publish.test.mjs, publish-forms.test.mjs for the stores' forms, and
-// publish-release.test.mjs for the GitHub release.
+// the stores' forms in it, and a fetch stub for the stores' APIs. The shared source
+// runs them with each case in PUBLISH_TEST_CASES instead. The tests are in five files,
+// which vitest runs side by side: publish.test.mjs, publish-forms.test.mjs for the
+// stores' forms, publish-pictures.test.mjs for the pictures in their listings,
+// publish-reviews.test.mjs for the versions in review, and publish-release.test.mjs
+// for the GitHub release.
 import { beforeEach, afterEach } from 'vitest'
 import { execFileSync, spawn, spawnSync } from 'child_process'
 import crypto from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import zlib from 'zlib'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { versionLineExample } from '../settings.mjs'
+import { picturesFor, uploadName } from '../pictures.mjs'
 
 export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const SCRIPTS = [
     'scripts/lib/env.mjs',
     ...[
         'settings', 'common', 'publish-all', 'publish-chrome', 'publish-edge', 'publish-firefox', 'publish-release', 'publish-log',
-        'publish-forms', 'listing', 'store-forms', 'publishing-chrome', 'chrome-api',
+        'publish-forms', 'listing', 'store-forms', 'publishing-chrome', 'chrome-api', 'reviews', 'pictures',
     ].map(name => `scripts/publishing/${name}.mjs`),
 ]
 export const SLOW = { timeout: 60_000 }
@@ -31,6 +35,7 @@ export const VERSION = '1.2.3'
 // The package AMO's stub says Mozilla signed
 export const XPI = 'signed by Mozilla\n'
 export const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+export const md5 = bytes => crypto.createHash('md5').update(bytes).digest('hex')
 export const NAMES = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox' }
 const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
 // Without the GIT_* variables git hands a hook (GIT_INDEX_FILE, and GIT_DIR in a
@@ -54,6 +59,52 @@ export const CASES = process.env.PUBLISH_TEST_CASES
           },
       ]
 
+// A PNG of these chunks: [[type, data]]
+export function pngOf(chunks) {
+    const written = ([type, data]) => {
+        const body = Buffer.concat([Buffer.from(type), data])
+        const [length, crc] = [Buffer.alloc(4), Buffer.alloc(4)]
+        length.writeUInt32BE(data.length)
+        crc.writeUInt32BE(zlib.crc32(body))
+        return Buffer.concat([length, body, crc])
+    }
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), ...chunks.map(written)])
+}
+
+// One of these rows, each a buffer of what its pixels hold. `filters` are taken in turn,
+// a row's own being what it holds more than that filter foretells.
+export function writePng({ width, height, depth = 8, color, rows, filters = [0], more = [], interlaced = 0 }) {
+    const step = Math.max(1, ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[color] * depth) >> 3)
+    const filtered = rows.map((row, y) => {
+        const filter = filters[y % filters.length]
+        if (!filter) return Buffer.concat([Buffer.of(0), row])
+        const near = i => [row[i - step] || 0, rows[y - 1]?.[i] || 0, (i >= step && rows[y - 1]?.[i - step]) || 0]
+        const foretold = i => {
+            const [left, above, corner] = near(i)
+            const closest = [left, above, corner].toSorted((a, b) => Math.abs(left + above - corner - a) - Math.abs(left + above - corner - b))[0]
+            return [0, left, above, (left + above) >> 1, closest][filter]
+        }
+        return Buffer.concat([Buffer.of(filter), Buffer.from(row.map((byte, i) => byte - foretold(i)))])
+    })
+    const header = Buffer.alloc(13)
+    header.writeUInt32BE(width, 0)
+    header.writeUInt32BE(height, 4)
+    header.set([depth, color, 0, 0, interlaced], 8)
+    return pngOf([['IHDR', header], ...more, ['IDAT', zlib.deflateSync(Buffer.concat(filtered))], ['IEND', Buffer.alloc(0)]])
+}
+
+// A picture of a kind (settings.mjs) in one color, which its `name` picks
+const SIZES = { icon: [128, 128], logo: [300, 300], smallTile: [440, 280], largeTile: [1400, 560], screenshots: [640, 400] }
+const drawn = new Map()
+export function picture(kind, name, [width, height] = SIZES[kind]) {
+    const key = [name, width, height].join()
+    if (!drawn.has(key)) {
+        const row = Buffer.alloc(width * 3, crypto.createHash('md5').update(name).digest().subarray(0, 3))
+        drawn.set(key, writePng({ width, height, color: 2, rows: Array(height).fill(row) }))
+    }
+    return drawn.get(key)
+}
+
 // pbcopy: FAKE_REWORD_ON_COPY edits the description the first time, as you might
 // while a listing step waits
 const FAKE_PBCOPY = `#!/bin/sh
@@ -70,25 +121,58 @@ echo "open $*" >> "$FAKE_LOG"
 if env | grep -qE '^(CHROME|EDGE|FIREFOX|SECRET)_'; then echo 'SECRETS in your own browser' >> "$FAKE_LOG"; fi
 `
 
+// What the stores say of a version in review, for the two fakes that speak for them.
+// FAKE_IN_REVIEW names it for each ({"chrome":"1.2.2"}). Once it's canceled a store
+// still shows it, the first time it's asked. FAKE_CANCEL=refused: it doesn't get canceled.
+const REVIEWS = `
+const canceledFile = process.env.FAKE_LOG + '.canceled'
+const canceled = () => (fs.existsSync(canceledFile) ? JSON.parse(fs.readFileSync(canceledFile, 'utf8')) : {})
+const cancelIn = (store, looks) => fs.writeFileSync(canceledFile, JSON.stringify({ ...canceled(), [store]: looks }))
+function reviewAt(store) {
+    const version = JSON.parse(process.env.FAKE_IN_REVIEW || '{}')[store]
+    const looks = canceled()[store]
+    return version && looks !== 0 ? { version, looks } : null
+}
+`
+
+// The pictures each store's listing shows, for the same two: $FAKE_PICTURES/shown.json
+// has { store: { kind: [{ name, md5 }] } }, and each picture is there by its MD5
+const SHOWN = `
+const pictureFile = name => process.env.FAKE_PICTURES + '/' + name
+const shownAt = store => JSON.parse(fs.readFileSync(pictureFile('shown.json'), 'utf8'))[store] || {}
+const showAt = (store, shown) => fs.writeFileSync(pictureFile('shown.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(pictureFile('shown.json'), 'utf8')), [store]: shown }))
+const takePicture = (name, bytes) => {
+    const md5 = crypto.createHash('md5').update(bytes).digest('hex')
+    fs.writeFileSync(pictureFile(md5), bytes)
+    return { name, md5 }
+}
+`
+
 // The publishing Chrome, as far as the scripts can tell. It speaks Chrome's protocol
 // over the pipe, and answers what store-forms.mjs asks a page as the stores' forms
-// would, with each store's draft kept in $FAKE_FORMS: { chrome: { box: text }, edge }.
-// (The shared source's tests ask real pages the same.) It logs each save, any button
-// pressed but the ones that save, and any of the scripts' secrets it was started with.
+// would, with each store's draft kept in $FAKE_FORMS: { chrome: { box: text }, edge },
+// and its pictures as SHOWN keeps them. (The shared source's tests ask real pages the
+// same.) It logs each save, each picture put in, any button pressed but the ones for
+// those, and any of the scripts' secrets it was started with.
 // FAKE_DASHBOARD, one or more of these, at one store alone when it's named
 // (blank@edge): signed-out (until someone signs in), other-account (it can't open the
 // extension), forgets (a save isn't kept), blank (a page without its form), locked
 // (its boxes are closed), asks (the privacy form has a question nobody answered),
-// in-review and unlisted (what the list of extensions says of it, or that it isn't
-// there), no-list (that page doesn't open). And for all of them: open (a window of it is open already, so this one hands
-// over to it and quits) and open-once (you quit that window after the first try).
+// no-cards (Edge's overview shows no submissions), no-overview (it doesn't open),
+// no-pictures (the listing doesn't show where they go), no-chooser (its button for one
+// asks for no file) and forgets-pictures (they aren't kept).
+// And for all of them: open (a window of it is open already, so this one hands over to
+// it and quits) and open-once (you quit that window after the first try).
 // FAKE_EDIT_ON_SAVE names a file you edit as the first save goes in: a line more, or
 // its last line gone with FAKE_EDIT=empty. Without the pipe it's the window you sign in
 // with: open until it's told to quit, or, in CI, as if you had quit it yourself.
 const FAKE_CHROME = `#!/usr/bin/env node
 import fs from 'fs'
+import crypto from 'crypto'
 const args = process.argv.slice(2)
 const log = line => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n')
+${REVIEWS}
+${SHOWN}
 const profile = args.find(a => a.startsWith('--user-data-dir=')).split('=')[1]
 const secrets = Object.keys(process.env).filter(name => /^(CHROME|EDGE|FIREFOX|SECRET)_/.test(name))
 if (secrets.length) log('SECRETS in the browser: ' + secrets.join(' '))
@@ -107,30 +191,79 @@ if (!args.includes('--remote-debugging-pipe')) {
         process.exit(0)
     }
     const forms = JSON.parse(fs.readFileSync(process.env.FAKE_FORMS, 'utf8'))
-    let at, store, opened, typed, saved
+    let at, store, opened, typed, saved, cancelAsked
+    // The pictures its page shows, each kind's buttons as the script names them, and the
+    // kind being changed. Edge keeps each change at once, and Chrome with the save.
+    let shown, changing
+    const buttons = {}
+    const keepPictures = () => mode('forgets-pictures') || showAt(store, shown)
+    const changed = () => store === 'edge' && keepPictures()
+    const removeLast = () => {
+        shown[changing].pop()
+        changed()
+    }
+    const isOverview = () => at.pathname.endsWith('/packages/dashboard')
+    // Edge's cards, whose page has to be opened again to show that a cancel is over
+    let review
+    const cards = () => [
+        { version: '1.2.1', status: 'Live' },
+        ...(review ? [{ version: review.version, status: review.looks === undefined ? 'In review\u200b' : "We're cancelling the submission. Cancellation may take a while." }] : []),
+    ]
     const page = {
-        read() {
-            const seen = { origin: at.origin, path: at.pathname, status: 200, boxes: [], ticks: ['on: I certify'], buttons: [] }
+        read(options = {}) {
+            if (!options) throw new Error('A page takes no null here.')
+            const seen = { origin: at.origin, path: at.pathname, status: 200, boxes: [], ticks: ['on: I certify'], buttons: [], submissions: [] }
             if (mode('signed-out') && !fs.existsSync(profile + '/signed-in')) return { ...seen, origin: 'https://sign-in.invalid' }
             // The second Google account signed in there has the extension
             if (at.pathname.startsWith('/u/0/') || mode('other-account')) return { ...seen, status: 404 }
             if (!opened || mode('blank')) return seen
+            if (isOverview()) return { ...seen, submissions: mode('no-cards') ? [] : cards() }
             const privacy = at.pathname.endsWith('/privacy')
             const names = Object.keys(forms[store]).filter(name => (name === 'Description') !== privacy)
             const asked = privacy && mode('asks') ? [{ name: 'Describe the other user data', value: '', open: true }] : []
             return { ...seen, boxes: [...names.map(name => ({ name, value: typed[name] ?? forms[store][name], open: !mode('locked') })), ...asked] }
         },
-        row: () => (mode('unlisted') ? [] : ['An extension', mode('in-review') ? 'In review' : 'In the Store']),
         fill({ name, text }) {
             typed[name] = text
             return true
         },
-        press({ name, pattern }) {
+        pictures({ kinds }) {
+            Object.assign(buttons, kinds)
+            if (mode('no-pictures')) return null
+            const shownAs = ({ name, md5 }) => ({ name: 'Picture ' + name, src: 'https://lh3.googleusercontent.com/' + md5 + '=w128-h128' })
+            return Object.fromEntries(Object.keys(kinds).map(kind => [kind, (shown[kind] || []).map(shownAs)]))
+        },
+        press({ last, ...button }) {
+            const { name, pattern, asked } = button
+            const isIt = other => JSON.stringify(other) === JSON.stringify(button)
+            const kind = Object.keys(buttons).find(kind => isIt(buttons[kind].add) || isIt(buttons[kind].remove))
+            if (kind) {
+                changing = kind
+                if (isIt(buttons[kind].add)) mode('no-chooser') || say({ method: 'Page.fileChooserOpened', params: { backendNodeId: 7 }, sessionId: 'session' })
+                else if (store === 'chrome') removeLast()
+                return 'pressed'
+            }
+            if (name === 'Confirm') {
+                removeLast()
+                return 'pressed'
+            }
             if (pattern) {
                 opened = true
                 return 'pressed'
             }
-            log((/^Save /.test(name) ? 'saved ' + store + ': ' : 'PRESSED ' + name + ': ') + Object.keys(typed).join(', '))
+            if (name === 'Cancel submission') {
+                if (process.env.FAKE_CANCEL === 'refused') return 'off'
+                if (asked && !cancelAsked) return 'none'
+                if (asked) {
+                    log('cancel ' + store)
+                    cancelIn(store, 1)
+                    review = reviewAt(store)
+                }
+                cancelAsked = !asked
+                return 'pressed'
+            }
+            log((/^Save /.test(name) ? 'saved ' + store + ': ' : 'PRESSED ' + name + ': ') + (Object.keys(typed).join(', ') || 'pictures'))
+            if (store === 'chrome') keepPictures()
             if (!mode('forgets')) Object.assign(forms[store], typed)
             fs.writeFileSync(process.env.FAKE_FORMS, JSON.stringify(forms))
             const edited = process.env.FAKE_LOG + '.edited'
@@ -154,20 +287,33 @@ if (!args.includes('--remote-debugging-pipe')) {
             // Edge's listing is a click further in
             opened = !at.pathname.endsWith('/listings')
             typed = {}
+            shown = shownAt(store)
             saved = false
-            return at.pathname.endsWith('/overview') && mode('no-list') ? { errorText: 'net::ERR_TIMED_OUT' } : {}
+            if (!isOverview()) return {}
+            cancelAsked = false
+            review = reviewAt(store)
+            if (review?.looks) cancelIn(store, review.looks - 1)
+            return mode('no-overview') ? { errorText: 'net::ERR_TIMED_OUT' } : {}
         },
         'Runtime.evaluate'({ expression }) {
             const [job, options] = JSON.parse(expression.slice(expression.indexOf(')(...[') + 5, -1))
             return { result: { value: job ? page[job](options) : true } }
         },
+        'DOM.setFileInputFiles'({ files: [file], backendNodeId }) {
+            if (backendNodeId !== 7) return {}
+            const name = file.split('/').pop()
+            log('picture ' + store + ' ' + changing + ' ' + name)
+            ;(shown[changing] ||= []).push(takePicture(name, fs.readFileSync(file)))
+            changed()
+        },
     }
+    const say = message => fs.writeSync(4, JSON.stringify(message) + '\\0')
     let held = ''
     fs.createReadStream(null, { fd: 3, encoding: 'utf8' }).on('data', chunk => {
         const messages = (held + chunk).split('\\0')
         held = messages.pop()
         for (const { id, method, params } of messages.map(text => JSON.parse(text))) {
-            fs.writeSync(4, JSON.stringify({ id, result: commands[method]?.(params) || {} }) + '\\0')
+            say({ id, result: commands[method]?.(params) || {} })
             if (method === 'Browser.close') process.exit(0)
         }
     })
@@ -301,21 +447,28 @@ export default {
 `
 
 // FAKE_CHROME: fail (the submit leaves the item out of review), slow (Google goes on
-// working on the upload after it answers), warns (it takes the submit, with a
-// warning) or in-review (the version before is). FAKE_CHROME_UPLOAD or FAKE_CHROME_SUBMIT=<status>: that call answers
-// Google's error body with that HTTP status. FAKE_EDGE: ok, unauthorized, refuse-package, refuse-submit or slow
-// (the submission never settles). FAKE_COMMIT_DURING_SUBMIT: other code is
-// committed while a store's step waits. FAKE_CTRL_C: the first store call after the
-// logins gets Ctrl+C, as at a store's prompt (only that store's script sees it, and
-// exits 130). FAKE_TOKEN: expired (Google no longer takes the refresh token) or down
-// (it doesn't answer).
+// working on the upload after it answers) or warns (it takes the submit, with a
+// warning). FAKE_CHROME_UPLOAD, FAKE_CHROME_SUBMIT or FAKE_CHROME_STATUS=<status>: that
+// call answers Google's error body with that HTTP status. FAKE_EDGE: ok, unauthorized,
+// refuse-package, refuse-submit or slow (the submission never settles). With a version
+// in review (REVIEWS), Google refuses an upload and Edge a submission.
+// FAKE_COMMIT_DURING_SUBMIT: other code is committed while a store's step waits.
+// FAKE_CTRL_C: the first store call of a store's own script, after its login, gets
+// Ctrl+C, as at that store's prompt (only that script sees it, and exits 130).
+// FAKE_TOKEN: expired (Google no longer takes the refresh token) or down (it doesn't
+// answer).
 // FAKE_AMO_SIGNED: public (default), unreviewed, later (unreviewed the first time
 // it's asked), missing (404) or badhash (the download isn't the file AMO describes).
-// Each package uploaded is logged with its hash.
+// FAKE_AMO_PICTURES=refused: it takes no picture. Google's picture host sends a small one
+// unless it's asked for the original, which here is a 404. Each call is logged, but for a
+// look at a picture Google's page shows, as the page's other reads aren't. Each package
+// uploaded is logged with its hash.
 const STUB_FETCH = `import fs from 'fs'
 import crypto from 'crypto'
 import { execFileSync } from 'child_process'
 const log = line => fs.appendFileSync(process.env.FAKE_LOG, line + '\\n')
+${REVIEWS}
+${SHOWN}
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const XPI = ${JSON.stringify(XPI)}
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -329,15 +482,43 @@ function commitLater() {
     execFileSync('git', [...GIT_ID, 'add', '-A'])
     execFileSync('git', [...GIT_ID, 'commit', '-qm', 'later'])
 }
+// AMO's API for the listing. It lists the screenshots in another order than it shows them.
+async function amoListing(method, rest, { headers, body }) {
+    const { icon = [], screenshots = [] } = shownAt('firefox')
+    const show = changed => showAt('firefox', { icon, screenshots, ...changed })
+    if (!headers?.Authorization?.startsWith('JWT ')) return json({ detail: 'Authentication credentials were not provided.' }, 401)
+    if (method === 'GET' && !rest) {
+        const previews = screenshots.map(({ id, position, md5 }) => ({ id, position, image_url: 'https://addons.mozilla.org/user-media/previews/full/' + md5 }))
+        return json({ icon_url: 'https://addons.mozilla.org/user-media/addon_icons/0/1-64.png?modified=' + icon[0]?.md5.slice(0, 8), previews: previews.reverse() })
+    }
+    if (method === 'PATCH' && !rest && headers['Content-Type'] === 'application/json') {
+        log('amo description ' + JSON.stringify(JSON.parse(body).description['en-US']))
+        return json({})
+    }
+    if (method === 'DELETE' && rest.startsWith('previews/')) {
+        show({ screenshots: screenshots.filter(({ id }) => rest !== 'previews/' + id + '/') })
+        return new Response(null, { status: 204 })
+    }
+    // A form names its own content type, with what parts it
+    const field = { PATCH: 'icon', POST: 'image' }[method]
+    if (rest !== { PATCH: '', POST: 'previews/' }[method] || !(body instanceof FormData) || headers['Content-Type']) throw new Error('unexpected request to AMO: ' + method + ' ' + rest)
+    if (process.env.FAKE_AMO_PICTURES === 'refused') return json({ [field]: ['Images must be either PNG or JPG.'] }, 400)
+    const file = body.get(field)
+    const taken = takePicture(file.name, Buffer.from(await file.arrayBuffer()))
+    log('picture firefox ' + field + ' ' + file.name)
+    if (field === 'icon') show({ icon: [taken] })
+    else show({ screenshots: [...screenshots, { ...taken, id: 1 + Math.max(0, ...screenshots.map(({ id }) => id)), position: Number(body.get('position')) }].sort((a, b) => a.position - b.position) })
+    return json({})
+}
 globalThis.fetch = async (url, init = {}) => {
     const u = String(url)
     const method = init.method || 'GET'
-    log(\`fetch \${method} \${u}\`)
+    if (!u.startsWith('https://lh3.googleusercontent.com/')) log(\`fetch \${method} \${u}\`)
     if (u === 'https://oauth2.googleapis.com/token') {
         if (process.env.FAKE_TOKEN === 'down') throw new TypeError('fetch failed')
         return process.env.FAKE_TOKEN === 'expired' ? json({ error: 'invalid_grant', error_description: 'Expired.' }, 400) : json({ access_token: 'token' })
     }
-    if (process.env.FAKE_CTRL_C) {
+    if (process.env.FAKE_CTRL_C && !process.argv[1].endsWith('publish-all.mjs')) {
         process.kill(process.pid, 'SIGINT')
         await new Promise(() => setInterval(() => {}, 1000)) // waits, as at a prompt, for the signal
     }
@@ -346,15 +527,26 @@ globalThis.fetch = async (url, init = {}) => {
     if (u.startsWith(store) && init.headers?.Authorization !== 'Bearer token') return googleError(401)
     if (u === store + '/upload/v2/publishers/publisher/items/ext:upload' && method === 'POST') {
         log('upload chrome ' + hash(init.body))
+        if (reviewAt('chrome')) return googleError(400)
         return process.env.FAKE_CHROME_UPLOAD ? googleError(process.env.FAKE_CHROME_UPLOAD) : json({ uploadState: mode === 'slow' ? 'IN_PROGRESS' : 'SUCCEEDED' })
     }
     if (u === store + '/v2/publishers/publisher/items/ext:fetchStatus') {
+        if (process.env.FAKE_CHROME_STATUS) return googleError(process.env.FAKE_CHROME_STATUS)
         const revision = (state, crxVersion) => ({ state, distributionChannels: [{ crxVersion }] })
+        const review = reviewAt('chrome')
+        if (review?.looks) cancelIn('chrome', review.looks - 1)
         return json({
             lastAsyncUploadState: 'SUCCEEDED',
             publishedItemRevisionStatus: revision('PUBLISHED', '1.2.1'),
-            ...(mode === 'in-review' && { submittedItemRevisionStatus: revision('PENDING_REVIEW', '1.2.2') }),
+            ...(review && { submittedItemRevisionStatus: revision('PENDING_REVIEW', review.version) }),
         })
+    }
+    if (u === store + '/v2/publishers/publisher/items/ext:cancelSubmission' && method === 'POST') {
+        // Its body has to be empty, and so is Google's
+        if (init.body || process.env.FAKE_CANCEL === 'refused') return googleError(400)
+        log('cancel chrome')
+        cancelIn('chrome', 1)
+        return new Response(null)
     }
     if (u === store + '/v2/publishers/publisher/items/ext:publish' && method === 'POST') {
         if (process.env.FAKE_CHROME_SUBMIT) return googleError(process.env.FAKE_CHROME_SUBMIT)
@@ -382,7 +574,7 @@ globalThis.fetch = async (url, init = {}) => {
         }
         if (u.endsWith('/operations/op-submit')) {
             if (mode === 'slow') return json({ status: 'InProgress' })
-            if (mode === 'refuse-submit') return json({ status: 'Failed', errorCode: 'InProgressSubmission', message: 'A submission is in review.' })
+            if (mode === 'refuse-submit' || reviewAt('edge')) return json({ status: 'Failed', errorCode: 'InProgressSubmission', message: 'A submission is in review.' })
             return json({ status: 'Succeeded' })
         }
         if (method === 'GET' && u.includes('/operations/')) return json({}, 404)
@@ -400,10 +592,11 @@ globalThis.fetch = async (url, init = {}) => {
         return json({ file })
     }
     if (u === 'https://addons.mozilla.org/firefox/downloads/file/1/x.xpi') return new Response(XPI)
-    if (u.startsWith('https://addons.mozilla.org/')) {
-        if (init.body) log('amo description ' + JSON.stringify(JSON.parse(init.body).description['en-US']))
-        return json({})
-    }
+    const listing = u.match(/^https:\\/\\/addons\\.mozilla\\.org\\/api\\/v5\\/addons\\/addon\\/[^/]+\\/(.*)$/)
+    if (listing) return amoListing(method, listing[1], init)
+    const [, id] = u.match(/^https:\\/\\/(?:lh3\\.googleusercontent\\.com\\/(\\w+)=s0|addons\\.mozilla\\.org\\/user-media\\/previews\\/full\\/(\\w+))$/)?.filter(Boolean) || []
+    if (id) return new Response(fs.readFileSync(pictureFile(id)))
+    if (u.startsWith('https://lh3.googleusercontent.com/')) return new Response(null, { status: 404 })
     throw new Error('unexpected fetch: ' + u)
 }
 `
@@ -454,6 +647,19 @@ export function publishCase(kase) {
         `The stores' questions, answered.\n\nSINGLE PURPOSE\n\nTesting.\n\n\nHOST PERMISSIONS\n\nIt reads example.com.\n\n\nSTORAGE\n\n${reason}\n`
     // What the fake Chrome's forms hold for a store
     const forms = store => JSON.parse(fs.readFileSync(path.join(tmp, 'forms.json'), 'utf8'))[store]
+    // The pictures a store's listing shows, by their MD5: { kind: [md5] }. `setShown` has it
+    // show others, each { name, bytes }.
+    const shownFile = () => path.join(tmp, 'pictures', 'shown.json')
+    const allShown = () => JSON.parse(fs.readFileSync(shownFile(), 'utf8'))
+    const shown = store => Object.fromEntries(Object.entries(allShown()[store]).map(([kind, list]) => [kind, list.map(({ md5 }) => md5)]))
+    const setShown = (store, pictures) => {
+        const keep = ({ name, bytes }, position) => {
+            fs.writeFileSync(path.join(tmp, 'pictures', md5(bytes)), bytes)
+            return { name, md5: md5(bytes), id: position + 1, position }
+        }
+        fs.writeFileSync(shownFile(), JSON.stringify({ ...allShown(), [store]: Object.fromEntries(Object.entries(pictures).map(([kind, list]) => [kind, list.map(keep)])) }))
+    }
+    const named = settings.listingPictures || {}
     const status = () => JSON.parse(read('.publish-status.json'))
     const published = () => (exists('.publish-status.json') ? Object.keys(status().published).sort() : [])
     const events = () =>
@@ -522,6 +728,7 @@ export function publishCase(kase) {
             PUBLISH_CHROME_PROFILE: path.join(tmp, 'profile'),
             PUBLISH_FORMS_SPEEDUP: '50',
             FAKE_FORMS: path.join(tmp, 'forms.json'),
+            FAKE_PICTURES: path.join(tmp, 'pictures'),
             EDGE_PRODUCT_ID: 'product',
             EDGE_CLIENT_ID: 'client',
             EDGE_API_KEY: 'key',
@@ -542,6 +749,7 @@ export function publishCase(kase) {
         fs.rmSync(`${log}.reworded`, { force: true })
         fs.rmSync(`${log}.edited`, { force: true })
         fs.rmSync(`${log}.amo-asked`, { force: true })
+        fs.rmSync(`${log}.canceled`, { force: true })
     }
 
     // Runs one publish script as `node scripts/publishing/<script>` in the repo
@@ -556,12 +764,14 @@ export function publishCase(kase) {
     }
 
     // Runs it as if in a terminal, pressing ENTER at each prompt ("Press ENTER", or a
-    // question it means yes to), up to `presses` times. Then its input ends, as a pipe
-    // left open would keep it running. `again`: ENTER gets pressed a second time each
-    // time, once the script has gone on, and its input ends at the question after those.
-    // The next question comes a second later then, so it can't be there yet.
+    // question with its usual answer in capitals), up to `presses` times, or typing each
+    // of `presses` when it's a list of answers. Then its input ends, as a pipe left open
+    // would keep it running. `again`: ENTER gets pressed a second time each time, once
+    // the script has gone on, and its input ends at the question after those. The next
+    // question comes a second later then, so it can't be there yet.
     function runInTerminal(script, extra = {}, presses = 1, args = [], again = false) {
-        const promptsIn = out => out.match(/Press ENTER|\(Y\/n\)/g)?.length || 0
+        const promptsIn = out => out.match(/Press ENTER|\((Y\/n|y\/N)\)/g)?.length || 0
+        const answers = Array.isArray(presses) ? presses : Array(presses).fill('')
         resetLog()
         return new Promise(resolve => {
             const child = spawn(process.execPath, [path.join('scripts', 'publishing', script), ...args], {
@@ -574,11 +784,11 @@ export function publishCase(kase) {
                 // Nobody has signed in before the window to do it in has opened
                 const early = out.includes('once you have signed in') && !calls().some(line => line.startsWith('sign-in window'))
                 if (early) return child.exitCode === null && setTimeout(answer, 20)
-                for (; pressed < Math.min(promptsIn(out), presses); pressed++) {
-                    child.stdin.write('\n')
+                for (; pressed < Math.min(promptsIn(out), answers.length); pressed++) {
+                    child.stdin.write(`${answers[pressed]}\n`)
                     if (again) setTimeout(() => child.stdin.write('\n'), 100)
                 }
-                if (again ? promptsIn(out) > presses : pressed === presses) child.stdin.end()
+                if (again ? promptsIn(out) > answers.length : pressed === answers.length) child.stdin.end()
             }
             child.stdout.on('data', chunk => {
                 out += chunk
@@ -620,8 +830,16 @@ export function publishCase(kase) {
         setVersion(VERSION)
         write('src/main.ts', 'export const main = 1\n')
         write('.nvmrc', `${process.version.slice(1)}\n`)
+        for (const [kind, files] of Object.entries(named)) for (const file of [files].flat()) write(file, picture(kind, file))
         for (const file of outsideFiles()) write(file, 'not the extension\n')
         if (settings.privacyFile) write(settings.privacyFile, privacy())
+        // The stores show the same pictures, which an earlier version put in
+        fs.mkdirSync(path.join(tmp, 'pictures'))
+        fs.writeFileSync(shownFile(), '{}')
+        for (const store of stores) {
+            const there = picturesFor(store, named, repo).map(({ kind, files }) => [kind, files.map(file => ({ name: uploadName(file), bytes: file.bytes }))])
+            setShown(store, Object.fromEntries(there))
+        }
         // no template: git copies no hook samples, which a sandbox may not let it write
         git('init', '-q', '--template=', '--initial-branch=main')
         commitAll('start')
@@ -640,7 +858,7 @@ export function publishCase(kase) {
 
     return {
         settings, stores, listing, checks, BUILD, sourceZip, FAIL, ORIGIN,
-        write, read, exists, gitIn, git, commitAll, description, setVersion, privacy, forms, status, published, events, built, ran,
+        write, read, exists, gitIn, git, commitAll, description, setVersion, privacy, forms, shown, setShown, status, published, events, built, ran,
         submitted, sorted, outsideFiles, run, runInTerminal,
     }
 }

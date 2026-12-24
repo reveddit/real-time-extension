@@ -3,7 +3,9 @@
 // Publish the current version to each store, in the order shared.json lists them
 // (a store whose step can wait for you goes before Firefox, whose step only waits on
 // AMO). What needs you is found first, and stops the run before any store gets the
-// version: a setting missing from .env, a login that ran out. Then the checks
+// version: a setting missing from .env, a login that ran out. A store that has an older
+// version in review takes no other until that's over, so it's left out, unless you have
+// the review canceled: with `--cancel-review`, or when it asks. Then the checks
 // shared.json names (the preflight, say) run. Each store script builds its own fresh
 // production artifact. A store that fails doesn't stop the others, and each store
 // that takes the version is recorded (common.mjs), so running this again publishes
@@ -18,13 +20,14 @@ import { spawn } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
-    DRY_RUN, ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
+    CANCEL_REVIEW, DRY_RUN, ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
     descriptionChangedSince, assertArgs, assertSettings, assertVersionInDescription, assertPublishable, versionTaken,
     installLockedDependencies, releaseEnv, succeeds, logPublishEvent, logStops, stop,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 import { checkToken } from './chrome-api.mjs'
 import { checkDashboards, hasForms } from './listing.mjs'
+import { checkReviews } from './reviews.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const stores = SETTINGS.stores
@@ -52,9 +55,9 @@ function abort() {
 }
 process.on('SIGINT', abort)
 
-const run = script =>
+const run = (script, ...args) =>
     new Promise((resolve, reject) => {
-        current = spawn(process.execPath, [path.join(HERE, script), ...(DRY_RUN ? ['--dry-run'] : [])], {
+        current = spawn(process.execPath, [path.join(HERE, script), ...(DRY_RUN ? ['--dry-run'] : []), ...args], {
             stdio: 'inherit',
             cwd: ROOT,
             env: { ...process.env, PUBLISH_ALL: '1' },
@@ -121,7 +124,7 @@ function pinResult(status, check, result) {
     writePublishStatus(status)
 }
 
-assertArgs(SETTINGS.checks.flatMap(check => check.skipFlag || []))
+assertArgs(['--cancel-review', ...SETTINGS.checks.flatMap(check => check.skipFlag || [])])
 const { version } = getManifest()
 const publishedAt = store => readPublishStatus().published[store]
 console.log(c.cyan(`🚀 ${DRY_RUN ? 'Dry run: publish' : 'Publish'} all ${version}: ${stores.map(name).join(' → ')} (each builds fresh prod)\n`))
@@ -146,6 +149,9 @@ const due = DRY_RUN && (taken || !missing.length) ? stores : missing
 assertSettings(due)
 await checkDashboards(due.filter(hasForms))
 if (due.includes('chrome')) await checkToken()
+const reviews = await checkReviews(due)
+const WAITING = `once that's over, or with ${c.bold('--cancel-review')} to cancel it`
+if (reviews.wait.length === due.length) stop('Nothing was published.', `Run this again ${WAITING}.`, 'another version is in review')
 // The checks test the dependencies the stores' builds get
 await installLockedDependencies()
 const status = readPublishStatus()
@@ -165,8 +171,13 @@ for (const store of stores) {
         if (reworded) console.log(c.yellow(`  Its listing text is from an earlier STORE_DESCRIPTION.txt: ${LISTING[store]}.`))
         continue
     }
+    if (reviews.wait.includes(store)) {
+        console.log(c.yellow(`⚠ ${name(store)} is left out, as it has another version in review`))
+        continue
+    }
     try {
-        await run(`publish-${store}.mjs`)
+        const cancels = hasForms(store) && (CANCEL_REVIEW || reviews.cancel.includes(store))
+        await run(`publish-${store}.mjs`, ...(cancels ? ['--cancel-review'] : []))
         // Exited cleanly without recording it: the store didn't confirm it (Edge
         // still processing the submission, say)
         if (!publishedAt(store)) unconfirmed.push(store)
@@ -192,13 +203,15 @@ if (DRY_RUN && !aborted) {
 if (!aborted) {
     // A store counts once its script recorded it, not because it exited cleanly
     const left = stores.filter(store => !publishedAt(store))
+    const waiting = left.filter(store => reviews.wait.includes(store))
     const notConfirmed = left.filter(store => unconfirmed.includes(store))
-    const notPublished = left.filter(store => !unconfirmed.includes(store))
+    const notPublished = left.filter(store => ![...waiting, ...notConfirmed].includes(store))
     logPublishEvent({
         event: 'publish:all finished',
         published: stores.filter(publishedAt),
         ...(notPublished.length && { failed: notPublished }),
         ...(notConfirmed.length && { unconfirmed: notConfirmed }),
+        ...(waiting.length && { waiting }),
     })
     if (!left.length) {
         console.log('\n' + c.green(`✔ Every store has ${version}!`))
@@ -207,9 +220,11 @@ if (!aborted) {
         console.log('')
         if (notPublished.length) console.error(c.red(`✖ Not published: ${notPublished.map(name).join(', ')} (see its output above)`))
         if (notConfirmed.length) console.error(c.yellow(`⚠ Not confirmed by the store: ${notConfirmed.map(name).join(', ')} (see its output above)`))
+        if (waiting.length) console.error(c.yellow(`⚠ Not published, with another version in review: ${waiting.map(name).join(', ')}`))
+        const again = `run ${c.bold('yarn publish:all')} again`
         console.log(
-            `Fix that, then run ${c.bold('yarn publish:all')} again. It publishes only to the stores still missing ${version}, ` +
-                'and skips the checks that already passed for this code.',
+            `${waiting.length === left.length ? `To finish, ${again} ${WAITING}` : `Fix that, then ${again}`}. It publishes only to the stores ` +
+                `still missing ${version}, and skips the checks that already passed for this code.`,
         )
         process.exit(1)
     }

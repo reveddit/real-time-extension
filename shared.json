@@ -6,6 +6,12 @@
       "versionLine": "date - version",
       "githubRelease": "reveddit/real-time-extension",
       "privacyFile": "STORE_PRIVACY.txt",
+      "listingPictures": {
+        "icon": "src/icons/128.png",
+        "logo": "graphics/logo-300.png",
+        "smallTile": "graphics/tile-440x280.png",
+        "largeTile": "graphics/tile-1400x560.png"
+      },
       "checks": [
         { "script": "preflight", "label": "Preflight" },
         { "script": "test:signin:chrome", "label": "The real sign-in test", "skipFlag": "--skip-signin" }

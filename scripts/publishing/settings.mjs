@@ -58,6 +58,22 @@ export function versionLineExample(versionLine, version, now = new Date()) {
     return `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} - ${version}`
 }
 
+// The pictures a store's listing shows, which the stores keep apart from the packages:
+// what each is called, the stores that show it, and the size they take. All are PNG.
+export const PICTURES = {
+    icon: { name: 'icon', stores: ['chrome', 'firefox'], takes: '128×128', fits: (w, h) => w === 128 && h === 128 },
+    logo: { name: 'logo', stores: ['edge'], takes: 'square, 300×300 or at least 128×128', fits: (w, h) => w === h && w >= 128 },
+    smallTile: { name: 'small promo tile', stores: ['chrome', 'edge'], takes: '440×280', fits: (w, h) => w === 440 && h === 280 },
+    largeTile: { name: 'large promo tile', stores: ['chrome', 'edge'], takes: '1400×560', fits: (w, h) => w === 1400 && h === 560 },
+    screenshots: {
+        name: 'screenshots',
+        stores: ['chrome', 'edge', 'firefox'],
+        takes: '1280×800 or 640×400',
+        fits: (w, h) => (w === 1280 && h === 800) || (w === 640 && h === 400),
+    },
+}
+const MOST_SCREENSHOTS = 5 // Chrome's limit, the lowest
+
 const isText = v => typeof v === 'string' && v.length > 0
 const isTextList = v => Array.isArray(v) && v.every(isText)
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -78,6 +94,17 @@ const RULES = {
     versionLine: v => (v in VERSION_LINES ? '' : `versionLine must be one of: ${Object.keys(VERSION_LINES).join(', ')}`),
     // The store privacy answers, which go in Chrome's and Edge's privacy forms
     privacyFile: v => (isText(v) ? '' : 'privacyFile must be a file name'),
+    // The PNG files that go in the stores' listings (PICTURES). What isn't named is left
+    // as the stores have it.
+    listingPictures: v =>
+        v &&
+        typeof v === 'object' &&
+        !Array.isArray(v) &&
+        Object.entries(v).every(([kind, files]) =>
+            kind === 'screenshots' ? isTextList(files) && files.length > 0 && files.length <= MOST_SCREENSHOTS : kind in PICTURES && isText(files),
+        )
+            ? ''
+            : `listingPictures must map some of icon, logo, smallTile and largeTile to a file, and screenshots to a list of 1 to ${MOST_SCREENSHOTS}`,
     // The yarn script that makes each store's production build
     build: v =>
         v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([s, script]) => STORES.includes(s) && isText(script))
@@ -138,6 +165,7 @@ export function withDefaults(s) {
     return {
         notesGlobal: '',
         privacyFile: '',
+        listingPictures: {},
         checks: [{ script: 'preflight' }],
         clearEnv: [],
         sourceZip: 'source.zip',

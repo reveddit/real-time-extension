@@ -13,7 +13,8 @@ import crypto from 'crypto'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { envForBrowser, loadDotEnv } from '../lib/env.mjs'
-import { STORE_NAMES, RELEASE_FILES, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
+import { pictureProblems, picturesFor } from './pictures.mjs'
+import { STORE_NAMES, RELEASE_FILES, compareVersions, settingsProblems, withDefaults, hasChangelogEntry, versionLineExample } from './settings.mjs'
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const DESCRIPTION = 'STORE_DESCRIPTION.txt'
@@ -82,6 +83,10 @@ export const isInteractive = () => (process.stdin.isTTY || process.env.PUBLISH_T
 // changes nothing at a store, and the publish log leaves it out.
 export const DRY_RUN = process.argv.includes('--dry-run')
 
+// `--cancel-review`: this version takes the place of an older one a store is still
+// reviewing (reviews.mjs)
+export const CANCEL_REVIEW = process.argv.includes('--cancel-review')
+
 // Stop on a word this script doesn't know: a mistyped --dry-run would publish. So would
 // one given to npm, which keeps it for itself.
 export function assertArgs(known = []) {
@@ -99,6 +104,16 @@ export function wouldStop(why, store) {
     const counts = DRY_RUN && !readPublishStatus().published[store]
     console.log(c.yellow(`⚠ ${counts ? 'A publish would stop here: ' : ''}${why}`))
     if (counts) process.exitCode = 1
+}
+
+// Whether `version` came before the manifest's, so its review can give way to this one's
+export const isOlder = version => /^\d+(\.\d+)*$/.test(version) && compareVersions(version, getManifest().version) < 0
+
+// Says what a publish would do about the version a store has in review
+export function reportReview(store, version) {
+    const has = `${STORE_NAMES[store]} has ${version} in review`
+    if (CANCEL_REVIEW && isOlder(version)) return console.log(c.yellow(`⚠ ${has}, and a publish would cancel that first.`))
+    wouldStop(`${has}, and won't take another until that's over.${isOlder(version) ? ' With --cancel-review, a publish cancels it.' : ''}`, store)
 }
 
 let abortHandled = false
@@ -131,10 +146,20 @@ const NEEDS = {
 export const RENEW_EDGE_KEY =
     'Renew the API key at https://partner.microsoft.com/en-us/dashboard/microsoftedge/publishapi, then update EDGE_API_KEY and EDGE_API_KEY_EXPIRY in .env.'
 
-// Stop unless .env has what these stores need, and Edge's API key hasn't run out
+// Stop unless .env has what these stores need, Edge's API key hasn't run out, and the
+// listings' pictures are ones the stores take
 export function assertSettings(stores) {
     requireEnv(stores.flatMap(store => NEEDS[store]))
     if (stores.includes('edge')) checkEdgeKeyExpiry()
+    assertPictures()
+}
+
+// The pictures shared.json names for this store's listing (pictures.mjs)
+export const listingPictures = store => picturesFor(store, SETTINGS.listingPictures, ROOT)
+
+export function assertPictures() {
+    const problems = pictureProblems(SETTINGS.listingPictures, ROOT)
+    if (problems.length) stop(problems.join('\n'), "They're named in shared.json (listingPictures).", "a listing picture the stores won't take")
 }
 
 // EDGE_API_KEY_EXPIRY, when it's set, warns two weeks ahead and stops once it's passed

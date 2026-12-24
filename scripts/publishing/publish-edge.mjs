@@ -2,14 +2,15 @@
 //
 // Edge Add-ons: upload edge.zip, put STORE_DESCRIPTION.txt and the privacy answers in
 // Partner Center (listing.mjs, since the API can't), then submit for certification.
-// The Edge Add-ons API (v1.1, API key) through fetch. `--dry-run` stops before the
-// upload.
+// The Edge Add-ons API (v1.1, API key) through fetch. `--cancel-review` cancels an older
+// version's review first (reviews.mjs), and `--dry-run` stops before the upload.
 import fs from 'fs'
 import {
-    ARTIFACTS, DRY_RUN, RENEW_EDGE_KEY, SETTINGS, c, getManifest, assertArgs, assertSettings, assertStore, assertVersionInDescription,
-    startRun, stop, buildFresh, markPublished,
+    ARTIFACTS, DRY_RUN, RENEW_EDGE_KEY, SETTINGS, c, getManifest, assertArgs, assertPublishable, assertSettings, assertStore,
+    assertVersionInDescription, startRun, stop, buildFresh, markPublished,
 } from './common.mjs'
 import { assertAnswers, compareListing, setListing } from './listing.mjs'
+import { endReview, givesWay } from './reviews.mjs'
 
 const API_BASE = 'https://api.addons.microsoftedge.microsoft.com/v1/products'
 // Edge answers an upload or a submit with 202 and an operation id in the Location
@@ -63,7 +64,7 @@ async function checkKey(productId, headers) {
 }
 
 async function main() {
-    assertArgs()
+    assertArgs(['--cancel-review'])
     startRun('edge')
     assertStore('edge')
     assertSettings(['edge'])
@@ -71,6 +72,10 @@ async function main() {
     assertVersionInDescription(version)
     assertAnswers(['edge'])
     console.log(c.cyan(`🚀 Edge publish flow for v${version}`))
+
+    // Before the build, so a review in the way is found while you're here
+    assertPublishable()
+    const cancels = await givesWay('edge')
 
     // Always upload a freshly built edge.zip: a stale one could be from an older commit
     const commit = await buildFresh('edge')
@@ -80,6 +85,7 @@ async function main() {
         await checkKey(productId, headers)
         return compareListing('edge')
     }
+    if (cancels) await endReview('edge')
 
     console.log('\n' + c.yellow('[1/3] Uploading edge.zip...'))
     const uploadUrl = `${API_BASE}/${productId}/submissions/draft/package`
@@ -147,7 +153,8 @@ async function main() {
         return
     }
     if (op.status !== 'Succeeded') {
-        stop(`Edge didn't accept the submission (operation ${operationId}):\n  ${describeOperation(op)}`, '', 'submission refused')
+        const hint = op.errorCode === 'InProgressSubmission' ? `Another version is in review there. Run this again once that's over, or with ${c.bold('--cancel-review')} to cancel it.` : ''
+        stop(`Edge didn't accept the submission (operation ${operationId}):\n  ${describeOperation(op)}`, hint, 'submission refused')
     }
     console.log(c.green('✔ Submitted for certification. It goes live once Microsoft certifies it, which can take days.'))
     markPublished('edge', commit, zip)

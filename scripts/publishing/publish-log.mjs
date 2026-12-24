@@ -40,6 +40,7 @@ const detail = e =>
         e.published ? `published: ${e.published.join(', ') || 'none'}` : '',
         e.failed ? `failed: ${e.failed.join(', ')}` : '',
         e.unconfirmed ? `unconfirmed: ${e.unconfirmed.join(', ')}` : '',
+        e.waiting ? `another version in review: ${e.waiting.join(', ')}` : '',
         e.event === 'pushed' ? `${e.commits} commit${e.commits === 1 ? '' : 's'} to ${e.branch}` : '',
         e.forms ? e.forms.join(', ') : '',
         e.url || '',

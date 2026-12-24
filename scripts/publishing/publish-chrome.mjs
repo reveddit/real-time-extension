@@ -2,7 +2,8 @@
 //
 // Chrome Web Store: upload chrome.zip, put STORE_DESCRIPTION.txt and the privacy
 // answers (when shared.json names a privacy file) in the dashboard (listing.mjs,
-// since the API can't), then submit for review. `--dry-run` stops before the upload.
+// since the API can't), then submit for review. `--cancel-review` cancels an older
+// version's review first (reviews.mjs), and `--dry-run` stops before the upload.
 import fs from 'fs'
 import {
     ARTIFACTS, DRY_RUN, SETTINGS, c, getManifest, assertArgs, assertPublishable, assertSettings, assertStore, assertVersionInDescription,
@@ -10,6 +11,7 @@ import {
 } from './common.mjs'
 import { checkToken, describeItem, submitForReview, uploadPackage } from './chrome-api.mjs'
 import { assertAnswers, compareListing, setListing } from './listing.mjs'
+import { endReview, givesWay } from './reviews.mjs'
 
 // The item's edit page in your own browser: /u/<n>/ picks the Google account there
 // that publishes it
@@ -52,7 +54,7 @@ async function uploadAndSubmit(commit) {
 }
 
 async function main() {
-    assertArgs()
+    assertArgs(['--cancel-review'])
     startRun('chrome')
     assertStore('chrome')
     assertSettings(['chrome'])
@@ -61,13 +63,18 @@ async function main() {
     assertAnswers(['chrome'])
     console.log(c.cyan(`🚀 Chrome publish flow for v${version}`))
 
-    // Before the build, so a login that ran out is found while you're here
+    // Before the build, so a login that ran out, or a review in the way, is found while
+    // you're here
     assertPublishable()
     await checkToken()
+    const cancels = await givesWay('chrome')
 
     // Always upload a freshly built chrome.zip: a stale one could be from an older commit
     const commit = await buildFresh('chrome')
-    if (!DRY_RUN) return uploadAndSubmit(commit)
+    if (!DRY_RUN) {
+        if (cancels) await endReview('chrome')
+        return uploadAndSubmit(commit)
+    }
     await describeItem()
     await compareListing('chrome')
 }

@@ -2,10 +2,10 @@
 //
 // Firefox Add-ons (AMO): zip the source for review (a git archive of the commit
 // built: AMO needs readable source for webpack builds), sign and submit the listed
-// version through web-ext, then set the store description through the AMO API.
-// `--text-only` sets the description without publishing, and `--dry-run` stops before
-// AMO gets anything. The add-on id comes from the built manifest's gecko id unless
-// FIREFOX_EXTENSION_ID is set.
+// version through web-ext, then set the store description and pictures through the AMO
+// API, which shows them at once. `--text-only` sets those without publishing, and
+// `--dry-run` stops before AMO gets anything. The add-on id comes from the built
+// manifest's gecko id unless FIREFOX_EXTENSION_ID is set.
 import fs from 'fs'
 import path from 'path'
 import { execFileSync } from 'child_process'
@@ -13,10 +13,20 @@ import webExt from 'web-ext'
 import {
     ARTIFACTS, ROOT, SETTINGS, c, getManifest, readDescription, assertArgs, assertSettings, assertStore, assertVersionInDescription,
     amoJwt, amoAddonId, setupAbortHandler, startRun, stop, buildFresh, markPublished, readPublishStatus,
-    writePublishStatus, extensionChangedSince, DRY_RUN,
+    writePublishStatus, extensionChangedSince, listingPictures, DRY_RUN,
 } from './common.mjs'
+import { countRight, pixelsAt } from './pictures.mjs'
 
-const amoAuth = () => `JWT ${amoJwt(process.env.FIREFOX_JWT_ISSUER, process.env.FIREFOX_JWT_SECRET)}`
+// Asks AMO's API about this add-on, at `rest` in its address, and answers with what it says
+async function amo(rest = '', { headers, ...init } = {}) {
+    const res = await fetch(`https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/${rest}`, {
+        ...init,
+        headers: { Authorization: `JWT ${amoJwt(process.env.FIREFOX_JWT_ISSUER, process.env.FIREFOX_JWT_SECRET)}`, ...headers },
+    })
+    const body = await res.text().catch(() => '')
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${body}`.trim())
+    return body && JSON.parse(body)
+}
 
 function createSourceZip(commit) {
     console.log('\n' + c.yellow('[1/3] Zipping source for review...'))
@@ -52,39 +62,70 @@ function acceptExistingVersion(version, submission, earlier) {
     }
 }
 
-async function updateStoreListing(version) {
-    console.log('\n' + c.yellow('[3/3] Updating the AMO store description...'))
-    const description = readDescription()
-    if (!description) {
-        console.log('No description file: skipping the metadata update.')
-        return
+const pictureForm = (field, { file, bytes }, more = {}) => {
+    const form = new FormData()
+    form.set(field, new Blob([bytes], { type: 'image/png' }), path.basename(file))
+    for (const [name, value] of Object.entries(more)) form.set(name, String(value))
+    return form
+}
+
+// The listing's pictures that aren't as in the files, each with what puts it right:
+// [{ name, set }]
+async function wrongPictures() {
+    const wanted = listingPictures('firefox')
+    if (!wanted.length) return []
+    const { icon_url: iconUrl, previews } = await amo()
+    const wrong = []
+    for (const { kind, name, files } of wanted) {
+        if (kind === 'icon') {
+            // Its address ends in the start of its file's MD5
+            if (iconUrl.endsWith(`=${files[0].md5.slice(0, 8)}`)) continue
+            wrong.push({ name, set: () => amo('', { method: 'PATCH', body: pictureForm('icon', files[0]) }) })
+            continue
+        }
+        const shown = previews.toSorted((a, b) => a.position - b.position)
+        const right = await countRight(shown, files, async (preview, { pixels }) => (await pixelsAt(preview.image_url)) === pixels)
+        if (right === shown.length && right === files.length) continue
+        const set = async () => {
+            // The new ones first, so the page is never without any
+            const next = right ? shown[right - 1].position + 1 : 0
+            for (const [i, file] of files.slice(right).entries()) await amo('previews/', { method: 'POST', body: pictureForm('image', file, { position: next + i }) })
+            for (const { id } of shown.slice(right)) await amo(`previews/${id}/`, { method: 'DELETE' })
+        }
+        wrong.push({ name, set })
     }
-    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/`
+    return wrong
+}
+
+async function updateStoreListing(version) {
+    console.log('\n' + c.yellow('[3/3] Updating the AMO store listing...'))
     try {
-        const res = await fetch(url, {
-            method: 'PATCH',
-            headers: {
-                Authorization: amoAuth(),
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ description: { 'en-US': description } }),
-        })
-        if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`)
-        console.log(c.green('✔ Store description updated!'))
+        const description = readDescription()
+        if (description) {
+            const body = JSON.stringify({ description: { 'en-US': description } })
+            await amo('', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body })
+            console.log(c.green('✔ Store description updated!'))
+        } else {
+            console.log('No description file: skipping the description.')
+        }
+        for (const { name, set } of await wrongPictures()) {
+            await set()
+            console.log(c.green(`✔ Put in: ${name}`))
+        }
     } catch (error) {
         // Not fatal: the version submission already succeeded
-        console.error(c.red('Description update failed:'), error.message)
+        console.error(c.red('Store listing update failed:'), error.message)
         console.error(`Update it by hand or retry with: yarn publish:firefox:text  (v${version})`)
     }
 }
 
 // For a dry run: whether AMO takes the keys, asking for what only the add-on's
-// developers may see
-async function checkKeys() {
-    const url = `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(amoAddonId())}/versions/?filter=all_with_unlisted&page_size=1`
-    const res = await fetch(url, { headers: { Authorization: amoAuth() } })
-    if (!res.ok) stop(`AMO refused the keys for this add-on: HTTP ${res.status} ${await res.text().catch(() => '')}`.trim())
+// developers may see, and which pictures a publish would put in
+async function checkListing() {
+    await amo('versions/?filter=all_with_unlisted&page_size=1').catch(error => stop(`AMO refused the keys for this add-on: ${error.message}`))
     console.log(c.green('✔ AMO takes the keys'))
+    const wrong = (await wrongPictures()).map(({ name }) => name)
+    if (wrong.length) console.log(c.yellow(`⚠ These differ from the files at AMO: ${wrong.join(', ')}`))
 }
 
 async function main() {
@@ -98,8 +139,8 @@ async function main() {
     assertVersionInDescription(version)
 
     if (textOnly) {
-        console.log(c.cyan(`🚀 Updating the Firefox store description only (v${version})`))
-        if (DRY_RUN) return checkKeys()
+        console.log(c.cyan(`🚀 Updating the Firefox store listing only (v${version})`))
+        if (DRY_RUN) return checkListing()
         await updateStoreListing(version)
         return
     }
@@ -111,7 +152,7 @@ async function main() {
     const sourceZip = createSourceZip(commit)
     if (DRY_RUN) {
         fs.rmSync(sourceZip, { force: true })
-        return checkKeys()
+        return checkListing()
     }
 
     // Each submission of this version is recorded before AMO sees it: when a run

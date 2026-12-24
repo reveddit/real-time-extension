@@ -1,23 +1,23 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
-// The Chrome Web Store API, version 2, through fetch: uploading a package and
-// submitting it for review. (Version 1 stops answering on June 30, 2027.) It
-// addresses an item by its publisher's id and its own.
+// The Chrome Web Store API, version 2, through fetch: uploading a package, submitting
+// it for review, and canceling a review. (Version 1 stops answering on June 30, 2027.)
+// It addresses an item by its publisher's id and its own.
 import path from 'path'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { loadDotEnv } from '../lib/env.mjs'
-import { c, getManifest, isInteractive, prompt, readPublishStatus, stop, wouldStop } from './common.mjs'
-import { compareVersions } from './settings.mjs'
+import { c, isInteractive, isOlder, prompt, readPublishStatus, reportReview, stop, wouldStop } from './common.mjs'
 
 const API = 'https://chromewebstore.googleapis.com'
-// An upload Google is still working on is asked about until it settles. The tests
-// shorten the waits.
+// What Google is still working on is asked about until it settles. The tests shorten
+// the waits.
 const POLL_INTERVAL_MS = Number(process.env.CHROME_POLL_INTERVAL_MS) || 5000
 const POLL_TIMEOUT_MS = Number(process.env.CHROME_POLL_TIMEOUT_MS) || 5 * 60 * 1000
 // What a submitted item can be: in review, or out already when it needs none
 const SUBMITTED = ['PENDING_REVIEW', 'PUBLISHED', 'PUBLISHED_TO_TESTERS']
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const item = () => `publishers/${process.env.CHROME_DASHBOARD_ID}/items/${process.env.CHROME_EXTENSION_ID}`
 
 // A fresh access token, good for about an hour. A refresh token that has run out
@@ -76,26 +76,58 @@ function describeError(body) {
     }
 }
 
-// Calls the API and returns its answer, stopping on one that isn't 2xx
-async function call(url, init, { what, reason }) {
+// Calls the API and returns its answer. One that isn't 2xx throws, with its status.
+async function ask(url, init = {}) {
     const token = await accessToken()
     const res = await fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } })
-    if (!res.ok) stop(`${what}: HTTP ${res.status} ${describeError(await res.text().catch(() => ''))}`.trim(), '', `${reason} (HTTP ${res.status})`)
-    return res.json()
+    const body = await res.text().catch(() => '')
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} ${describeError(body)}`.trim()), { status: res.status })
+    return body ? JSON.parse(body) : {} // a cancel's answer is empty
 }
+
+// The same, stopping the run on an answer that isn't 2xx
+async function call(url, init, { what, reason }) {
+    try {
+        return await ask(url, init)
+    } catch (error) {
+        if (!error.status) throw error
+        return stop(`${what}: ${error.message}`, '', `${reason} (HTTP ${error.status})`)
+    }
+}
+
+const STATUS = () => `${API}/v2/${item()}:fetchStatus`
+const versionsOf = revision => (revision?.distributionChannels || []).map(channel => channel.crxVersion).filter(Boolean)
+const isInReview = status => status.submittedItemRevisionStatus?.state === 'PENDING_REVIEW'
 
 // For a dry run: which versions Google has, which it says only to keys that work
 export async function describeItem() {
-    const status = await call(`${API}/v2/${item()}:fetchStatus`, {}, { what: "Can't read the extension's status", reason: 'no status from Google' })
-    const versions = revision => (revision?.distributionChannels || []).map(channel => channel.crxVersion)
-    const [live, submitted] = [versions(status.publishedItemRevisionStatus), versions(status.submittedItemRevisionStatus)]
-    const inReview = status.submittedItemRevisionStatus?.state === 'PENDING_REVIEW'
-    const has = [live.length && `live ${live.join(', ')}`, submitted.length && `${inReview ? 'in review' : 'submitted'} ${submitted.join(', ')}`].filter(Boolean)
+    const status = await call(STATUS(), {}, { what: "Can't read the extension's status", reason: 'no status from Google' })
+    const [live, submitted] = [versionsOf(status.publishedItemRevisionStatus), versionsOf(status.submittedItemRevisionStatus)]
+    const has = [live.length && `live ${live.join(', ')}`, submitted.length && `${isInReview(status) ? 'in review' : 'submitted'} ${submitted.join(', ')}`].filter(Boolean)
     console.log(c.green(`✔ Google takes the keys${has.length ? ` (${has.join(', ')})` : ''}`))
     // One that isn't in the record here, in a new clone say
-    const newest = [...live, ...submitted].find(version => compareVersions(version, getManifest().version) >= 0)
+    const newest = [...live, ...submitted].find(version => !isOlder(version))
     if (newest && !readPublishStatus().published.chrome) wouldStop(`Google has ${newest} already, and takes only a newer version.`, 'chrome')
-    if (inReview) wouldStop("Google won't take another upload until that review is over.", 'chrome')
+    if (isInReview(status)) reportReview('chrome', submitted[0] || 'a version')
+}
+
+// The version Google is reviewing, '' for none. Throws when it can't tell.
+export async function versionInReview() {
+    const status = await ask(STATUS())
+    if (!isInReview(status)) return ''
+    const [version] = versionsOf(status.submittedItemRevisionStatus)
+    if (!version) throw new Error("Google didn't say which version is in review.")
+    return version
+}
+
+// Ends that review, and returns once it's over. Google lets a publisher do it six
+// times a day.
+export async function cancelReview() {
+    await ask(`${API}/v2/${item()}:cancelSubmission`, { method: 'POST' })
+    const isOver = () => versionInReview().then(version => !version, () => false)
+    for (const deadline = Date.now() + POLL_TIMEOUT_MS; !(await isOver()); await sleep(POLL_INTERVAL_MS)) {
+        if (Date.now() > deadline) throw new Error('Google took the cancel, but still says the version is in review.')
+    }
 }
 
 // Uploads the package, and returns once Google has taken it
@@ -104,8 +136,8 @@ export async function uploadPackage(zip) {
     let { uploadState } = await call(`${API}/upload/v2/${item()}:upload`, { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: zip }, failure)
     const deadline = Date.now() + POLL_TIMEOUT_MS
     while (uploadState === 'IN_PROGRESS' && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
-        uploadState = (await call(`${API}/v2/${item()}:fetchStatus`, {}, failure)).lastAsyncUploadState
+        await sleep(POLL_INTERVAL_MS)
+        uploadState = (await call(STATUS(), {}, failure)).lastAsyncUploadState
     }
     if (uploadState !== 'SUCCEEDED') stop(`Upload failed: Google says ${uploadState || 'nothing about it'}.`, '', failure.reason)
 }

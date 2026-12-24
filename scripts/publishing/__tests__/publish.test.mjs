@@ -2,15 +2,17 @@
 //
 // The publish flow end to end, with nothing sent anywhere: the settings, the
 // checks, each store's step, yarn publish:all and the publish log. The stores' forms
-// have their tests in publish-forms.test.mjs and the GitHub release has its own in
-// publish-release.test.mjs, so vitest runs the three files side by side, and
-// publish-harness.mjs has what they share: the scratch repo each test runs the real
-// publish scripts in, and the fakes they run against.
+// have their tests in publish-forms.test.mjs, the versions in review in
+// publish-reviews.test.mjs and the GitHub release in publish-release.test.mjs, so
+// vitest runs the four files side by side, and publish-harness.mjs has what they
+// share: the scratch repo each test runs the real publish scripts in, and the fakes
+// they run against.
 import { describe, it, expect } from 'vitest'
 import { spawnSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { compareVersions, hasChangelogEntry, releaseNote, settingsProblems, versionLineExample } from '../settings.mjs'
+import { pictureProblems } from '../pictures.mjs'
 import { CASES, GIT_ENV, NAMES, ROOT, SLOW, VERSION, log, publishCase, repo, tmp } from './publish-harness.mjs'
 
 describe('the VERSION HISTORY entry', () => {
@@ -156,8 +158,6 @@ describe.each(CASES)('publishing with $name', kase => {
         // Every call that could change something: what a store got, saved or was sent, and
         // whatever ran on this computer besides yarn. Asking Google for a token is a POST.
         const changes = calls => calls.filter(line => !/^(yarn |fetch GET |fetch POST https:\/\/oauth2\.googleapis\.com\/token$|gh repo view )/.test(line))
-        const WOULD_STOP = 'A publish would stop'
-
         it('with --dry-run goes through every step up to the uploads, and changes nothing', SLOW, () => {
             const dry = run('publish-all.mjs', {}, ['--dry-run'])
             expect(dry.code).toBe(0)
@@ -225,30 +225,12 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(events()).toEqual([])
         })
 
-        it.runIf(stores.includes('chrome'))('with --dry-run says when Chrome has a version in review, which stops a publish of another', SLOW, () => {
-            const inReview = script => run(script, { FAKE_CHROME: 'in-review' }, ['--dry-run'])
-            const WHY = "Google won't take another upload until that review is over"
-            const alone = inReview('publish-chrome.mjs')
-            expect(alone.code).toBe(1)
-            expect(alone.out).toContain('Google takes the keys (live 1.2.1, in review 1.2.2)')
-            expect(alone.out).toContain(`${WOULD_STOP} here: ${WHY}`)
-            const all = inReview('publish-all.mjs')
-            expect(all.code).toBe(1)
-            expect(all.out).toContain('at Chrome (see above)')
-
-            // A publish would skip Chrome once it has this version
-            expect(run('publish-chrome.mjs').code).toBe(0)
-            const has = inReview('publish-chrome.mjs')
-            expect(has.code).toBe(0)
-            expect(has.out).toContain(`⚠ ${WHY}`)
-            expect(has.out).not.toContain(WOULD_STOP)
-
-            // Or one it has, but that isn't in the record here
+        it.runIf(stores.includes('chrome'))("with --dry-run says when Chrome has the version, though it isn't in the record here", SLOW, () => {
             setVersion('1.2.1')
             commitAll('an older version')
             const old = run('publish-chrome.mjs', {}, ['--dry-run'])
             expect(old.code).toBe(1)
-            expect(old.out).toContain(`${WOULD_STOP} here: Google has 1.2.1 already, and takes only a newer version.`)
+            expect(old.out).toContain('A publish would stop here: Google has 1.2.1 already, and takes only a newer version.')
         })
 
         it('with --dry-run goes only to the stores a publish would, while some have the version', SLOW, () => {
@@ -619,7 +601,8 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(slow.code).toBe(0)
             const item = 'https://chromewebstore.googleapis.com/v2/publishers/publisher/items/ext'
             const asked = slow.calls.filter(line => line.startsWith('fetch') && !line.includes('oauth2'))
-            expect(asked).toEqual([`fetch POST ${item.replace('/v2/', '/upload/v2/')}:upload`, `fetch GET ${item}:fetchStatus`, `fetch POST ${item}:publish`])
+            // First of all, whether another version is in review
+            expect(asked).toEqual([`fetch GET ${item}:fetchStatus`, `fetch POST ${item.replace('/v2/', '/upload/v2/')}:upload`, `fetch GET ${item}:fetchStatus`, `fetch POST ${item}:publish`])
 
             fs.rmSync(path.join(repo, '.publish-status.json'))
             const warned = run('publish-chrome.mjs', { FAKE_CHROME: 'warns' })
@@ -712,7 +695,7 @@ describe.each(CASES)('publishing with $name', kase => {
             const dry = run('publish-firefox.mjs', { FIREFOX_EXTENSION_ID: 'test@example.com' }, ['--text-only', '--dry-run'])
             expect(dry.code).toBe(0)
             expect(dry.out).toContain('AMO takes the keys')
-            expect(dry.calls).toEqual([expect.stringMatching(/^fetch GET /)])
+            expect(dry.calls.filter(line => !line.startsWith('fetch GET '))).toEqual([])
         })
 
         describe('after a run that stopped once AMO took the version', () => {
@@ -820,6 +803,10 @@ describe.each(CASES)('publishing with $name', kase => {
                 expect(scripts, `package.json has no "${script}" script`).toHaveProperty([script])
             }
             expect(scripts['publish:dry']).toMatch(/publish-all\.mjs --dry-run$/)
+        })
+
+        it("names listing pictures the stores take", () => {
+            expect(pictureProblems(settings.listingPictures || {}, ROOT)).toEqual([])
         })
 
         it('points its README to the install steps and the latest release', () => {
