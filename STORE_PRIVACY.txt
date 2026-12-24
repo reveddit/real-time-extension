@@ -7,7 +7,7 @@ Edge's form won't save text that looks like code, such as a function name follow
 Privacy policy URL: https://www.reveddit.com/about/extension-privacy/
 Remote code: No
 Data usage: tick Authentication information, Website content, Web history and all three certifications. Leave Personally identifiable information unticked: a reddit username is a pseudonym. Web history: with the private copy turned on, the extension keeps which reddit threads, community pages and profiles the user read and when, in this browser only. Since 0.0.6.2 a reveddit.com page in this browser can learn which of the removed comments it shows have a copy, and show one's words at a click; none of it goes to reveddit's servers. Chrome's FAQ says local-only handling must still be disclosed.
-Uninstall survey: on Chrome and Edge, the form the browser opens after an uninstall has one answer filled in, with the browser's name and version, the system and the extension's version. Google, which hosts the form, gets that with the page, as the privacy policy says. It uses no permission. Firefox opens the form with nothing filled in.
+Uninstall survey: the browser opens feedback.reveddit.com after an uninstall, a page of the developer's own that asks why. Opening it adds one to a count. It saves an answer once the person picks one, with the time, the browser's name and version, the system, the extension's version, whether they press its link back to the store, and any words or email they add, as the privacy policy says. The extension's version comes after the # of the link, which a browser sends to no one, and the page adds it to the answer. Firefox's link has none. It uses no permission.
 
 
 SINGLE PURPOSE
