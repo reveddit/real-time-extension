@@ -62,6 +62,10 @@ It loads the build as a temporary add-on, opens its own tab, and prints the page
 
 To run one monitoring check in that Firefox and read the diagnostic log it wrote, start the dev site (`yarn start` in the website repo), then run `node --experimental-websocket scripts/firefox-run-check.cjs [--install <copy>] [--reddit-tab]`. Dev builds pass the same test actions Chrome dev builds take through externally_connectable (`dev-run-check`, `dev-get-log`, `dev-get-storage`, …) from the localhost page's content script to the background. `--reddit-tab` opens www.reddit.com first, so the check can take the tab path.
 
+## Dev: Icons and store pictures
+
+`yarn icons` draws the extension's icons (`src/icons/*.png`) from the SVGs beside them, and the stores' logo and promo tiles (`graphics/logo-300.png`, `graphics/tile-*.png`). Run it after a change to one of those SVGs. The stores keep the pictures on their pages apart from the packages, so a publish puts the ones `shared.json` names there (see [Publishing](#publishing)).
+
 ## Dev: Code quality
 
 `yarn lint` / `yarn lint:fix` — ESLint

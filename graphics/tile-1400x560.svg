@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 560" width="1400" height="560" font-family="Inter" font-weight="700">
+    <clipPath id="water"><path d="M-220 244C-158.8 231.85 -111.2 231.85 -50 244C11.2 256.15 58.8 256.15 120 244C181.2 231.85 228.8 231.85 290 244C351.2 256.15 398.8 256.15 460 244C521.2 231.85 568.8 231.85 630 244C691.2 256.15 738.8 256.15 800 244C861.2 231.85 908.8 231.85 970 244C1031.2 256.15 1078.8 256.15 1140 244C1201.2 231.85 1248.8 231.85 1310 244C1371.2 256.15 1418.8 256.15 1480 244V560H-220Z"/></clipPath>
+    <path fill="#2f8bd8" d="M0 0H1400V560H0Z"/>
+    <g fill="#fff"><path d="M190 152.98H226.99V560H190ZM226.99 186.12C238.55 162.23 259.36 149.9 287.11 149.9V213.1L252.43 210.79C235.47 216.95 226.99 231.59 226.99 253.17Z"/><circle cx="287.11" cy="190.75" r="40.85"/><text x="330.83" y="284" font-size="240">eveddit</text></g>
+    <circle fill="#071c30" cx="291.73" cy="190.75" r="19.27"/>
+    <g clip-path="url(#water)">
+        <path fill="#0f5aa9" d="M0 0H1400V560H0Z"/>
+        <g fill="#79bdf0"><path d="M190 152.98H226.99V560H190ZM226.99 186.12C238.55 162.23 259.36 149.9 287.11 149.9V213.1L252.43 210.79C235.47 216.95 226.99 231.59 226.99 253.17Z"/><circle cx="287.11" cy="190.75" r="40.85"/><text x="330.83" y="284" font-size="240">eveddit</text></g>
+    </g>
+    <text x="330.83" y="404" font-size="106" fill="#fff">real-time</text>
+    <text x="333.83" y="474" font-size="35" fill="#bfe1fb" font-weight="600">Know when your posts and comments are removed</text>
+</svg>
