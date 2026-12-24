@@ -28,7 +28,7 @@
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
       "scripts/publishing/reviews.mjs": "314e9b106a5ded8c4f3603356ad0b2581f81e9313ab3f1825b65e775c72499aa",
       "scripts/publishing/settings.mjs": "fbe5dd6528e5b518a30705f948b7d5111259fbfbd8952ada866bcabe7ef31305",
-      "scripts/publishing/store-forms.mjs": "4bc802885d83fdbec2ef9b51b36d89b7790e0c68764691db553f57c7925a5d6a"
+      "scripts/publishing/store-forms.mjs": "33f8760e5b703897fae4797f17ad63e5e4205c15a25f773c6f8c4bde967760b4"
     },
     "reddit-ids": {
       "scripts/reddit-ids.test.mjs": "288b2f4e73033adc4b32693ffd595e9acfc81c5655e1cf539038959d76957f23",

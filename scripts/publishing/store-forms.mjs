@@ -42,13 +42,15 @@ const DASHBOARDS = {
         },
         // For each of the listing's pictures (settings.mjs), the button that removes it and
         // the one that asks for a file. Only its place tells the boxes for the last three
-        // apart. The changes go in with the save.
+        // apart. A removal is asked about first, and each change is in the draft at once,
+        // though the save may still turn on.
         pictures: {
             icon: { remove: { pattern: '^Remove image Store icon$' }, add: { name: 'Drop icon here' } },
             screenshots: { remove: { pattern: '^Remove image Screenshot \\d+$' }, add: { name: 'Drop image here', nth: 0 } },
             smallTile: { remove: { pattern: '^Remove image Small promo tile$' }, add: { name: 'Drop image here', nth: 1 } },
             largeTile: { remove: { pattern: '^Remove image Marquee promo tile$' }, add: { name: 'Drop image here', nth: 2 } },
         },
+        confirm: { name: 'Remove', asked: true },
         savesPictures: true,
         shows: async ({ src }, { pixels }) => (await pixelsAt(src)) === pixels,
     },
@@ -432,10 +434,12 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
         return different
     }
 
-    async function save(what) {
+    // With `mayBeKept`, the page may have kept the change by itself, and its button stays off
+    async function save(what, { mayBeKept = false } = {}) {
         const { save: button, saved } = forms[what]
         // The button turns on once the page has taken in the change
         const answer = await pressWhenOn({ name: button }, FORM_NAMES[what])
+        if (answer === 'off' && mayBeKept) return
         if (answer !== 'pressed') throw new FormProblem(`${name}'s ${FORM_NAMES[what]} ${answer === 'off' ? `kept its "${button}" button off` : `has no "${button}" button`}, so nothing was saved.`)
         // Without the store's word on it, the check after the save still tells
         await until(() => ask('says', { text: saved }), SAVE_MS)
@@ -480,7 +484,7 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
                 }
             }
             if (!wrong.length) return []
-            if (savesPictures) await save('description')
+            if (savesPictures) await save('description', { mayBeKept: true })
             const lost = (await wrongPictures(wanted)).map(({ what }) => what)
             if (lost.length) throw new FormProblem(`${name} didn't keep the pictures: ${lost.join(', ')}.`)
             return wrong.map(({ what }) => what)
