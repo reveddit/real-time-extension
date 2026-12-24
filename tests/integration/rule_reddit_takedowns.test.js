@@ -14,7 +14,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, MIN, refuse, takenPage, tearDown, USER } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
@@ -265,7 +265,11 @@ describe('one that was down before the update', () => {
         expect(said()).toEqual([REMOVAL])
     })
     it.each([
-        ['others’ view fails at that first list', () => refuse(kind => /^public:/.test(kind)), () => refuse(() => false)],
+        [
+            'others’ view fails at that first list',
+            () => refuse(kind => /^public:/.test(kind)),
+            () => refuse(() => false),
+        ],
         ['Reddit refuses their JSON until later', () => (theirs.json = false), () => (theirs.json = true)],
     ])('is still an older find where %s', async (_, refused, answered) => {
         await setUp(DAYS)
@@ -292,6 +296,20 @@ describe('one that was down before the update', () => {
         await setUp({ ...DAYS, shown: 'hidden', own: 'removed' })
         update()
         await run(0, 100)
+        expect([said(), onIcon()]).toEqual([[], true])
+    })
+    // Vitest fails the run on a rejection nothing catches
+    it('is counted on the icon alone when what the install said can’t be read', async () => {
+        await setUp(DAYS)
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        update()
+        const { get } = browserMock.storage.local
+        vi.spyOn(browserMock.storage.local, 'get').mockImplementation(async keys => {
+            if ('backlog_summary' in Object(keys)) throw new Error('storage failed')
+            return get(keys)
+        })
+        await run(TAKEN, 100)
         expect([said(), onIcon()]).toEqual([[], true])
     })
     it('is in an install’s summary alone while that one is still to come', async () => {

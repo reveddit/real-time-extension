@@ -1368,9 +1368,11 @@ const checkForChanges_thing_byId = async (
             }
             if (olderTakedowns.length && removal_status.notify) {
                 // An install's summary has them while it's still to come
-                getBacklogSummaryState().then(({ summarySent }) => {
-                    if (summarySent) announceBacklog(`${olderTakedowns.length} older`, 'removed', olderTakedowns)
-                })
+                getBacklogSummaryState()
+                    .then(({ summarySent }) => {
+                        if (summarySent) announceBacklog(`${olderTakedowns.length} older`, 'removed', olderTakedowns)
+                    })
+                    .catch(() => {})
             }
             if (backlogCount > 0) {
                 console.log(
