@@ -274,8 +274,13 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const renderEntry = (e: DiagEntry) =>
     `${new Date(e.t).toISOString()} [${e.a}] ${e.m}${e.d !== undefined ? ` | ${e.d}` : ''}`
 
+// The address of a read that failed names whoever was looked up on reveddit.com
+// (bridge.ts), and an unreadable page's address and title name whose profile its
+// post is on. That says nothing of the problem, so no copy has it.
+const NAME_IN_ADDRESS = /(\/user\/|\/r\/u_|: u\/)[\w-]+/gi
+
 const redact = (text: string, redactNames: string[]): string => {
-    let out = text
+    let out = text.replace(NAME_IN_ADDRESS, '$1────')
     for (const name of redactNames) {
         if (!name) {
             continue
