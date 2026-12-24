@@ -29,6 +29,10 @@
       "scripts/publishing/reviews.mjs": "314e9b106a5ded8c4f3603356ad0b2581f81e9313ab3f1825b65e775c72499aa",
       "scripts/publishing/settings.mjs": "fbe5dd6528e5b518a30705f948b7d5111259fbfbd8952ada866bcabe7ef31305",
       "scripts/publishing/store-forms.mjs": "4bc802885d83fdbec2ef9b51b36d89b7790e0c68764691db553f57c7925a5d6a"
+    },
+    "reddit-ids": {
+      "scripts/reddit-ids.test.mjs": "288b2f4e73033adc4b32693ffd595e9acfc81c5655e1cf539038959d76957f23",
+      "src/lib/reddit-ids.js": "4b293830bc7a2d4122a78ccbaf7f0acc438f9b2cb84c080b9c1e5155af18ffa5"
     }
   }
 }

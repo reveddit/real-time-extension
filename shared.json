@@ -31,6 +31,7 @@
         ".editorconfig", "playwright.config.js", "vitest.config.js", ".gitignore", ".gitattributes",
         "STORE_PRIVACY.txt", "shared.json", "shared.lock.json"
       ]
-    }
+    },
+    "reddit-ids": {}
   }
 }

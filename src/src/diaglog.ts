@@ -32,6 +32,7 @@
 // area opts in with dlogSummary(). Everything is still local-only and copied
 // by hand from the options page.
 import browser from 'webextension-polyfill'
+import { idHider } from '../lib/reddit-ids.js'
 
 type DiagArea =
     | 'cycle' // checkForChanges boundaries and skips
@@ -283,55 +284,6 @@ const redact = (text: string, redactNames: string[]): string => {
         out = out.replace(new RegExp(escapeRegExp(name), 'gi'), '────')
     }
     return out
-}
-
-// For a copy that shouldn't say which posts and comments it's about (the
-// options page's "hide post and comment ids"): each id becomes a stand-in the
-// first time it appears, c_ for a comment and p_ for a post, and keeps it for
-// the rest of the copy, so the log still shows what happened to each item.
-// A stand-in is random, has nothing of the id in it, and is made anew for each
-// copy, so nobody can work back to the id. Covers fullnames (t1_, t3_), reddit
-// paths (/comments/<post>/<slug>/<comment>, and the comment partial's), and the
-// lookups' coverage floors ("t1=<n>", "floor t1 <n>"), which are ids as numbers.
-// A path's title slug and a page's title would find the post by search, so they
-// go too.
-export const idHider = (): ((text: string) => string) => {
-    const standIns = new Map<string, string>()
-    const taken = new Set<string>()
-    const standIn = (kind: 'c' | 'p', id: string): string => {
-        const key = `${kind}:${id.toLowerCase()}`
-        let s = standIns.get(key)
-        if (!s) {
-            do {
-                s = `${kind}_${Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 36).toString(36)).join('')}`
-            } while (taken.has(s))
-            standIns.set(key, s)
-            taken.add(s)
-        }
-        return s
-    }
-    // An id ends where the next character can't continue it, so a stand-in
-    // already in place (c_..., p_...) is never read as an id
-    return text =>
-        text
-            .replace(/(?<=^|[^0-9a-z]|%[0-9a-f]{2})t([13])_([0-9a-z]+)/gi, (_, t, id) =>
-                standIn(t === '1' ? 'c' : 'p', id),
-            )
-            .replace(
-                /(\/svc\/shreddit\/comments\/r\/[^/\s"?#]+\/)([0-9a-z]+)\/([0-9a-z]+)(?![_0-9a-z])/gi,
-                (_, head, post, comment) => `${head}${standIn('p', post)}/${standIn('c', comment)}`,
-            )
-            .replace(
-                /\/comments\/(?!r\/)([0-9a-z]+)(?![_0-9a-z])(?:\/([^/\s"?#]+)(?:\/([0-9a-z]+)(?![_0-9a-z]))?)?/gi,
-                (_, post, slug, comment) =>
-                    `/comments/${standIn('p', post)}` +
-                    (slug ? '/_' + (comment ? `/${standIn('c', comment)}` : '') : ''),
-            )
-            .replace(
-                /\b(t[13])(=| |":)([1-9]\d{3,})\b/g,
-                (_, t, sep, n) => `${t}${sep}${standIn(t === 't1' ? 'c' : 'p', Number(n).toString(36))}`,
-            )
-            .replace(/\btitle="(?:[^"\\]|\\.)*"/g, 'title=(hidden)')
 }
 
 const coverageLine = (label: string, list: DiagEntry[], keeps: string): string => {
