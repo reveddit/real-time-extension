@@ -384,6 +384,45 @@ describe('an account named other', () => {
     })
 })
 
+// It opened History at its top, so an account whose changes were old, below
+// another's newer ones, seemed to have none (the user, 12-24)
+describe("a click on an account's row", () => {
+    // One check found t1_first, then t1_second. The latest was seen on
+    // reveddit.com, and History no longer lists t1_unlisted.
+    const LISTS = ['t1_unlisted', 't1_second', 't1_older', 't1_first', 't1_latest']
+    const sync = {
+        user_subscriptions: { alice: true },
+        removed_u_alice: Object.fromEntries(LISTS.map(id => [id, { c: 1, u: id !== 't1_latest' }])),
+        changes_u_alice: [['t1_older', 10], ['t1_first', 20], ['t1_second', 20], ['t1_latest', 30]].map(([i, o]) => ({
+            i,
+            o,
+            g: 1,
+            n: 0,
+        })),
+    }
+    const seen = { ...sync, removed_u_alice: Object.fromEntries(LISTS.map(id => [id, { c: 1, u: false }])) }
+    const unreadable = async () => {
+        const { default: browser } = await import('../mocks/webextension-polyfill.js')
+        vi.spyOn(browser.storage.sync, 'get').mockRejectedValue(new Error('no storage'))
+    }
+    it.each([
+        ['at the first of its changes not seen yet, as History lists them', sync, undefined, '?u=alice&at=t1_first'],
+        ['at the top with all of them seen', seen, undefined, ''],
+        ["at the top when it can't read or mark them", sync, unreadable, ''],
+    ])('opens History %s, and the popup closes', async (_, stored, fakes, at) => {
+        const { document, window } = await openPopup({
+            sync: stored,
+            local: { last_logged_in_user: 'alice' },
+            fakes,
+        })
+        const row = () => Array.from(document.querySelectorAll('a')).find(a => a.firstElementChild?.textContent === 'alice')
+        await vi.waitFor(() => expect(row()).toBeTruthy())
+        row().click()
+        await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
+        expect(chrome.tabs.create.mock.calls).toEqual([[{ url: chrome.runtime.getURL(`src/history.html${at}`) }]])
+    })
+})
+
 describe('the test notification', () => {
     const openWithLink = async () => {
         const { document } = await openPopup()

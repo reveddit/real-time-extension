@@ -93,6 +93,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] With two kinds of action or more: "All" and a button for each kind with its count, "Removed" with a red dot; choosing one lists that kind, choosing another adds it, "All" lists everything; "Sort by" changes the order
 - [ ] Comment links navigate to the correct Reddit thread
 - [ ] Post links navigate to the correct Reddit submission
+- [ ] Click an account's row in the popup, or its notification, with changes unseen → the page opens at the latest of them, scrolled down to it where another account's newer ones are above; a reload opens it at the top
 - [ ] Under the title, the popup's status line (last check, next); while a warning is up, a yellow line at the top points to the icon, and the welcome reads "Monitoring u/NAME" without "is active"
 
 ---

@@ -63,17 +63,22 @@ describe('a notification click', () => {
         expect(chrome.tabs.create).not.toHaveBeenCalled()
     })
 
-    // An account's notification is named for it, whatever its name is
-    it.each(['someuser', 'test', 'subscribe_failed', 'backlog_summary', 'foo_backlog', 'other'])(
-        "on u/%s's opens its history",
-        async user => {
-            background.clickNotification(`${user}|1700000000000`)
-            await settle()
-            expect(chrome.tabs.create).toHaveBeenCalledWith(
-                expect.objectContaining({ url: chrome.runtime.getURL('src/history.html') }),
-            )
-        },
-    )
+    // An account's notification is named for it, whatever its name is. History
+    // opens at what was unseen, if anything.
+    it.each([
+        ['someuser', ''],
+        ['test', ''],
+        ['subscribe_failed', ''],
+        ['backlog_summary', ''],
+        ['foo_backlog', '?u=foo_backlog&at=t1_x'],
+        ['other', '?u=other&at=t1_y'],
+    ])("on u/%s's opens its history", async (user, at) => {
+        background.clickNotification(`${user}|1700000000000`)
+        await settle()
+        expect(chrome.tabs.create).toHaveBeenCalledWith(
+            expect.objectContaining({ url: chrome.runtime.getURL(`src/history.html${at}`) }),
+        )
+    })
 
     it("on u/foo_backlog's marks that account's items seen", async () => {
         background.clickNotification('foo_backlog|1700000000000')

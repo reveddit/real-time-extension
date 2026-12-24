@@ -497,6 +497,59 @@ test.describe('History page', () => {
         // The root container should be in the DOM
         await expect(page.locator('#root')).toBeAttached()
     })
+
+    test("opens at an account's changes from its row in the popup, and stays there as others come", async ({
+        context,
+        worker,
+        installed,
+        openPage,
+    }) => {
+        await installed()
+        await worker.evaluate(async () => {
+            const HOUR = 3600
+            const now = Math.floor(Date.now() / 1000)
+            const removals = (name, count, hoursAgo, unseen) => {
+                const ids = Array.from({ length: count }, (_, i) => [`t1_${name}${i}`, now - (hoursAgo + i) * HOUR])
+                const words = id => ({ t: `words of ${id}`, c: now - 999 * HOUR, p: 't3_post', o: now, n: 0, r: 0 })
+                return {
+                    sync: {
+                        [`removed_u_${name}`]: Object.fromEntries(
+                            ids.map(([id], i) => [id, { c: now - 999 * HOUR, u: i < unseen }]),
+                        ),
+                        [`changes_u_${name}`]: ids.map(([i, o]) => ({ i, o, g: 1, n: 0 })).reverse(),
+                    },
+                    local: { [`items_u_${name}`]: Object.fromEntries(ids.map(([id]) => [id, words(id)])) },
+                }
+            }
+            // u/alice is signed in, and her changes, all seen, are the latest
+            const alice = removals('alice', 20, 1, 0)
+            const bob = removals('bob', 20, 100, 2)
+            await chrome.storage.sync.set({ ...alice.sync, ...bob.sync })
+            await chrome.storage.local.set({ last_logged_in_user: 'alice', ...alice.local, ...bob.local })
+        })
+        const popup = await openPage('popup.html')
+        await popup.evaluate(() => (window.close = () => {}))
+        const [page] = await Promise.all([
+            context.waitForEvent('page'),
+            popup.getByRole('link', { name: /^bob/ }).click(),
+        ])
+        const words = id => page.getByText(`words of ${id}`, { exact: true })
+        // Bob's first is the first in view: the one before it is above the window
+        const isAtBobs = async () => {
+            await expect(words('t1_bob0')).toBeInViewport({ timeout: 10000 })
+            await expect(words('t1_alice19')).not.toBeInViewport()
+        }
+        await isAtBobs()
+        await expect.poll(() => page.url()).toMatch(/\/src\/history\.html$/)
+
+        await worker.evaluate(async () => {
+            const { changes_u_alice: changes } = await chrome.storage.sync.get('changes_u_alice')
+            const o = Math.floor(Date.now() / 1000)
+            await chrome.storage.sync.set({ changes_u_alice: [...changes, { i: 't1_alicenew', o, g: 1, n: 0 }] })
+        })
+        await expect(page.getByText('t1_alicenew')).toBeAttached()
+        await isAtBobs()
+    })
 })
 
 test.describe('News page', () => {

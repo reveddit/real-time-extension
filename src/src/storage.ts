@@ -436,9 +436,17 @@ export const markThingAsSeen = (storage: Record<string, any>, thing: string, isU
     return marked
 }
 
+// Ids in the order History lists their latest changes: the latest first, and
+// those one check found in the order it recorded them. Then any it no longer lists.
+const inHistoryOrder = (ids: string[], changes: any[] = []): string[] => {
+    const latestFirst = [...changes].sort((a, b) => b.o - a.o).map(change => change.i)
+    return [...new Set([...latestFirst.filter(id => ids.includes(id)), ...ids])]
+}
+
 // A thing's lists marked seen, read and saved in their turn: a check that saves
 // meanwhile waits, rather than having its new removal undone. Answers with the
-// ids that were unseen, even when the save is refused (onRefused).
+// ids that were unseen, as History lists them, even when the save is refused
+// (onRefused).
 export const markThingSeen = (
     thing: string,
     isUser: boolean,
@@ -446,7 +454,10 @@ export const markThingSeen = (
 ): Promise<string[]> =>
     oneAtATime(statusListsLock(thing, isUser), async () => {
         const storage = (await browser.storage.sync.get(null)) as Record<string, any>
-        const unseen = getUnseenIDs_thing(thing, isUser, storage)
+        const unseen = inHistoryOrder(
+            getUnseenIDs_thing(thing, isUser, storage),
+            storage[getObjectName('changes', thing, isUser)],
+        )
         const marked = markThingAsSeen(storage, thing, isUser)
         // A list last saved before checks left room for the marks
         // (SYNC_ITEM_MARGIN_BYTES) may be too big once marked: it's cut to fit
@@ -456,6 +467,11 @@ export const markThingSeen = (
             .catch(onRefused)
         return unseen
     })
+
+// History's address for an account just marked seen: at the first of what was
+// unseen (markThingSeen's answer), or with nothing unseen, at its top
+export const historyUrlFor = (user: string, [first]: string[]): string =>
+    chrome.runtime.getURL(`src/history.html${first ? `?u=${encodeURIComponent(user)}&at=${first}` : ''}`)
 
 const markSeenForStorageKey = (
     storage: Record<string, any>,

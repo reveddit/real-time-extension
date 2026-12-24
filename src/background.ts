@@ -22,6 +22,7 @@ import {
     restoreCheckAlarm,
     subscribeUser,
     markThingSeen,
+    historyUrlFor,
     clearPendingNotification,
     FOLLOWED_NOTIFICATION,
     setBacklogSummaryInstalledAt,
@@ -819,7 +820,7 @@ const notificationClicked = (name: string) => {
         .then(unseenIDs => {
             let url: string
             if (isUser) {
-                url = chrome.runtime.getURL('src/history.html')
+                url = historyUrlFor(thing, unseenIDs)
             } else {
                 url = chrome.runtime.getURL('src/other.html')
                 if (unseenIDs.length) {

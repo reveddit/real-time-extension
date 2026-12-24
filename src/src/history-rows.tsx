@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, type Ref } from 'react'
+import styled from '@emotion/styled'
 import { getItemFromLocalStorage, FOLLOWED_NOTIFICATION } from './storage'
 import {
   CHANGE_TYPE_TEXT,
@@ -25,6 +26,7 @@ import {
   PostTitle,
   MdBody,
 } from './ui/components'
+import { tokens } from './ui/tokens'
 import { markdownToHTML } from './ui/markdown'
 import { redditItemUrl } from './ui/links'
 
@@ -68,7 +70,20 @@ export const matchesFilter = (row: ChangeRow, filter: FilterValue): boolean => {
   return filter.includes(row.actionVariant as FilterOption)
 }
 
-export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id: string) => void }) {
+// The page can open at one (history.tsx openAt), clear of the window's edge
+const RowCard = styled(Card)`
+  scroll-margin-top: ${tokens.space.md};
+`
+
+export function ChangeCard({
+  row,
+  onResolve,
+  cardRef,
+}: {
+  row: ChangeRow
+  onResolve: (id: string) => void
+  cardRef?: Ref<HTMLDivElement>
+}) {
   const rendered = useMemo(() => {
     if (row.contentType === 'comment') {
       return row.text ? markdownToHTML(row.text) : ''
@@ -81,7 +96,7 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
   const bodyIsEmpty = !rendered || rendered.trim() === '' || rendered.trim() === '<p></p>'
 
   return (
-    <Card>
+    <RowCard ref={cardRef}>
       <CardHeader>
         <Badge variant={row.actionVariant}>{row.action}</Badge>
         <span style={{ color: 'var(--text-secondary)', fontSize: '0.9em' }}>
@@ -149,7 +164,7 @@ export function ChangeCard({ row, onResolve }: { row: ChangeRow; onResolve: (id:
           </MutedLink>
         )}
       </CardActions>
-    </Card>
+    </RowCard>
   )
 }
 

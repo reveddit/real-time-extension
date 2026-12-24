@@ -11,12 +11,13 @@ import { openPage } from '../mocks/extension-page.js'
 // next test's start takes the page's window away under it
 afterEach(() => new Promise(resolve => setTimeout(resolve, 20)))
 
-const openHistory = (sync, local, search = '') =>
+const openHistory = (sync, local, search = '', prepare = () => {}) =>
     openPage(
         () => {
             globalThis.window.location = { search }
             // The welcome banner was dismissed
             vi.stubGlobal('localStorage', { getItem: () => '1' })
+            prepare()
             return import('../../src/src/history.tsx')
         },
         { user_subscriptions: {}, other_subscriptions: {}, ...sync },
@@ -225,6 +226,67 @@ describe("the history's filter and order", () => {
         expect(document.body.textContent).toContain('No events match the current filter.')
         press(document, 'All')
         await vi.waitFor(() => expect(bodies(document)).toEqual(['lock']))
+    })
+})
+
+// The popup's row for an account and its notification open the page at what was
+// unseen (storage.ts historyUrlFor). It opened at its top, so a click on an
+// account whose changes were old showed another's (the user, 12-24).
+describe("the history page opened at an account's change", () => {
+    const SYNC = {
+        user_subscriptions: { alice: true, bob: true },
+        changes_u_alice: [
+            { i: 't1_a1', o: 90, g: REMOVED, n: 0 },
+            { i: 't1_a2', o: 80, g: REMOVED, n: 0 },
+        ],
+        // t1_b1 was removed, then approved: a row for each, the later first
+        changes_u_bob: [
+            { i: 't1_b1', o: 10, g: REMOVED, n: 0 },
+            { i: 't1_b2', o: 20, g: REMOVED, n: 0 },
+            { i: 't1_b1', o: 30, g: APPROVED, n: 0 },
+        ],
+    }
+    const open = async search => {
+        const scrolledTo = []
+        const replaceState = vi.fn()
+        const page = await openHistory(SYNC, {}, search, () => {
+            const { window } = globalThis
+            window.location.pathname = '/src/history.html'
+            window.history = { replaceState }
+            // What's scrolled to, by its label and its words, which are its id here
+            window.HTMLElement.prototype.scrollIntoView = function () {
+                scrolledTo.push(this.textContent.match(/^(removed|approved).*?(t1_[ab]\d)/).slice(1))
+            }
+        })
+        await vi.waitFor(() => expect(page.document.querySelectorAll('.md-body')).toHaveLength(5))
+        return { ...page, scrolledTo, replaceState }
+    }
+
+    it('scrolls to its latest row, once, and forgets it for a reload', async () => {
+        const { document, storageChanged, __getSyncStorage, scrolledTo, replaceState } = await open('?u=bob&at=t1_b1')
+        expect(scrolledTo).toEqual([['approved', 't1_b1']])
+        expect(replaceState.mock.calls).toEqual([[null, '', '/src/history.html']])
+
+        // A check finds more while the page is read: the rows there stay, which
+        // the browser goes by to keep the reader's place
+        const rows = [...document.querySelectorAll('.md-body')]
+        __getSyncStorage().changes_u_alice.push({ i: 't1_a3', o: 100, g: REMOVED, n: 0 })
+        storageChanged({ changes_u_alice: { newValue: [] } }, 'sync')
+        await vi.waitFor(() => expect(document.querySelectorAll('.md-body')).toHaveLength(6))
+        expect([...document.querySelectorAll('.md-body')].slice(1)).toEqual(rows)
+        expect(rows.every(row => row.isConnected)).toBe(true)
+        expect(scrolledTo).toHaveLength(1)
+    })
+
+    it.each([
+        ['with nothing to open at', '', 0],
+        ['at the first row, which it shows', '?u=alice&at=t1_a1', 1],
+        ["at a change the page doesn't list", '?u=bob&at=t1_gone', 1],
+        ["at another account's", '?u=bob&at=t1_a2', 1],
+    ])('stays at the top %s', async (_, search, forgotten) => {
+        const { scrolledTo, replaceState } = await open(search)
+        expect(scrolledTo).toEqual([])
+        expect(replaceState).toHaveBeenCalledTimes(forgotten)
     })
 })
 

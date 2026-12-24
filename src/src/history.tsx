@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react'
 import styled from '@emotion/styled'
 import {
   getAllChanges,
@@ -22,6 +22,10 @@ import { NotificationLog } from './history-log'
 const searchParams = new URLSearchParams(window.location.search)
 const asked = searchParams.get('filter')?.split(',') ?? []
 const initialFilter = (Object.keys(KINDS) as FilterOption[]).filter(kind => asked.includes(kind))
+
+// The change to open at, from an account's row in the popup or its notification
+// (storage.ts historyUrlFor)
+const openAt = { user: searchParams.get('u'), id: searchParams.get('at') || '' }
 
 const ShowWelcomeLink = styled.button`
   background: none;
@@ -193,6 +197,17 @@ function History() {
     return sorted
   }, [changes, filter, sort])
 
+  // An item removed, then approved, has a row for each: the first is its latest
+  const openAtIndex = visible.findIndex(row => row.id === openAt.id && row.user === openAt.user)
+  const openAtRef = useRef<HTMLDivElement>(null)
+  // Once, as the page opens, and not for the first row, which the page's top
+  // shows. The address forgets it, so a reload shows what's new since.
+  useLayoutEffect(() => {
+    if (!loaded || !openAt.id) return
+    if (openAtIndex > 0) openAtRef.current?.scrollIntoView?.()
+    window.history?.replaceState(null, '', window.location.pathname)
+  }, [loaded])
+
   const showFullBanner = !bannerDismissed
   const showSlimBanner = bannerDismissed && changes.length === 0 && loaded
 
@@ -231,7 +246,14 @@ function History() {
 
       {visible.length > 0 ? (
         visible.map((row, idx) => (
-          <ChangeCard key={`${row.id}-${idx}`} row={row} onResolve={handleResolve} />
+          // Named for its change, not its place: the browser keeps the reader's
+          // place as a new one goes in above only while the rows below stay
+          <ChangeCard
+            key={`${row.user}-${row.id}-${row.action}-${row.observedUTC}`}
+            row={row}
+            onResolve={handleResolve}
+            cardRef={idx === openAtIndex ? openAtRef : undefined}
+          />
         ))
       ) : (
         <>

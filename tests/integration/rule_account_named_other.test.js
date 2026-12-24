@@ -99,6 +99,8 @@ const LOCAL = {
 }
 
 const HISTORY = 'src/history.html'
+// At the account's change
+const HISTORY_AT_MINE = `${HISTORY}?u=${ACCOUNT}&at=${MINE}`
 const FOLLOWED_ON_REVEDDIT = `https://www.reveddit.com/info?id=${FOLLOWED}&removal_status=all`
 
 // --- Reading the results ---
@@ -200,14 +202,15 @@ const clickPopupRow = async index => {
 }
 
 // History, as history_page.test.js opens it, with the welcome banner dismissed
-const openHistory = () =>
+const openHistory = (search = '', sync = SYNC, prepare = () => {}) =>
     openPage(
         () => {
-            globalThis.window.location = { search: '' }
+            globalThis.window.location = { search }
             vi.stubGlobal('localStorage', { getItem: () => '1' })
+            prepare()
             return import('../../src/src/history.tsx')
         },
-        SYNC,
+        sync,
         LOCAL,
     )
 
@@ -325,6 +328,19 @@ const rows = [
         },
     ],
     [
+        "the history page opened at the account's change goes to its row, not to the same item's among those followed",
+        async () => {
+            const both = { ...SYNC, [followed.changes]: [{ i: MINE, o: NOW - 200, g: REMOVED, n: 0 }] }
+            const scrolledTo = []
+            await openHistory(`?u=${ACCOUNT}&at=${MINE}`, both, () => {
+                globalThis.window.HTMLElement.prototype.scrollIntoView = function () {
+                    scrolledTo.push(this.querySelector('.md-body').textContent.trim())
+                }
+            })
+            await vi.waitFor(() => expect(scrolledTo).toEqual(['words of mine']))
+        },
+    ],
+    [
         'the website hears there is an account to follow in the one named other, and of none in followed items alone',
         async () => {
             const both = await openContentScript(REVEDDIT, SYNC, { extensionSaysNoSubscriptions: 'true' })
@@ -350,6 +366,7 @@ const rows = [
         "a click on the popup's row for the account marks only its items seen and clears only its notification",
         async () => {
             const page = await clickPopupRow(0)
+            expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL(HISTORY_AT_MINE) })
             await vi.waitFor(() => expect(pendingNames(page.__getLocalStorage())).toEqual([FOLLOWED_NOTIFICATION]))
             expect(unseenOf(page.__getSyncStorage())).toEqual({ account: [], followed: [FOLLOWED] })
         },
@@ -358,6 +375,7 @@ const rows = [
         "a click on the popup's row for followed items marks only theirs seen and clears only theirs",
         async () => {
             const page = await clickPopupRow(1)
+            expect(chrome.tabs.create).toHaveBeenCalledWith({ url: FOLLOWED_ON_REVEDDIT })
             await vi.waitFor(() => expect(pendingNames(page.__getLocalStorage())).toEqual([ACCOUNT]))
             expect(unseenOf(page.__getSyncStorage())).toEqual({ account: [MINE, MINE2], followed: [] })
         },
@@ -438,7 +456,9 @@ const rows = [
             const open = vi.spyOn(chrome.tabs, 'create')
             background.clickNotification(`${ACCOUNT}|1700000000000`)
             await vi.waitFor(() =>
-                expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: chrome.runtime.getURL(HISTORY) })),
+                expect(open).toHaveBeenCalledWith(
+                    expect.objectContaining({ url: chrome.runtime.getURL(HISTORY_AT_MINE) }),
+                ),
             )
             await vi.waitFor(() => expect(pendingNames(__getLocalStorage())).toEqual([FOLLOWED_NOTIFICATION]))
             expect(unseenOf(__getSyncStorage())).toEqual({ account: [], followed: [FOLLOWED] })

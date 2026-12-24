@@ -2,7 +2,9 @@ import React from 'react'
 import styled from '@emotion/styled'
 import { ActionBtn, MessageBanner } from './ui/components'
 import { tokens } from './ui/tokens'
-import { markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName } from './storage'
+import {
+  markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor,
+} from './storage'
 
 const SubRow = styled.a`
   display: flex;
@@ -180,14 +182,13 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
   totalStr?: string
   url: string
 }) {
-  const open = () => {
+  const open = async () => {
     clearPendingNotification(notificationName(thing, isUser)).catch(() => {})
-    markThingSeen(thing, isUser)
-      .then(updateBadgeUnseenCount, () => {})
-      .then(() => {
-        chrome.tabs.create({ url })
-        window.close()
-      })
+    // The page opens even when marking them seen fails
+    const unseenIDs = await markThingSeen(thing, isUser).catch((): string[] => [])
+    updateBadgeUnseenCount()
+    chrome.tabs.create({ url: isUser ? historyUrlFor(thing, unseenIDs) : url })
+    window.close()
   }
   // Followed items are kept under the thing "other", the code's word: their row
   // says what they are (12-19), apart from an account named "other"
