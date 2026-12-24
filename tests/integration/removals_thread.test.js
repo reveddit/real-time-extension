@@ -366,9 +366,11 @@ describe('a thread as kept, from a card', () => {
     it('draws the post, then each comment under its parent, removals marked, a tombstone, and the copies apart', async () => {
         await keepThread()
         const { document, text, words, link, scrolledTo } = await openView(threadAt('t1_c'))
-        await vi.waitFor(() => expect(words()).toHaveLength(7))
-        expect(document.querySelector('h1').textContent).toBe('Why did the Romans build roads?')
-        expect(document.title).toBe('Why did the Romans build roads?')
+        await vi.waitFor(() => {
+            expect(words()).toHaveLength(7)
+            expect(document.querySelector('h1').textContent).toBe('Why did the Romans build roads?')
+            expect(document.title).toBe('Why did the Romans build roads?')
+        })
         expect(text()).toContain(
             'Your copies of this thread in r/pics, as you read it, kept only in this browser. Replies are under what they answer, oldest first.',
         )

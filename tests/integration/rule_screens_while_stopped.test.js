@@ -82,16 +82,19 @@ const openPopup = async local => {
         local,
     )
     const { document } = page
-    await vi.waitFor(() => expect(document.body.textContent).toContain('mark all as seen'))
+    const warning = () =>
+        Array.from(document.querySelectorAll('div'))
+            .filter(div => div.textContent.startsWith('⚠'))
+            .at(-1)?.textContent
+    const lines = () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line))
+    // Its buttons are up before what it read from storage is: the warning, or,
+    // with none stored, the lines
+    await vi.waitFor(() => {
+        expect(document.body.textContent).toContain('mark all as seen')
+        expect(local.error_status ? warning() : lines()[0]).toBeTruthy()
+    })
     await settled()
-    return {
-        ...page,
-        warning: () =>
-            Array.from(document.querySelectorAll('div'))
-                .filter(div => div.textContent.startsWith('⚠'))
-                .at(-1)?.textContent,
-        lines: () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line)),
-    }
+    return { ...page, warning, lines }
 }
 
 // Options: each chip's words and its look, the words of the choice about new
@@ -99,7 +102,12 @@ const openPopup = async local => {
 const openOptions = async (local, sync = SYNC) => {
     const page = await openPage(() => import('../../src/src/options.tsx'), sync, local)
     const { document } = page
-    await vi.waitFor(() => expect(document.getElementById('checking')).toBeTruthy())
+    const section = () => document.getElementById('second-account').textContent
+    // The second account's section is up before the account it read from storage is
+    await vi.waitFor(() => {
+        expect(document.getElementById('checking')).toBeTruthy()
+        expect(section()).toContain(local.viewer_account?.name || 'Second account')
+    })
     await settled()
     // After its situation's words, past the styles that come inline with it
     const chip = name =>
@@ -110,7 +118,7 @@ const openOptions = async (local, sync = SYNC) => {
         chips: () => [chip('Your posts and comments').textContent, chip('Second account').textContent],
         chip,
         choice: () => chip('Your posts and comments').parentElement.nextElementSibling.textContent,
-        section: () => document.getElementById('second-account').textContent,
+        section,
     }
 }
 const USUAL = ['Checked the usual way', 'Reads the usual way']
@@ -187,7 +195,7 @@ describe('a warning, and what the screens say of the checks under it', () => {
 
 describe('while the screens are open', () => {
     it("the popup's lines go as such a warning comes, and come back as it goes", async () => {
-        const { lines, storageChanged } = await openPopup(stored('', READ_THEM))
+        const { lines, warning, storageChanged } = await openPopup(stored('', READ_THEM))
         expect(lines()).toEqual([PAGES_LINE, OLDER_LINE])
         storageChanged({ error_status: { newValue: 'needs_user' } }, 'local')
         await vi.waitFor(() => expect(lines()).toEqual([]))
@@ -195,7 +203,7 @@ describe('while the screens are open', () => {
         await vi.waitFor(() => expect(lines()).toEqual([PAGES_LINE, OLDER_LINE]))
         // One about part of the checks leaves them, until a check reads nothing
         storageChanged({ error_status: { newValue: 'viewer_unavailable' } }, 'local')
-        await settled()
+        await vi.waitFor(() => expect(warning()).toBeTruthy())
         expect(lines()).toEqual([PAGES_LINE, OLDER_LINE])
         storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
         await vi.waitFor(() => expect(lines()).toEqual([]))

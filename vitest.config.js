@@ -12,6 +12,9 @@ export default defineConfig({
         unstubGlobals: true,
         silent: true,
         setupFiles: ['tests/mocks/setup.js'],
+        // A busy Mac can take longer than vitest's 5 seconds over a page's first test,
+        // which loads the page
+        testTimeout: 30_000,
     },
     resolve: {
         alias: {

@@ -25,7 +25,12 @@ const open = async ({ options = { interval: 1 }, sync = {}, local = {}, load } =
     )
     const { document, window } = page
     const text = () => document.body.textContent.replace(/\s+/g, ' ')
-    if (options) await vi.waitFor(() => expect(text()).toContain('Reveddit Real-Time options'))
+    // The box gets the stored minutes just after it's drawn, over what a test typed sooner
+    if (options)
+        await vi.waitFor(() => {
+            expect(text()).toContain('Reveddit Real-Time options')
+            expect(document.getElementById('interval').value).toBe(String(options.interval ?? 1))
+        })
     const labelOf = name => Array.from(document.querySelectorAll('label')).find(label => label.textContent === name)
     return {
         ...page,
