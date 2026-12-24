@@ -421,6 +421,23 @@ describe("a click on an account's row", () => {
         await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
         expect(chrome.tabs.create.mock.calls).toEqual([[{ url: chrome.runtime.getURL(`src/history.html${at}`) }]])
     })
+
+    // The popup's page ends as the tab opens, and what it hadn't done yet with
+    // it: the icon kept the old number till the next check
+    it('takes them off the icon before History opens', async () => {
+        const { document, window } = await openPopup({ sync, local: { last_logged_in_user: 'alice' } })
+        const row = () => Array.from(document.querySelectorAll('a')).find(a => a.firstElementChild?.textContent === 'alice')
+        await vi.waitFor(() => expect(row()).toBeTruthy())
+        // A browser's storage never answers at once
+        const read = chrome.storage.sync.get.bind(chrome.storage.sync)
+        vi.spyOn(chrome.storage.sync, 'get').mockImplementation((keys, answer) => setTimeout(() => read(keys, answer)))
+        const icon = vi.spyOn(chrome.action, 'setBadgeText')
+        const before = []
+        chrome.tabs.create.mockImplementation(() => void before.push(...icon.mock.calls.map(([{ text }]) => text)))
+        row().click()
+        await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
+        expect(before).toEqual([''])
+    })
 })
 
 describe('the test notification', () => {

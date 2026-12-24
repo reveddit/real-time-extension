@@ -186,7 +186,8 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
     clearPendingNotification(notificationName(thing, isUser)).catch(() => {})
     // The page opens even when marking them seen fails
     const unseenIDs = await markThingSeen(thing, isUser).catch((): string[] => [])
-    updateBadgeUnseenCount()
+    // First, as the popup's page ends once the tab opens
+    await updateBadgeUnseenCount()
     chrome.tabs.create({ url: isUser ? historyUrlFor(thing, unseenIDs) : url })
     window.close()
   }

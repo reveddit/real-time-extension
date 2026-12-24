@@ -1014,21 +1014,25 @@ const badgeTitle = (total: number, warning: boolean) => {
     return total ? `${PRODUCT_NAME}: ${unseen}` : PRODUCT_NAME
 }
 
-// Every check ends here, so a warning still standing keeps its mark
-export const updateBadgeUnseenCount = () => {
-    if (inContentScript()) {
-        browser.runtime.sendMessage({ action: 'update-badge' }).catch(() => {})
-        return
-    }
-    // A failed read counts nothing, and a warning still shows
-    getSubscribedUsers_withSeenAndUnseenIDs(users => {
-        const total = Object.values(users).reduce((sum, { unseen }) => sum + unseen.length, 0)
-        chrome.storage.local.get(['error_status', NEW_BADGE], local => {
-            const warning = !!local?.error_status
-            const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])
-            actionApi().setBadgeBackgroundColor({ color })
-            actionApi().setBadgeText({ text })
-            actionApi().setTitle({ title: badgeTitle(total, warning) })
+// Every check ends here, so a warning still standing keeps its mark. Ends once
+// the icon is told, for a page about to close, whose reads would end with it.
+export const updateBadgeUnseenCount = () =>
+    new Promise<void>(resolve => {
+        if (inContentScript()) {
+            browser.runtime.sendMessage({ action: 'update-badge' }).catch(() => {})
+            resolve()
+            return
+        }
+        // A failed read counts nothing, and a warning still shows
+        getSubscribedUsers_withSeenAndUnseenIDs(users => {
+            const total = Object.values(users).reduce((sum, { unseen }) => sum + unseen.length, 0)
+            chrome.storage.local.get(['error_status', NEW_BADGE], local => {
+                const warning = !!local?.error_status
+                const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])
+                actionApi().setBadgeBackgroundColor({ color })
+                actionApi().setBadgeText({ text })
+                actionApi().setTitle({ title: badgeTitle(total, warning) })
+                resolve()
+            })
         })
     })
-}
