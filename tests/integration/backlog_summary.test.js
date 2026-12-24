@@ -25,6 +25,8 @@ function makeSyncStorage(overrides = {}) {
         },
         removed_u_alice: {},
         locked_u_alice: {},
+        // The check that found them has just ended
+        changes_u_alice: [{ i: 't3_a', o: nowSec(), g: 1 }],
         removed_other: {},
         locked_other: {},
         ...overrides,

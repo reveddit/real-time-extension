@@ -500,13 +500,16 @@ describe('updateBadgeUnseenCount', () => {
     it.each(['someuser', 'other'])('totals unseen items across an account named %s and followed items', async USER => {
         const keys = getObjectNamesForThing(USER, true)
         const other = getObjectNamesForThing('other', false)
-        __resetStorage({
-            options: {},
-            user_subscriptions: { [USER]: true },
-            other_subscriptions: {},
-            [keys.removed]: { t1_a: { u: true }, t1_b: { u: false } },
-            [other.removed]: { t1_c: { u: true } },
-        })
+        __resetStorage(
+            {
+                options: {},
+                user_subscriptions: { [USER]: true },
+                other_subscriptions: {},
+                [keys.removed]: { t1_a: { u: true }, t1_b: { u: false } },
+                [other.removed]: { t1_c: { u: true } },
+            },
+            { last_logged_in_user: USER },
+        )
         vi.stubGlobal('location', { protocol: 'chrome-extension:' })
         const badge = vi.spyOn(chrome.action, 'setBadgeText')
         updateBadgeUnseenCount()
@@ -518,7 +521,10 @@ describe('updateBadgeUnseenCount', () => {
     // until the popup next opens
     describe('the NEW mark', () => {
         const badgeWith = async (local, sync = {}) => {
-            __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {}, ...sync }, local)
+            __resetStorage(
+                { options: {}, user_subscriptions: {}, other_subscriptions: {}, ...sync },
+                { last_logged_in_user: 'someuser', ...local },
+            )
             vi.stubGlobal('location', { protocol: 'chrome-extension:' })
             const text = vi.spyOn(chrome.action, 'setBadgeText')
             const color = vi.spyOn(chrome.action, 'setBadgeBackgroundColor')
@@ -565,7 +571,7 @@ describe('updateBadgeUnseenCount', () => {
         const withUnseen = (count, local = {}) => {
             const removed = Object.fromEntries(Array.from({ length: count }, (_, i) => [`t1_${i}`, { u: true }]))
             const sync = { options: {}, user_subscriptions: { someuser: true }, other_subscriptions: {} }
-            __resetStorage({ ...sync, [keys.removed]: removed }, local)
+            __resetStorage({ ...sync, [keys.removed]: removed }, { last_logged_in_user: 'someuser', ...local })
             vi.stubGlobal('location', { protocol: 'chrome-extension:' })
             return {
                 text: vi.spyOn(chrome.action, 'setBadgeText'),

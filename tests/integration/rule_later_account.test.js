@@ -7,7 +7,9 @@
 // (storage.ts trackedThings).
 //
 // Each row below is one such place, on one install: made as u/carol, with
-// u/alice signed in since, whom nothing subscribed. A new such place gets a row.
+// u/alice signed in since, whom nothing subscribed. A new such place gets a row,
+// and one that counts what's unseen gets a row further down too, for an account
+// that hasn't been signed in for long.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -27,7 +29,7 @@ import {
     markIDsAsSeenHere,
     updateBadgeUnseenCount,
 } from '../../src/src/storage'
-import { getUnseenBacklogItemIds } from '../../src/src/monitoring'
+import { getUnseenBacklogItemIds, maybeFireBacklogSummary } from '../../src/src/monitoring'
 
 const NOW = Math.floor(Date.now() / 1000)
 const GONE = 't1_gone'
@@ -59,14 +61,25 @@ const openPopup = (sync = SYNC, signedIn = 'alice') =>
         sync,
         { ...LOCAL, last_logged_in_user: signedIn },
     )
-const openHistory = () =>
+// The accounts' rows, with their counts
+const popupRows = async (...args) => {
+    const { document } = await openPopup(...args)
+    const names = () =>
+        Array.from(document.querySelectorAll('a'))
+            .map(a => a.textContent.replace('›', ''))
+            .filter(text => /^(alice|carol|followed)\d/.test(text))
+    await vi.waitFor(() => expect(names()).toContain('followed0 / 0'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    return names()
+}
+const openHistory = (sync = SYNC) =>
     openPage(
         () => {
             globalThis.window.location = { search: '' }
             vi.stubGlobal('localStorage', { getItem: () => '1' })
             return import('../../src/src/history.tsx')
         },
-        SYNC,
+        sync,
         LOCAL,
     )
 
@@ -94,20 +107,10 @@ const rows = [
         'the popup shows its count too while another account is signed in, or none, until they are seen',
         async () => {
             const seen = { ...SYNC, removed_u_alice: { [GONE]: { ...SYNC.removed_u_alice[GONE], u: false } } }
-            const rowsOf = async (...args) => {
-                const { document } = await openPopup(...args)
-                const names = () =>
-                    Array.from(document.querySelectorAll('a'))
-                        .map(a => a.textContent.replace('›', ''))
-                        .filter(text => /^(alice|carol|followed)\d/.test(text))
-                await vi.waitFor(() => expect(names()).toContain('followed0 / 0'))
-                await new Promise(resolve => setTimeout(resolve, 20))
-                return names()
-            }
-            expect(await rowsOf(SYNC, 'carol')).toEqual(['carol0', 'alice1', 'followed0 / 0'])
-            expect(await rowsOf(SYNC, null)).toEqual(['alice1', 'followed0 / 0'])
-            expect(await rowsOf(SYNC, 'alice')).toEqual(['alice1', 'followed0 / 0'])
-            expect(await rowsOf(seen, 'carol')).toEqual(['carol0', 'followed0 / 0'])
+            expect(await popupRows(SYNC, 'carol')).toEqual(['carol0', 'alice1', 'followed0 / 0'])
+            expect(await popupRows(SYNC, null)).toEqual(['alice1', 'followed0 / 0'])
+            expect(await popupRows(SYNC, 'alice')).toEqual(['alice1', 'followed0 / 0'])
+            expect(await popupRows(seen, 'carol')).toEqual(['carol0', 'followed0 / 0'])
         },
     ],
     [
@@ -176,6 +179,59 @@ afterEach(async () => {
 describe('an account signed in after the install, on new Reddit', () => {
     it.each(rows)('%s', async (_, run) => {
         await run()
+    })
+})
+
+// Lists outlive an account's use: only the one signed in is checked, and before
+// 0.0.3.2 every one subscribed was. Counted by its lists alone, an account left
+// for years came up on the icon and in the popup as if just changed (the user,
+// 12-24). So one not signed in counts for 30 days after its last change
+// (storage.ts isCounted). Each row below is a place that counts.
+describe("an account's unseen changes count while it's signed in, and for 30 days after its last", () => {
+    const DAY = 24 * 3600
+    const changedDaysAgo = days => ({
+        ...SYNC,
+        removed_u_alice: { [GONE]: { c: NOW - 400 * DAY, u: true, p: 't3_post' } },
+        changes_u_alice: [
+            { i: 't1_before', o: NOW - 399 * DAY, g: REMOVED, n: 0 },
+            { i: GONE, o: NOW - days * DAY, g: REMOVED, n: 0 },
+        ],
+    })
+    const places = {
+        'the icon': async (sync, signedIn) => {
+            __resetStorage(sync, { ...LOCAL, last_logged_in_user: signedIn })
+            const badge = vi.spyOn(chrome.action, 'setBadgeText')
+            updateBadgeUnseenCount()
+            await vi.waitFor(() => expect(badge).toHaveBeenCalled())
+            return badge.mock.lastCall[0].text === '1'
+        },
+        "the popup's row": async (sync, signedIn) => (await popupRows(sync, signedIn)).includes('alice1'),
+        'the note of older removals': async (sync, signedIn) => {
+            __resetStorage(sync, { last_logged_in_user: signedIn, backlog_summary: { installedAt: Date.now() } })
+            const told = vi.spyOn(chrome.notifications, 'create')
+            await maybeFireBacklogSummary(sync)
+            return told.mock.calls.length === 1
+        },
+    }
+    it.each(
+        Object.keys(places).flatMap(place => [
+            [place, 'signed in', 'alice', 300, true],
+            [place, "that isn't", 'carol', 29, true],
+            [place, "that isn't", 'carol', 31, false],
+            [place, 'with nobody known to be', null, 29, true],
+            [place, 'with nobody known to be', null, 31, false],
+        ]),
+    )('%s, for an account %s (%s), %i days after: %s', async (place, _, signedIn, days, counted) => {
+        expect(await places[place](changedDaysAgo(days), signedIn)).toBe(counted)
+    })
+
+    it('stay in History after that, and go with "mark all as seen"', async () => {
+        const { document } = await openHistory(changedDaysAgo(300))
+        await vi.waitFor(() => expect(document.body.textContent).toContain('words of mine'))
+        globalThis.chrome = CHROME
+        __resetStorage(changedDaysAgo(300), { ...LOCAL, last_logged_in_user: 'carol' })
+        await markEverythingAsSeen()
+        expect(unseen(__getSyncStorage())).toBe(0)
     })
 })
 

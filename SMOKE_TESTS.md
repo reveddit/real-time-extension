@@ -33,6 +33,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] The theme button goes through all three themes, from "Match your system" first to the look the system isn't showing, its tooltip naming the one in use
 - [ ] "mark all as seen" link works
 - [ ] Badge count shows correctly (or is empty when no unseen changes)
+- [ ] Signed in as another account, the first one's unseen changes still count on the icon and give it a row in the popup, until 30 days after its last change; History lists them after that too
 - [ ] With a warning up and changes unseen (e.g. sign out of Reddit), the icon shows the count and a !, as 3!, in yellow; its tooltip names both, and the popup's warning is first, under the status line
 - [ ] "send a test notification" shows a notification, and under the link "Sent. If none shows, notifications may be off in your system's settings."; with a notify setting off, its message names the disabled type(s)
 

@@ -186,6 +186,17 @@ export const trackedThings = (storage: Record<string, any>): { thing: string; is
     return [...[...accounts].map(thing => ({ thing, isUser: true })), { thing: 'other', isUser: false }]
 }
 
+// Whether what's unseen of a thing counts: on the icon, in the popup and in the
+// note of older removals. Only the account signed in is checked, so another's
+// lists stay as they were when it last was, maybe years ago (before 0.0.3.2,
+// every one subscribed was checked). It counts for 30 days after its last
+// change, and again once it's signed in. History lists its changes either way.
+const COUNTS_FOR_S = 30 * 24 * 60 * 60
+export const isCounted = (storage: Record<string, any>, thing: string, isUser: boolean, signedIn?: string): boolean => {
+    const changes: any[] = storage[getObjectName('changes', thing, isUser)] || []
+    return !isUser || thing === signedIn || changes.some(change => change.o > Date.now() / 1000 - COUNTS_FOR_S)
+}
+
 // The user's items monitoring's last pass saw in the logged-out view,
 // { ids, t } in local storage (bridge.ts reads it)
 export const getPublicLiveKey = (user: string): string => getObjectName('public_live', user, true)
@@ -609,22 +620,28 @@ export const initStorage = (callback: () => void) => {
     })
 }
 
+// Every account and followed items, each with its ids, unseen only where they
+// count (isCounted)
 export const getSubscribedUsers_withSeenAndUnseenIDs = (
     callback: (users_withIDs: Record<string, any>, storage: Record<string, any>) => void,
 ) => {
-    chrome.storage.sync.get(undefined as any, storage => {
-        // Defensive check: ensure storage has required properties
-        if (!storage || !storage.user_subscriptions) {
-            storage = storage || {}
-            storage.user_subscriptions = storage.user_subscriptions || {}
-            storage.other_subscriptions = storage.other_subscriptions || {}
-            storage.options = storage.options || { removal_status: { track: true }, lock_status: { track: true } }
-        }
-        const users_withIDs: Record<string, any> = {}
-        trackedThings(storage).forEach(({ thing, isUser }) => {
-            users_withIDs[notificationName(thing, isUser)] = getIDs_thing(thing, isUser, storage)
+    chrome.storage.local.get(['last_logged_in_user'], local => {
+        chrome.storage.sync.get(undefined as any, storage => {
+            // Defensive check: ensure storage has required properties
+            if (!storage || !storage.user_subscriptions) {
+                storage = storage || {}
+                storage.user_subscriptions = storage.user_subscriptions || {}
+                storage.other_subscriptions = storage.other_subscriptions || {}
+                storage.options = storage.options || { removal_status: { track: true }, lock_status: { track: true } }
+            }
+            const users_withIDs: Record<string, any> = {}
+            trackedThings(storage).forEach(({ thing, isUser }) => {
+                const ids = getIDs_thing(thing, isUser, storage)
+                const counted = isCounted(storage, thing, isUser, local?.last_logged_in_user as string)
+                users_withIDs[notificationName(thing, isUser)] = counted ? ids : { ...ids, unseen: [] }
+            })
+            callback(users_withIDs, storage)
         })
-        callback(users_withIDs, storage)
     })
 }
 

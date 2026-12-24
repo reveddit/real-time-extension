@@ -45,6 +45,7 @@ import {
     getCollapseStatus,
     getObjectNamesForThing,
     trackedThings,
+    isCounted,
     getOldestDateKey,
     notificationName,
     getRateLimitBackoffRemainingMs,
@@ -1686,13 +1687,15 @@ function markChanges(
 }
 
 // Ids that the backlog notifications may announce — a type counts only when
-// its notify setting (and track) is on; see getNotifyFlags in storage.
-export const getUnseenBacklogItemIds = (storage: Record<string, any>): string[] => {
+// its notify setting (and track) is on; see getNotifyFlags in storage. An
+// account counts here as it does on the icon.
+export const getUnseenBacklogItemIds = (storage: Record<string, any>, signedIn?: string): string[] => {
     const now = Math.floor(Date.now() / 1000)
     const { removal: notifyRemoval, lock: notifyLock } = getNotifyFlags(storage.options || {})
 
     const ids: string[] = []
     for (const { thing, isUser } of trackedThings(storage)) {
+        if (!isCounted(storage, thing, isUser, signedIn)) continue
         const keys = getObjectNamesForThing(thing, isUser)
         const typesToCount: string[] = []
         if (notifyRemoval) typesToCount.push(keys['removed'])
@@ -1742,7 +1745,8 @@ export const maybeFireBacklogSummary = async (storage: Record<string, any>): Pro
     // Not what a notification of its own told of: a change to an older item
     // after its first look (markChanges), or a recent one that has aged since
     const told = new Set((await getNotificationLog()).flatMap(entry => entry.itemIds || []))
-    const unseenBacklogIds = getUnseenBacklogItemIds(storage).filter(id => !told.has(id))
+    const { last_logged_in_user: signedIn } = await browser.storage.local.get({ last_logged_in_user: '' })
+    const unseenBacklogIds = getUnseenBacklogItemIds(storage, signedIn as string).filter(id => !told.has(id))
 
     if (!state.initialBacklogNotified) {
         if (unseenBacklogIds.length === 0) return

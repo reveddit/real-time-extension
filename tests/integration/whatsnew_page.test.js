@@ -303,7 +303,7 @@ describe("the What's new page's pictures", () => {
                 other_subscriptions: {},
                 [getObjectNamesForThing('plum_lantern', true).removed]: unseen,
             },
-            { error_status: 'needs_user' },
+            { error_status: 'needs_user', last_logged_in_user: 'plum_lantern' },
         )
         vi.stubGlobal('location', { protocol: 'chrome-extension:' })
         updateBadgeUnseenCount()
