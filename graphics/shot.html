@@ -1,0 +1,204 @@
+<!doctype html>
+<!-- A store screenshot, 1280x800: scripts/store-screenshots.mjs puts in its
+     words and the picture of one of the extension's pages. The name in the
+     water is the promo tiles' (tile-440x280.svg). -->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Store screenshot</title>
+        <style>
+            @font-face {
+                font-family: Inter;
+                src: url(inter.woff2);
+                font-weight: 400 700;
+            }
+            * {
+                box-sizing: border-box;
+                margin: 0;
+            }
+            body {
+                height: 800px;
+                overflow: hidden;
+                background: #2f8bd8;
+                color: #fff;
+                font-family: Inter;
+                -webkit-font-smoothing: antialiased;
+            }
+            body > * {
+                position: absolute;
+            }
+            .sea {
+                inset: 0;
+            }
+            .words {
+                left: 56px;
+                top: 72px;
+                width: 440px;
+            }
+            h1 {
+                font-size: 58px;
+                line-height: 1.08;
+                letter-spacing: -0.022em;
+            }
+            p {
+                margin-top: 22px;
+                font-size: 26px;
+                font-weight: 600;
+                line-height: 1.38;
+                text-wrap: balance;
+            }
+            .page,
+            .browser,
+            .notice {
+                border-radius: 18px;
+                background: #fff;
+                box-shadow: 0 16px 48px rgb(7 28 48 / 0.28);
+            }
+            .page {
+                left: 532px;
+                top: 56px;
+                width: 700px;
+                height: 800px;
+                padding-top: 26px;
+                overflow: hidden;
+            }
+            .page img {
+                display: block;
+                width: 100%;
+            }
+
+            /* The options page, at its own size: it's wider, for its menu */
+            .options .words {
+                width: 372px;
+            }
+            .options .page {
+                left: 464px;
+                width: 768px;
+            }
+
+            /* The popup, under the extension's icon in a browser's toolbar */
+            body:not(.popup) :is(.browser, .notice) {
+                display: none;
+            }
+            .popup .page {
+                left: 562px;
+                top: 162px;
+                width: 640px;
+                height: auto;
+                padding: 0;
+            }
+            .browser {
+                left: 532px;
+                top: 56px;
+                right: -20px;
+                height: 800px;
+                background: #e4f0fa;
+            }
+            .toolbar {
+                display: flex;
+                align-items: center;
+                gap: 22px;
+                height: 92px;
+                padding: 0 52px 0 30px;
+                border-radius: 18px 18px 0 0;
+                background: #fff;
+            }
+            .address {
+                flex: 1;
+                height: 54px;
+                border-radius: 27px;
+                background: #e9eff4;
+            }
+            /* Chrome's sizes, 2.5 times over: a 16px icon in 28px, its count 12px */
+            .icon {
+                position: relative;
+                width: 70px;
+                height: 70px;
+            }
+            .icon img {
+                position: absolute;
+                inset: 15px;
+                width: 40px;
+            }
+            .count {
+                position: absolute;
+                right: 0;
+                bottom: 0;
+                min-width: 30px;
+                padding: 0 6px;
+                border-radius: 5px;
+                outline: 2.5px solid #fff;
+                font-size: 23px;
+                font-weight: 600;
+                line-height: 30px;
+                text-align: center;
+            }
+            .notice {
+                display: flex;
+                align-items: center;
+                gap: 22px;
+                left: 562px;
+                top: 632px;
+                width: 640px;
+                padding: 20px 26px;
+                color: #1a1a1b;
+                font-size: 24px;
+                line-height: 1.38;
+                text-wrap: balance;
+            }
+            .notice img {
+                width: 72px;
+            }
+            .notice b {
+                display: block;
+            }
+        </style>
+    </head>
+    <body>
+        <svg class="sea" width="1280" height="800" font-family="Inter" font-weight="700">
+            <defs>
+                <g id="name">
+                    <path
+                        d="M38 99.16H51.22V400H38ZM51.22 111.01C55.36 102.47 62.8 98.06 72.72 98.06V120.65L60.32 119.83C54.26 122.03 51.22 127.26 51.22 134.98Z"
+                    />
+                    <circle cx="72.72" cy="112.66" r="14.6" />
+                    <text x="88.35" y="146" font-size="85.8">eveddit</text>
+                </g>
+                <clipPath id="water">
+                    <path
+                        d="M-68 132c61.2-12.15 108.8-12.15 170 0s108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0V400H-68Z"
+                    />
+                </clipPath>
+            </defs>
+            <g transform="translate(18 496)">
+                <use href="#name" fill="#fff" />
+                <circle fill="#071c30" cx="74.37" cy="112.66" r="6.89" />
+                <g clip-path="url(#water)">
+                    <path fill="#0f5aa9" d="M-68 0H1300V400H-68Z" />
+                    <use href="#name" fill="#79bdf0" />
+                </g>
+                <text x="88.35" y="210" font-size="48" fill="#fff">real-time</text>
+            </g>
+        </svg>
+        <div class="words">
+            <h1></h1>
+            <p></p>
+        </div>
+        <div class="browser">
+            <div class="toolbar">
+                <span class="address"></span>
+                <span class="icon"><img src="../src/icons/32.svg" alt="" /><span class="count"></span></span>
+                <svg width="8" height="36" fill="#5b6b7a">
+                    <circle cx="4" cy="4" r="3.6" />
+                    <circle cx="4" cy="18" r="3.6" />
+                    <circle cx="4" cy="32" r="3.6" />
+                </svg>
+            </div>
+        </div>
+        <div class="page"><img alt="" /></div>
+        <div class="notice">
+            <img src="../src/icons/icon.svg" alt="" />
+            <div><b>reveddit real-time</b><span></span></div>
+        </div>
+    </body>
+</html>

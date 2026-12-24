@@ -67,6 +67,7 @@
     "format": "prettier --write 'src/**/*.{js,ts,html,css}'",
     "format:check": "prettier --check 'src/**/*.{js,ts,html,css}'",
     "icons": "node scripts/make-icons.mjs",
+    "screenshots": "node scripts/store-screenshots.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

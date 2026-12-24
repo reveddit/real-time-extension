@@ -64,7 +64,11 @@ To run one monitoring check in that Firefox and read the diagnostic log it wrote
 
 ## Dev: Icons and store pictures
 
-`yarn icons` draws the extension's icons (`src/icons/*.png`) from the SVGs beside them, and the stores' logo and promo tiles (`graphics/logo-300.png`, `graphics/tile-*.png`). Run it after a change to one of those SVGs. The stores keep the pictures on their pages apart from the packages, so a publish puts the ones `shared.json` names there (see [Publishing](#publishing)).
+`yarn icons` draws the extension's icons (`src/icons/*.png`) from the SVGs beside them, and the stores' logo and promo tiles (`graphics/logo-300.png`, `graphics/tile-*.png`). Run it after a change to one of those SVGs.
+
+`yarn screenshots` takes the stores' screenshots (`graphics/shot-*.png`) from the extension's own pages, with made-up accounts and comments, and sets each beside its headline in `graphics/shot.html`. Run it after a change to a page they show. Their headlines are in `scripts/store-screenshots.mjs`.
+
+The stores keep the pictures on their pages apart from the packages, so a publish puts the ones `shared.json` names there (see [Publishing](#publishing)).
 
 ## Dev: Code quality
 

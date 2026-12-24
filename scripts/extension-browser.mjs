@@ -1,5 +1,6 @@
 // Chromium with the extension in it, for the scripts that take pictures of its
-// pages, as the What's new page's (whatsnew-pictures.mjs).
+// pages: the What's new page's (whatsnew-pictures.mjs) and the stores'
+// (store-screenshots.mjs).
 //
 // The clock and what the pages say of the last check are set here, so the same
 // code gives the same pictures on the same Mac (its font draws the words).
