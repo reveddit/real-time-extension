@@ -354,13 +354,15 @@ describe('saving what a new reddit thread shows', () => {
     })
 
     it('reads a 5,000-comment thread in slices of about 10 ms, keeping its cap', async () => {
-        // An idle callback that has plenty of time, and how long each slice took
+        // An idle callback that has plenty of time, and the processor's time each slice
+        // took: by the clock, a busy Mac's pause in the middle of one would count too
         const slices = []
+        const worked = () => Object.values(process.threadCpuUsage()).reduce((sum, us) => sum + us / 1000, 0)
         vi.stubGlobal('requestIdleCallback', task =>
             setTimeout(() => {
-                const start = performance.now()
+                const start = worked()
                 task({ timeRemaining: () => 50, didTimeout: false })
-                slices.push(performance.now() - start)
+                slices.push(worked() - start)
             }, 0),
         )
         const many = Array.from({ length: 5000 }, (_, i) =>
