@@ -1,10 +1,13 @@
 // E2E tests: the What's new page, which a release's card in the popup links to.
 // What takes a real browser: its pictures come with the build, the one shown is
-// in the page's own look and fits the window, and turning copies on moves nothing.
-// Its words are in tests/integration/whatsnew_page.test.js.
+// in the page's own look and fits the window, turning copies on moves nothing, and
+// the popup's link brings the releases since the last look. Its words are in
+// tests/integration/whatsnew_page.test.js.
 // Prerequisites: run `yarn build-chrome-dev` before running these tests.
 
+import fs from 'fs'
 import { test, expect } from './fixtures.js'
+import { parseReleaseHistory } from '../../release-history.js'
 
 const WIDE = { width: 1280, height: 900 }
 const NARROW = { width: 400, height: 900 }
@@ -41,6 +44,38 @@ test.describe("What's new page", () => {
         // Options in a wide window and a narrow one, and the popup, each light and dark
         expect(named).toHaveLength(6)
         for (const picture of named) expect(picture).toEqual({ file: picture.file, there: true, scale: [2, 2] })
+    })
+
+    test('has the releases since they last looked, from the popup, and the same when loaded again', async ({
+        context,
+        worker,
+        openPage,
+    }) => {
+        const [installed, missed, seen] = parseReleaseHistory(fs.readFileSync('STORE_DESCRIPTION.txt', 'utf8')).map(
+            release => release.version,
+        )
+        const lastLooked = () =>
+            worker.evaluate(() => chrome.storage.local.get('dismissed_release_version').then(Object.values))
+        await worker.evaluate(
+            seen => chrome.storage.local.set({ dismissed_release_version: seen, dismissed_archive_invite: true }),
+            seen,
+        )
+        const popup = await openPage('popup.html')
+        await expect(popup.getByText(`v${installed} released`)).toBeVisible()
+        const opened = context.waitForEvent('page')
+        await popup.getByRole('link', { name: "See what's new since you last looked" }).click()
+        const page = await opened
+        // With its notes alone, or told of in full
+        const told = version => page.getByText(new RegExp(`^(New in )?version ${version.replaceAll('.', '\\.')}$`, 'i'))
+        for (const again of [false, true]) {
+            if (again) await page.reload()
+            await expect(told(installed)).toBeVisible()
+            await expect(told(missed)).toBeVisible()
+            await expect(told(seen)).toHaveCount(0)
+            await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
+            // That was a look, so the popup's card is done
+            await expect.poll(lastLooked).toEqual([installed])
+        }
     })
 
     test("shows the pictures in the extension's own theme, whatever the system's", async ({ worker, openPage }) => {

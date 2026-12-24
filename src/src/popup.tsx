@@ -29,7 +29,17 @@ import {
   VIEWER_PAGES_KEY,
 } from './own-pages-pace'
 import { setCurrentStateForId } from './monitoring'
-import { fetchNews, getUnreadMessages, getPendingUpdate, markNewsRead, NewsMessage, PendingUpdate } from './news'
+import {
+  fetchNews,
+  getUnreadMessages,
+  getPendingUpdate,
+  getSeenRelease,
+  LatestRelease,
+  markNewsRead,
+  markReleaseSeen,
+  NewsMessage,
+  PendingUpdate,
+} from './news'
 import { VIEWER_KEY } from './viewer'
 import { haveChecksStopped, WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
@@ -60,7 +70,7 @@ import {
   watchedOf,
 } from './archive-messages'
 
-declare const __LATEST_RELEASE__: { version: string; description: string } | null
+declare const __LATEST_RELEASE__: LatestRelease | null
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const runtimeAny = chrome.runtime as any
@@ -323,7 +333,7 @@ function Popup() {
   const [testSent, setTestSent] = useState(false)
   // undefined until the popup knows, so the invite knows where it goes (archiveRelease)
   const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
-  const [closedRelease, setClosedRelease] = useState<string>()
+  const [seenRelease, setSeenRelease] = useState<string>()
 
   const loadData = useCallback(() => {
     setUserData(null)
@@ -460,9 +470,9 @@ function Popup() {
 
   useEffect(() => {
     if (__LATEST_RELEASE__) {
-      chrome.storage.local.get(['dismissed_release_version'], result => {
-        setClosedRelease(result?.dismissed_release_version)
-        setShowRelease(result?.dismissed_release_version !== __LATEST_RELEASE__!.version)
+      getSeenRelease().then(seen => {
+        setSeenRelease(seen)
+        setShowRelease(seen !== __LATEST_RELEASE__!.version)
       })
     }
     // The icon's NEW led here, to the release card
@@ -475,14 +485,12 @@ function Popup() {
     setThemeMode(next)
   }
 
-  const markReleaseSeen = () => {
-    if (__LATEST_RELEASE__) {
-      chrome.storage.local.set({ dismissed_release_version: __LATEST_RELEASE__.version })
-    }
+  const handleReleaseSeen = () => {
+    if (__LATEST_RELEASE__) markReleaseSeen(__LATEST_RELEASE__.version)
   }
   const handleDismissRelease = () => {
     setShowRelease(false)
-    markReleaseSeen()
+    handleReleaseSeen()
   }
 
   const [invite, setInvite] = useArchiveInvite()
@@ -797,10 +805,10 @@ function Popup() {
             state={invite}
             setState={setInvite}
             release={archiveRelease}
-            onRelease={answer => (answer === 'dismissed' ? handleDismissRelease() : markReleaseSeen())}
+            onRelease={answer => (answer === 'dismissed' ? handleDismissRelease() : handleReleaseSeen())}
           />
         ) : (
-          <ReleaseNotice release={__LATEST_RELEASE__} closed={closedRelease} onDismiss={handleDismissRelease} />
+          <ReleaseNotice release={__LATEST_RELEASE__} seen={seenRelease} onDismiss={handleDismissRelease} />
         ))}
 
       {newsMessage && <NewsBanner message={newsMessage} onDismiss={handleDismissNews} />}

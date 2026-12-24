@@ -232,22 +232,50 @@ export const compareVersions = (a: string, b: string): number => {
     return 0
 }
 
-// The release the What's new page (whatsnew.tsx) tells of. Set it to a
+// The release the What's new page (whatsnew.tsx) tells of in full. Set it to a
 // release's version when the page is rewritten for that release.
 export const WHATS_NEW_RELEASE = '0.0.6.3'
 
-// Releases after it whose cards link to that page too, for people who haven't
-// closed its own card: those that came so soon after it that many never saw that
-// card (the user, 12-23 and 12-24). Any other later release's card would lead to
-// an old page. Empty it when the page is rewritten.
-export const WHATS_NEW_ALSO_FROM: string[] = ['0.0.6.4', '0.0.6.5']
+// The release a person last looked at: the last whose card they closed in the
+// popup, or the one they had when they opened the What's new page. Its card is
+// gone, and that page lists every release since (the user, 12-24).
+const SEEN_RELEASE_KEY = 'dismissed_release_version'
+export const markReleaseSeen = (version: string): Promise<void> =>
+    writeLocal({ [SEEN_RELEASE_KEY]: version }).catch(() => {})
+export const getSeenRelease = async (): Promise<string | undefined> => {
+    const seen = (await readLocal(SEEN_RELEASE_KEY))[SEEN_RELEASE_KEY]
+    return isValidVersion(seen) ? seen : undefined
+}
 
-// Whether a release's card in the popup links to the What's new page. closed is
-// the release whose card the person closed last (dismissed_release_version).
-export const linksWhatsNew = (version: string, closed?: unknown): boolean =>
-    compareVersions(version, WHATS_NEW_RELEASE) === 0 ||
-    (WHATS_NEW_ALSO_FROM.includes(version) &&
-        !(isValidVersion(closed) && compareVersions(closed, WHATS_NEW_RELEASE) >= 0))
+// Whether a release is new to someone who last looked at seen. To someone who
+// never looked at one, those from the page's own release on are.
+export const isNewSince = (version: string, seen?: string): boolean =>
+    seen ? compareVersions(version, seen) > 0 : compareVersions(version, WHATS_NEW_RELEASE) >= 0
+
+// The installed release, as the build puts it in for the popup's card, with the
+// one before it
+export interface LatestRelease {
+    version: string
+    description: string
+    previous?: string
+}
+
+// Whether that card links to the What's new page: only when the page has more
+// than the card says, so a small release's card never leads to an old page
+export const linksWhatsNew = ({ version, previous }: LatestRelease, seen?: string): boolean =>
+    version === WHATS_NEW_RELEASE || (!!previous && isNewSince(previous, seen))
+
+// The page's address for someone who last looked at seen. It says so, as opening
+// the page is a look, and the page has to show the same when it's loaded again.
+export const whatsNewUrl = (seen?: string): string =>
+    chrome.runtime.getURL(`src/whatsnew.html${seen ? `?since=${seen}` : ''}`)
+
+// What such an address says of that. Nothing is new since the installed release,
+// so one that names it says nothing.
+export const seenInUrl = (search: string, installed: string): string | undefined => {
+    const seen = new URLSearchParams(search).get('since')
+    return isValidVersion(seen) && isNewSince(installed, seen) ? seen : undefined
+}
 
 // The last release announced by NEW on the toolbar icon, which stays until the
 // popup next opens. Chosen release by release, only with the user's yes

@@ -7,7 +7,7 @@ import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
 import { LOGIN_WALL_INFO_URL, releaseUrl } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
-import { NewsMessage, linksWhatsNew, WHATS_NEW_RELEASE } from './news'
+import { NewsMessage, LatestRelease, linksWhatsNew, whatsNewUrl } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 import {
@@ -224,14 +224,14 @@ export function ArchiveInvite({
   )
 }
 
-// closed: the release whose card was closed last, if any
+// seen: the release they last looked at, if any (news.ts getSeenRelease)
 export function ReleaseNotice({
   release,
-  closed,
+  seen,
   onDismiss,
 }: {
-  release: { version: string; description: string }
-  closed?: string
+  release: LatestRelease
+  seen?: string
   onDismiss: () => void
 }) {
   return (
@@ -242,12 +242,11 @@ export function ReleaseNotice({
       <h4>v{release.version} released</h4>
       <div className="md-body">
         {release.description}
-        {/* The What's new page is reached from here alone: no tab opens on update.
-            Under a later release's name, the link says which release it's about. */}
-        {linksWhatsNew(release.version, closed) && (
+        {/* The What's new page is reached from here alone: no tab opens on update */}
+        {linksWhatsNew(release, seen) && (
           <div className="whats-new">
-            <a href={chrome.runtime.getURL('src/whatsnew.html')} target="_blank" rel="noopener noreferrer">
-              See what&apos;s new{release.version === WHATS_NEW_RELEASE ? '' : ` in v${WHATS_NEW_RELEASE}`} →
+            <a href={whatsNewUrl(seen)} target="_blank" rel="noopener noreferrer">
+              See what&apos;s new{seen ? ' since you last looked' : ''} →
             </a>
           </div>
         )}

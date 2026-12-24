@@ -8,21 +8,21 @@ import ExtReloader from 'webpack-ext-reloader'
 import AfterEmitPlugin from './AfterEmitPlugin.js'
 import { parseReleaseHistory } from './release-history.js'
 
-// Every release in the file, for the news page; the popup's "released" card
-// shows the manifest's own
+// Every release in the file, for the news page and the What's new page; the popup's
+// "released" card shows the manifest's own, and asks whether the one before it was seen
 const releaseHistory = parseReleaseHistory(fs.readFileSync(path.join(__dirname, 'STORE_DESCRIPTION.txt'), 'utf8'))
 const latestRelease = (() => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'src', 'manifest.json'), 'utf8'))
   const manifestVersion = manifest.version
 
-  const release = releaseHistory.find(r => r.version === manifestVersion)
-  if (!release) {
+  const at = releaseHistory.findIndex(r => r.version === manifestVersion)
+  if (at === -1) {
     throw new Error(
       `STORE_DESCRIPTION.txt has no changelog entry for manifest version ${manifestVersion}. ` +
       `Add an entry before building.`
     )
   }
-  return { version: manifestVersion, description: release.notes[0] || '' }
+  return { version: manifestVersion, description: releaseHistory[at].notes[0] || '', previous: releaseHistory[at + 1]?.version }
 })()
 
 const mode = process.env.NODE_ENV

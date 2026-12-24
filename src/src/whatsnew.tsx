@@ -1,10 +1,10 @@
-// The page that the popup's card for one release links to, the release news.ts
-// names in WHATS_NEW_RELEASE (no tab opens on update). The cards of those in
-// WHATS_NEW_ALSO_FROM do too, until that release's own card is closed. For
-// 0.0.6.3 it shows the new options page, says what else is new, and near the end
-// offers private copies of what's read to people who haven't turned them on (the
-// user's ask). Earlier versions' notes are on the news page's version history,
-// not here.
+// The What's new page: every release since the one a person last looked at (the
+// user, 12-24). The popup's card for a release links here while there's more to
+// see than the card says (news.ts linksWhatsNew), and no tab opens on update. Each
+// release has its note, and one is told of in full, news.ts's WHATS_NEW_RELEASE:
+// for 0.0.6.3 that shows the new options page and says what else is new. Near the
+// end the page offers private copies of what's read to people who haven't turned
+// them on (the user's ask). The news page's version history has every release.
 import { useState } from 'react'
 import styled from '@emotion/styled'
 import { mountPage } from './ui/global'
@@ -13,9 +13,15 @@ import { useArchiveOn } from './archive-on'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 import { goToOptions, PRODUCT_NAME } from './common'
 import { inIncognitoContext } from './viewer'
-import { WHATS_NEW_RELEASE } from './news'
+import { WHATS_NEW_RELEASE, compareVersions, isNewSince, markReleaseSeen, seenInUrl } from './news'
 import { Card, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
+
+// The release they last looked at, as the card's link says. Opening this page is
+// a look at the installed one, so its card in the popup is done.
+const INSTALLED = chrome.runtime.getManifest().version
+const SEEN = seenInUrl(window.location.search, INSTALLED)
+markReleaseSeen(INSTALLED)
 
 // Up to this width the options page is pictured as a narrow window shows it, so
 // its words stay readable, and what else is new is in one column
@@ -49,6 +55,9 @@ const Title = styled.h1`
   line-height: 1.25;
   text-wrap: balance;
   margin: 0 0 ${tokens.space.md} 0;
+  h2& {
+    font-size: 26px;
+  }
 `
 
 const Lead = styled.p`
@@ -177,6 +186,16 @@ const Item = styled(Card)`
     margin: 0 ${tokens.space.lg} ${tokens.space.lg};
     line-height: 1.55;
     color: var(--text-secondary);
+  }
+`
+
+// Releases with their notes alone. The notes start in lowercase, as the popup's
+// card has them.
+const Notes = styled(Items)`
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  margin: 20px 0 40px;
+  & p::first-letter {
+    text-transform: uppercase;
   }
 `
 
@@ -331,13 +350,28 @@ function CopiesOffer({ on }: { on: boolean }) {
   )
 }
 
-function WhatsNew() {
-  const copiesOn = useArchiveOn()
+function Releases({ releases }: { releases: typeof __RELEASE_HISTORY__ }) {
   return (
-    <Page>
+    <Notes>
+      {releases.map(({ version, notes }) => (
+        <Item key={version}>
+          <h3>Version {version}</h3>
+          {notes.map(note => (
+            <p key={note}>{note}</p>
+          ))}
+        </Item>
+      ))}
+    </Notes>
+  )
+}
+
+// WHATS_NEW_RELEASE. Its title is the page's, unless newer releases come first.
+function InFull({ title }: { title: 'h1' | 'h2' }) {
+  return (
+    <>
       <Hero>
         <Kicker>New in version {WHATS_NEW_RELEASE}</Kicker>
-        <Title>Options now has a page of its own</Title>
+        <Title as={title}>Options now has a page of its own</Title>
         <Lead>
           It opens in a tab, with your settings in groups and a sidebar to jump between them. Each change saves at once.
         </Lead>
@@ -408,6 +442,36 @@ function WhatsNew() {
           </p>
         </Item>
       </Items>
+    </>
+  )
+}
+
+function WhatsNew() {
+  const copiesOn = useArchiveOn()
+  const isNew = isNewSince(WHATS_NEW_RELEASE, SEEN)
+  // The other releases new to them, newest first: those after that one, then those before it
+  const newerBy = (sign: number) =>
+    __RELEASE_HISTORY__.filter(
+      ({ version }) => isNewSince(version, SEEN) && Math.sign(compareVersions(version, WHATS_NEW_RELEASE)) === sign,
+    )
+  const [later, earlier] = [newerBy(1), newerBy(-1)]
+  return (
+    <Page>
+      {later.length > 0 && (
+        <>
+          <Hero>
+            <Title>What&apos;s new{SEEN ? ' since you last looked' : ''}</Title>
+          </Hero>
+          <Releases releases={later} />
+        </>
+      )}
+      {isNew && <InFull title={later.length ? 'h2' : 'h1'} />}
+      {earlier.length > 0 && (
+        <>
+          <Heading>Also since you last looked</Heading>
+          <Releases releases={earlier} />
+        </>
+      )}
 
       {/* Once it's known whether copies are on, so the foot never moves */}
       {copiesOn !== null && (

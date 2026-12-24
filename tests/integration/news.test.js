@@ -6,7 +6,6 @@ import {
     MECHANISM_PUBLIC_COOKIES,
     compareVersions,
     WHATS_NEW_RELEASE,
-    WHATS_NEW_ALSO_FROM,
     linksWhatsNew,
     NEW_BADGE_RELEASE,
     bringsNewBadge,
@@ -95,25 +94,34 @@ describe('the release NEW announces', () => {
     })
 })
 
-describe("the What's new page's release", () => {
-    it("is linked from its own release's card", () => {
-        expect(linksWhatsNew(WHATS_NEW_RELEASE)).toBe(true)
-        expect(linksWhatsNew(WHATS_NEW_RELEASE, BEFORE)).toBe(true)
+// Only when the page has more than the card says: its own release in full, or
+// one before the installed release that's new to them too (the user, 12-24)
+describe("the link from a release's card to the What's new page", () => {
+    const next = nextAfter(WHATS_NEW_RELEASE)
+    const last = nextAfter(next)
+
+    it('is on the card of the release the page tells of in full', () => {
+        const release = { version: WHATS_NEW_RELEASE, previous: BEFORE }
+        expect(linksWhatsNew(release)).toBe(true)
+        expect(linksWhatsNew(release, BEFORE)).toBe(true)
     })
 
-    // They came within days of 0.0.6.3, whose card many hadn't seen (the user, 12-23 and 12-24)
-    it.each(WHATS_NEW_ALSO_FROM)("is linked from v%s's card too, until its own card has been closed", version => {
-        expect(linksWhatsNew(version)).toBe(true)
-        expect(linksWhatsNew(version, BEFORE)).toBe(true)
-        expect(linksWhatsNew(version, 42)).toBe(true)
-        expect(linksWhatsNew(version, WHATS_NEW_RELEASE)).toBe(false)
-        expect(linksWhatsNew(version, version)).toBe(false)
+    it("is on a later release's card when the release before it is new to them too", () => {
+        for (const seen of [undefined, BEFORE])
+            expect(linksWhatsNew({ version: next, previous: WHATS_NEW_RELEASE }, seen)).toBe(true)
+        for (const seen of [undefined, BEFORE, WHATS_NEW_RELEASE])
+            expect(linksWhatsNew({ version: last, previous: next }, seen)).toBe(true)
     })
 
-    // A later release's card would lead to an old page
-    it("isn't linked from any other release's card", () => {
-        expect(linksWhatsNew(nextAfter(WHATS_NEW_ALSO_FROM.at(-1) || WHATS_NEW_RELEASE))).toBe(false)
-        expect(linksWhatsNew(BEFORE)).toBe(false)
+    it("isn't there when the card has said all that's new to them", () => {
+        expect(linksWhatsNew({ version: next, previous: WHATS_NEW_RELEASE }, WHATS_NEW_RELEASE)).toBe(false)
+        expect(linksWhatsNew({ version: last, previous: next }, next)).toBe(false)
+    })
+
+    // To someone who never closed a card, what came before the page's release isn't news
+    it("isn't on the card of a release from before the page's", () => {
+        expect(linksWhatsNew({ version: BEFORE, previous: '0.0.5.98' })).toBe(false)
+        expect(linksWhatsNew({ version: BEFORE })).toBe(false)
     })
 })
 

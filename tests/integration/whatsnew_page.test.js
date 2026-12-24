@@ -1,8 +1,8 @@
 // The What's new page that a release's card in the popup links to, as a person
-// sees it: the real whatsnew.tsx over a fake DOM. For 0.0.6.3 it shows the new
-// options page, says what else is new, and offers private copies to people who
-// haven't turned them on. What needs a real browser, such as which picture
-// shows, is in tests/e2e/whatsnew.test.js.
+// sees it: the real whatsnew.tsx over a fake DOM. It lists each release since the
+// one they last looked at, tells of 0.0.6.3 in full, with the new options page, and
+// offers private copies to people who haven't turned them on. What needs a real
+// browser, such as which picture shows, is in tests/e2e/whatsnew.test.js.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -11,12 +11,25 @@ import fs from 'fs'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { openPage } from '../mocks/extension-page.js'
 
-const openWhatsNew = async ({ local = {}, incognito = false, version = '0.0.6.3' } = {}) => {
+const HISTORY = [
+    { version: '0.0.6.6', notes: ['words of the last'] },
+    { version: '0.0.6.5', notes: ['words of the third', 'more of its words'] },
+    { version: '0.0.6.4', notes: ['words of the second'] },
+    { version: '0.0.6.3', notes: ['words of the one told of in full'] },
+    { version: '0.0.6.2', notes: ['words of the one before'] },
+    { version: '0.0.6.1', notes: ['words of the first'] },
+].map(release => ({ date: '2026/12/24', ...release }))
+
+// version: the release installed. since: the one they last looked at, as the
+// popup's link says it.
+const openWhatsNew = async ({ local = {}, incognito = false, version = '0.0.6.3', since } = {}) => {
     const page = await openPage(
         () => {
             chrome.runtime.getManifest = () => ({ version })
             chrome.runtime.openOptionsPage = vi.fn()
             chrome.extension = { ...chrome.extension, inIncognitoContext: incognito }
+            vi.stubGlobal('location', { protocol: 'chrome-extension:', search: since ? `?since=${since}` : '' })
+            vi.stubGlobal('__RELEASE_HISTORY__', HISTORY.slice(HISTORY.findIndex(r => r.version === version)))
             return import('../../src/src/whatsnew.tsx')
         },
         {},
@@ -49,12 +62,6 @@ describe("the What's new page", () => {
         expect(first.textContent).toBe('Open Options')
         first.click()
         expect(chrome.runtime.openOptionsPage).toHaveBeenCalledTimes(1)
-    })
-
-    it('names the release it tells of, not a later one installed', async () => {
-        const { document } = await openWhatsNew({ version: '0.0.6.4' })
-        expect(document.body.textContent).toContain('New in version 0.0.6.3')
-        expect(document.body.textContent).not.toContain('0.0.6.4')
     })
 
     it('tells what else is new', async () => {
@@ -106,6 +113,63 @@ describe("the What's new page", () => {
             ['version history', 'chrome-extension://fakeidsrc/news-page.html#versions'],
             ['GitHub issues', 'https://github.com/reveddit/real-time-extension/issues'],
         ])
+    })
+})
+
+// So nobody misses a release that a later one follows within days (the user, 12-24)
+describe("the What's new page's list of releases", () => {
+    // Its title, then each release it tells of, in order
+    const told = document => [
+        ...[...document.querySelectorAll('h1')].map(h => h.textContent),
+        ...[...document.querySelectorAll('p, h3')].flatMap(el => {
+            const [, inFull] = /^New in version (.+)$/.exec(el.textContent) || []
+            const [, noted] = /^Version (.+)$/.exec(el.textContent) || []
+            return inFull ? [`${inFull} in full`] : noted || []
+        }),
+    ]
+    const SINCE = "What's new since you last looked"
+    const AFTER = ['0.0.6.6', '0.0.6.5', '0.0.6.4']
+
+    it.each([
+        ['0.0.6.5', [SINCE, '0.0.6.6']],
+        ['0.0.6.3', [SINCE, ...AFTER]],
+        ['0.0.6.2', [SINCE, ...AFTER, '0.0.6.3 in full']],
+        ['0.0.6.1', [SINCE, ...AFTER, '0.0.6.3 in full', '0.0.6.2']],
+        ['0.0.5.39', [SINCE, ...AFTER, '0.0.6.3 in full', '0.0.6.2', '0.0.6.1']],
+    ])('has every one since they last looked, at %s', async (since, expected) => {
+        const { document } = await openWhatsNew({ version: '0.0.6.6', since })
+        expect(told(document)).toEqual(expected)
+    })
+
+    // Nothing is new since the installed release, or a later one
+    it.each([undefined, 'junk', '0.0.6.6', '0.0.7.0'])(
+        "starts with the one told of in full when it isn't told of an earlier look: %s",
+        async since => {
+            const { document } = await openWhatsNew({ version: '0.0.6.6', since })
+            expect(told(document)).toEqual(["What's new", ...AFTER, '0.0.6.3 in full'])
+        },
+    )
+
+    it("has the one told of in full lead when it's the installed one", async () => {
+        const { document } = await openWhatsNew({ since: '0.0.6.1' })
+        expect(told(document)).toEqual(['Options now has a page of its own', '0.0.6.3 in full', '0.0.6.2'])
+    })
+
+    it('gives each all its notes', async () => {
+        const { document } = await openWhatsNew({ version: '0.0.6.6', since: '0.0.6.3' })
+        const notes = [...document.querySelectorAll('h3')].map(h =>
+            [...h.parentElement.querySelectorAll('p')].map(p => p.textContent),
+        )
+        expect(notes).toEqual(HISTORY.slice(0, 3).map(release => release.notes))
+    })
+
+    it("counts as a look at the installed one, whose card in the popup is then done", async () => {
+        const page = await openWhatsNew({
+            version: '0.0.6.6',
+            since: '0.0.6.2',
+            local: { dismissed_release_version: '0.0.6.2' },
+        })
+        await vi.waitFor(() => expect(page.__getLocalStorage().dismissed_release_version).toBe('0.0.6.6'))
     })
 })
 

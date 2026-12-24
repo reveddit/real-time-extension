@@ -11,9 +11,6 @@ import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
 import { fetchNews, getMessages, NewsMessage } from './news'
 
-// STORE_DESCRIPTION.txt's version history, put in by the build (release-history.js)
-declare const __RELEASE_HISTORY__: { version: string; date: string; notes: string[] }[]
-
 type Tab = 'apps' | 'versions'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'apps', label: 'Other apps' },

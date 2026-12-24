@@ -6,6 +6,8 @@ declare const __STORE__: 'chrome' | 'edge' | 'firefox'
 declare const __DEV__: boolean
 // Dev and staging builds: the local website (localhost:8080) may use the bridge
 declare const __LOCAL_SITE__: boolean
+// STORE_DESCRIPTION.txt's version history (release-history.js), newest first
+declare const __RELEASE_HISTORY__: { version: string; date: string; notes: string[] }[]
 
 // linkedom
 declare module 'linkedom/worker' {

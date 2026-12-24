@@ -6,7 +6,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
 import { releaseUrl } from '../../src/src/report'
-import { WHATS_NEW_RELEASE, WHATS_NEW_ALSO_FROM } from '../../src/src/news'
+import { WHATS_NEW_RELEASE } from '../../src/src/news'
 import { openPage } from '../mocks/extension-page.js'
 
 const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
@@ -993,34 +993,47 @@ describe("the way to the What's new page", () => {
         expect(whatsNewLink(document).getAttribute('target')).toBe('_blank')
     })
 
-    // They came so soon after the page's release that many never saw that one's card (the user, 12-23 and 12-24)
-    describe.each(WHATS_NEW_ALSO_FROM)("on v%s's card", version => {
-        const openCard = async closed => {
-            const { document } = await openPopup({
-                release: { version, description: 'Words of the release' },
-                local: { dismissed_archive_invite: true, ...(closed && { dismissed_release_version: closed }) },
+    // Which later releases have it is in news.test.js
+    describe("on a later release's card", () => {
+        const LATER = { version: '99.0.0.2', description: 'Words of the release', previous: '99.0.0.1' }
+        const headings = document => [...document.querySelectorAll('h4')].map(h => h.textContent)
+        const openCard = async seen => {
+            const page = await openPopup({
+                release: LATER,
+                local: { dismissed_archive_invite: true, ...(seen && { dismissed_release_version: seen }) },
             })
-            await cardsUp(document)
-            expect(document.querySelector('h4').textContent).toBe(`v${version} released`)
-            return document
+            await cardsUp(page.document)
+            expect(headings(page.document)).toEqual(['v99.0.0.2 released'])
+            return page
         }
 
-        it.each([undefined, '0.0.5.39'])('is a link that names its release, with %s the card last closed', async closed => {
-            const link = whatsNewLink(await openCard(closed))
-            expect(link.textContent).toBe(`See what's new in v${WHATS_NEW_RELEASE} →`)
+        it("goes to what's new since they last looked, and says when that was", async () => {
+            const link = whatsNewLink((await openCard('0.0.6.2')).document)
+            expect(link.textContent).toBe("See what's new since you last looked →")
+            expect(link.getAttribute('href')).toBe(chrome.runtime.getURL('src/whatsnew.html?since=0.0.6.2'))
+        })
+
+        it.each([undefined, 42, 'junk'])("leaves that to the page when it isn't known: %s", async seen => {
+            const link = whatsNewLink((await openCard(seen)).document)
+            expect(link.textContent).toBe("See what's new →")
             expect(link.getAttribute('href')).toBe(chrome.runtime.getURL('src/whatsnew.html'))
         })
 
-        it("isn't there once its own release's card has been closed", async () => {
-            expect(whatsNewLink(await openCard(WHATS_NEW_RELEASE))).toBeUndefined()
+        it("isn't there when that release is all that's new to them", async () => {
+            expect(whatsNewLink((await openCard('99.0.0.1')).document)).toBeUndefined()
         })
-    })
 
-    it.each(['99.0.0.0', '0.0.5.39'])("isn't on another release's card, as v%s's", async version => {
-        const { document } = await openPopup({ release: { version, description: 'Words' } })
-        await cardsUp(document)
-        expect([...document.querySelectorAll('h4')].map(h => h.textContent)).toContain(`v${version} released`)
-        expect(whatsNewLink(document)).toBeUndefined()
+        it("isn't needed once the card is closed with its ×, which is a look too", async () => {
+            const page = await openCard('0.0.6.2')
+            ;[...page.document.querySelectorAll('button')].find(b => b.textContent === '×').click()
+            await vi.waitFor(() => expect(headings(page.document)).toEqual([]))
+            const local = page.__getLocalStorage()
+            expect(local.dismissed_release_version).toBe('99.0.0.2')
+            const next = await openPopup({ release: LATER, local })
+            await vi.waitFor(() => expect(next.document.querySelector('h1, h2, button')).toBeTruthy())
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(headings(next.document)).toEqual([])
+        })
     })
 
     it("takes the icon's NEW off as it opens", async () => {
