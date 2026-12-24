@@ -15,54 +15,13 @@ import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { isViewerConnecting } from './viewer'
 import { ChangeRow, FilterOption, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
+import { HistoryControls, KINDS } from './history-controls'
 import { FullWelcomeBanner, SlimWelcomeBanner } from './history-welcome'
 import { NotificationLog } from './history-log'
 
 const searchParams = new URLSearchParams(window.location.search)
-const VALID_FILTERS = ['removed', 'deleted', 'approved', 'locked', 'unlocked', 'collapsed'] as const
-const initialFilter: FilterValue = (() => {
-    const f = searchParams.get('filter')
-    if (!f) return []
-    return f.split(',').filter((v): v is FilterOption => (VALID_FILTERS as readonly string[]).includes(v))
-})()
-
-const PageHeader = styled.div`
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: ${tokens.space.lg};
-  margin-bottom: ${tokens.space.lg};
-  flex-wrap: wrap;
-`
-
-const Controls = styled.div`
-  display: flex;
-  gap: ${tokens.space.lg};
-  align-items: baseline;
-  flex-wrap: wrap;
-`
-
-const ControlGroup = styled.div`
-  display: flex;
-  gap: ${tokens.space.sm};
-  align-items: center;
-  flex-wrap: wrap;
-  & label {
-    color: var(--text-secondary);
-    font-size: 0.85em;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    cursor: pointer;
-  }
-`
-
-const ControlLabel = styled.span`
-  color: var(--text-secondary);
-  font-size: 0.85em;
-  font-weight: 500;
-  margin-right: ${tokens.space.xs};
-`
+const asked = searchParams.get('filter')?.split(',') ?? []
+const initialFilter = (Object.keys(KINDS) as FilterOption[]).filter(kind => asked.includes(kind))
 
 const ShowWelcomeLink = styled.button`
   background: none;
@@ -73,18 +32,6 @@ const ShowWelcomeLink = styled.button`
   cursor: pointer;
   text-decoration: underline;
   &:hover { color: var(--link-hover); }
-`
-
-const ResetButton = styled.button`
-  background: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: ${tokens.radius.sm};
-  color: var(--text-on-accent);
-  font-size: 0.8em;
-  cursor: pointer;
-  padding: 4px 8px;
-  &:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-  &:disabled { opacity: 0.4; cursor: default; }
 `
 
 const Empty = styled.p`
@@ -280,31 +227,7 @@ function History() {
           <StatusLineText line={diagStatus} />
         </StatusLine>
       )}
-      <PageHeader>
-        <Controls>
-          <ControlGroup>
-            <ControlLabel>filter</ControlLabel>
-            {([['removed', 'removed'], ['deleted', 'user deleted'], ['locked', 'locked'], ['unlocked', 'unlocked'], ['collapsed', 'collapsed'], ['approved', 'approved']] as const).map(([value, label]) => (
-              <label key={value}>
-                <input type="checkbox" checked={filter.includes(value)} onChange={e => {
-                  setFilter(e.target.checked ? [...filter, value] : filter.filter(f => f !== value))
-                }} />
-                {label}
-              </label>
-            ))}
-          </ControlGroup>
-          <ControlGroup>
-            <ControlLabel>sort</ControlLabel>
-            {([['observed', 'observed'], ['created', 'created'], ['delta', 'time to action']] as const).map(([value, label]) => (
-              <label key={value}>
-                <input type="radio" name="sort" value={value} checked={sort === value} onChange={() => setSort(value)} />
-                {label}
-              </label>
-            ))}
-          </ControlGroup>
-          <ResetButton disabled={filter.length === 0 && sort === 'observed'} onClick={() => { setFilter([]); setSort('observed') }}>reset</ResetButton>
-        </Controls>
-      </PageHeader>
+      <HistoryControls rows={changes} filter={filter} setFilter={setFilter} sort={sort} setSort={setSort} />
 
       {visible.length > 0 ? (
         visible.map((row, idx) => (

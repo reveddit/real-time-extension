@@ -4,7 +4,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { REMOVED, UNLOCKED } from '../../src/src/common'
+import { APPROVED, LOCKED, REMOVED, UNLOCKED } from '../../src/src/common'
 import { openPage } from '../mocks/extension-page.js'
 
 // React runs a page's last effects in a task of its own: let it, before the
@@ -22,6 +22,13 @@ const openHistory = (sync, local, search = '') =>
         { user_subscriptions: {}, other_subscriptions: {}, ...sync },
         local,
     )
+
+// The words of each action listed, in order
+const bodies = document => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
+// The buttons above them, one for each kind of action
+const kinds = document => Array.from(document.querySelectorAll('[role="group"] button'))
+const named = buttons => buttons.map(button => button.textContent.trim())
+const chosen = document => named(kinds(document).filter(button => button.getAttribute('aria-pressed') === 'true'))
 
 // Before the first changes, with the welcome banner still up
 describe("the history page's first scan", () => {
@@ -73,21 +80,25 @@ describe('the history page', () => {
             },
         )
         // Newest first
-        const bodies = () => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
-        await vi.waitFor(() => expect(bodies()).toEqual(['words I follow', 'words of mine']))
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['words I follow', 'words of mine']))
     })
 
     // The extension can't tell a moderator's removal from Reddit's filters or admins (the user, 12-19)
     it('calls a removal removed, without saying who removed it', async () => {
         const { document } = await openHistory(
-            { user_subscriptions: { alice: true }, changes_u_alice: [{ i: 't1_gone', o: 1, g: REMOVED, n: 0 }] },
+            {
+                user_subscriptions: { alice: true },
+                changes_u_alice: [
+                    { i: 't1_gone', o: 2, g: REMOVED, n: 0 },
+                    { i: 't1_open', o: 1, g: UNLOCKED, n: 0 },
+                ],
+            },
             { items_u_alice: { t1_gone: { t: 'words of mine', c: 0, p: 't3_post' } } },
         )
-        await vi.waitFor(() => expect(document.querySelector('.md-body')?.textContent.trim()).toBe('words of mine'))
-        const labels = Array.from(document.querySelectorAll('label')).map(label => label.textContent.trim())
-        expect(labels[0]).toBe('removed')
+        await vi.waitFor(() => expect(bodies(document)[0]).toBe('words of mine'))
+        expect(named(kinds(document))).toContain('Removed 1')
         const badge = Array.from(document.querySelectorAll('span, div')).find(
-            element => element.textContent === 'removed' && !element.closest('label'),
+            element => element.textContent === 'removed',
         )
         expect(badge).toBeTruthy()
         expect(document.body.textContent).not.toMatch(/mod removed|moderator/i)
@@ -111,9 +122,9 @@ describe('the history page', () => {
 
     // No version ever recorded an edit, so a filter for them could match nothing
     it.each([
-        ['?filter=edited', [], ['words unlocked', 'words removed']],
-        ['?filter=edited,removed', ['removed'], ['words removed']],
-    ])('has no filter for edits, which an old link with %s leaves out', async (search, checked, shown) => {
+        ['?filter=edited', ['All 2'], ['words unlocked', 'words removed']],
+        ['?filter=edited,removed', ['Removed 1'], ['words removed']],
+    ])('has no filter for edits, which an old link with %s leaves out', async (search, pressed, shown) => {
         const { document } = await openHistory(
             {
                 user_subscriptions: { alice: true },
@@ -125,12 +136,95 @@ describe('the history page', () => {
             { items_u_alice: { t1_gone: { t: 'words removed', c: 0 }, t1_open: { t: 'words unlocked', c: 0 } } },
             search,
         )
-        const bodies = () => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
-        await vi.waitFor(() => expect(bodies()).toEqual(shown))
-        const boxes = Array.from(document.querySelectorAll('input[type="checkbox"]'))
-        const named = list => list.map(box => box.parentElement.textContent.trim())
-        expect(named(boxes)).toEqual(['removed', 'user deleted', 'locked', 'unlocked', 'collapsed', 'approved'])
-        expect(named(boxes.filter(box => box.checked))).toEqual(checked)
+        await vi.waitFor(() => expect(bodies(document)).toEqual(shown))
+        expect(named(kinds(document))).toEqual(['All 2', 'Removed 1', 'Unlocked 1'])
+        expect(chosen(document)).toEqual(pressed)
+    })
+})
+
+// Each action's own time, and the time its comment was written
+describe("the history's filter and order", () => {
+    const ACTIONS = {
+        t1_quick: [REMOVED, 400, 390],
+        t1_lock: [LOCKED, 300, 100],
+        t1_slow: [REMOVED, 200, 50],
+        t1_back: [APPROVED, 100, 80],
+    }
+    const openWith = (ids, search) =>
+        openHistory(
+            {
+                user_subscriptions: { alice: true },
+                changes_u_alice: ids.map(i => ({ i, o: ACTIONS[i][1], g: ACTIONS[i][0], n: 0 })),
+            },
+            { items_u_alice: Object.fromEntries(ids.map(i => [i, { t: i.slice(3), c: ACTIONS[i][2] }])) },
+            search,
+        )
+    const ALL = Object.keys(ACTIONS)
+    const press = (document, name) =>
+        kinds(document)
+            .find(button => named([button])[0].startsWith(name))
+            .click()
+
+    it('has a button for each kind there is, with its count, and none for the rest', async () => {
+        const { document } = await openWith(ALL)
+        await vi.waitFor(() => expect(named(kinds(document))).toEqual(['All 4', 'Removed 2', 'Locked 1', 'Approved 1']))
+        expect(chosen(document)).toEqual(['All 4'])
+    })
+
+    it('shows the kinds chosen, together, and all of them again', async () => {
+        const { document } = await openWith(ALL)
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick', 'lock', 'slow', 'back']))
+        const steps = [
+            ['Removed', ['Removed 2'], ['quick', 'slow']],
+            ['Locked', ['Removed 2', 'Locked 1'], ['quick', 'lock', 'slow']],
+            ['Removed', ['Locked 1'], ['lock']],
+            ['All', ['All 4'], ['quick', 'lock', 'slow', 'back']],
+            ['Approved', ['Approved 1'], ['back']],
+            // The last one chosen, taken away
+            ['Approved', ['All 4'], ['quick', 'lock', 'slow', 'back']],
+        ]
+        for (const [name, pressed, shown] of steps) {
+            press(document, name)
+            await vi.waitFor(() => expect(bodies(document)).toEqual(shown))
+            expect(chosen(document)).toEqual(pressed)
+        }
+    })
+
+    it('lists the newest action first, or the newest comment, or the longest one took', async () => {
+        const { document, window } = await openWith(ALL)
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick', 'lock', 'slow', 'back']))
+        const menu = document.querySelector('select')
+        expect(menu.closest('label').textContent).toMatch(/^Sort by/)
+        for (const [value, shown] of [
+            ['created', ['quick', 'lock', 'back', 'slow']],
+            ['delta', ['lock', 'slow', 'back', 'quick']],
+            ['observed', ['quick', 'lock', 'slow', 'back']],
+        ]) {
+            menu.querySelector(`option[value="${value}"]`).selected = true
+            menu.dispatchEvent(new window.Event('change', { bubbles: true }))
+            await vi.waitFor(() => expect(bodies(document)).toEqual(shown))
+        }
+    })
+
+    it('leaves out what would change nothing: the kinds where there is one, and the order of a single action', async () => {
+        const one = await openWith(['t1_quick'])
+        await vi.waitFor(() => expect(bodies(one.document)).toEqual(['quick']))
+        expect(one.document.querySelector('[role="group"], select')).toBeNull()
+
+        const two = await openWith(['t1_quick', 't1_slow'])
+        await vi.waitFor(() => expect(bodies(two.document)).toEqual(['quick', 'slow']))
+        expect(kinds(two.document)).toEqual([])
+        expect(two.document.querySelector('select')).toBeTruthy()
+    })
+
+    // As the notice of removals found at install opens it (background.ts)
+    it('opened on a kind there are none of, says so beside a button for all', async () => {
+        const { document } = await openWith(['t1_lock'], '?filter=removed')
+        await vi.waitFor(() => expect(named(kinds(document))).toEqual(['All 1', 'Removed 0', 'Locked 1']))
+        expect(chosen(document)).toEqual(['Removed 0'])
+        expect(document.body.textContent).toContain('No events match the current filter.')
+        press(document, 'All')
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['lock']))
     })
 })
 

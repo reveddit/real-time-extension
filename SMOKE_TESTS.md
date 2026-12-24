@@ -89,6 +89,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 - [ ] After a detection: history table renders with columns (action, time, type, author, link)
 - [ ] "removed" actions have correct styling
+- [ ] With two kinds of action or more: "All" and a button for each kind with its count, "Removed" with a red dot; choosing one lists that kind, choosing another adds it, "All" lists everything; "Sort by" changes the order
 - [ ] Comment links navigate to the correct Reddit thread
 - [ ] Post links navigate to the correct Reddit submission
 - [ ] Under the title, the popup's status line (last check, next); while a warning is up, a yellow line at the top points to the icon, and the welcome reads "Monitoring u/NAME" without "is active"

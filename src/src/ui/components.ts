@@ -185,7 +185,7 @@ export const CardActions = styled.div`
 
 type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'default'
 
-const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
+export const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     removed: ['var(--removed-bg)', 'var(--removed-border)', 'var(--removed-text)'],
     deleted: ['var(--deleted-bg)', 'var(--deleted-border)', 'var(--deleted-text)'],
     approved: ['var(--approved-bg)', 'var(--approved-border)', 'var(--text-primary)'],
