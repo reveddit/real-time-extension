@@ -1,5 +1,5 @@
 // "Report a problem": the form on feedback.reveddit.com, the details left for its
-// page, and what Firefox is asked first.
+// page, and where Firefox asks about them first.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -12,7 +12,8 @@ import { reportProblem } from '../../src/src/popup-report'
 
 const LOG = 'reveddit real-time diagnostic log\nabsent item verdict t1_abc123: removed'
 const left = () => __getLocalStorage()[REPORT_DETAILS]
-let sent, opened, close, ask
+const fromOptions = () => reportProblem({ closeWindow: false })
+let sent, opened, close, ask, allowed
 
 beforeEach(() => {
     __resetStorage()
@@ -20,6 +21,7 @@ beforeEach(() => {
     opened = []
     close = vi.fn()
     ask = vi.fn(async () => true)
+    allowed = vi.fn(async () => false)
     vi.stubGlobal('window', { close })
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36' })
     vi.spyOn(chrome.tabs, 'create').mockImplementation(({ url }) => void opened.push(url))
@@ -29,7 +31,7 @@ beforeEach(() => {
         sent.push(message)
         answer({ text: LOG })
     }
-    browser.permissions = { request: ask }
+    browser.permissions = { request: ask, contains: allowed }
 })
 
 describe('report a problem', () => {
@@ -39,7 +41,7 @@ describe('report a problem', () => {
         // never the username, and no longer than the form takes
         expect(sent).toEqual([{ action: 'get-diag-log', includeUsername: false, hideIds: false, maxChars: 50000 }])
         expect(close).toHaveBeenCalled()
-        expect(ask).not.toHaveBeenCalled()
+        expect([ask, allowed].map(({ mock }) => mock.calls)).toEqual([[], []])
     })
 
     // A browser keeps a link in its history, and may sync that before anything is sent
@@ -66,44 +68,75 @@ describe('report a problem', () => {
     })
 
     describe('on Firefox', () => {
+        const DATA = { data_collection: ['technicalAndInteraction'] }
+        const refusesTheKey = method => () => {
+            throw new Error(
+                `Type error for parameter permissions (Unexpected property "data_collection") for permissions.${method}.`,
+            )
+        }
         beforeEach(() => {
             vi.stubGlobal('__BUILT_FOR__', 'firefox')
         })
 
-        it('asks before anything waits, while the click counts, and reads the log only after a yes', async () => {
+        // On Windows its question is drawn under the open popup, and a popup closed
+        // to answer it opened no form (Mozilla's bug 1798454)
+        it.each([
+            ['without a yes', async () => false],
+            ['when the check fails', () => Promise.reject(new Error('An unexpected error occurred'))],
+        ])('the popup asks nothing: %s it opens the options page, whose button asks', async (_, reply) => {
+            allowed.mockImplementation(reply)
+            await reportProblem()
+            expect(allowed.mock.calls).toEqual([[DATA]])
+            expect(opened).toEqual([chrome.runtime.getURL('src/options.html#troubleshooting')])
+            expect(close).toHaveBeenCalledTimes(1)
+            expect([ask.mock.calls, sent, left()]).toEqual([[], [], undefined])
+        })
+
+        it('the popup opens the form with the details once there is a yes', async () => {
+            allowed.mockResolvedValue(true)
+            await reportProblem()
+            expect(left().l).toBe(LOG)
+            expect(opened).toEqual([REPORT_FORM_URL])
+            expect(close).toHaveBeenCalledTimes(1)
+            expect(ask).not.toHaveBeenCalled()
+        })
+
+        it('the options page asks before anything waits, while the click counts, and reads the log only after a yes', async () => {
             let answer
             ask.mockReturnValue(new Promise(resolve => (answer = resolve)))
-            const done = reportProblem()
-            expect(ask.mock.calls).toEqual([[{ data_collection: ['technicalAndInteraction'] }]])
+            const done = fromOptions()
+            expect(ask.mock.calls).toEqual([[DATA]])
             await new Promise(resolve => setTimeout(resolve))
             expect([sent, opened]).toEqual([[], []])
             answer(true)
             await done
             expect(left().l).toBe(LOG)
+            expect(opened).toEqual([REPORT_FORM_URL])
         })
 
         it.each([
             ['after a no', () => Promise.resolve(false)],
             ['when asking fails', () => Promise.reject(new Error('may only be called from a user input handler'))],
-        ])('leaves the form nothing %s, not even what an earlier report left', async (_, reply) => {
-            await reportProblem()
+        ])('it leaves the form nothing %s, not even what an earlier report left', async (_, reply) => {
+            await fromOptions()
             sent = []
             ask.mockImplementation(reply)
-            await reportProblem()
+            await fromOptions()
             expect(left()).toBeNull()
             expect(sent).toEqual([])
             expect(opened).toEqual([REPORT_FORM_URL, REPORT_FORM_URL])
-            expect(close).toHaveBeenCalledTimes(2)
+            expect(close).not.toHaveBeenCalled()
         })
 
-        it('leaves the details on 109 to 139, which have nothing to ask', async () => {
-            ask.mockImplementation(() => {
-                throw new Error(
-                    'Type error for parameter permissions (Unexpected property "data_collection") for permissions.request.',
-                )
-            })
-            await reportProblem()
-            expect(left().l).toBe(LOG)
+        it('both leave the details on 109 to 139, which have nothing to ask', async () => {
+            ask.mockImplementation(refusesTheKey('request'))
+            allowed.mockImplementation(refusesTheKey('contains'))
+            for (const report of [reportProblem, fromOptions]) {
+                __resetStorage()
+                await report()
+                expect(left().l).toBe(LOG)
+            }
+            expect(opened).toEqual([REPORT_FORM_URL, REPORT_FORM_URL])
         })
     })
 })
