@@ -635,37 +635,21 @@ describe('updateBadgeUnseenCount', () => {
     })
 })
 
-// The survey after an uninstall: its browser question comes filled in, so a
-// report says which browser and version it's about (2026-11-09: three lag
-// reports from Opera, none reachable)
+// The survey after an uninstall gets the version, so an answer says which one
+// it's about
 describe('feedbackFormLink', () => {
-    const answer = link => new URL(link).searchParams.get('entry.701261599')
-    const grease = { brand: 'Not_A Brand', version: '99' }
-    const chromium = { brand: 'Chromium', version: '142' }
-
-    it.each([
-        ['Chrome', [chromium, { brand: 'Google Chrome', version: '142' }, grease], 'Google Chrome 142'],
-        ['Opera GX', [{ brand: 'Not)A;Brand', version: '8' }, chromium, { brand: 'Opera GX', version: '124' }], 'Opera GX 124'],
-        ['Edge', [{ brand: 'Microsoft Edge', version: '142' }, chromium, { brand: 'Not?A_Brand', version: '24' }], 'Microsoft Edge 142'],
-        ['a browser that lists only Chromium', [grease, chromium], 'Chromium 142'],
-    ])('names %s by its own brand, not Chromium or the made-up entry', (_, brands, name) => {
-        expect(answer(feedbackFormLink('0.0.5.33', { brands, platform: 'Windows', mobile: false }))).toBe(
-            `${name} on Windows, extension 0.0.5.33`,
-        )
+    it('has the version after the #, which a browser sends to no one', () => {
+        const link = new URL(feedbackFormLink('0.0.6.5'))
+        expect(link.hash).toBe('#v=0.0.6.5')
+        expect(link.href.replace(link.hash, '')).toBe(FEEDBACK_FORM)
+        expect(link.search).toBe('')
     })
 
-    it('says a phone is one', () => {
-        const hints = { brands: [chromium, { brand: 'Microsoft Edge', version: '142' }], platform: 'Android', mobile: true }
-        expect(answer(feedbackFormLink('0.0.5.33', hints))).toBe('Microsoft Edge 142 on Android, mobile, extension 0.0.5.33')
-    })
-
-    it('is the plain form where the browser gives no hints, and on Firefox', () => {
-        expect(feedbackFormLink('0.0.5.33')).toBe(FEEDBACK_FORM)
-        expect(feedbackFormLink('0.0.5.33', { brands: [grease] })).toBe(FEEDBACK_FORM)
+    it('is the plain survey on Firefox', () => {
         const builtFor = globalThis.__BUILT_FOR__
         globalThis.__BUILT_FOR__ = 'firefox'
         try {
-            expect(feedbackFormLink('0.0.5.33', { brands: [chromium], platform: 'Linux' })).toBe(FEEDBACK_FORM)
+            expect(feedbackFormLink('0.0.6.5')).toBe(FEEDBACK_FORM)
         } finally {
             globalThis.__BUILT_FOR__ = builtFor
         }

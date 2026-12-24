@@ -591,13 +591,11 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
     return true
 })
 
-// The survey after an uninstall, with this version and the browser's filled in
-// (common.ts feedbackFormLink): set again at each update and browser start, as
-// both change. navigator.userAgentData is Chromium's, in its worker too.
+// The survey after an uninstall, with this version (common.ts feedbackFormLink):
+// set again at each update, as it changes, and at each browser start, as Firefox
+// forgets it.
 const setUninstallSurvey = () =>
-    chrome.runtime.setUninstallURL?.(
-        feedbackFormLink(chrome.runtime.getManifest().version, (navigator as any).userAgentData),
-    )
+    chrome.runtime.setUninstallURL?.(feedbackFormLink(chrome.runtime.getManifest().version))
 
 chrome.runtime.onInstalled.addListener(function (details) {
     try {
