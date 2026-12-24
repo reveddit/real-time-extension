@@ -499,6 +499,11 @@ describe('a check for a remembered user', () => {
         const regular = { id: 3, url: 'https://www.reddit.com/', cookieStoreId: 'firefox-default' }
         let send
         const withTabs = tabs => vi.spyOn(chrome.tabs, 'query').mockImplementation((query, callback) => callback(tabs))
+        // Every check ends at the icon, which has a name of its own in Firefox
+        const asFirefox = () => {
+            vi.stubGlobal('__BUILT_FOR__', 'firefox')
+            vi.stubGlobal('chrome', { ...chrome, browserAction: chrome.action })
+        }
 
         beforeEach(() => {
             fetchMock.mockImplementation(async url => (String(url).includes('/user/me.json') ? LISTING : res(200, USER_JSON)))
@@ -506,14 +511,14 @@ describe('a check for a remembered user', () => {
         })
 
         it("in Firefox, doesn't read the user's listing through another identity's tab", async () => {
-            vi.stubGlobal('__BUILT_FOR__', 'firefox')
+            asFirefox()
             withTabs([container, privateWindow, regular])
             await check()
             expect(send.mock.calls.map(call => call[0])).toEqual([regular.id])
         })
 
         it('in Firefox, reads it from the background when only such tabs are open', async () => {
-            vi.stubGlobal('__BUILT_FOR__', 'firefox')
+            asFirefox()
             withTabs([container, privateWindow])
             await check()
             expect(send).not.toHaveBeenCalled()
