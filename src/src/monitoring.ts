@@ -762,6 +762,29 @@ const keepTakenWords = (name: string, record: LocalStorageItem, { t, b }: LocalS
         if (!record.b || isPlaceholderText(record.b)) record.b = b
     } else if (b && isRedditRemovalText(record.b)) record.b = b
 }
+// So a record follows its author's edits, as the JSON gives them, till History
+// has a change of its item: the words kept are then as they last were, and none
+// the author has since erased. On their profile pages an item's words are its
+// record's (own-pages.ts jsonItem), so there's no edit to follow.
+const followEdits = (
+    items: any[],
+    changes: any[],
+    kept: Record<string, any>,
+    newLocalStorageItems: Record<string, any>,
+) => {
+    const inHistory = new Set(changes.map(({ i }) => i))
+    for (const item of items) {
+        const { name } = item
+        const had = newLocalStorageItems[name] || kept[name]
+        if (!had || inHistory.has(name)) continue
+        const record = new LocalStorageItem({ item })
+        keepTakenWords(name, record, had)
+        const { t, b } = record
+        if (t && (t !== had.t || b !== had.b)) {
+            newLocalStorageItems[name] = Object.assign(new LocalStorageItem({ object: had }), { t, b })
+        }
+    }
+}
 
 // The person's own list from their profile pages while Reddit refuses it as
 // JSON (own-pages.ts): the switch's test, or a check on the pages with the JSON
@@ -1268,6 +1291,9 @@ const checkForChanges_thing_byId = async (
                     told: collapse_status.notify ? ids.map(id => ({ id, type: COLLAPSED })) : [],
                     backlogCount: 0,
                 })
+            }
+            if (isUser && !onPages) {
+                followEdits(Object.values(itemLookup), changes, existingLocalStorageItems, newLocalStorageItems)
             }
             console.log('[debug] post-markChanges', {
                 thing,

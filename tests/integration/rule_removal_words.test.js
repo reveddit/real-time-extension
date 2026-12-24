@@ -402,6 +402,68 @@ describe('Reddit takes the words down itself and gives its notice in their place
         expect(inHistory(POST)).toEqual(['A post of theirs'])
     })
 
+    // Its record follows its author's edits till History shows it
+    it.each([
+        ['a comment', COMMENT, {}, { body: 'Other words' }, TAKEN, ['Other words']],
+        ['a comment, all its words', COMMENT, {}, { body: '[deleted]' }, TAKEN, ['[deleted]']],
+        [
+            'a post',
+            POST,
+            { selftext: 'And why' },
+            { selftext: 'And why, in short' },
+            { title: NOTICE, selftext: '[removed]' },
+            ['A post of theirs', 'And why, in short'],
+        ],
+        [
+            'a post, its text away',
+            POST,
+            { selftext: 'And why' },
+            { selftext: '' },
+            { title: NOTICE, selftext: '' },
+            ['A post of theirs'],
+        ],
+    ])('its author had edited %s: History has its words as last edited', async (_, id, first, edit, notice, words) => {
+        await setUpTabs(few)
+        item(id).fields = first
+        await run(0, 2)
+        const { t: _was, b: _text, ...counts } = recordOf(id)
+        item(id).fields = edit
+        await run(3, 3)
+        expect(recordOf(id)).toMatchObject({ ...counts, t: words[0] })
+        Object.assign(item(id), { ...gone, fields: notice })
+        await run(4, 90, id)
+        expect(changes()).toEqual([[id, REMOVED]])
+        expect(inHistory(id)).toEqual(words)
+    })
+    it('its author edits it as it’s removed: that check has its new words, and counts it', async () => {
+        await setUpTabs(few)
+        await run(0, 2)
+        Object.assign(item(COMMENT), { ...gone, fields: { body: 'Other words' } })
+        await run(3, 3)
+        expect(recordOf(COMMENT)).toMatchObject({ t: 'Other words', r: 1 })
+    })
+    it.each([
+        ['the JSON gives none', () => (item(COMMENT).fields = { body: '' })],
+        ['Reddit refuses the JSON, so they come from its record', () => (theirs.json = false)],
+    ])('no edit, as %s: its record keeps its words', async (_, change) => {
+        await setUpTabs(few)
+        // As its author typed them: What **they** wrote &amp; meant
+        item(COMMENT).fields = { body: 'What **they** wrote &amp;amp; meant' }
+        await run(0, 2)
+        const before = recordOf(COMMENT)
+        expect(before.t).toBe('What **they** wrote &amp; meant')
+        change()
+        await run(3, 60)
+        expect(!!__getLocalStorage().own_list_on_pages).toBe(!theirs.json)
+        expect(recordOf(COMMENT)).toEqual(before)
+    })
+    it('its author edits it once it’s told: History has its words as they were', async () => {
+        const last = await after(COMMENT, gone)
+        item(COMMENT).fields = { body: 'Other words' }
+        await run(last + 1, last + 10)
+        expect(inHistory(COMMENT)).toEqual(['Words'])
+    })
+
     // The notice says more than an ID
     it.each([
         ['a comment first seen with the notice', COMMENT, gone, { fields: TAKEN }, [NOTICE]],
