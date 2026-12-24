@@ -736,6 +736,19 @@ const noteOwnItemsRead = (user: string) => {
     })
 }
 
+// Those of a check's items that say what their record can't. An item only the
+// JSON's list gave, which keeps no words, has a record with none unless a card
+// showed it (own-pages.ts), and History has only its ID till its card, its own
+// page, or the JSON, once Reddit answers it again, gives them.
+const wordsLacking = (items: any[], records: Record<string, any>) =>
+    items.filter(({ name, body, title }) => records[name] && !records[name].t && (body || title))
+// Items' first records, and the words of those whose record has none
+const saveFirstRecords = (items: any[], user: string) => {
+    const observed_utc = Math.floor(Date.now() / 1000)
+    const records = items.map(item => [item.name, new LocalStorageItem({ item, observed_utc })])
+    return addLocalStorageItems(Object.fromEntries(records), user, true, true).catch(() => {})
+}
+
 // The person's own list from their profile pages while Reddit refuses it as
 // JSON (own-pages.ts): the switch's test, or a check on the pages with the JSON
 // tried first when a try is due. Its items are checked as the JSON's are, with
@@ -788,15 +801,11 @@ const checkOwnListOnPages = async (
         // be. Before the lookup, which may fail, say nothing of it or be cut
         // short, and though the check stops here. In this check it still counts
         // as having none, so one removed as it was posted is told at its first
-        // missing check.
-        const first = (check.items || []).filter(item => !kept[item.name] && !isTooOld(item.created_utc, oldest))
-        const observed_utc = Math.floor(Date.now() / 1000)
-        await addLocalStorageItems(
-            Object.fromEntries(first.map(item => [item.name, new LocalStorageItem({ item, observed_utc })])),
-            user,
-            true,
-            true,
-        ).catch(() => {})
+        // missing check. And one whose record has no words gets them now, as
+        // its own page isn't read again.
+        const items = check.items || []
+        const first = items.filter(item => !kept[item.name] && !isTooOld(item.created_utc, oldest))
+        await saveFirstRecords([...first, ...wordsLacking(items, kept)], user)
         if (test) await noteSwitchTest(user, check)
         if (check.signedIn) await noteLoginSeen(true)
         if (check.signedOut) {
@@ -1013,6 +1022,7 @@ const checkForChanges_thing_byId = async (
                 getLocalStorageItems(thing, isUser),
                 getOldestDateThreshold(thing, isUser),
             ])) as [any, any]
+            await saveFirstRecords(wordsLacking(Object.values(itemLookup), records || {}), thing)
         }
         for (const [name, authItem] of Object.entries(itemLookup)) {
             const recorded = name in knownRemovedHash

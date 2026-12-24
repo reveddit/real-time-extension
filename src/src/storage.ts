@@ -679,7 +679,8 @@ export const getLocalStorageItems = (thing: string, isUser: boolean) => {
 
 // A write rewrites the whole object, up to 1,000 items with their text, and
 // most checks have nothing to add. onlyNew: first records, which take the
-// place of none kept meanwhile, as one kept has its counts and its words.
+// place of none kept meanwhile, as one kept has its counts and its words. One
+// kept without words, as only the JSON's list gave its item, takes theirs.
 export const addLocalStorageItems = async (
     items: Record<string, any>,
     thing: string,
@@ -690,7 +691,11 @@ export const addLocalStorageItems = async (
         return
     }
     await updateLocal<Record<string, any>>(getObjectName('items', thing, isUser), {}, storedItems => {
-        Object.assign(storedItems, onlyNew ? { ...items, ...storedItems } : items)
+        for (const [id, item] of Object.entries(items)) {
+            const kept = onlyNew && storedItems[id]
+            if (!kept) storedItems[id] = item
+            else if (!kept.t && item.t) storedItems[id] = { ...kept, t: item.t, ...(item.b && { b: item.b }) }
+        }
         if (Object.keys(storedItems).length > MAX_LOCAL_STORAGE_ITEMS_PER_OBJECT) {
             return trimDict_by_numberValuedAttribute(storedItems, MAX_LOCAL_STORAGE_ITEMS_PER_OBJECT, 'o')
         }

@@ -50,6 +50,7 @@ import {
     readerOf,
     WalkFrom,
     walkProfilePages,
+    wordsOnPage,
 } from './parse_html/profile-cards'
 import type { CheckVerdict } from './archive-messages'
 import { getFullIDsFromPath } from './common'
@@ -548,8 +549,13 @@ const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
 // reddit's markup, as www sends it to an account set to old reddit, which
 // shows an author their removed post as any other (review 2's M3). Of a
 // comment's page in that markup only one that shows it, as theirs, counts:
-// it's live to its author, removed or not (round 7's M4).
-type AuthorPage = { served: boolean; verdict: CheckVerdict; old?: true } | 'gone' | 'unknown' | 'limited'
+// it's live to its author, removed or not (round 7's M4). words: its card,
+// with what it says there, if the page shows it.
+type AuthorPage =
+    | { served: boolean; verdict: CheckVerdict; old?: true; words?: Partial<ProfileCard> }
+    | 'gone'
+    | 'unknown'
+    | 'limited'
 const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: string): Promise<AuthorPage> => {
     const isPost = item.name.startsWith('t3_')
     const [post, , , subreddit = ''] = getFullIDsFromPath(item.permalink)
@@ -564,16 +570,18 @@ const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: st
         let html = await fetchHtml(url, served)
         const solved = served(html) ? null : solveChallenge(html, url)
         if (solved) html = await fetchHtml(solved, served)
+        const words = wordsOnPage(html, item.name)
         if (!isPost) {
             // Live to its author, removed or not; [deleted], or its thread without it
             const read = readComment(html)
-            return { served: read !== 'unknown', verdict: read === 'live' ? 'live' : 'deleted' }
+            return { served: read !== 'unknown', verdict: read === 'live' ? 'live' : 'deleted', words }
         }
         const asAuthor = subreddit.toLowerCase() === `u_${user.toLowerCase()}`
         return {
             served: served(html),
             verdict: readOwnPostPage(html, item.name, false, asAuthor).verdict,
             ...(isOldPostPage(html, item.name) && { old: true as const }),
+            words,
         }
     } catch (err) {
         const status = failedStatus(err)
@@ -751,8 +759,8 @@ const pageMarks = (list: RememberedList) => {
 // One item of the list in the JSON's shape, as checkForChanges_thing_byId
 // takes it: its name and author as text (common.ts isUserDeletedComment needs
 // both), its words from its stored record, which a change rebuilds from this
-// (monitoring.ts markChanges), else from the card, as for an item only the
-// JSON's list gave, whose record has none, and its marks. A comment
+// (monitoring.ts markChanges), else from the card or its own page, as for an
+// item only the JSON's list gave, whose record has none, and its marks. A comment
 // first read on a page with no mark of NSFW, quarantine or a private
 // community may still be any of those, as its card shows none of them, where
 // a post's card shows NSFW (_class_unknown): it's left out of telling a
@@ -763,7 +771,7 @@ const pageMarks = (list: RememberedList) => {
 const jsonItem = (
     item: RememberedItem,
     record: any,
-    card: ProfileCard | undefined,
+    card: Partial<ProfileCard> | undefined,
     user: string,
     known: ReturnType<typeof pageMarks>,
 ): any => {
@@ -858,8 +866,8 @@ export interface OwnPagesCheck {
     withheld?: number
     // The list's items in the JSON's shape, of each tab whose first page has
     // been read, whatever came of the rest of the check: what an item's first
-    // stored record is made from (monitoring.ts checkOwnListOnPages). And
-    // whether this check read any of their cards.
+    // stored record is made from, and the words one still lacks (monitoring.ts
+    // checkOwnListOnPages). And whether this check read any of their cards.
     items?: any[]
     read?: boolean
     // The test found them signed in: on the pages from this check on
@@ -1070,6 +1078,14 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // this check alone.
     const seen: Record<string, number> = {}
     const triedNow: Record<string, number> = {}
+    // What items say on their own pages, kept as their cards' words are
+    const pageWords = new Map<string, Partial<ProfileCard>>()
+    const readItem = async (item: RememberedItem) => {
+        slots--
+        const page = await readAsAuthor(fetchHtml, item, user)
+        if (typeof page === 'object' && page.words) pageWords.set(item.name, page.words)
+        return page
+    }
     for (const id of ctx.counting) {
         if (cards.has(id)) seen[id] = now
         else if (state.seen[id]) seen[id] = state.seen[id]
@@ -1078,8 +1094,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const confirm = async (ids: string[]) => {
         for (const id of ids) {
             if (seen[id] || !(await go())) continue
-            slots--
-            const page = await readAsAuthor(fetchHtml, known.get(id)!, user)
+            const page = await readItem(known.get(id)!)
             if (page === 'limited') {
                 failure = { limited: true }
                 return
@@ -1162,12 +1177,11 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             const posts = marked ? markedPosts : olderPosts
             const after = posts.findIndex(item => item.name === (marked ? state.markedLast : state.postLast))
             const item = posts[(after + 1) % posts.length]
-            slots--
             // Reddit tells the author only that it awaits approval, whoever
             // removed it, so a banner, or Reddit's own mark, is a removal here.
             // Old reddit's markup shows an author their removed post as any
             // other, so there 'live' reads as 'unknown' (review 2's M3).
-            const page = await readAsAuthor(fetchHtml, item, user)
+            const page = await readItem(item)
             post = { name: item.name, at: now, marked }
             const unknown =
                 typeof page === 'object' && (page.verdict === 'unknown' || (page.old && page.verdict === 'live'))
@@ -1193,7 +1207,10 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     noteLimited()
     const list = await updateOwnList(user, changes)
     const marks = pageMarks(list)
-    const items = list.items.map(item => jsonItem(item, ctx.records?.[item.name], cards.get(item.name), user, marks))
+    const items = list.items.map(item => {
+        const card = cards.get(item.name) || pageWords.get(item.name)
+        return jsonItem(item, ctx.records?.[item.name], card, user, marks)
+    })
     // One whose card no page has shown, as only the JSON's list gave it, has no
     // words here, so not before its tab's first page, which shows most, is read
     result.items = items.filter(({ name }) => tabs[name.startsWith('t1_') ? 'comments' : 'submitted'].at)

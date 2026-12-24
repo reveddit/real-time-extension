@@ -687,6 +687,10 @@ const ownCommentTag = (html: string, commentId: string): OwnCommentTag | undefin
     }
     return undefined
 }
+// A comment's own words as text, as its own page shows them (profile-cards.ts
+// wordsOnPage)
+export const commentWords = (html: string, commentId: string): string =>
+    squashText(slotText(ownCommentTag(html, commentId)?.own || '', getMarkupConfig().commentTextSlots))
 const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnCommentRead => {
     const markup = getMarkupConfig()
     const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)

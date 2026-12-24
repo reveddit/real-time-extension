@@ -19,7 +19,7 @@
 //   age, so a page ends at its last card, which the next batch's cursor names.
 
 import type { ViewerListing } from '../viewer-lookup'
-import { getFullIDsFromPath, utcMs } from '../common'
+import { getFullIDsFromPath, isTitleStandIn, utcMs } from '../common'
 import { getMarkupConfig } from '../markup-config'
 import { failedStatus } from '../request-gates'
 import { newReddit } from './common'
@@ -27,6 +27,7 @@ import {
     buildPartialUrl,
     buildTabUrl,
     classesOf,
+    commentWords,
     decodeCursorValue,
     decodeEntities,
     describePageForDiag,
@@ -224,13 +225,16 @@ const newPost = (tagAttrs: string, inner: string): ProfileCard | undefined => {
 // and its score in the span its reader's vote shows, and a post's NSFW mark.
 // Comments in an NSFW thread carry a stamp, a lock is the class locked, as a
 // community's listing shows it (seen on no profile yet).
-const oldThing = (tagAttrs: string, inner: string): ProfileCard | undefined => {
+const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
     const classes = classesOf(tagAttrs)
     const attrs = lowercaseAttrs(tagAttrs)
     const value = (key: string) => decodeEntities(ownAttr(attrs, key) || '')
     const name = value('data-fullname')
     const comment = classes.includes('comment') && COMMENT_ID.test(name)
     if (!classes.includes('thing') || !(comment || (classes.includes('link') && POST_ID.test(name)))) return undefined
+    // On its thread's page a comment's replies are in a box after its own part
+    const replies = comment && [...whole.matchAll(tagsNamed('div'))].find(d => classesOf(d[1]).includes('child'))
+    const inner = replies ? whole.slice(0, replies.index) : whole
     const permalink = value('data-permalink')
     const title = [...inner.matchAll(tagsNamed('a'))].find(a => classesOf(a[1]).includes('title'))
     const titleText = title ? textIn(inner, title, 'a') : ''
@@ -343,6 +347,20 @@ const isOldPage = (html: string) => !APP_TAG_REGEX.test(html) && html.includes('
 export const oldPageShows = (html: string, commentId: string, author: string): boolean =>
     isOldPage(html) &&
     oldCards(html).some(card => card.name === commentId && card.author.toLowerCase() === author.toLowerCase())
+
+// What an item says, on its own page (own-pages.ts readAsAuthor), in its card's
+// fields. A post is on that page as on a profile, and so is a comment in old
+// reddit's markup; new reddit draws a comment its own way there. None where a
+// stand-in of Reddit's, or what its author's edit left, is in their place.
+export const wordsOnPage = (html: string, name: string): Partial<ProfileCard> | undefined => {
+    const old = isOldPage(html)
+    const card: Partial<ProfileCard> | undefined =
+        !old && COMMENT_ID.test(name)
+            ? { body: commentWords(html, name) }
+            : (old ? oldCards(html) : newCards(html)).find(card => card.name === name)
+    const words = card?.body || card?.title
+    return words && !isTitleStandIn(words) ? card : undefined
+}
 
 // A profile page, or a batch of one, of either markup
 export const readProfilePage = (html: string): ProfilePage => {
