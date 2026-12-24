@@ -25,7 +25,7 @@ const open = async ({ sync = {}, local = {} } = {}) => {
     return { ...page, row }
 }
 
-const HINT = "Only the account you're signed in to Reddit with is checked."
+const HINT = "The one you're signed in to Reddit with. Your other accounts aren't checked."
 
 describe('your account', () => {
     it('is the one the checks go by, not every one signed in to before', async () => {

@@ -426,7 +426,7 @@ const tabUnreadable = (what: string, other: string): Warning => ({
 const ownTabFailing = (what: string, other: string): Warning => ({
   text:
     `⚠ The extension can't read the ${what} on your Reddit profile page right now, so new ${what} aren't being ` +
-    `picked up. Your ${other}, and ${what} already on your list, are still checked. ` +
+    `picked up. Your ${other}, and ${what} already picked up, are still checked. ` +
     'If it keeps up, use “report a problem” below.',
 })
 

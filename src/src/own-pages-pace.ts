@@ -50,7 +50,7 @@ export const OLDER_LINE_ON = 'Your older posts and comments are checked too, les
 export const OLDER_TOO_ON_BUTTON = 'Check older ones too'
 export const OLDER_TOO_OFF_BUTTON = 'Stop checking older ones'
 export const OLDER_TOO_HINT =
-    'Older ones are checked in turns, less often than newer ones, with no more reads from Reddit at any check.'
+    'Older ones are checked in turns, less often than newer ones, without reading more from Reddit at any check.'
 
 // What a refresh downloads: two pages, the comments tab's first and the posts
 // tab's, about 100 KB each as Reddit sends them signed in, compressed
@@ -89,7 +89,7 @@ const refreshMbPerDay = (options: Record<string, unknown> | undefined, everyChec
     return mb >= 100 ? Math.round(mb / 10) * 10 : Math.round(mb)
 }
 
-// The words for how often new posts and comments join the list. Where both
+// The words for how often new posts and comments are picked up. Where both
 // kinds are due while other reads wait, one of them waits a check (review 2's
 // M5), so a refresh at every check comes within a check or two, and one every
 // 5 minutes about then (the owner, 12-19: say the pace honestly).
@@ -111,7 +111,7 @@ export const ownPagesPaceText = (
 ): { now: string; cost?: string } => {
     if (!refreshChoiceMatters(options)) {
         return {
-            now: 'Your checks are 5 minutes or more apart, so new posts and comments join your list within a check or two.',
+            now: 'Your checks are 5 minutes or more apart, so new posts and comments are picked up within a check or two.',
         }
     }
     const minutes = refreshMinutes(options, false)
@@ -120,9 +120,9 @@ export const ownPagesPaceText = (
     const most = minutes + intervalOf(options)
     return {
         now: everyCheck
-            ? 'Removals of posts and comments already on your list are noticed at every check, and new ones join the list within a check or two.'
-            : 'Removals of posts and comments already on your list are still noticed at every check. ' +
-              `New ones join the list about every ${minutes} minutes, so a removal right after you post can take up to about ${most} minutes to show.`,
+            ? 'Removals of posts and comments already picked up are noticed at every check, and new ones are picked up within a check or two.'
+            : 'Removals of posts and comments already picked up are still noticed at every check. ' +
+              `New ones are picked up about every ${minutes} minutes, so a removal right after you post can take up to about ${most} minutes to show.`,
         cost:
             'Picking up new ones within a check or two reads more from Reddit, as many pages a check as before Reddit stopped ' +
             `answering the usual way, and downloads about ${refreshMbPerDay(options, true)} MB a day instead of about ` +

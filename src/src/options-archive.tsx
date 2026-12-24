@@ -174,29 +174,30 @@ export function PersonalArchive({
             <summary>How copies work</summary>
             <p>
               When Reddit no longer shows a post or comment you read, your copy shows in its place, marked as yours: on
-              threads, on a community&apos;s pages, and on profile pages when they&apos;re kept.
+              threads, on a community&apos;s pages, and on profile pages whose posts and comments are kept.
             </p>
             <p>
               To tell a moderator&apos;s removal from its author&apos;s deletion, the extension reads that post&apos;s
               or comment&apos;s own page on Reddit, a few per visit: as your second account if one is connected,
               otherwise with your Reddit login, or signed out if you have none. It takes down the copy of one its author
-              deleted. Until then, or if Reddit doesn&apos;t say, the copy is marked as removed or deleted.
+              deleted. Until then, or if Reddit doesn&apos;t say, the copy is marked &quot;removed or deleted&quot;.
             </p>
             <p>
               For people you watch, it reads their newest posts and comments about 4 times a day, signed in, and keeps
               them with the rest, shown only once moderators or Reddit remove them. A watched person&apos;s removed post
-              or comment is checked weekly only for the days chosen above, so one they delete after that may still show.
+              or comment is checked weekly, but only for the days chosen above, so one they delete after that may still
+              show.
             </p>
             <p>
-              Copies never leave this browser, and private windows keep none. Reveddit.com pages open in this browser
-              can ask which of the removed comments they show you have copies of, and show one when you click its
+              Copies never leave this browser, and private windows keep none. A reveddit.com page open in this browser
+              can ask whether you have a copy of each removed comment it shows, and show that copy when you click its
               button.
             </p>
             <p>
-              Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use the button above. A copy
-              goes once you haven&apos;t seen it for the days chosen above. Ones moderators or Reddit removed have no
-              time limit, but once they fill about 50 MB, the oldest removal goes first. If the disk gets nearly full,
-              the browser may remove them.
+              Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use &quot;Clear all
+              copies&quot; above. A copy goes once you haven&apos;t seen it for the days chosen above. Ones moderators
+              or Reddit removed have no time limit, but once they fill about 50 MB, the oldest removal goes first. If
+              the disk gets nearly full, the browser may remove them.
             </p>
           </Fold>
           <ConfirmDialog

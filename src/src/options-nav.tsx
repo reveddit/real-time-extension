@@ -33,7 +33,7 @@ export const GROUPS = [
   },
   {
     id: 'whats-checked',
-    name: "What's checked",
+    name: 'Whose posts it checks',
     icon: icon(
       <>
         <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
@@ -66,7 +66,7 @@ export const GROUPS = [
   },
   {
     id: 'checking',
-    name: 'Checking',
+    name: 'How often it checks',
     icon: icon(
       <>
         <circle cx="12" cy="12" r="10" />

@@ -338,7 +338,7 @@ describe('a paused setting', () => {
     })
 })
 
-describe("what's checked", () => {
+describe('whose posts it checks', () => {
     it('names your account and counts what you follow and the people you watch', async () => {
         const { text, document } = await open({
             sync: { other_subscriptions: { t1_abc: { t: 1 }, t3_def: { t: 2 }, t1_ghi: { t: 3 } } },
@@ -351,7 +351,9 @@ describe("what's checked", () => {
                 ],
             },
         })
-        await vi.waitFor(() => expect(text()).toMatch(/Your account ?Only the account.* ?u\/alice_example ?Posts/))
+        await vi.waitFor(() =>
+            expect(text()).toMatch(/Your account ?The one you're signed in.* ?u\/alice_example ?Posts/),
+        )
         expect(text()).toMatch(/Posts and comments you follow.*Up to 100\. ?3 ?Manage ↗/)
         expect(text()).toMatch(/People you watch ?Watch someone.*Up to 10\. ?2 ?Manage ↗/)
         // Each to its list: the followed ones' page, and the removals page at the people watched
@@ -364,7 +366,7 @@ describe("what's checked", () => {
 
     it('says when no account is checked yet', async () => {
         const { text } = await open()
-        expect(text()).toMatch(/Your account ?Only the account.*None yet/)
+        expect(text()).toMatch(/Your account ?The one you're signed in.*None yet/)
     })
 })
 
@@ -472,10 +474,10 @@ describe('copies of what you read', () => {
     it('says reveddit.com pages can ask about copies, and that a watched removal is checked only for the days', async () => {
         const { text } = await open({ local: { personal_archive: { on: true } } })
         expect(text()).toContain(
-            'Reveddit.com pages open in this browser can ask which of the removed comments they show you have copies of, and show one when you click its button.',
+            'A reveddit.com page open in this browser can ask whether you have a copy of each removed comment it shows, and show that copy when you click its button.',
         )
         expect(text()).toContain(
-            "A watched person's removed post or comment is checked weekly only for the days chosen above, so one they delete after that may still show.",
+            "A watched person's removed post or comment is checked weekly, but only for the days chosen above, so one they delete after that may still show.",
         )
     })
 
@@ -486,7 +488,7 @@ describe('copies of what you read', () => {
         expect(fold.hasAttribute('open')).toBe(false)
         expect(fold.textContent).toContain("Clearing the browser's history or site data doesn't remove them")
         expect(fold.textContent).toContain(
-            "your copy shows in its place, marked as yours: on threads, on a community's pages, and on profile pages when they're kept.",
+            "your copy shows in its place, marked as yours: on threads, on a community's pages, and on profile pages whose posts and comments are kept.",
         )
         expect(fold.textContent).toContain(
             'For people you watch, it reads their newest posts and comments about 4 times a day, signed in',
@@ -538,14 +540,14 @@ describe('copies of what you read', () => {
 
 // The backup (PLAN-IF-JSON-CLOSES-2026-12.md): while Reddit stops answering the
 // extension the usual way, checks go on through the profile pages, and two
-// choices apply. They share a card in Checking, each under its situation with
-// a chip saying whether that holds now, and a choice that can't apply is
-// dimmed with the reason (decided 12-19). Each is kept in this browser and
-// written the moment it changes, as the popup's lines write them, never in the
-// synced options.
+// choices apply. They share a card in "How often it checks", each under its
+// situation with a chip saying whether that holds now, and a choice that can't
+// apply is dimmed with the reason (decided 12-19). Each is kept in this browser
+// and written the moment it changes, as the popup's lines write them, never in
+// the synced options.
 describe('when Reddit stops answering the usual way', () => {
     const EVERY = 'Pick up new posts and comments within a check or two'
-    const OLDER = 'Check older posts and comments too'
+    const OLDER = 'Check your older posts and comments too'
     const BELL = 'Show a bell under posts and comments, for following them'
     const VIEWER = { viewer_account: { name: 'second_example', token: 'tok', connectedAt: 1 } }
     const PAUSED = 'Paused for now while Reveddit looks into a change on Reddit. It comes back by itself.'
@@ -559,7 +561,7 @@ describe('when Reddit stops answering the usual way', () => {
     // Once what the page reads from this browser at its start is in
     const settled = () => new Promise(resolve => setTimeout(resolve, 20))
 
-    it('puts both choices in one card in Checking, each under its situation', async () => {
+    it('puts both choices in one card in "How often it checks", each under its situation', async () => {
         const { document, rowOf } = await open()
         const every = rowOf(EVERY).parentElement
         const older = rowOf(OLDER).parentElement
@@ -577,13 +579,13 @@ describe('when Reddit stops answering the usual way', () => {
         expect(control(EVERY).disabled).toBe(false)
         const words = () => rowOf(EVERY).textContent.replace(/\s+/g, ' ')
         expect(words()).toContain(
-            'New ones join the list about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
+            'New ones are picked up about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
         )
         expect(words()).toContain('and downloads about 290 MB a day instead of about 58 MB.')
         flip(control(EVERY))
         await vi.waitFor(() => expect(__getLocalStorage().own_pages_every_check).toBe(true))
         // Said as it is now, and saved
-        await vi.waitFor(() => expect(words()).toContain('new ones join the list within a check or two'))
+        await vi.waitFor(() => expect(words()).toContain('new ones are picked up within a check or two'))
         await vi.waitFor(() => expect(words()).toContain('✓ Saved'))
         // Another change writes only its own field
         flip(control(BELL))
@@ -599,7 +601,7 @@ describe('when Reddit stops answering the usual way', () => {
         await vi.waitFor(() => expect(control(EVERY).checked).toBe(true))
         expect(control(EVERY).disabled).toBe(true)
         expect(rowOf(EVERY).textContent).toContain(
-            'Your checks are 5 minutes or more apart, so new posts and comments join your list within a check or two.',
+            'Your checks are 5 minutes or more apart, so new posts and comments are picked up within a check or two.',
         )
         expect(rowOf(EVERY).textContent).not.toContain('MB a day')
         flip(control(BELL))
@@ -654,7 +656,7 @@ describe('when Reddit stops answering the usual way', () => {
             await vi.waitFor(() => expect(control(OLDER).disabled).toBe(false))
             expect(control(OLDER).checked).toBe(false)
             expect(rowOf(OLDER).textContent).toContain(
-                'Older ones are checked in turns, less often than newer ones, with no more reads from Reddit at any check.',
+                'Older ones are checked in turns, less often than newer ones, without reading more from Reddit at any check.',
             )
             flip(control(OLDER))
             await vi.waitFor(() => expect(__getLocalStorage().viewer_pages_older_too).toBe(true))
@@ -690,7 +692,7 @@ describe('when Reddit stops answering the usual way', () => {
         expect(__getLocalStorage().viewer_pages_older_too).toBeUndefined()
     })
 
-    it('says whether each situation holds now, with a dot beside Checking while one does', async () => {
+    it('says whether each situation holds now, with a dot beside "How often it checks" while one does', async () => {
         const { document, text, storageChanged } = await open({
             local: {
                 ...VIEWER,

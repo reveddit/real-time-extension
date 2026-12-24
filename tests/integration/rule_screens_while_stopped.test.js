@@ -125,7 +125,7 @@ const USUAL = ['Checked the usual way', 'Reads the usual way']
 const ON_PAGES = [/^Checked through your profile page since /, /^Reading your profile pages since /]
 const THROUGH_IT = 'Your posts and comments are checked through it.'
 // What says, of the pace, that the checks go on
-const GOES_ON = /noticed at every check|join (the|your) list/
+const GOES_ON = /noticed at every check|are picked up/
 
 // What the second account's chip says while it isn't read through
 const SECOND_WHEN_STOPPED = { viewer_signed_out: 'Signed out of Reddit' }
@@ -172,7 +172,7 @@ describe('a warning, and what the screens say of the checks under it', () => {
         ['10 minutes apart', 10, false, 'Your checks are 5 minutes or more apart'],
         ['10 minutes apart, new ones picked up sooner', 10, true, 'Your checks are 5 minutes or more apart'],
     ])(
-        'checks %s: the choice about new ones says what it does, not that they join the list',
+        'checks %s: the choice about new ones says what it does, not that they are picked up',
         async (_, interval, on, says) => {
             const sync = { ...SYNC, options: { interval } }
             for (const [status, stopped] of [

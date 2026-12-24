@@ -285,7 +285,7 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
         await vi.waitFor(async () =>
             expect((await warningIn(document)).text).toBe(
                 `⚠ The extension can't read the ${what} on your Reddit profile page right now, so new ${what} aren't ` +
-                    `being picked up. Your ${other}, and ${what} already on your list, are still checked. ` +
+                    `being picked up. Your ${other}, and ${what} already picked up, are still checked. ` +
                     'If it keeps up, use “report a problem” below.',
             ),
         )
@@ -1134,8 +1134,8 @@ describe('the line while your posts and comments are checked through your profil
         expect(info(document).getAttribute('aria-expanded')).toBe('false')
         // Its hover gives the words that say what the pace means
         expect(info(document).getAttribute('title')).toBe(
-            'Removals of posts and comments already on your list are still noticed at every check. ' +
-                'New ones join the list about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
+            'Removals of posts and comments already picked up are still noticed at every check. ' +
+                'New ones are picked up about every 5 minutes, so a removal right after you post can take up to about 6 minutes to show.',
         )
         info(document).click()
         await vi.waitFor(() => expect(info(document).getAttribute('aria-expanded')).toBe('true'))
@@ -1210,7 +1210,7 @@ describe('the line while your posts and comments are checked through your profil
         expect(line(document).textContent).toContain('New ones are picked up within a check or two.')
         info(document).click()
         await vi.waitFor(() =>
-            expect(line(document).textContent).toContain('new ones join the list within a check or two'),
+            expect(line(document).textContent).toContain('new ones are picked up within a check or two'),
         )
         // Checks 2 minutes apart: every check against every 6 minutes
         expect(line(document).textContent).toContain('downloads about 140 MB a day instead of about 48 MB')
@@ -1223,7 +1223,7 @@ describe('the line while your posts and comments are checked through your profil
         const { document } = await open({ interval: 2 })
         expect(line(document).textContent).toContain('New ones are picked up about every 6 minutes.')
         expect(info(document).getAttribute('title')).toContain(
-            'New ones join the list about every 6 minutes, so a removal right after you post can take up to about 8 minutes to show.',
+            'New ones are picked up about every 6 minutes, so a removal right after you post can take up to about 8 minutes to show.',
         )
     })
 
@@ -1233,7 +1233,7 @@ describe('the line while your posts and comments are checked through your profil
         info(document).click()
         await vi.waitFor(() =>
             expect(line(document).textContent).toContain(
-                'Your checks are 5 minutes or more apart, so new posts and comments join your list within a check or two.',
+                'Your checks are 5 minutes or more apart, so new posts and comments are picked up within a check or two.',
             ),
         )
         expect(line(document).querySelector('input')).toBeNull()

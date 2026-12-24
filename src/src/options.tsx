@@ -178,7 +178,7 @@ const SmallLink = styled(ButtonLink)`
   font-size: 12px;
 `
 
-// The sidebar's dot beside Checking while either situation holds
+// The sidebar's dot beside "How often it checks" while either situation holds
 const NOT_THE_USUAL_WAY = "Reddit isn't answering the usual way"
 
 // What the backup keeps in this browser (own-pages.ts, viewer-lookup.ts): since
@@ -210,8 +210,13 @@ const MODES: { value: TrackMode; label: string }[] = [
   { value: 'off', label: 'Off' },
 ]
 const KINDS: { key: StatusKey; id: string; label: string; hint?: string }[] = [
-  { key: 'removal_status', id: 'removed', label: 'Removed' },
-  { key: 'lock_status', id: 'locked', label: 'Locked' },
+  {
+    key: 'removal_status',
+    id: 'removed',
+    label: 'Removed',
+    hint: 'Also when one is reapproved, or when one you follow is deleted by its author.',
+  },
+  { key: 'lock_status', id: 'locked', label: 'Locked', hint: 'Also when one is unlocked.' },
   {
     key: 'collapse_status',
     id: 'collapsed',
@@ -566,8 +571,8 @@ function OptionsPage() {
               })}
             </Card>
             <GroupNote>
-              Count on the icon only puts a number on the toolbar icon and a line on History, with no notification. Off
-              leaves it out entirely.
+              &quot;Count on the icon only&quot; puts a number on the toolbar icon and a line on History, with no
+              notification. &quot;Off&quot; leaves it out entirely.
             </GroupNote>
             <Card>
               <h3>People you watch</h3>
@@ -608,14 +613,21 @@ function OptionsPage() {
             </Actions>
           </Group>
 
-          <Group id="whats-checked" title="What's checked" lead="Whose posts and comments are checked for removals.">
+          <Group
+            id="whats-checked"
+            title="Whose posts it checks"
+            lead="Your own posts and comments are checked for removals, and so are any others you choose."
+          >
             <Card>
-              <Row label="Your account" hint="Only the account you're signed in to Reddit with is checked.">
+              <Row
+                label="Your account"
+                hint="The one you're signed in to Reddit with. Your other accounts aren't checked."
+              >
                 <Value>{account ? `u/${account}` : 'None yet'}</Value>
               </Row>
               <Row
                 label="Posts and comments you follow"
-                hint={`Follow one from the popup on its page, or with the bell under it on Reddit. Up to ${MAX_OTHER_SUBSCRIPTIONS}.`}
+                hint={`Follow one with the bell under it on Reddit, or from the extension's popup while you're on its page. Up to ${MAX_OTHER_SUBSCRIPTIONS}.`}
               >
                 <Count>{followed}</Count>
                 <ButtonLink href="/src/other.html" target="_blank">
@@ -624,7 +636,7 @@ function OptionsPage() {
               </Row>
               <Row
                 label="People you watch"
-                hint={`Watch someone from the popup on their profile page. Up to ${MAX_WATCHED}.`}
+                hint={`Watch someone from the extension's popup while you're on their profile page. Up to ${MAX_WATCHED}.`}
                 dim={!archive.on}
                 why={<CopiesNeeded change={changeArchive} />}
                 paused={archive.on && watched > 0 && pauses.watch}
@@ -643,8 +655,8 @@ function OptionsPage() {
 
           <Group
             id="checking"
-            title="Checking"
-            lead="How often Reddit is checked, and what happens when Reddit changes how it answers."
+            title="How often it checks"
+            lead="The time between checks, and what happens when Reddit stops answering the usual way."
           >
             <Card>
               <Row
@@ -714,7 +726,7 @@ function OptionsPage() {
                 </SituationHead>
                 <Row
                   id="older-too"
-                  label="Check older posts and comments too"
+                  label="Check your older posts and comments too"
                   hint={OLDER_TOO_HINT}
                   dim={!viewerToken}
                   why={
@@ -741,7 +753,7 @@ function OptionsPage() {
               <Row
                 id="bell"
                 label="Show a bell under posts and comments, for following them"
-                hint='On old Reddit, a "follow-rev" link under each one does the same.'
+                hint={`On old Reddit, it's a "follow-rev" link instead.`}
               >
                 <Switch
                   id="bell"
@@ -801,13 +813,17 @@ function OptionsPage() {
                 The log stays on this device, and nothing is sent by itself. It lists the ids of your recent posts and
                 comments, which let the developer check what happened to them, so leave them in if you can.
               </CardLead>
-              <Row id="include-user" label="Include your username" hint="For this copy only.">
+              <Row
+                id="include-user"
+                label="Include your username"
+                hint='Applies to "Copy the log" below, until you close this page.'
+              >
                 <Switch id="include-user" checked={includeUser} onChange={setIncludeUser} />
               </Row>
               <Row
                 id="hide-ids"
                 label="Hide post and comment ids"
-                hint="Each becomes a stand-in that can't be traced back, as long as your username stays out too."
+                hint={`Each becomes a stand-in that can't be traced back, as long as your username stays out too. "Report a problem" copies them as they are.`}
               >
                 <Switch id="hide-ids" checked={hideIds} onChange={setHideIds} />
               </Row>

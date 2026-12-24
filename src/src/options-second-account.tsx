@@ -75,7 +75,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
     <Group
       id="second-account"
       title="Second account"
-      lead="When Reddit asks for a login before it shows profiles, the extension checks your posts and comments through a second Reddit account, the way other people see them. It only reads: it never posts, votes or joins anything."
+      lead="When Reddit asks for a login before it shows profiles, the extension can check your posts and comments through a second Reddit account you connect, the way other people see them. That account is only used to read: the extension never posts, votes or joins anything with it, and its own posts and comments aren't checked."
     >
       <Card>
         {inIncognitoContext() ? (

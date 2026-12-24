@@ -386,8 +386,8 @@ function InFull({ title }: { title: 'h1' | 'h2' }) {
           Options · Reveddit Real-Time
         </div>
         <Picture
-          shot={{ name: 'options', width: 880, height: 632 }}
-          narrow={{ name: 'options-narrow', width: 366, height: 426 }}
+          shot={{ name: 'options', width: 880, height: 667 }}
+          narrow={{ name: 'options-narrow', width: 366, height: 486 }}
           alt="The options page, with links to its groups of settings. The first group, Notifications, has a choice for removed and one for locked, which was just changed and says Saved."
         />
       </Tab>

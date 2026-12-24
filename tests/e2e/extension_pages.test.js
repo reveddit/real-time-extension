@@ -390,10 +390,10 @@ test.describe('Background: a reddit tab finishing a load', () => {
 test.describe('Options page', () => {
     const GROUPS = [
         'Notifications',
-        "What's checked",
+        'Whose posts it checks',
         'Copies of what you read',
         'Second account',
-        'Checking',
+        'How often it checks',
         "On Reddit's pages",
         'Appearance',
         'Troubleshooting',
