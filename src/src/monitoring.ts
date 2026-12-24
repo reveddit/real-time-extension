@@ -92,6 +92,9 @@ import {
     isUserDeletedItem,
     isRemovedItem,
     isComment,
+    isPlaceholderText,
+    isRedditRemovalText,
+    isTitleStandIn,
     ItemForStorage,
     LocalStorageItem,
     ChangeForStorage,
@@ -747,6 +750,17 @@ const saveFirstRecords = (items: any[], user: string) => {
     const observed_utc = Math.floor(Date.now() / 1000)
     const records = items.map(item => [item.name, new LocalStorageItem({ item, observed_utc })])
     return addLocalStorageItems(Object.fromEntries(records), user, true, true).catch(() => {})
+}
+
+// Where Reddit took the person's words down itself, it may give them its notice
+// too, and their record then has the only copy left, so it keeps them: a
+// comment's, a post's title, with its text where that's gone too ("[removed]"
+// or none), or a post's text alone.
+const keepTakenWords = (name: string, record: LocalStorageItem, { t, b }: LocalStorageItem) => {
+    if (t && (isComment(name) ? isRedditRemovalText(record.t) : isTitleStandIn(record.t))) {
+        record.t = t
+        if (!record.b || isPlaceholderText(record.b)) record.b = b
+    } else if (b && isRedditRemovalText(record.b)) record.b = b
 }
 
 // The person's own list from their profile pages while Reddit refuses it as
@@ -1415,11 +1429,15 @@ function markChanges(
     // With what this check has done so far: the removal pass runs first
     const currentRecord = (name: string) =>
         new LocalStorageItem({ object: newLocalStorageItems[name] || existingLocalStorageItems[name] })
-    // A change's record holds the item as it is now. This track's counts start
-    // over, and the other track's carry on.
+    // A change's record holds the item as it is now, but for words Reddit has
+    // taken down. This track's counts start over, and the other track's carry on.
     const changeRecord = (name: string) => {
-        const { n, r, ln, lr } = currentRecord(name)
+        const had = currentRecord(name)
+        const { n, r, ln, lr } = had
         const record = new LocalStorageItem({ item: itemLookup[name], observed_utc: now })
+        // Someone else's item comes here only while it isn't removed, so what
+        // it says then is its author's doing
+        if (isUser) keepTakenWords(name, record, had)
         return Object.assign(record, alert_type === REMOVED ? { ln, lr } : { n, r })
     }
 

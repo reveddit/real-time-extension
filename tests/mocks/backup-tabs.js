@@ -24,8 +24,8 @@ import { postElement, profileBatch, profileComment, profilePost } from '../reddi
 
 // What the person has on Reddit now, newest first. A test deletes an item by
 // taking it off its list, pins a post to the profile, above the others on the
-// first page alone, by setting its pinned, and has Reddit refuse the JSON by
-// clearing json.
+// first page alone, by setting its pinned, has an item's JSON say something else
+// by its fields, and has Reddit refuse the JSON by clearing json.
 export const theirs = { comments: [], posts: [], json: false, viewerJson: false }
 
 // A post of theirs, as commentOf makes a comment
@@ -140,6 +140,7 @@ const jsonOf = item => ({
     ...(isPost(item)
         ? { title: 'A post of theirs', removed_by_category: now(item.by) ?? null }
         : { link_id: item.post, body: 'Words' }),
+    ...now(item.fields),
 })
 const listing = () => {
     const all = [...theirs.comments, ...theirs.posts].filter(item => Date.now() >= item.posted)

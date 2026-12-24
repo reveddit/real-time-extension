@@ -6,6 +6,8 @@
 // from then on, even once Reddit answered the JSON again. Its words come from
 // what a check reads anyway, so with no request more: its own page, which tells
 // a removal from its author's deletion, a card of it shown later, or the JSON.
+// And words a record has stay in it when Reddit takes them down itself, and its
+// JSON gives their author its notice in their place.
 // Whole checks on tests/mocks/backup-tabs.js's fake Reddit, signed out and with
 // a second account.
 
@@ -17,7 +19,7 @@ import browserMock, { __getLocalStorage, __getSyncStorage } from '../mocks/webex
 import { res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, DAY, MIN, refuse, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
-import { ChangeForStorage, REMOVED } from '../../src/src/common'
+import { APPROVED, ChangeForStorage, LOCKED, REMOVED } from '../../src/src/common'
 import { toRow } from '../../src/src/history-rows'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { ownListKey } from '../../src/src/own-pages'
@@ -276,6 +278,168 @@ describe('an item whose record has no words gets them from', () => {
         expect(inHistory(COMMENT)).toEqual(['Words'])
         expect(recordOf(POST).t).toBe('A post of theirs')
         expect(changes()).toEqual([[COMMENT, REMOVED]])
+    })
+})
+
+// Reddit's JSON of three comments it took down itself, their authors kept
+// (u/spez's thread, 2026-10-29), and of a post, whose title it replaced and whose
+// text its pages give as "[removed]" (r/AskHistorians, 2026-12-04). Read by
+// another account: that their author gets the same is one person's account.
+describe('Reddit takes the words down itself and gives its notice in their place', () => {
+    const NOTICE = '[ Removed by Reddit ]'
+    const LONGER = '[ Removed by Reddit on account of violating the [content policy](/help/contentpolicy). ]'
+    const TAKEN = { body: NOTICE, removal_reason: 'legal' }
+    const few = {
+        json: true,
+        comments: T0 => [commentOf('t1_b01', T0 - HOUR), commentOf(COMMENT, T0 - 2 * HOUR)],
+        posts: T0 => [
+            postOf(POST, T0 - 3 * HOUR, { subreddit: 'news' }),
+            postOf('t3_b02', T0 - 4 * HOUR, { subreddit: 'news' }),
+        ],
+    }
+    const item = id => [...theirs.comments, ...theirs.posts].find(item => item.id === id)
+    const gone = { shown: false, own: 'removed' }
+    // Their words kept as the JSON first gives them, then what Reddit makes of
+    // the item, till that's told
+    const after = async (id, change, { fields, locks = true, ...rest } = {}) => {
+        await setUpTabs({ ...few, ...rest })
+        __getSyncStorage().options.lock_status.track = locks
+        item(id).fields = fields
+        await run(0, 2)
+        Object.assign(item(id), change)
+        return (await run(3, 90, id)).last
+    }
+
+    it.each([
+        [
+            'a comment, which a second account sees taken down',
+            COMMENT,
+            { fields: TAKEN },
+            { viewer: 'json' },
+            ['Words'],
+        ],
+        ['a comment moderators had removed', COMMENT, { ...gone, fields: TAKEN }, {}, ['Words']],
+        ['a comment, the notice giving a reason', COMMENT, { ...gone, fields: { body: LONGER } }, {}, ['Words']],
+        [
+            'a post, its title and text',
+            POST,
+            { ...gone, fields: { title: NOTICE, selftext: '[removed]' } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why'],
+        ],
+        [
+            'a post, its title, with no text left',
+            POST,
+            { ...gone, fields: { title: NOTICE, selftext: '' } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why'],
+        ],
+        [
+            'a post, its text alone',
+            POST,
+            { ...gone, fields: { selftext: LONGER } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why'],
+        ],
+        [
+            'a post that had no text',
+            POST,
+            { ...gone, fields: { title: NOTICE, selftext: '[removed]' } },
+            {},
+            ['A post of theirs'],
+        ],
+        [
+            'a post whose title the moderators’ removal replaced, its text edited since',
+            POST,
+            { ...gone, fields: { title: '[ Removed by moderator ]', selftext: 'And why, in short' } },
+            { fields: { selftext: 'And why' } },
+            ['A post of theirs', 'And why, in short'],
+        ],
+    ])('%s: History keeps the words it had', async (_, id, change, options, words) => {
+        await after(id, change, options)
+        expect(changes()).toEqual([[id, REMOVED]])
+        expect(inHistory(id)).toEqual(words)
+    })
+
+    it('a lock told then: History keeps the words it had', async () => {
+        await after(COMMENT, { locked: true, fields: TAKEN })
+        expect(changes()).toEqual([[COMMENT, LOCKED]])
+        expect(inHistory(COMMENT)).toEqual(['Words'])
+    })
+
+    it('a removal and a lock told together: History keeps the words it had', async () => {
+        await after(COMMENT, { ...gone, locked: true, fields: TAKEN })
+        expect(changes()).toEqual([
+            [COMMENT, REMOVED],
+            [COMMENT, LOCKED],
+        ])
+        expect(inHistory(COMMENT)).toEqual(['Words'])
+    })
+
+    it('Reddit puts it back up: History has its words as they are then', async () => {
+        const last = await after(COMMENT, { ...gone, fields: TAKEN })
+        Object.assign(item(COMMENT), { shown: true, own: 'live', fields: { body: 'Words, put another way' } })
+        for (let m = last + 1; changes().length < 2 && m < last + 200; m++) await checkAt(m)
+        expect(changes()).toEqual([
+            [COMMENT, REMOVED],
+            [COMMENT, APPROVED],
+        ])
+        expect(inHistory(COMMENT)).toEqual(['Words, put another way'])
+    })
+
+    it.each([
+        ['other words', { body: 'Other words' }, ['Other words']],
+        ['nothing but “[deleted]”', { body: '[deleted]' }, ['[deleted]']],
+    ])('their author’s own edit leaves %s: History has it as it is', async (_, fields, words) => {
+        await after(COMMENT, { ...gone, fields })
+        expect(changes()).toEqual([[COMMENT, REMOVED]])
+        expect(inHistory(COMMENT)).toEqual(words)
+    })
+
+    it('its author’s edit takes a post’s text away: History has its title alone', async () => {
+        await after(POST, { ...gone, fields: { selftext: '' } }, { fields: { selftext: 'And why' } })
+        expect(changes()).toEqual([[POST, REMOVED]])
+        expect(inHistory(POST)).toEqual(['A post of theirs'])
+    })
+
+    // The notice says more than an ID
+    it.each([
+        ['a comment first seen with the notice', COMMENT, gone, { fields: TAKEN }, [NOTICE]],
+        [
+            'a comment first seen already removed, locks not followed',
+            COMMENT,
+            {},
+            {
+                fields: TAKEN,
+                locks: false,
+                comments: T0 => [commentOf(COMMENT, T0 - HOUR, { ...gone, posted: T0 + 3 * MIN })],
+            },
+            [NOTICE],
+        ],
+        [
+            'a post whose text no check had seen',
+            POST,
+            { ...gone, fields: { selftext: NOTICE } },
+            {},
+            ['A post of theirs', NOTICE],
+        ],
+    ])('%s: History has the notice', async (_, id, change, options, words) => {
+        await after(id, change, options)
+        expect(changes()).toEqual([[id, REMOVED]])
+        expect(inHistory(id)).toEqual(words)
+    })
+
+    it('an item History has only the ID of: it has the notice, once Reddit answers the JSON with it', async () => {
+        await setUpListed()
+        ownPages({ [COMMENT]: commentIn({ kind: 'reddit' }) })
+        await run(0, 1)
+        remove(COMMENT)
+        const { last } = await run(2, 90, COMMENT)
+        expect(inHistory(COMMENT)).toEqual([COMMENT])
+        item(COMMENT).fields = TAKEN
+        jsonBack()
+        await run(last + 1, last + 1)
+        expect(inHistory(COMMENT)).toEqual([NOTICE])
     })
 })
 

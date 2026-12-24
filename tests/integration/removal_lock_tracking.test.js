@@ -216,6 +216,21 @@ describe('a followed item', () => {
         expect(list('unlocked', OTHER)).toEqual([ID])
         expect(__getLocalStorage()[localKey(OTHER)][ID].t).toBe('text')
     })
+
+    // Reddit names the author of a comment it took down itself, and marks it so;
+    // without the mark its notice is what the author typed over their words
+    it.each([
+        ['keeps the words of a comment Reddit took down', { removal_reason: 'legal' }, 'its words'],
+        ['saves what its author made of them, Reddit’s notice too,', {}, '[ Removed by Reddit ]'],
+    ])('%s when it is unlocked', async (_, marks, words) => {
+        seed(['locked'], { ...STORED_ITEM, t: 'its words' }, OTHER)
+        const item = { name: ID, author: USER, created_utc: CREATED, link_id: 't3_post', ...marks }
+        for (let i = 0; i < SEEN_COUNT; i++) {
+            await lookup([{ ...item, body: '[ Removed by Reddit ]' }], OTHER, SUBSCRIBED_FROM_NA, {})
+        }
+        expect(list('unlocked', OTHER)).toEqual([ID])
+        expect(__getLocalStorage()[localKey(OTHER)][ID].t).toBe(words)
+    })
 })
 
 describe('records saved by earlier versions', () => {
