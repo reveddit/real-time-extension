@@ -24,10 +24,17 @@ export async function withExtension(take) {
     execSync('yarn build-chrome-dev', { cwd: ROOT, stdio: 'inherit' })
 
     const context = await chromium.launchPersistentContext('', {
-        // As tests/e2e/fixtures.js starts it
+        // As tests/e2e/fixtures.js starts it, and with no host to be found, as
+        // Chromium asks Google's for things of its own
         channel: 'chromium',
         headless: true,
-        args: [`--disable-extensions-except=${BUILD}`, `--load-extension=${BUILD}`, '--no-first-run', '--disable-gpu'],
+        args: [
+            `--disable-extensions-except=${BUILD}`,
+            `--load-extension=${BUILD}`,
+            '--no-first-run',
+            '--disable-gpu',
+            '--host-resolver-rules=MAP * ~NOTFOUND',
+        ],
         deviceScaleFactor: 2,
         locale: 'en-US',
         timezoneId: 'America/New_York',
