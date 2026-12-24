@@ -628,17 +628,6 @@ export const getSubscribedUsers_withSeenAndUnseenIDs = (
     })
 }
 
-const getSubscribedUsers_withUnseenIDs = (callback: (users_withIDs: Record<string, any>) => void) => {
-    // A failed read counts nothing, and a warning still shows
-    chrome.storage.sync.get(undefined as any, (storage = {}) => {
-        const users_withIDs: Record<string, any> = {}
-        trackedThings(storage).forEach(({ thing, isUser }) => {
-            users_withIDs[notificationName(thing, isUser)] = getUnseenIDs_thing(thing, isUser, storage)
-        })
-        callback(users_withIDs)
-    })
-}
-
 export const getUnseenIDs_thing = (thing: string, isUser: boolean, storage: Record<string, any>) => {
     return getIDs_thing(thing, isUser, storage)['unseen']
 }
@@ -998,8 +987,9 @@ export const updateBadgeUnseenCount = () => {
         browser.runtime.sendMessage({ action: 'update-badge' }).catch(() => {})
         return
     }
-    getSubscribedUsers_withUnseenIDs(usersUnseenIDs => {
-        const total = Object.values(usersUnseenIDs).reduce((sum, ids) => sum + ids.length, 0)
+    // A failed read counts nothing, and a warning still shows
+    getSubscribedUsers_withSeenAndUnseenIDs(users => {
+        const total = Object.values(users).reduce((sum, { unseen }) => sum + unseen.length, 0)
         chrome.storage.local.get(['error_status', NEW_BADGE], local => {
             const warning = !!local?.error_status
             const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])
