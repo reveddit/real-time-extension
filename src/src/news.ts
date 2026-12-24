@@ -238,9 +238,9 @@ export const WHATS_NEW_RELEASE = '0.0.6.3'
 
 // Releases after it whose cards link to that page too, for people who haven't
 // closed its own card: those that came so soon after it that many never saw that
-// card (the user, 12-23). Any other later release's card would lead to an old
-// page. Empty it when the page is rewritten.
-export const WHATS_NEW_ALSO_FROM: string[] = ['0.0.6.4']
+// card (the user, 12-23 and 12-24). Any other later release's card would lead to
+// an old page. Empty it when the page is rewritten.
+export const WHATS_NEW_ALSO_FROM: string[] = ['0.0.6.4', '0.0.6.5']
 
 // Whether a release's card in the popup links to the What's new page. closed is
 // the release whose card the person closed last (dismissed_release_version).

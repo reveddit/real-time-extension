@@ -993,7 +993,7 @@ describe("the way to the What's new page", () => {
         expect(whatsNewLink(document).getAttribute('target')).toBe('_blank')
     })
 
-    // It came so soon after the page's release that many never saw that one's card (the user, 12-23)
+    // They came so soon after the page's release that many never saw that one's card (the user, 12-23 and 12-24)
     describe.each(WHATS_NEW_ALSO_FROM)("on v%s's card", version => {
         const openCard = async closed => {
             const { document } = await openPopup({

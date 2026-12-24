@@ -101,7 +101,7 @@ describe("the What's new page's release", () => {
         expect(linksWhatsNew(WHATS_NEW_RELEASE, BEFORE)).toBe(true)
     })
 
-    // 0.0.6.4 came a day or so after 0.0.6.3, whose card many hadn't seen (the user, 12-23)
+    // They came within days of 0.0.6.3, whose card many hadn't seen (the user, 12-23 and 12-24)
     it.each(WHATS_NEW_ALSO_FROM)("is linked from v%s's card too, until its own card has been closed", version => {
         expect(linksWhatsNew(version)).toBe(true)
         expect(linksWhatsNew(version, BEFORE)).toBe(true)
