@@ -44,17 +44,13 @@ test.describe('Popup page', () => {
         await expect(page.getByRole('link', { name: 'report a problem' })).toBeVisible()
     })
 
-    // Pages under test: tabs they'd open are recorded instead, the popup
-    // doesn't close, and copies are caught (Chromium grants no clipboard
-    // access to extension pages under test)
+    // Pages under test: tabs they'd open are recorded instead, and the popup
+    // doesn't close
     const recordOpens = page =>
         page.evaluate(() => {
             window.__opened = []
             chrome.tabs.create = opts => window.__opened.push(opts.url)
             window.close = () => {}
-            navigator.clipboard.writeText = async text => {
-                window.__copied = text
-            }
         })
     const opened = async page => {
         await expect.poll(() => page.evaluate(() => window.__opened.length)).toBe(1)
@@ -161,9 +157,23 @@ test.describe('Popup page', () => {
         await expect(options.getByRole('dialog', { name: 'Connect a second account' })).toBeVisible()
     })
 
-    test('report a problem copies the log and opens the issue form with the version filled in', async ({
+    test('report a problem opens the form, whose page gets the version, browser and log, once', async ({
+        context,
+        worker,
         openPage,
     }) => {
+        // The form's page, asking for them as the real one does
+        await context.route('https://feedback.reveddit.com/report', route =>
+            route.fulfill({
+                contentType: 'text/html',
+                body: `<script>
+                    window.__got = []
+                    addEventListener('message', ({ data }) => data.type === 'reveddit-report-response' && __got.push(data.details))
+                    window.ask = () => postMessage({ type: 'reveddit-report-request' }, location.origin)
+                    ask()
+                </script>`,
+            }),
+        )
         const page = await openPage('popup.html')
         await recordOpens(page)
         await page.evaluate(() => {
@@ -175,16 +185,30 @@ test.describe('Popup page', () => {
             }
         })
         await page.getByRole('link', { name: 'report a problem' }).click()
-        const url = await opened(page)
-        expect(`${url.origin}${url.pathname}`).toBe('https://github.com/reveddit/real-time-extension/issues/new')
-        expect(url.searchParams.get('template')).toBe('problem.yml')
+        // The link has none of them: a browser keeps links in its history
+        const { href } = await opened(page)
+        expect(href).toBe('https://feedback.reveddit.com/report')
+        // Opened here, as a tab the extension opens gets past the routes
+        const form = await context.newPage()
+        await form.goto(href)
+        const got = async count => {
+            await expect.poll(() => form.evaluate(() => window.__got?.length)).toBe(count)
+            return form.evaluate(() => window.__got.at(-1))
+        }
+        const details = await got(1)
+        expect(details.v).toMatch(/^\d+\.\d+\.\d+\.\d+$/)
         // Headless Chromium calls itself HeadlessChrome, which names no browser
-        expect(url.searchParams.get('version')).toMatch(/^\d+\.\d+\.\d+\.\d+(, Chrome \d+)?$/)
-        expect(url.searchParams.has('log')).toBe(false)
-        expect(await page.evaluate(() => window.__copied)).toMatch(/^reveddit real-time diagnostic log\n/)
+        expect(details.b).toMatch(/^(Chrome \d+|unknown browser)$/)
+        expect(details.l).toMatch(/^reveddit real-time diagnostic log\n/)
+        expect(details.h).toBe(false)
+        // Forgotten once given
+        await expect.poll(() => worker.evaluate(() => chrome.storage.local.get('report_details'))).toEqual({})
+        await form.evaluate(() => window.ask())
+        expect(await got(2)).toBeNull()
 
-        // GitHub turns away an issue past 65,536 characters: the log is cut to fit.
-        // The popup has no switch that hides the ids, so they stay in.
+        // A report is filed as a GitHub issue, which can't pass 65,536 characters:
+        // the log is cut to fit. The popup has no switch that hides the ids, so
+        // they stay in.
         const asked = await page.evaluate(() => window.__sent.find(m => m.action === 'get-diag-log'))
         expect(asked).toMatchObject({ includeUsername: false, hideIds: false, maxChars: 50000 })
         const cut = await page.evaluate(
@@ -470,27 +494,30 @@ test.describe('Options page: troubleshooting', () => {
     }) => {
         const page = await openPage('options.html')
         await expect(page.getByRole('heading', { name: 'Troubleshooting' })).toBeVisible({ timeout: 10000 })
+        // The log as each button hands it on: a copy (Chromium grants no clipboard
+        // access to extension pages under test), or left for the form, not opened here
         await page.evaluate(() => {
-            // The report's GitHub page, which isn't opened here
-            chrome.tabs.create = () => {}
+            chrome.tabs.create = async () => {
+                window.__given = (await chrome.storage.local.get('report_details')).report_details.l
+            }
             navigator.clipboard.writeText = async text => {
-                window.__copied = text
+                window.__given = text
             }
         })
-        const copiedBy = async name => {
-            await page.evaluate(() => (window.__copied = undefined))
+        const givenBy = async name => {
+            await page.evaluate(() => (window.__given = undefined))
             await page.getByRole('button', { name }).click()
-            await expect.poll(() => page.evaluate(() => typeof window.__copied)).toBe('string')
-            return page.evaluate(() => window.__copied)
+            await expect.poll(() => page.evaluate(() => typeof window.__given)).toBe('string')
+            return page.evaluate(() => window.__given)
         }
         const buttons = ['Copy the log', 'Report a problem']
         const hide = page.getByLabel('Hide post and comment ids')
         await expect(hide).not.toBeChecked()
-        for (const name of buttons) expect(await copiedBy(name)).not.toContain('ids: hidden')
+        for (const name of buttons) expect(await givenBy(name)).not.toContain('ids: hidden')
         await hide.check()
-        // The background marks a copy whose ids it hid
+        // The background marks a log whose ids it hid
         for (const name of buttons)
-            expect(await copiedBy(name)).toContain('ids: hidden; c_ and p_ are stand-ins for comment and post ids')
+            expect(await givenBy(name)).toContain('ids: hidden; c_ and p_ are stand-ins for comment and post ids')
     })
 })
 

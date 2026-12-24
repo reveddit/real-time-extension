@@ -5,9 +5,9 @@
 // like issue #14 ("zero detections, no visible error") doesn't require walking
 // the reporter through chrome://extensions and DevTools.
 //
-// Nothing here is ever transmitted: the buffers live in storage.local and only
-// leave the machine when the user copies them themselves. That keeps this out
-// of data-collection territory for store privacy disclosures.
+// The buffers live in storage.local. They leave the machine only when the user
+// copies them, or sends them with a problem report (report.ts), which shows them
+// first.
 //
 // Contexts: dlog is safe to call anywhere (content scripts, options, popup),
 // but only the background/service-worker context persists — it alone calls
@@ -29,8 +29,7 @@
 //   refusals. High volume, small count cap, so it only ever shows the recent
 //   past, and it can no longer evict the history.
 // The tier is chosen by area (SUMMARY_AREAS); a per-cycle line in a detail
-// area opts in with dlogSummary(). Everything is still local-only and copied
-// by hand from the options page.
+// area opts in with dlogSummary().
 import browser from 'webextension-polyfill'
 import { idHider } from '../lib/reddit-ids.js'
 

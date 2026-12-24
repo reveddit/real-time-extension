@@ -58,9 +58,14 @@ function modify(buffer) {
         let id = 'real-time-stable@reveddit.com'
         manifest.browser_specific_settings = {
             // data_collection_permissions: AMO lint warns without it and will
-            // refuse. 'none' is accurate while the diag log stays local-only;
-            // revisit if remote log upload ever ships.
-            "gecko": { id, strict_min_version: '109.0', data_collection_permissions: { required: ['none'] } },
+            // refuse. Nothing is required. The optional one is what a problem
+            // report's details are: Firefox asks before the form gets them
+            // (popup-report.ts), and it sends them only when the person does.
+            "gecko": {
+                id,
+                strict_min_version: '109.0',
+                data_collection_permissions: { required: ['none'], optional: ['technicalAndInteraction'] },
+            },
             "gecko_android": {}
         }
         // The cookie header rules run through webRequest on Firefox (the DNR

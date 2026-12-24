@@ -810,9 +810,10 @@ function OptionsPage() {
               </Actions>
               <h3>The log</h3>
               <CardLead>
-                The log stays on this device until you paste it somewhere. It lists the ids of your recent posts and
-                comments, which help the developer see what was missed. Your username is left out, but anyone can find it
-                from those ids, and reports on GitHub are public.
+                The log stays on this device until you send it with a report or paste it somewhere. It lists the ids of
+                your recent posts and comments, which help the developer see what was missed. Your username is left out,
+                but anyone can find it from those ids. Only the developer sees a private report. One posted on GitHub is
+                public, and the form takes the ids out first.
               </CardLead>
               <Row
                 id="include-user"

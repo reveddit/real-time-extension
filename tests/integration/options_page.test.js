@@ -424,30 +424,29 @@ describe('troubleshooting', () => {
         expect(window.close).not.toHaveBeenCalled()
     })
 
-    // The options page is a tab of its own, which the report doesn't close. A
-    // report is public: its log follows the switch that hides the ids, and never
-    // has the username, which can only be added to a copy.
+    // The options page is a tab of its own, which the report doesn't close. Its
+    // log follows the switch that hides the ids, and never has the username,
+    // which can only be added to a copy.
     it.each([
         ['with its ids', false],
         ['with its ids hidden once the switch says so', true],
-    ])('opens a report with the log, %s, and stays open', async (_, hideIds) => {
+    ])('opens the report form with the log, %s, and stays open', async (_, hideIds) => {
         const sent = []
         const create = vi.fn()
-        const { control, flip, button, window } = await open({
+        const { control, flip, button, window, __getLocalStorage } = await open({
             load: () => {
                 answering(sent)()
                 chrome.tabs.create = create
+                chrome.runtime.getManifest = () => ({ version: '0.0.6.5' })
             },
         })
-        const writeText = vi.fn(() => Promise.resolve())
-        globalThis.navigator.clipboard = { writeText }
         flip(control('Include your username'))
         if (hideIds) flip(control('Hide post and comment ids'))
         button('Report a problem ↗').click()
         await vi.waitFor(() => expect(create).toHaveBeenCalled())
         expect(sent.filter(m => m.action === 'get-diag-log')).toMatchObject([{ includeUsername: false, hideIds }])
-        expect(writeText).toHaveBeenCalledWith('line 1\nline 2')
-        expect(create.mock.calls[0][0].url).toContain('github.com')
+        expect(create.mock.calls[0][0].url).toBe('https://feedback.reveddit.com/report')
+        expect(__getLocalStorage().report_details).toMatchObject({ v: '0.0.6.5', l: 'line 1\nline 2', h: hideIds })
         expect(window.close).not.toHaveBeenCalled()
     })
 })

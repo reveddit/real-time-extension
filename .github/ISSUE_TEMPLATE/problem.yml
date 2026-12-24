@@ -24,12 +24,11 @@ body:
     attributes:
       label: Diagnostic log (optional)
       description: >-
-        If you came here from the extension, the log is already on your clipboard, so just paste it.
+        If you came here from the extension or its report form, the log is already on your clipboard, so just paste it.
         Otherwise, in the extension's options, press "Copy the log" under Troubleshooting.
-        The log lists the ids of your recent posts and comments, which help show what was missed.
-        Your username is left out, but anyone can find it from those ids, and this report is public.
-        To leave the ids out, turn on "Hide post and comment ids" under Troubleshooting in the extension's options,
-        then copy the log again.
+        This report is public. Your username is left out of the log, but anyone can find it from the ids of your posts
+        and comments. The report form takes those out for you. If you didn't come from it, turn on
+        "Hide post and comment ids" under Troubleshooting in the extension's options, then copy the log again.
       render: text
   - type: textarea
     id: more

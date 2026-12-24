@@ -26,8 +26,6 @@ import {
 } from '../../src/src/login-wall-config'
 import { getPublicProfileItems } from '../../src/src/parse_html/new'
 import { fetchNews, applyRemoteConfig, NEWS_CACHE_KEY } from '../../src/src/news'
-import { newIssueUrl, ISSUES_URL, ISSUE_FORM, LOG_NOT_COPIED } from '../../src/src/report'
-import { readFileSync } from 'node:fs'
 import { routeOrder, useFetcherHooks } from '../mocks/www-fetch-hooks.js'
 
 const FEED = 'https://www.reddit.com/user/u/comments/?sort=new'
@@ -285,34 +283,5 @@ describe('a login wall on the pages a lookup reads after the profile', () => {
         }
         expect(Object.keys(routeState())).toEqual(expect.arrayContaining(['partial', 'page']))
         expect(await lookupWarningToKeep('u')).toBe(LOGIN_REQUIRED)
-    })
-})
-
-describe("the popup's report-a-problem issue form", () => {
-    const parse = url => new URL(url).searchParams
-    const form = readFileSync(new URL(`../../.github/ISSUE_TEMPLATE/${ISSUE_FORM}`, import.meta.url), 'utf8')
-
-    it("opens the repository's form with the version and browser filled in", () => {
-        const url = newIssueUrl({ runningOn: '0.0.5.30, Chrome 141', logCopied: true })
-        expect(url.startsWith(`${ISSUES_URL}/new?template=${ISSUE_FORM}&`)).toBe(true)
-        expect(parse(url).get('version')).toBe('0.0.5.30, Chrome 141')
-        // the copied log is pasted by hand; the form's field says it's on the clipboard
-        expect(parse(url).has('log')).toBe(false)
-        expect(form).toMatch(/already on your clipboard/)
-    })
-
-    it('without a copied log, the log field says where to copy it from; an unknown version says so', () => {
-        const url = newIssueUrl({ runningOn: '', logCopied: false })
-        expect(parse(url).get('log')).toBe(LOG_NOT_COPIED)
-        expect(parse(url).get('version')).toBe('unknown')
-        expect(url.length).toBeLessThan(2000)
-    })
-
-    it('fills fields the form has, and asks for nothing else first', () => {
-        for (const id of ['version', 'log']) {
-            expect(form).toMatch(new RegExp(`^\\s+id: ${id}$`, 'm'))
-        }
-        // only "What happened?" is required
-        expect(form.match(/required: true/g)).toHaveLength(1)
     })
 })

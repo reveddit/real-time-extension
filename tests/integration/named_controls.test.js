@@ -1,10 +1,9 @@
 // The texts outside the extension's pages that send someone to one of its
 // buttons or menu items by name: the store listing, the stores' privacy
-// answers, the issue form and what the log field says when the log couldn't be
-// copied. Before 0.0.6.3 all four still named what a redesign had renamed.
+// answers and the issue form. Before 0.0.6.3 all three still named what a
+// redesign had renamed.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'fs'
-import { LOG_NOT_COPIED } from '../../src/src/report'
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 
@@ -16,12 +15,11 @@ const TEXTS = {
     // The notes above the first field quote the stores' own forms
     'the privacy answers': named(read('STORE_PRIVACY.txt').split('SINGLE PURPOSE')[1]),
     'the issue form': named(read('.github/ISSUE_TEMPLATE/problem.yml')),
-    'the log field': named(LOG_NOT_COPIED),
 }
 
-// Every word the extension shows, but for the sentence tested here
+// Every word the extension shows
 const source = readdirSync(new URL('../../src/src', import.meta.url))
-    .filter(name => /\.tsx?$/.test(name) && name !== 'report.ts')
+    .filter(name => /\.tsx?$/.test(name))
     .map(name => read(`src/src/${name}`))
     .join('\n')
 

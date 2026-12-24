@@ -1,4 +1,4 @@
-Answers for the stores' privacy forms: the Chrome Web Store's Privacy tab and the same fields in Edge Partner Center. Firefox has nothing to fill in, and its data collection stays "none". Each justification field takes 1,000 characters at most.
+Answers for the stores' privacy forms: the Chrome Web Store's Privacy tab and the same fields in Edge Partner Center. Firefox has nothing to fill in. Its manifest declares no required data collection, and technical data (technicalAndInteraction) as optional, for the problem reports a user chooses to send. Each justification field takes 1,000 characters at most.
 
 Update this file whenever a permission changes, or what the extension does with one.
 
@@ -50,7 +50,7 @@ Reads the cookies reddit.com sets in its answers to the extension's own logged-o
 
 STORAGE
 
-Keeps user preferences, subscribed and watched usernames, subscribed content IDs, the text, status and history of monitored content, a diagnostic log, and cached state such as the last logged-in user. It also keeps copies of reddit.com cookies, login included: the user's own, an optional second account's, and those of its logged-out reads. chrome.storage.sync holds settings, subscriptions and each item's status and history; chrome.storage.local holds the rest. If turned on, IndexedDB keeps a private copy of the posts and comments they read on reddit and of people they watch, with where and when, for 30 days by default (removed ones with no time limit, up to 50 MB), at most 250 MB in all, cleared from the options page, not with browser history. Data leaves the browser only through browser sync, a log or note the user copies, the item IDs, usernames and markers on its own requests to reddit.com, and reveddit.com links the user opens. Cookies only go to reddit.com.
+Keeps user preferences, subscribed and watched usernames, subscribed content IDs, the text, status and history of monitored content, a diagnostic log, and cached state such as the last logged-in user. It also keeps copies of reddit.com cookies, login included: the user's own, an optional second account's, and those of its logged-out reads. chrome.storage.sync holds settings, subscriptions and each item's status and history; chrome.storage.local holds the rest. If turned on, IndexedDB keeps a private copy of the posts and comments they read on reddit and of people they watch, with where and when, for 30 days by default (removed ones with no time limit, up to 50 MB), at most 250 MB in all, cleared from the options page, not with browser history. Data leaves the browser only through browser sync, a log the user copies or sends, a note they copy, the item IDs, usernames and markers on its own requests to reddit.com, and reveddit.com links the user opens. Cookies only go to reddit.com.
 
 
 CONTEXTMENUS

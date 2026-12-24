@@ -31,7 +31,7 @@ export const REMOVED_BY_MODERATOR_TEXT = 'comment removed by moderator'
 export const FEEDBACK_FORM = 'https://feedback.reveddit.com/uninstalled'
 // The survey with this version after the #, which a browser sends to no one: the
 // page shows it, and adds it to an answer the person sends. Not on Firefox,
-// whose manifest says the extension collects nothing.
+// where the extension says it collects nothing without asking.
 export const feedbackFormLink = (version: string): string =>
     __BUILT_FOR__ === 'firefox' ? FEEDBACK_FORM : `${FEEDBACK_FORM}#v=${version}`
 

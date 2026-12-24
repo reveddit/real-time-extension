@@ -69,6 +69,7 @@ import { ARCHIVE_SETTINGS_KEY, getRateLimitBackoffRemainingMs, getSyncUsageLine 
 import { installWebRequestHeaders, installDnrHeaderRules } from './src/header-rules'
 import { installPublicCookies } from './src/public-cookies'
 import { installDevLog, createDevActionHandler, installReplayInstall } from './src/background-dev'
+import { REPORT_DETAILS } from './src/report'
 import {
     isArchiveAction,
     handleArchiveMessage,
@@ -454,6 +455,11 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             )
             .then(text => sendResponse({ text }))
             .catch(err => sendResponse({ error: String(err?.message || err) }))
+        return true
+    } else if (request.action === 'forget-report') {
+        // The report form's page has the details left for it (report.ts)
+        chrome.storage.local.remove(REPORT_DETAILS)
+        sendResponse({ ok: true })
         return true
     } else if (request.action === 'clear-diag-log') {
         dlog('ui', '[reveddit] diagnostic log cleared from options page')
