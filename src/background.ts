@@ -13,7 +13,7 @@ import { getLoggedinUser, getLoggedinUserDetailed, isSettledByLogin, whoIsSigned
 import { storeRedditCookies } from './src/reddit-cookies'
 import { countCookieChange, countStorageWrites } from './src/activity-counts'
 import { isFresh } from './src/logged-in-fetch'
-import { getItemsCheckStatus, getPublicViewUncheckedLine } from './src/lookup-status'
+import { getItemsCheckStatus, getPublicViewUncheckedLine, HIDDEN_ACCOUNT_NOTICE } from './src/lookup-status'
 import { getLoginWallLine, messageRedditTabs } from './src/www-fetcher'
 import {
     initStorage,
@@ -40,7 +40,7 @@ import {
 import { dropRetiredRests } from './src/request-gates'
 import { setupContextualMenu } from './src/contextMenus'
 import browser from 'webextension-polyfill'
-import { handleBridgeFetch } from './src/bridge'
+import { answerOwnPage, handleBridgeFetch } from './src/bridge'
 import { tabLoginOf } from './src/tab-login'
 import {
     applyRemoteConfig,
@@ -411,6 +411,14 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         }
         remoteConfigApplied.then(() => handleBridgeFetch(request, tabLogin)).then(sendResponse)
         return true
+    } else if (request.action === 'own-page') {
+        // The same relay's ask whether a user page is the visitor's own
+        if (!isBridgePage(sender?.tab?.url || sender?.url || '')) {
+            sendResponse({ ok: false, error: 'forbidden' })
+            return true
+        }
+        answerOwnPage(request.user, isOtherIdentity(sender?.tab)).then(sendResponse)
+        return true
     } else if (SITE_ACTIONS.includes(request.action)) {
         // reveddit.com's asks for the archive's copies of removed comments
         // (archive-background.ts siteCopiesMessage), relayed by its content
@@ -570,6 +578,10 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
         case 'bridge-fetch':
             // reveddit.com pages fetch public reddit JSON through the extension
             remoteConfigApplied.then(() => handleBridgeFetch(message)).then(sendResponse)
+            break
+        case 'own-page':
+            // And ask, before they load a user page, whether it's the visitor's own
+            answerOwnPage(message.user, isOtherIdentity(sender.tab)).then(sendResponse)
             break
         case SITE_COPIES:
         case SITE_COPY:
@@ -814,6 +826,14 @@ const notificationClicked = (name: string) => {
     if (name.startsWith(WATCH_NOTICE)) {
         const person = name.slice(WATCH_NOTICE.length)
         if (isRedditName(person)) createTab(chrome.runtime.getURL(`src/removals.html?u=${person}`))
+        return
+    }
+    // The account is hidden from others: its page on reveddit, which says so
+    if (name === HIDDEN_ACCOUNT_NOTICE) {
+        chrome.storage.local.get(['last_logged_in_user'], local => {
+            const user = String(local?.last_logged_in_user || '')
+            if (user) createTab(`https://www.reveddit.com/user/${encodeURIComponent(user)}/`)
+        })
         return
     }
     const isUser = name !== FOLLOWED_NOTIFICATION

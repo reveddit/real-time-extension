@@ -41,7 +41,7 @@ import {
   PendingUpdate,
 } from './news'
 import { VIEWER_KEY } from './viewer'
-import { haveChecksStopped, WWW_TAB_FAILURES_KEY } from './lookup-status'
+import { haveChecksStopped, PUBLIC_PROFILE_UNAVAILABLE_KEY, WWW_TAB_FAILURES_KEY } from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { UnseenRow, ToggleSwitch, CurrentUserSection, RemovalsRow } from './popup-rows'
 import {
@@ -284,6 +284,8 @@ function Popup() {
   // The last check of the person's items, which with the warning says whether the checks go on
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
+  // The account others can't see, and since when (lookup-status.ts)
+  const [hiddenAccount, setHiddenAccount] = useState<{ user?: string; since?: number } | null>(null)
   // null until the tab query answers
   const [wwwTabOpen, setWwwTabOpen] = useState<boolean | null>(null)
   // The connected second account (viewer.ts), if any
@@ -371,6 +373,7 @@ function Popup() {
         'error_status',
         VIEWER_KEY,
         WWW_TAB_FAILURES_KEY,
+        PUBLIC_PROFILE_UNAVAILABLE_KEY,
         OWN_PAGES_ON_KEY,
         EVERY_CHECK_KEY,
         VIEWER_PAGES_KEY,
@@ -383,6 +386,7 @@ function Popup() {
         setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
         setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
         setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
+        setHiddenAccount(result?.[PUBLIC_PROFILE_UNAVAILABLE_KEY] || null)
         setOnPages(!!result?.[OWN_PAGES_ON_KEY])
         setEveryCheck(refreshesEveryCheck(result?.[EVERY_CHECK_KEY]))
         setViewerPages(result?.[VIEWER_PAGES_KEY] || null)
@@ -453,6 +457,8 @@ function Popup() {
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
+      if (changes[PUBLIC_PROFILE_UNAVAILABLE_KEY])
+        setHiddenAccount(changes[PUBLIC_PROFILE_UNAVAILABLE_KEY].newValue || null)
       if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
       if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
       if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
@@ -773,6 +779,7 @@ function Popup() {
             currentUser={currentUser}
             wwwTabOpen={wwwTabOpen}
             wwwTabFailures={wwwTabFailures}
+            hiddenSince={hiddenAccount?.user === currentUser ? hiddenAccount?.since : undefined}
             reconnectSuccess={reconnectSuccess}
             reconnecting={reconnecting}
             onReconnect={handleReconnect}
@@ -850,11 +857,7 @@ function Popup() {
                 </BlueLink>
               </WatchText>
               <WatchChoices>
-                <ActionBtn
-                  autoFocus
-                  disabled={watchStep === 'starting'}
-                  onClick={() => startWatching(watchable.name)}
-                >
+                <ActionBtn autoFocus disabled={watchStep === 'starting'} onClick={() => startWatching(watchable.name)}>
                   Watch
                 </ActionBtn>
                 <SecondaryActionBtn disabled={watchStep === 'starting'} onClick={() => setWatchStep(null)}>

@@ -345,6 +345,17 @@ describe('handleBridgeFetch', () => {
         expect((await handleBridgeFetch({ url: 'https://www.reddit.com/user/bob/comments.json' })).ok).toBe(true)
     })
 
+    it('serves it to the page that tells the user of it, which asks for their own items by name (0.0.6.6)', async () => {
+        const url = 'https://www.reddit.com/user/alice/.json'
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'alice', t: Date.now() }
+        expect((await handleBridgeFetch({ url, own: true })).ok).toBe(true)
+        // Only for true itself, and nothing else about the ask is let through
+        expect(await handleBridgeFetch({ url, own: 'yes' })).toMatchObject({ ok: false, status: 404 })
+        expect(await handleBridgeFetch({ url: 'https://www.reddit.com/user/me.json', own: true })).toMatchObject({
+            error: 'invalid url',
+        })
+    })
+
     it("a 429 enters the shared backoff; a resource's own 403 leaves the user's warning alone", async () => {
         globalThis.fetch = vi.fn(async () => json(403, { reason: 'private', message: 'Forbidden', error: 403 }))
         expect(await handleBridgeFetch({ url: URL_INFO })).toMatchObject({ ok: false, status: 403 })

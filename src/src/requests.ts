@@ -15,7 +15,7 @@ import {
     recordUnreadableTabOutcome,
     reportPublicProfileShadowban,
     publiclyInvisibleReason,
-    notePublicProfileUnavailable,
+    notePublicProfileAvailable,
     recordPaginationOutcome,
     recordAbsentVerifyOutcome,
     authSaysItemRemoved,
@@ -259,7 +259,8 @@ export const lookupItemsByID_fromPublicProfile = async (
             await reportPublicProfileShadowban(username, 'empty', false)
         }
     }
-    await notePublicProfileUnavailable(null)
+    // An empty one says whether it's hidden only once its items' pages are read
+    if (!profile.emptyProfile) await notePublicProfileAvailable(username)
     await recordPaginationOutcome(unread)
     const mayReadOwnPage = ownPagePace(countNow)
     const { verdicts: postVerdicts, owed: postsOwed } = await verifyFeedPresentPosts(
@@ -342,6 +343,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     ) {
         await reportPublicProfileShadowban(username, 'empty', false)
     }
+    if (profile.emptyProfile) await notePublicProfileAvailable(username)
     if (!absentToVerify.length) {
         // Nothing absent needs a page verdict (or verification is off), so the
         // "can't confirm removals" warning has nothing left to warn about

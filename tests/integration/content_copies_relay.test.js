@@ -156,3 +156,63 @@ describe("the content script's relay for the site's asks of the archive", () => 
         expect(page.posted).toEqual([])
     })
 })
+
+// The ask whether a user page is the visitor's own (bridge.ts answerOwnPage)
+// goes the same way, as { type: 'reveddit-own-page-request', id, user }, and so
+// does the bridge's fetch, with own: true when the page asks for the visitor's
+// own items (own_page.test.js, bridge.test.ts)
+describe("the content script's relay for the visitor's own page", () => {
+    const PROFILE = 'https://www.reveddit.com/y/alice/'
+
+    it('sends the name on, and posts the answer back to the page’s own origin under its id', async () => {
+        const page = await open(PROFILE, async () => ({ ok: true, own: 'yes' }))
+        await page.post({ type: 'reveddit-own-page-request', id: 1, user: 'alice', more: 1 })
+        await page.post({ type: 'reveddit-own-page-request', id: 2, user: { name: 'alice' } })
+        expect(page.sent).toEqual([
+            { action: 'own-page', user: 'alice' },
+            { action: 'own-page', user: undefined },
+        ])
+        expect(page.posted).toEqual(
+            [1, 2].map(id => ({
+                data: { type: 'reveddit-own-page-response', id, reply: { ok: true, own: 'yes' } },
+                origin: 'https://www.reveddit.com',
+            })),
+        )
+    })
+
+    it('takes no other window’s ask, and none on reddit.com', async () => {
+        const page = await open(PROFILE)
+        await page.post({ type: 'reveddit-own-page-request', id: 1, user: 'alice' }, {})
+        await page.post({ type: 'reveddit-own-page-request', id: 'x', user: 'alice' })
+        const reddit = await open('https://www.reddit.com/user/alice/')
+        await reddit.post({ type: 'reveddit-own-page-request', id: 1, user: 'alice' })
+        expect([page.sent, page.posted, reddit.sent, reddit.posted]).toEqual([[], [], [], []])
+    })
+
+    it('still answers when the background fails, and stops once an update leaves it behind', async () => {
+        const page = await open(PROFILE, async () => Promise.reject(new Error('Could not establish connection.')))
+        await page.post({ type: 'reveddit-own-page-request', id: 1, user: 'alice' })
+        expect(page.posted.map(p => p.data.reply)).toEqual([{ ok: false, error: 'failed' }])
+        const id = chrome.runtime.id
+        chrome.runtime.id = undefined
+        try {
+            await page.post({ type: 'reveddit-own-page-request', id: 2, user: 'alice' })
+        } finally {
+            chrome.runtime.id = id
+        }
+        expect(page.posted).toHaveLength(1)
+    })
+
+    it('passes own on with the bridge’s fetch only when it’s true', async () => {
+        const page = await open(PROFILE, async () => ({ ok: true, status: 200 }))
+        const url = 'https://www.reddit.com/user/alice/.json'
+        await page.post({ type: 'reveddit-bridge-request', id: 1, url })
+        await page.post({ type: 'reveddit-bridge-request', id: 2, url, own: true })
+        await page.post({ type: 'reveddit-bridge-request', id: 3, url, own: 'yes' })
+        expect(page.sent).toEqual([
+            { action: 'bridge-fetch', url },
+            { action: 'bridge-fetch', url, own: true },
+            { action: 'bridge-fetch', url },
+        ])
+    })
+})

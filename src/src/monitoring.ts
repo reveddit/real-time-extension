@@ -23,6 +23,7 @@ import {
     publicViewUncheckedReason,
     authMarksRemoved,
     PROFILE_PUBLICLY_EMPTY,
+    notePublicProfileAvailable,
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
 import { logActivityHourly } from './activity-counts'
@@ -911,6 +912,7 @@ const checkOwnListOnPages = async (
             // are empty by now too, as they've deleted everything since
             const empty = error?.message === PROFILE_PUBLICLY_EMPTY
             if (!empty || !(await deletedEverything(user, stillGo, check))) throw error
+            await notePublicProfileAvailable(user)
         })
         itemsRead = true
         await noteOwnItemsRead(user)

@@ -34,7 +34,7 @@ import {
     recordPaginationOutcome,
     recordWwwDetectOutcome,
     recordUnreadableTabOutcome,
-    notePublicProfileUnavailable,
+    notePublicProfileAvailable,
     authSaysItemRemoved,
     isTakenDown,
     isYoungPost,
@@ -1090,7 +1090,7 @@ export const lookupItemsByID_fromViewer = async (
     await recordPaginationOutcome(false)
     await recordWwwDetectOutcome(true)
     await recordUnreadableTabOutcome(undefined)
-    await notePublicProfileUnavailable(null)
+    await notePublicProfileAvailable(username)
     // Since this view took over: a 'live' it cached before then is read again
     // for an item recorded removed since (isLiveFromBeforeRemoval)
     const since = await noteView(viewer, onPages ? 'pages' : 'json')

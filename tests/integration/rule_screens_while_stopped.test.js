@@ -79,10 +79,13 @@ const openPopup = async local => {
         local,
     )
     const { document } = page
+    // The one about a hidden account has a title in place of the sign, and says
+    // of the checks in a line under its buttons
+    const HIDDEN = /Only you can see your account.*until it ends\./s
     const warning = () =>
         Array.from(document.querySelectorAll('div'))
             .filter(div => div.textContent.startsWith('⚠'))
-            .at(-1)?.textContent
+            .at(-1)?.textContent ?? document.body.textContent.match(HIDDEN)?.[0]
     const lines = () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line))
     // Its buttons are up before what it read from storage is: the warning, or,
     // with none stored, the lines

@@ -52,7 +52,8 @@
 //   or thread is answered 403, as reddit does logged out.
 // - While monitoring finds the user's own profile missing from the logged-out
 //   view (the shadowban signature, lookup-status.ts), the bridge answers 404 for
-//   it, as reddit does logged out.
+//   it, as reddit does logged out. The page that tells the user of it asks with
+//   own: true (0.0.6.6) for the items they alone can see.
 // Monitoring's own public-view fetches stay logged out.
 //
 // A reveddit.com tab in a Firefox private window reads with its own login
@@ -70,13 +71,13 @@ import {
     RATE_LIMIT_BASE_MS,
 } from './storage'
 import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
-import { isPublicProfileUnavailable } from './lookup-status'
+import { getHiddenSince, isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
 import { isPlaceholderText, isRemovedInModView, isViewerBlockedItem } from './common'
 import { dlog, consoleOnly } from './diaglog'
 import { getPublicModlogsFeed } from './bridge-config'
 import { fetchLoggedIn, isBlockPage, withDeadline } from './logged-in-fetch'
-import { isViewerConnecting, hasRedditLoginCookie } from './viewer'
+import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext } from './viewer'
 import { fetchAsTab, tabLoginName, TabLogin } from './tab-login'
 
 const www_reddit = 'https://www.reddit.com'
@@ -481,6 +482,30 @@ const ownProfileUser = (url: string, me: string): boolean => {
     return Boolean(me && name && name.toLowerCase() === me.toLowerCase())
 }
 
+// Whether the user page reveddit.com is about to load is the visitor's own
+// (0.0.6.6), so that it reads that one here even when it has an API key, which
+// can't tell what was removed, and doesn't take a page whose removals a
+// moderator sees for the moderator's own. From what monitoring stored, with no
+// request to reddit. It never names the account: a page that knows a name gets
+// yes or no, as that person's items here already say (reveddit_unverified).
+// otherIdentity: a private window's or a container's tab, whose account isn't
+// the stored one. While others can't see the account, hiddenSince says since
+// when (ms).
+export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
+    if (typeof user !== 'string' || !/^[\w-]{1,30}$/.test(user)) {
+        return { ok: false, error: 'bad_request' }
+    }
+    const me = otherIdentity || inIncognitoContext() ? '' : await getLoggedInUser()
+    if (!me) {
+        return { ok: true, own: 'unknown' }
+    }
+    if (me.toLowerCase() !== user.toLowerCase()) {
+        return { ok: true, own: 'no' }
+    }
+    const hiddenSince = await getHiddenSince(me)
+    return { ok: true, own: 'yes', ...(hiddenSince && { hiddenSince }) }
+}
+
 // A bridge 429 must enter the shared backoff; monitoring's next cycle needs to
 // know the IP is hot (message shape matters, see flagIfRateLimited). Other
 // statuses are about one resource and leave the user's warning alone. A
@@ -562,7 +587,7 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         current = who.name.toLowerCase() === me.toLowerCase()
         me = who.name
     }
-    if (ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
+    if (request?.own !== true && ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
         return { ok: false, status: 404 }
     }
     recentTimes.push(now)

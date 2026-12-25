@@ -138,12 +138,18 @@ const withArchive = action => ({ action, ...ARCHIVE_MESSAGE[action] })
 const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/about/.json' }
 
 // The page's messages: everything externally_connectable takes, and what the
-// relays forward (content.ts): the bridge's fetch, and the site's two asks for
-// copies, which have rows of their own below
+// relays forward (content.ts): the bridge's fetch, the ask whether a user page
+// is the visitor's own, and the site's two asks for copies, which have rows of
+// their own below
 const rows = [
     ['the version, in Chrome', () => fromSiteInChrome({ action: 'version' })],
     ["the bridge's fetch, in Chrome", () => fromSiteInChrome(BRIDGE)],
     ["the bridge's fetch, through Firefox's relay", () => fromSiteInFirefox(BRIDGE)],
+    ['whether a page is their own, in Chrome', () => fromSiteInChrome({ action: 'own-page', user: 'alice' })],
+    [
+        "whether a page is their own, through Firefox's relay",
+        () => fromSiteInFirefox({ action: 'own-page', user: 'alice' }),
+    ],
     ['a dev action, in Chrome', () => fromSiteInChrome({ action: 'dev-get-state' })],
     ['an unknown action, in Chrome', () => fromSiteInChrome({ action: 'something-else' })],
     ...ARCHIVE_ACTIONS.flatMap(action => [

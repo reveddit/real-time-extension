@@ -62,10 +62,25 @@ describe("the popup's warnings", () => {
     it.each(STATUSES)('%s holds no em-dash and no technical term', status => {
         for (const way of WAYS) {
             const words = shown(status, way)
-            expect(words).toContain('⚠')
+            // The one with a title needs no sign beside it
+            if (status !== 'profile_publicly_empty') expect(words).toContain('⚠')
             expect(words, JSON.stringify(way)).not.toContain('—')
             expect(words, JSON.stringify(way)).not.toMatch(TECHNICAL)
         }
+    })
+
+    // The owner's pick (12-25)
+    it('for an account others can’t see says so, since when, and what to do', () => {
+        const words = since => shown('profile_publicly_empty', { hiddenSince: since }).replace(/\s+/g, ' ')
+        const thisYear = new Date().getFullYear()
+        expect(words(new Date(thisYear, 11, 23, 9).getTime()).trim()).toBe(
+            'Only you can see your account Reddit hides your profile, posts and comments from everyone else, most ' +
+                'likely with a shadowban. Reddit doesn&#x27;t tell people about those. Appeal to Reddit What does ' +
+                'this mean? Noticed on December 23. Removal alerts are paused until it ends.',
+        )
+        expect(words(new Date(thisYear - 1, 11, 23, 9).getTime())).toContain(`Noticed on December 23, ${thisYear - 1}.`)
+        // A warning kept from before the update, until the next check
+        expect(words(undefined)).toContain('What does this mean? Removal alerts are paused until it ends.')
     })
 
     it('would catch the term the blocked-request warning had', () => {

@@ -5,7 +5,7 @@ import { ActionBtn, SecondaryActionBtn, MessageBanner, Card } from './ui/compone
 import { tokens } from './ui/tokens'
 import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
-import { LOGIN_WALL_INFO_URL, releaseUrl } from './report'
+import { LOGIN_WALL_INFO_URL, SHADOWBAN_INFO_URL, releaseUrl } from './report'
 import { isSignedInViewer, inIncognitoContext } from './viewer'
 import { NewsMessage, LatestRelease, linksWhatsNew, whatsNewUrl } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
@@ -377,12 +377,23 @@ const Why = () => (
   </a>
 )
 
+// "December 23", with its year once that's over
+const dayOf = (ms: number) => {
+  const day = new Date(ms)
+  const thisYear = day.getFullYear() === new Date().getFullYear()
+  return day.toLocaleDateString('en-US', { month: 'long', day: 'numeric', ...(!thisYear && { year: 'numeric' }) })
+}
+
 type Action = [string, () => void]
 type Warning = {
+  title?: string
   // A function of whether a www.reddit.com tab is open, for a text that would ask for one
   text: ReactNode | ((wwwTabOpen: boolean) => ReactNode)
   button?: Action
   fallback?: Action
+  // A line under the buttons. hiddenSince: when the account was first found
+  // hidden from others (ms), if known.
+  note?: (hiddenSince?: number) => string
   // The warning once an open tab has had its checks
   lasting?: Warning
 }
@@ -440,8 +451,17 @@ const WARNINGS: Record<string, Warning> = {
   checks_failing: {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
   },
+  // Others see no profile, or one with nothing on it (lookup-status.ts). Its
+  // words and buttons are the owner's pick (12-25), and reveddit.com's box on
+  // the person's own page says the same.
   profile_publicly_empty: {
-    text: '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. You can appeal at reddit.com/appeals.',
+    title: 'Only you can see your account',
+    text:
+      'Reddit hides your profile, posts and comments from everyone else, most likely with a shadowban. ' +
+      "Reddit doesn't tell people about those.",
+    button: ['Appeal to Reddit', () => chrome.tabs.create({ url: 'https://www.reddit.com/appeals', active: true })],
+    fallback: ['What does this mean?', () => chrome.tabs.create({ url: SHADOWBAN_INFO_URL, active: true })],
+    note: since => `${since ? `Noticed on ${dayOf(since)}. ` : ''}Removal alerts are paused until it ends.`,
   },
   login_required: {
     text: (
@@ -529,6 +549,18 @@ const WARNINGS: Record<string, Warning> = {
     fallback: CONNECT_SECOND,
   },
 }
+const WarningTitle = styled.strong`
+  display: block;
+  margin-bottom: 2px;
+  font-size: 1.12em;
+`
+const WarningNote = styled.div`
+  margin: 6px 2px 8px;
+  font-size: 0.85em;
+  line-height: 1.45;
+  color: var(--text-secondary);
+`
+
 // Every warning the popup can show, for a test of their words
 export const WARNING_STATUSES = Object.keys(WARNINGS)
 
@@ -538,6 +570,7 @@ export function ErrorNotice({
   currentUser,
   wwwTabOpen,
   wwwTabFailures,
+  hiddenSince,
   reconnectSuccess,
   reconnecting,
   onReconnect,
@@ -549,6 +582,8 @@ export function ErrorNotice({
   wwwTabOpen: boolean
   // The public view's lookups in a row that failed with a tab open (lookup-status.ts)
   wwwTabFailures: number
+  // When the account was first found hidden from others (ms), while it is
+  hiddenSince?: number
   reconnectSuccess: boolean | null
   reconnecting: boolean
   onReconnect: () => void
@@ -591,10 +626,12 @@ export function ErrorNotice({
   return (
     <div>
       <MessageBanner variant="warning">
+        {chosen.title && <WarningTitle>{chosen.title}</WarningTitle>}
         {typeof chosen.text === 'function' ? chosen.text(wwwTabOpen) : chosen.text}
       </MessageBanner>
       {button && <ActionBtn onClick={button[1]}>{button[0]}</ActionBtn>}
       {fallback && <SecondaryActionBtn onClick={fallback[1]}>{fallback[0]}</SecondaryActionBtn>}
+      {chosen.note && <WarningNote>{chosen.note(hiddenSince)}</WarningNote>}
     </div>
   )
 }

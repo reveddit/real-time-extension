@@ -143,7 +143,13 @@ import browser from 'webextension-polyfill'
                 window.removeEventListener('message', onBridgeRequest)
                 return
             }
-            Promise.resolve(browser.runtime.sendMessage({ action: 'bridge-fetch', url: d.url }))
+            Promise.resolve(
+                browser.runtime.sendMessage({
+                    action: 'bridge-fetch',
+                    url: d.url,
+                    ...(d.own === true && { own: true }),
+                }),
+            )
                 .catch((err: any) => ({ ok: false, status: 0, error: String(err?.message || err) }))
                 .then((resp: any) => {
                     window.postMessage(
@@ -200,6 +206,32 @@ import browser from 'webextension-polyfill'
                 )
         }
         window.addEventListener('message', onCopiesRequest)
+        // The site's ask whether a user page is the visitor's own (bridge.ts
+        // answerOwnPage), relayed the same way
+        const onOwnPageRequest = (e: MessageEvent) => {
+            const d: any = e.data
+            if (e.source !== window || !d || d.type !== 'reveddit-own-page-request' || typeof d.id !== 'number') {
+                return
+            }
+            if (!extensionAlive()) {
+                window.removeEventListener('message', onOwnPageRequest)
+                return
+            }
+            const user = typeof d.user === 'string' ? d.user : undefined
+            Promise.resolve(browser.runtime.sendMessage({ action: 'own-page', user }))
+                .catch(() => undefined)
+                .then((answer: any) =>
+                    window.postMessage(
+                        {
+                            type: 'reveddit-own-page-response',
+                            id: d.id,
+                            reply: answer && typeof answer === 'object' ? answer : { ok: false, error: 'failed' },
+                        },
+                        window.location.origin,
+                    ),
+                )
+        }
+        window.addEventListener('message', onOwnPageRequest)
         // Dev builds: test scripts on the local website (localhost:8080) reach
         // the background's dev actions through here, as Chrome pages do directly.
         if (__DEV__ && window.location.origin === 'http://localhost:8080') {

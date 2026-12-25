@@ -25,7 +25,7 @@ Note, the extension can't tell when moderators remove your comments in private, 
 VERSION HISTORY:
 
 2026/12/24 - 0.0.6.6
-- small fixes to History, notices of older finds and problem reports
+- tells you when only you can see your account; small fixes to History, notices of older finds and problem reports
 
 2026/12/24 - 0.0.6.5
 - new icon; tells you when Reddit itself removes your comment; History keeps what it said

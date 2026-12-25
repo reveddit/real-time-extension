@@ -27,6 +27,8 @@ export const REPORT_DETAILS_MS = 5 * 60 * 1000
 export const REPORT_LOG_MAX_CHARS = 50000
 // Why reddit's login screen means connecting a second account, on reveddit.com
 export const LOGIN_WALL_INFO_URL = 'https://www.reveddit.com/about/reddit-login/'
+// What a shadowban is, on reveddit.com
+export const SHADOWBAN_INFO_URL = 'https://www.reveddit.com/about/faq/#shadowban'
 
 export interface ReportDetails {
     v: string // version

@@ -1,9 +1,10 @@
 import browser from 'webextension-polyfill'
 import { dlogSummary, dlog } from './diaglog'
-import { getPublicLiveKey, OWN_ITEMS_CHECK_KEY, setWarningBadge } from './storage'
+import { getNotifyFlags, getOptions, getPublicLiveKey, OWN_ITEMS_CHECK_KEY, setWarningBadge } from './storage'
 import { VIEWER_FAILURES_KEY, ViewerAccount, getViewer, isSignedInViewer } from './viewer'
 import { isLoginWalled } from './www-fetcher'
 import { readLocal, isFresh } from './request-gates'
+import { createNotification, PRODUCT_NAME } from './common'
 import { fullnameValue } from './parse_html/new'
 import { endPublicViewUnreadable } from './public-cookies'
 
@@ -422,12 +423,32 @@ export const PUBLIC_PROFILE_UNAVAILABLE_KEY = 'public_profile_unavailable'
 
 const PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS = 24 * 3600 * 1000
 
-export const notePublicProfileUnavailable = async (username: string | null) => {
+// The account whose profile others can't see. Kept until a check finds it
+// again, over checks that failed, so since is when it was first noticed.
+interface UnavailableProfile {
+    user: string
+    // The last check that found it so
+    t: number
+    // The first one. 0.0.6.5 and earlier kept t alone.
+    since?: number
+    // It's there but lists nothing, not a 404
+    empty?: true
+    // Its one notification was sent
+    told?: true
+}
+
+const readUnavailableProfile = async (username: string): Promise<UnavailableProfile | undefined> => {
+    const stored: any = await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null)
+    return String(stored?.user || '').toLowerCase() === username.toLowerCase() ? stored : undefined
+}
+
+// A check found the account's items where others see them, or found them all
+// deleted by their author. Another account's record stays: it's for that one's
+// own checks to end.
+export const notePublicProfileAvailable = async (username: string) => {
     try {
-        if (username) {
-            await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: { user: username, t: Date.now() } })
-        } else if (await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null)) {
-            // Removed only when set: this runs on every good lookup
+        // Removed only when set: this runs on every good lookup
+        if (await readUnavailableProfile(username)) {
             await browser.storage.local.remove(PUBLIC_PROFILE_UNAVAILABLE_KEY)
         }
     } catch {
@@ -435,12 +456,55 @@ export const notePublicProfileUnavailable = async (username: string | null) => {
     }
 }
 
+// One notification for a shadowban, once a second check finds it too, this long
+// after the first: checks can run every minute, and one bad answer of Reddit's
+// can last for two of them (the owner, 12-25)
+export const HIDDEN_ACCOUNT_NOTICE = 'reveddit:hidden_account'
+const HIDDEN_ACCOUNT_TELL_MS = 10 * 60 * 1000
+
+const notePublicProfileUnavailable = async (username: string, missing: boolean) => {
+    try {
+        const now = Date.now()
+        const before = await readUnavailableProfile(username)
+        const since = before?.since || before?.t || now
+        const tell =
+            !before?.told &&
+            now - since >= HIDDEN_ACCOUNT_TELL_MS &&
+            (await getOptions(options => getNotifyFlags(options).removal))
+        const record: UnavailableProfile = {
+            user: username,
+            t: now,
+            since,
+            ...(!missing && { empty: true }),
+            ...((tell || before?.told) && { told: true }),
+        }
+        // Saved first: one that can't be saved would be told again at every check
+        await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: record })
+        if (tell) {
+            void createNotification({
+                notificationId: HIDDEN_ACCOUNT_NOTICE,
+                title: PRODUCT_NAME,
+                message: 'Only you can see your Reddit account. It may be shadowbanned.',
+            })
+        }
+    } catch {
+        /* ignored */
+    }
+}
+
+// Whether the profile is a 404 for others, as the bridge then answers too
 export const isPublicProfileUnavailable = async (username: string): Promise<boolean> => {
-    const stored: any = await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null)
-    return (
-        String(stored?.user || '').toLowerCase() === username.toLowerCase() &&
-        isFresh(Number(stored?.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
-    )
+    const stored = await readUnavailableProfile(username)
+    return !!stored && !stored.empty && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
+}
+
+// When the account was first found hidden from others, a 404 or empty, while
+// it still is; undefined when it isn't
+export const getHiddenSince = async (username: string): Promise<number | undefined> => {
+    const stored = await readUnavailableProfile(username)
+    return stored && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
+        ? Number(stored.since) || Number(stored.t)
+        : undefined
 }
 
 // The shadowban signature, as one warning instead of N removal alerts. Thrown
@@ -453,7 +517,7 @@ export const reportPublicProfileShadowban = async (
     missing: boolean,
 ): Promise<never> => {
     dlog('feed', `[reveddit] public profile for ${username} is ${what} - possible shadowban`)
-    await notePublicProfileUnavailable(missing ? username : null)
+    await notePublicProfileUnavailable(username, missing)
     // Missing or empty, none of the user's items shows logged out: the bridge
     // must not keep presenting the last pass's as seen publicly
     try {

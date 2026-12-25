@@ -117,6 +117,9 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] Turn the extension off and reload: the red "isn't running" banner appears immediately, not green for a few seconds
 - [ ] Logged in to Reddit: your user page (`/y/<you>/`) and a thread load with no "Could not connect" box
 - [ ] Your own removed items, e.g. the r/CantSayAnything comment from the monitoring test above, show as removed on `/y/<you>/`, not intact
+- [ ] With a Reddit API key saved in the site's settings too: `/y/<you>/` still counts your removed comments ("3 of 24 were removed"), and someone else's page says that Reddit no longer shows which of their comments were removed
+- [ ] With a moderator account: someone else's page with something you removed is still theirs: the same line, and a headline that counts only posts
+- [ ] An account only you can see (a shadowbanned test account): the popup says "Only you can see your account", with the day it was noticed, "Appeal to Reddit" and "What does this mean?". One notification comes about ten minutes after that, and no second one. A click on it opens `/user/<you>/`, which shows a red box, and "Show my items" lists them
 - [ ] With a moderator account: a subreddit you moderate shows mod-removed posts as removed
 - [ ] Logged out of Reddit: the "Could not connect" box says this browser isn't logged in to Reddit
 - [ ] Options → "check now", then reload a reveddit page while the check runs: the page loads once the check ends (the diagnostic log shows "bridge: waited …ms for a monitoring cycle")
