@@ -8,6 +8,7 @@ import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { loadDotEnv } from '../lib/env.mjs'
 import { c, isInteractive, isOlder, prompt, readPublishStatus, reportReview, stop, wouldStop } from './common.mjs'
+import { sleep } from './publishing-chrome.mjs'
 
 const API = 'https://chromewebstore.googleapis.com'
 // What Google is still working on is asked about until it settles. The tests shorten
@@ -17,7 +18,6 @@ const POLL_TIMEOUT_MS = Number(process.env.CHROME_POLL_TIMEOUT_MS) || 5 * 60 * 1
 // What a submitted item can be: in review, or out already when it needs none
 const SUBMITTED = ['PENDING_REVIEW', 'PUBLISHED', 'PUBLISHED_TO_TESTERS']
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const item = () => `publishers/${process.env.CHROME_DASHBOARD_ID}/items/${process.env.CHROME_EXTENSION_ID}`
 
 // A fresh access token, good for about an hour. A refresh token that has run out

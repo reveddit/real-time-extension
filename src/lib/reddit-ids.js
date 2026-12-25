@@ -10,10 +10,10 @@
  * log still shows what happened to each item. A stand-in is random, has nothing
  * of the id in it, and is made anew for each hider, so nobody can work back to
  * the id. Covers fullnames (t1_, t3_), reddit paths
- * (/comments/<post>/<slug>/<comment>, and the comment partial's), and the
+ * (/comments/<post>/<slug>/<comment>, and the comment partials'), and the
  * lookups' coverage floors ("t1=<n>", "floor t1 <n>"), which are ids as numbers.
  * A path's title slug and a page's title would find the post by search, so they
- * go too.
+ * go too, and so does a feed's place (after=), which is an id in other letters.
  * @returns {(text: string) => string}
  */
 export function idHider() {
@@ -40,11 +40,11 @@ export function idHider() {
                 standIn(t === '1' ? 'c' : 'p', id),
             )
             .replace(
-                /(\/svc\/shreddit\/comments\/r\/[^/\s"?#]+\/)([0-9a-z]+)\/([0-9a-z]+)(?![_0-9a-z])/gi,
-                (_, head, post, comment) => `${head}${standIn('p', post)}/${standIn('c', comment)}`,
+                /(\/svc\/shreddit\/comments\/(?:r|user)\/[^/\s"?#]+\/)([0-9a-z]+)(?![_0-9a-z])(?:\/([0-9a-z]+)(?![_0-9a-z]))?/gi,
+                (_, head, post, comment) => head + standIn('p', post) + (comment ? `/${standIn('c', comment)}` : ''),
             )
             .replace(
-                /\/comments\/(?!r\/)([0-9a-z]+)(?![_0-9a-z])(?:\/([^/\s"?#]+)(?:\/([0-9a-z]+)(?![_0-9a-z]))?)?/gi,
+                /\/comments\/(?!(?:r|user)\/)([0-9a-z]+)(?![_0-9a-z])(?:\/([^/\s"?#]+)(?:\/([0-9a-z]+)(?![_0-9a-z]))?)?/gi,
                 (_, post, slug, comment) =>
                     `/comments/${standIn('p', post)}` +
                     (slug ? '/_' + (comment ? `/${standIn('c', comment)}` : '') : ''),
@@ -54,4 +54,6 @@ export function idHider() {
                 (_, t, sep, n) => `${t}${sep}${standIn(t === 't1' ? 'c' : 'p', Number(n).toString(36))}`,
             )
             .replace(/\btitle="(?:[^"\\]|\\.)*"/g, 'title=(hidden)')
+            // A fullname there has its stand-in by now
+            .replace(/([?&;]after=)(?![cp]_)[^&\s"]+/g, '$1(hidden)')
 }

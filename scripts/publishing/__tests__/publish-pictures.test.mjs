@@ -95,12 +95,14 @@ describe.each(CASES.map(pictured))("the listings' pictures with $name", kase => 
     const { settings, stores, listing, write, git, commitAll, shown, setShown, published, events, submitted, run, runInTerminal } = publishCase(kase)
 
     const inFiles = store => Object.fromEntries(KINDS[store].map(kind => [kind, [FILES[kind]].flat().map(file => md5(fs.readFileSync(path.join(repo, file))))]))
-    // A store that has the first screenshot, two others after it, and another of the rest
+    // A store that has the first screenshot, two others after it, and another of the rest.
+    // One was put in by hand, as a JPEG.
     const other = (kind, name) => ({ name, bytes: picture(kind, name) })
+    const jpeg = { name: 'old-2.jpg', bytes: Buffer.from('ffd8ffe000104a464946', 'hex') }
     const outdated = store =>
         setShown(store, {
             ...Object.fromEntries(KINDS[store].map(kind => [kind, [other(kind, 'old.png')]])),
-            screenshots: [other('screenshots', FILES.screenshots[0]), other('screenshots', 'old-2.png'), other('screenshots', 'old-3.png')],
+            screenshots: [other('screenshots', FILES.screenshots[0]), jpeg, other('screenshots', 'old-3.png')],
         })
     const putIn = ({ calls }, store) => calls.filter(line => line.startsWith(`picture ${store} `)).map(line => line.split(' ')[2])
 
@@ -190,6 +192,15 @@ describe.each(CASES.map(pictured))("the listings' pictures with $name", kase => 
         if (stores.includes('firefox')) expect(r.out).toContain(`These differ from the files at AMO: ${titles('firefox')}`)
         expect(r.calls.filter(line => /^(picture|saved|fetch (PATCH|DELETE|PUT))/.test(line))).toEqual([])
         for (const store of stores) expect(shown(store)).toEqual(before[store])
+    })
+
+    it.runIf(stores.includes('firefox'))("a dry run that can't compare AMO's says so, and that a publish would go on", SLOW, () => {
+        const unread = { FAKE_AMO_PICTURES: 'down' }
+        const dry = run('publish-firefox.mjs', unread, ['--dry-run'])
+        expect(dry.code, dry.out).toBe(0)
+        expect(dry.out).toContain("The pictures at AMO couldn't be compared, which wouldn't stop a publish: HTTP 503")
+        expect(run('publish-firefox.mjs', unread).code).toBe(0)
+        expect(published()).toEqual(['firefox'])
     })
 
     it.runIf(listing.length)('go in outside a publish with yarn publish:forms --save', SLOW, () => {

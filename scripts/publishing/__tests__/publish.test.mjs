@@ -205,9 +205,12 @@ describe.each(CASES)('publishing with $name', kase => {
         })
 
         it('with --dry-run says where a publish would fail, after trying every store', SLOW, () => {
-            const refusals = { edge: [{ FAKE_EDGE: 'unauthorized' }, 'API key is likely expired'], firefox: [{ FAKE_AMO_SIGNED: 'missing' }, 'AMO refused the keys'] }
-            for (const store of stores.filter(s => refusals[s])) {
-                const [refuses, why] = refusals[store]
+            const refusals = [
+                ['edge', { FAKE_EDGE: 'unauthorized' }, 'API key is likely expired'],
+                ['firefox', { FAKE_AMO_SIGNED: 'missing' }, 'AMO refused the keys'],
+                ['firefox', { FAKE_AMO_SIGNED: 'down' }, "AMO couldn't be asked about the keys: fetch failed"],
+            ]
+            for (const [store, refuses, why] of refusals.filter(([s]) => stores.includes(s))) {
                 const r = run('publish-all.mjs', refuses, ['--dry-run'])
                 expect(r.code).toBe(1)
                 expect(r.out).toContain(why)

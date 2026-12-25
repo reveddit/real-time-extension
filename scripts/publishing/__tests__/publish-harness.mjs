@@ -458,11 +458,12 @@ export default {
 // FAKE_TOKEN: expired (Google no longer takes the refresh token) or down (it doesn't
 // answer).
 // FAKE_AMO_SIGNED: public (default), unreviewed, later (unreviewed the first time
-// it's asked), missing (404) or badhash (the download isn't the file AMO describes).
-// FAKE_AMO_PICTURES=refused: it takes no picture. Google's picture host sends a small one
-// unless it's asked for the original, which here is a 404. Each call is logged, but for a
-// look at a picture Google's page shows, as the page's other reads aren't. Each package
-// uploaded is logged with its hash.
+// it's asked), missing (404), down (it doesn't answer) or badhash (the download isn't the
+// file AMO describes).
+// FAKE_AMO_PICTURES: refused (it takes no picture) or down (it doesn't say what it shows).
+// Google's picture host sends a small one unless it's asked for the original, which here is
+// a 404. Each call is logged, but for a look at a picture Google's page shows, as the
+// page's other reads aren't. Each package uploaded is logged with its hash.
 const STUB_FETCH = `import fs from 'fs'
 import crypto from 'crypto'
 import { execFileSync } from 'child_process'
@@ -488,6 +489,7 @@ async function amoListing(method, rest, { headers, body }) {
     const show = changed => showAt('firefox', { icon, screenshots, ...changed })
     if (!headers?.Authorization?.startsWith('JWT ')) return json({ detail: 'Authentication credentials were not provided.' }, 401)
     if (method === 'GET' && !rest) {
+        if (process.env.FAKE_AMO_PICTURES === 'down') return json({}, 503)
         const previews = screenshots.map(({ id, position, md5 }) => ({ id, position, image_url: 'https://addons.mozilla.org/user-media/previews/full/' + md5 }))
         return json({ icon_url: 'https://addons.mozilla.org/user-media/addon_icons/0/1-64.png?modified=' + icon[0]?.md5.slice(0, 8), previews: previews.reverse() })
     }
@@ -587,6 +589,7 @@ globalThis.fetch = async (url, init = {}) => {
             fs.writeFileSync(asked, '')
         }
         if (signed === 'missing') return json({ detail: 'Not found.' }, 404)
+        if (signed === 'down') throw new TypeError('fetch failed')
         if (signed === 'unreviewed') return json({ file: { status: 'unreviewed' } })
         const file = { status: 'public', url: 'https://addons.mozilla.org/firefox/downloads/file/1/x.xpi', hash: 'sha256:' + hash(signed === 'badhash' ? 'other' : XPI) }
         return json({ file })

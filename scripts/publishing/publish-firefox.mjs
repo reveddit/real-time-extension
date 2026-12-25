@@ -24,7 +24,7 @@ async function amo(rest = '', { headers, ...init } = {}) {
         headers: { Authorization: `JWT ${amoJwt(process.env.FIREFOX_JWT_ISSUER, process.env.FIREFOX_JWT_SECRET)}`, ...headers },
     })
     const body = await res.text().catch(() => '')
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${body}`.trim())
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} ${body}`.trim()), { status: res.status })
     return body && JSON.parse(body)
 }
 
@@ -122,10 +122,18 @@ async function updateStoreListing(version) {
 // For a dry run: whether AMO takes the keys, asking for what only the add-on's
 // developers may see, and which pictures a publish would put in
 async function checkListing() {
-    await amo('versions/?filter=all_with_unlisted&page_size=1').catch(error => stop(`AMO refused the keys for this add-on: ${error.message}`))
+    await amo('versions/?filter=all_with_unlisted&page_size=1').catch(error => {
+        const refused = [401, 403, 404].includes(error.status)
+        stop(`${refused ? 'AMO refused the keys for this add-on' : "AMO couldn't be asked about the keys"}: ${error.message}`)
+    })
     console.log(c.green('✔ AMO takes the keys'))
-    const wrong = (await wrongPictures()).map(({ name }) => name)
-    if (wrong.length) console.log(c.yellow(`⚠ These differ from the files at AMO: ${wrong.join(', ')}`))
+    try {
+        const wrong = (await wrongPictures()).map(({ name }) => name)
+        if (wrong.length) console.log(c.yellow(`⚠ These differ from the files at AMO: ${wrong.join(', ')}`))
+    } catch (error) {
+        // As in a publish, which has submitted the version by then (updateStoreListing)
+        console.log(c.yellow(`⚠ The pictures at AMO couldn't be compared, which wouldn't stop a publish: ${error.message}`))
+    }
 }
 
 async function main() {

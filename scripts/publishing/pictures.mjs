@@ -83,12 +83,18 @@ export function pixelsOf(bytes) {
     return `${width}×${height} ${digest('sha256', rgba)}`
 }
 
-// The same for a picture at an address. Google's picture host sends a smaller one unless
-// it's asked for the original (=s0).
+// The same for a picture at an address, and nothing for one this can't read: a JPEG put in
+// by hand is none of the files. Google's picture host sends a smaller one unless it's
+// asked for the original (=s0).
 export async function pixelsAt(url) {
     const res = await fetch(url.replace(/^(https:\/\/lh\d+\.googleusercontent\.com\/[^=]+)(=.*)?$/, '$1=s0'))
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return pixelsOf(Buffer.from(await res.arrayBuffer()))
+    const bytes = Buffer.from(await res.arrayBuffer())
+    try {
+        return pixelsOf(bytes)
+    } catch {
+        return undefined
+    }
 }
 
 // What's wrong with the files shared.json names, as sentences

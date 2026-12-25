@@ -15,20 +15,24 @@ describe('hiding post and comment ids', () => {
                 'thread /comments/post9/_/abc123.json, partial /svc/shreddit/comments/r/sub/post9/abc123?render-mode=partial\n' +
                 'title="Kept my deposit : r/sub" canonical="/r/sub/comments/zzz7/kept_my_deposit/" removed_t1_def\n' +
                 `www lookup: coverage t1=${floor} t3=0; second account: 3 listed (floor t1 ${floor}, t3 Infinity)\n` +
-                `encoded ?id=t3_post9%2Ct1_abc123, json {"t1":${floor}}, path /comments/t3_post9/`,
+                `encoded ?id=t3_post9%2Ct1_abc123, json {"t1":${floor}}, path /comments/t3_post9/\n` +
+                'newest /svc/shreddit/comments/r/sub/post9?sort=new, /svc/shreddit/comments/user/someone/post9/abc123?sort=new\n' +
+                'feeds /new/?sort=new&after=dDFfYWJjMTIz&name=someone, /user/someone/comments.json?limit=100&after=t1_abc123',
         )
         const comment = text.match(/c_[0-9a-z]{8}/)[0]
         const post = text.match(/p_[0-9a-z]{8}/)[0]
-        expect(text).not.toMatch(/abc123|post9|zzz7|t1_def|t[13]_|a_title|deposit/)
+        expect(text).not.toMatch(/abc123|post9|zzz7|t1_def|t[13]_|a_title|deposit|dDFf/)
         expect(text).not.toContain(String(floor))
         expect(text).toContain(`coverage t1=${comment} t3=0; second account: 3 listed (floor t1 ${comment}, t3 Infinity)`)
-        expect(text.split(comment)).toHaveLength(10)
-        expect(text.split(post)).toHaveLength(7)
+        expect(text.split(comment)).toHaveLength(12)
+        expect(text.split(post)).toHaveLength(9)
         // Slugs and titles would find the post by search
         expect(text).toContain(`/r/sub/comments/${post}/_/${comment}/ -> members-only`)
         expect(text).toContain('title=(hidden) canonical="/r/sub/comments/p_')
         expect(text).toContain(`/comments/${post}/_/${comment}.json`)
         expect(text).toContain(`/svc/shreddit/comments/r/sub/${post}/${comment}?render-mode=partial`)
+        expect(text).toContain(`/svc/shreddit/comments/r/sub/${post}?sort=new, /svc/shreddit/comments/user/someone/${post}/${comment}?sort=new`)
+        expect(text).toContain(`&after=(hidden)&name=someone, /user/someone/comments.json?limit=100&after=${comment}`)
         // A stand-in already in a path stays whole
         expect(text).toContain(`?id=${post}%2C${comment}, json {"t1":${comment}}, path /comments/${post}/`)
         expect(new Set(text.match(/[cp]_[0-9a-z]{8}/g)).size).toBe(4)
@@ -37,8 +41,8 @@ describe('hiding post and comment ids', () => {
     })
 
     it('leaves a log whose ids are hidden already as it is', () => {
-        const once = idHider()('t1_abc123 gone, /r/sub/comments/post9/a_title/abc123/, coverage t1=623741, title="A title"')
-        expect(once).not.toMatch(/abc123|post9|623741|A title/)
+        const once = idHider()('t1_abc123 gone, /r/sub/comments/post9/a_title/abc123/, coverage t1=623741, title="A title", ?after=dDFf')
+        expect(once).not.toMatch(/abc123|post9|623741|A title|dDFf/)
         expect(idHider()(once)).toBe(once)
     })
 })
