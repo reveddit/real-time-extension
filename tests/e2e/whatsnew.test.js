@@ -56,6 +56,8 @@ test.describe("What's new page", () => {
         )
         const lastLooked = () =>
             worker.evaluate(() => chrome.storage.local.get('dismissed_release_version').then(Object.values))
+        // The install counts as a look, which this comes after
+        await expect.poll(lastLooked).toEqual([installed])
         await worker.evaluate(
             seen => chrome.storage.local.set({ dismissed_release_version: seen, dismissed_archive_invite: true }),
             seen,

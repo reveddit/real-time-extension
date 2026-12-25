@@ -50,6 +50,7 @@ import {
     getRemoteLoginCookies,
     compareVersions,
     bringsNewBadge,
+    markReleaseSeen,
 } from './src/news'
 import {
     startViewerConnect,
@@ -615,6 +616,8 @@ chrome.runtime.onInstalled.addListener(function (details) {
     injectContentScriptIntoExistingRedditTabs()
     setUninstallSurvey()
     if (details.reason == 'install') {
+        // Nothing is new to someone who has just come
+        markReleaseSeen(chrome.runtime.getManifest().version)
         initStorage(() => {
             setAlarm(INTERVAL_DEFAULT)
             setBacklogSummaryInstalledAt(Date.now())

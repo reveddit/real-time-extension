@@ -15,6 +15,7 @@ import { getDiagEntries } from '../mocks/diag-entries.js'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { checkForChanges } from '../../src/src/monitoring'
+import { getSeenRelease } from '../../src/src/news'
 
 // The check a Connect starts
 vi.mock('../../src/src/monitoring', async importOriginal => ({ ...(await importOriginal()), checkForChanges: vi.fn() }))
@@ -238,6 +239,20 @@ describe("the options link on reddit's pages", () => {
         expect(await background.send({ action: 'open-options' })).toEqual({ response: 'done' })
         expect(chrome.runtime.openOptionsPage).toHaveBeenCalledTimes(1)
         expect(close).not.toHaveBeenCalled()
+    })
+})
+
+describe('an install', () => {
+    // Its popup had a card for the release, and a page of changes to things they'd never seen
+    it('counts the release it brings as looked at, as nothing is new to someone who has just come', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout'] })
+        try {
+            background.install({ reason: 'install' })
+            await vi.advanceTimersByTimeAsync(0)
+        } finally {
+            vi.useRealTimers()
+        }
+        expect(await getSeenRelease()).toBe(chrome.runtime.getManifest().version)
     })
 })
 
