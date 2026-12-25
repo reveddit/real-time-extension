@@ -1713,7 +1713,8 @@ export const getUnseenBacklogItemIds = (storage: Record<string, any>, signedIn?:
     const now = Math.floor(Date.now() / 1000)
     const { removal: notifyRemoval, lock: notifyLock } = getNotifyFlags(storage.options || {})
 
-    const ids: string[] = []
+    // One both removed and locked counts once
+    const ids = new Set<string>()
     for (const { thing, isUser } of trackedThings(storage)) {
         if (!isCounted(storage, thing, isUser, signedIn)) continue
         const keys = getObjectNamesForThing(thing, isUser)
@@ -1726,12 +1727,12 @@ export const getUnseenBacklogItemIds = (storage: Record<string, any>, signedIn?:
             for (const id of Object.keys(obj)) {
                 const item = obj[id]
                 if (item && item.u === true && item.c && now - item.c > BACKLOG_AGE_THRESHOLD_SECONDS) {
-                    ids.push(id)
+                    ids.add(id)
                 }
             }
         }
     }
-    return ids
+    return [...ids]
 }
 
 const announceBacklog = (count: string, typeText: string, itemIds: string[]) => {

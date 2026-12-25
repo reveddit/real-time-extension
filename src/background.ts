@@ -801,7 +801,7 @@ async function subscribeToLoggedInUser_or_promptForUser() {
 
 const notificationClicked = (name: string) => {
     if (name === 'reveddit:backlog_summary') {
-        createTab(chrome.runtime.getURL('src/history.html?filter=removed'))
+        createTab(chrome.runtime.getURL('src/history.html'))
         return
     }
     // A watched person's removals (archive-watch.ts): their section of the

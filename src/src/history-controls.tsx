@@ -7,7 +7,7 @@ import { tokens } from './ui/tokens'
 // kind, alone or with others chosen, and the order they're listed in
 
 // Each kind's name, in the order of the buttons
-export const KINDS: Record<FilterOption, string> = {
+const KINDS: Record<FilterOption, string> = {
   removed: 'Removed',
   deleted: 'User deleted',
   locked: 'Locked',
@@ -97,7 +97,7 @@ export function HistoryControls({
   sort: SortValue
   setSort: (sort: SortValue) => void
 }) {
-  // A kind the history has none of has no button, unless the page opened on it
+  // A kind the history has none of has no button, unless it's chosen
   const kinds = (Object.keys(KINDS) as FilterOption[])
     .map(kind => ({ kind, count: rows.filter(row => row.actionVariant === kind).length }))
     .filter(({ kind, count }) => count > 0 || filter.includes(kind))

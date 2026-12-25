@@ -130,11 +130,12 @@ describe('a notification click', () => {
         expect(browserMock.storage.sync.set).not.toHaveBeenCalled()
     })
 
-    it('on the digest of older removals opens history filtered to them', async () => {
+    // It counts locks too
+    it('on the notice of older finds opens all of history', async () => {
         background.clickNotification('reveddit:backlog_summary|1700000000000')
         await settle()
         expect(chrome.tabs.create).toHaveBeenCalledWith(
-            expect.objectContaining({ url: chrome.runtime.getURL('src/history.html?filter=removed') }),
+            expect.objectContaining({ url: chrome.runtime.getURL('src/history.html') }),
         )
     })
 })

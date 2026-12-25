@@ -34,13 +34,14 @@ function makeSyncStorage(overrides = {}) {
 }
 
 describe('getUnseenBacklogItemIds', () => {
-    it('returns only unseen items older than the backlog threshold', () => {
+    it('returns only unseen items older than the backlog threshold, one both removed and locked once', () => {
         const storage = makeSyncStorage({
             removed_u_alice: {
                 t3_old_unseen: { c: OLD_UTC(), u: true },
                 t3_old_seen: { c: OLD_UTC(), u: false },
                 t1_recent_unseen: { c: RECENT_UTC(), u: true },
             },
+            locked_u_alice: { t3_old_unseen: { c: OLD_UTC(), u: true } },
             locked_other: {
                 t3_locked_old: { c: OLD_UTC(), u: true },
             },

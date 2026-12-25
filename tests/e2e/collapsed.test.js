@@ -186,7 +186,7 @@ for (const { reader, secondAccount, throughTab } of READERS) {
         const synced = await worker.evaluate(me => chrome.storage.sync.get(`collapsed_u_${me}`), ME)
         expect(Object.keys(synced[`collapsed_u_${ME}`])).toEqual(['t1_folded'])
 
-        const page = await openPage('history.html?filter=collapsed')
+        const page = await openPage('history.html')
         await expect(page.getByText('collapsed for others', { exact: true })).toHaveCount(1)
         await expect(page.getByText('Words of t1_folded')).toBeVisible()
         await expect(page.getByText(/^first seen collapsed .* after creation$/)).toBeVisible()

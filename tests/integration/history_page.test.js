@@ -120,27 +120,6 @@ describe('the history page', () => {
         await vi.waitFor(() => expect(about()?.textContent).toBe(words))
         expect(document.body.textContent).not.toContain('u/')
     })
-
-    // No version ever recorded an edit, so a filter for them could match nothing
-    it.each([
-        ['?filter=edited', ['All 2'], ['words unlocked', 'words removed']],
-        ['?filter=edited,removed', ['Removed 1'], ['words removed']],
-    ])('has no filter for edits, which an old link with %s leaves out', async (search, pressed, shown) => {
-        const { document } = await openHistory(
-            {
-                user_subscriptions: { alice: true },
-                changes_u_alice: [
-                    { i: 't1_gone', o: 1, g: REMOVED, n: 0 },
-                    { i: 't1_open', o: 2, g: UNLOCKED, n: 0 },
-                ],
-            },
-            { items_u_alice: { t1_gone: { t: 'words removed', c: 0 }, t1_open: { t: 'words unlocked', c: 0 } } },
-            search,
-        )
-        await vi.waitFor(() => expect(bodies(document)).toEqual(shown))
-        expect(named(kinds(document))).toEqual(['All 2', 'Removed 1', 'Unlocked 1'])
-        expect(chosen(document)).toEqual(pressed)
-    })
 })
 
 // Each action's own time, and the time its comment was written
@@ -150,17 +129,18 @@ describe("the history's filter and order", () => {
         t1_lock: [LOCKED, 300, 100],
         t1_slow: [REMOVED, 200, 50],
         t1_back: [APPROVED, 100, 80],
+        // Its record has no time
+        t1_lost: [REMOVED, 350],
     }
-    const openWith = (ids, search) =>
+    const openWith = ids =>
         openHistory(
             {
                 user_subscriptions: { alice: true },
                 changes_u_alice: ids.map(i => ({ i, o: ACTIONS[i][1], g: ACTIONS[i][0], n: 0 })),
             },
             { items_u_alice: Object.fromEntries(ids.map(i => [i, { t: i.slice(3), c: ACTIONS[i][2] }])) },
-            search,
         )
-    const ALL = Object.keys(ACTIONS)
+    const ALL = ['t1_quick', 't1_lock', 't1_slow', 't1_back']
     const press = (document, name) =>
         kinds(document)
             .find(button => named([button])[0].startsWith(name))
@@ -192,14 +172,15 @@ describe("the history's filter and order", () => {
     })
 
     it('lists the newest action first, or the newest comment, or the longest one took', async () => {
-        const { document, window } = await openWith(ALL)
-        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick', 'lock', 'slow', 'back']))
+        const { document, window } = await openWith(Object.keys(ACTIONS))
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick', 'lost', 'lock', 'slow', 'back']))
         const menu = document.querySelector('select')
         expect(menu.closest('label').textContent).toMatch(/^Sort by/)
+        // One whose own time isn't known comes last where that counts
         for (const [value, shown] of [
-            ['created', ['quick', 'lock', 'back', 'slow']],
-            ['delta', ['lock', 'slow', 'back', 'quick']],
-            ['observed', ['quick', 'lock', 'slow', 'back']],
+            ['created', ['quick', 'lock', 'back', 'slow', 'lost']],
+            ['delta', ['lock', 'slow', 'back', 'quick', 'lost']],
+            ['observed', ['quick', 'lost', 'lock', 'slow', 'back']],
         ]) {
             menu.querySelector(`option[value="${value}"]`).selected = true
             menu.dispatchEvent(new window.Event('change', { bubbles: true }))
@@ -218,14 +199,19 @@ describe("the history's filter and order", () => {
         expect(two.document.querySelector('select')).toBeTruthy()
     })
 
-    // As the notice of removals found at install opens it (background.ts)
-    it('opened on a kind there are none of, says so beside a button for all', async () => {
-        const { document } = await openWith(['t1_lock'], '?filter=removed')
-        await vi.waitFor(() => expect(named(kinds(document))).toEqual(['All 1', 'Removed 0', 'Locked 1']))
-        expect(chosen(document)).toEqual(['Removed 0'])
+    // Only the newest changes are kept, so an older one drops out
+    it('keeps the button of a chosen kind that has none left, and says so beside one for all', async () => {
+        const { document, storageChanged, __getSyncStorage } = await openWith(['t1_quick', 't1_lock'])
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick', 'lock']))
+        press(document, 'Locked')
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['lock']))
+        __getSyncStorage().changes_u_alice.pop()
+        storageChanged({ changes_u_alice: { newValue: [] } }, 'sync')
+        await vi.waitFor(() => expect(named(kinds(document))).toEqual(['All 1', 'Removed 1', 'Locked 0']))
+        expect(chosen(document)).toEqual(['Locked 0'])
         expect(document.body.textContent).toContain('No events match the current filter.')
         press(document, 'All')
-        await vi.waitFor(() => expect(bodies(document)).toEqual(['lock']))
+        await vi.waitFor(() => expect(bodies(document)).toEqual(['quick']))
     })
 })
 
@@ -246,11 +232,12 @@ describe("the history page opened at an account's change", () => {
             { i: 't1_b1', o: 30, g: APPROVED, n: 0 },
         ],
     }
-    const open = async search => {
+    const open = async (search, banner = false) => {
         const scrolledTo = []
         const replaceState = vi.fn()
         const page = await openHistory(SYNC, {}, search, () => {
             const { window } = globalThis
+            if (banner) vi.stubGlobal('localStorage', { getItem: () => null })
             window.location.pathname = '/src/history.html'
             window.history = { replaceState }
             // What's scrolled to, by its label and its words, which are its id here
@@ -276,6 +263,11 @@ describe("the history page opened at an account's change", () => {
         expect([...document.querySelectorAll('.md-body')].slice(1)).toEqual(rows)
         expect(rows.every(row => row.isConnected)).toBe(true)
         expect(scrolledTo).toHaveLength(1)
+    })
+
+    it('scrolls to the first row under the welcome banner, which fills the top', async () => {
+        const { scrolledTo } = await open('?u=alice&at=t1_a1', true)
+        expect(scrolledTo).toEqual([['removed', 't1_a1']])
     })
 
     it.each([

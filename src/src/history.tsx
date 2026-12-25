@@ -14,14 +14,12 @@ import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
 import { isViewerConnecting } from './viewer'
-import { ChangeRow, FilterOption, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
-import { HistoryControls, KINDS } from './history-controls'
+import { ChangeRow, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
+import { HistoryControls } from './history-controls'
 import { FullWelcomeBanner, SlimWelcomeBanner } from './history-welcome'
 import { NotificationLog } from './history-log'
 
 const searchParams = new URLSearchParams(window.location.search)
-const asked = searchParams.get('filter')?.split(',') ?? []
-const initialFilter = (Object.keys(KINDS) as FilterOption[]).filter(kind => asked.includes(kind))
 
 // The change to open at, from an account's row in the popup or its notification
 // (storage.ts historyUrlFor)
@@ -61,7 +59,7 @@ const Spinner = styled.span`
 function History() {
   const [changes, setChanges] = useState<ChangeRow[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [filter, setFilter] = useState<FilterValue>(initialFilter)
+  const [filter, setFilter] = useState<FilterValue>([])
   const [sort, setSort] = useState<SortValue>('observed')
   const [currentUser, setCurrentUser] = useState<string | null>(null)
   const [bannerDismissed, setBannerDismissed] = useState(() => {
@@ -192,7 +190,9 @@ function History() {
     } else if (sort === 'created') {
       sorted.sort((a, b) => b.createdUTC - a.createdUTC)
     } else {
-      sorted.sort((a, b) => (b.observedUTC - b.createdUTC) - (a.observedUTC - a.createdUTC))
+      // One whose own time isn't known goes last
+      const took = (row: ChangeRow) => (row.createdUTC ? row.observedUTC - row.createdUTC : -1)
+      sorted.sort((a, b) => took(b) - took(a))
     }
     return sorted
   }, [changes, filter, sort])
@@ -201,10 +201,11 @@ function History() {
   const openAtIndex = visible.findIndex(row => row.id === openAt.id && row.user === openAt.user)
   const openAtRef = useRef<HTMLDivElement>(null)
   // Once, as the page opens, and not for the first row, which the page's top
-  // shows. The address forgets it, so a reload shows what's new since.
+  // shows, unless the welcome banner fills it. The address forgets it, so a
+  // reload shows what's new since.
   useLayoutEffect(() => {
     if (!loaded || !openAt.id) return
-    if (openAtIndex > 0) openAtRef.current?.scrollIntoView?.()
+    if (openAtIndex > 0 || !bannerDismissed) openAtRef.current?.scrollIntoView?.()
     window.history?.replaceState(null, '', window.location.pathname)
   }, [loaded])
 
