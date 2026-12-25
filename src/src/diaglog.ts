@@ -277,7 +277,7 @@ const renderEntry = (e: DiagEntry) =>
 // The address of a read that failed names whoever was looked up on reveddit.com
 // (bridge.ts), and an unreadable page's address and title name whose profile its
 // post is on. That says nothing of the problem, so no copy has it.
-const NAME_IN_ADDRESS = /(\/user\/|\/r\/u_|: u\/)[\w-]+/gi
+const NAME_IN_ADDRESS = /(\/user\/|[/+]u_|: u\/)[\w-]+/gi
 
 const redact = (text: string, redactNames: string[]): string => {
     let out = text.replace(NAME_IN_ADDRESS, '$1────')

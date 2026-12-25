@@ -135,11 +135,11 @@ describe('redaction in formatTieredDiagLog', () => {
         ['ids hidden too', ['sam'], true],
     ])('leaves out other accounts looked up on reveddit.com, %s', (_, names, hideIds) => {
         const read = path => ({ t: 0, a: 'bridge', m: `[reveddit] bridge: https://www.reddit.com${path} -> 404` })
-        const lookups = ['/user/Someone/about.json', '/user/Samuel-2/comments.json', '/user/Ann_t1_abc.json', '/r/u_Else/new.json']
+        const lookups = ['/user/Someone/about.json', '/user/Samuel-2/comments.json', '/user/Ann_t1_abc.json', '/r/u_Else/new.json', '/r/pics+u_Else+u_Ann/new.json']
         const details = [...lookups, '/r/news/about.json'].map(read)
         const text = formatTieredDiagLog({ summary: details, details }, [], names, '', Infinity, hideIds)
         expect(text).not.toMatch(/someone|sam|uel-2|ann_|else/i)
-        const left = ['/user/────/about.json', '/user/────/comments.json', '/user/────.json', '/r/u_────/new.json', '/r/news/about.json']
+        const left = ['/user/────/about.json', '/user/────/comments.json', '/user/────.json', '/r/u_────/new.json', '/r/pics+u_────+u_────/new.json', '/r/news/about.json']
         for (const path of left) expect(text.split(`${path} -> 404`)).toHaveLength(3)
     })
     it('leaves out whose profile an unreadable post is on, as its page names them', () => {
