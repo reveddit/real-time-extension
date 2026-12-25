@@ -245,6 +245,8 @@ const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
     const inBox = box ? inner.slice(box.index) : ''
     const md = [...inBox.matchAll(tagsNamed('div'))].find(d => classesOf(d[1]).includes('md'))
     const body = (md && textIn(inBox, md, 'div')) || undefined
+    // Its box holds its parent's words, as on new reddit (newPost)
+    const crosspost = divs.some(d => /\bcrosspost-preview/.test(d[1]))
     const vote = classesOf(divs.find(d => classesOf(d[1]).includes('entry'))?.[1] || '').find(c =>
         ['likes', 'dislikes', 'unvoted'].includes(c),
     )
@@ -270,7 +272,7 @@ const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
             : {
                   title: titleText,
                   // On the post's own page alone
-                  ...(body !== undefined && { selftext: body }),
+                  ...(body !== undefined && !crosspost && { selftext: body }),
                   ...(url && { url: absolute(url) }),
               }),
         ...(!classes.includes('score-hidden') && SCORE.test(score) && { score: Number(score) }),

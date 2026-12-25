@@ -298,6 +298,18 @@ describe('a thing on old reddit', () => {
         })
     })
 
+    // A listing's card has no text: the post's own page shows it
+    it("gives a post its text, but none for a crosspost, whose box holds its parent's", () => {
+        const thing = oldPost('t3_o2r', { author: OWNER, title: 'An old post', text: '<p>Some words</p>' })
+        expect(onlyCard(oldPage(oldProfilePage([thing]))).selftext).toBe('Some words')
+        const crosspost = thing
+            .replace('<form', '<div class="crosspost-preview"><div class="crosspost-preview-content"><form')
+            .replace('</form>', '</form></div></div>')
+        const card = onlyCard(oldPage(oldProfilePage([crosspost])))
+        expect(card.title).toBe('An old post')
+        expect(card).not.toHaveProperty('selftext')
+    })
+
     // Old Reddit gives a comment a moderator pinned to its thread the same class
     // (its lists of comments outside a thread show it), which says nothing of
     // a profile: only posts are pinned there
