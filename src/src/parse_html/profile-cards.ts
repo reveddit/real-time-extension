@@ -267,7 +267,12 @@ const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
                   ...(titleText && { link_title: titleText }),
                   ...(body !== undefined && { body }),
               }
-            : { title: titleText, ...(url && { url: absolute(url) }) }),
+            : {
+                  title: titleText,
+                  // On the post's own page alone
+                  ...(body !== undefined && { selftext: body }),
+                  ...(url && { url: absolute(url) }),
+              }),
         ...(!classes.includes('score-hidden') && SCORE.test(score) && { score: Number(score) }),
         // On a comment the class says a moderator pinned it to its thread
         ...(!comment && classes.includes('stickied') && { stickied: true as const }),

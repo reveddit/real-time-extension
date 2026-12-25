@@ -9,10 +9,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, MIN, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
-import { setUpTabs, theirs } from '../mocks/backup-tabs.js'
+import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
+import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { oldPageShows } from '../../src/src/parse_html/profile-cards'
 import { commentEl, commentsPage } from '../mocks/public-profile.js'
-import { oldComment, oldListing, oldProfilePage, oldThread } from '../reddit-markup.js'
+import { oldComment, oldListing, oldPost, oldProfilePage, oldThread } from '../reddit-markup.js'
 
 const HOUR = 60 * MIN
 // Old reddit's page as their login reads it: its r.setup names the reader, the
@@ -30,15 +31,17 @@ const tab = (kind, url) => {
     const shown = theirs[kind].slice(from, from + PAGE)
     if (!shown.length) return html(oldPage(oldProfilePage([]) + '<p id="noresults" class="error">nothing</p>'))
     const card = ({ id, created, subreddit, post }) =>
-        oldComment(id, {
-            author: USER,
-            authorId: USER_ID,
-            type: 'public',
-            title: 'A title',
-            created: new Date(created).toISOString(),
-            subreddit,
-            post,
-        })
+        id.startsWith('t3_')
+            ? oldPost(id, { author: USER, authorId: USER_ID, title: 'A title', created, subreddit })
+            : oldComment(id, {
+                  author: USER,
+                  authorId: USER_ID,
+                  type: 'public',
+                  title: 'A title',
+                  created: new Date(created).toISOString(),
+                  subreddit,
+                  post,
+              })
     const more = theirs[kind].length > from + PAGE
     return html(oldPage(oldListing(shown.map(card), { ...(more && { after: shown.at(-1).id }) })))
 }
@@ -132,6 +135,90 @@ describe('an older comment removed while the checks read an old reddit account�
             expect(read).toEqual([missing + 1, missing + 11, missing + 21])
         },
     )
+})
+
+// Its card has its title there, and none of its text (the review of 0.0.6.5)
+describe('a text post on an old reddit account’s pages', () => {
+    beforeEach(quickReads)
+    const postId = n => `t3_p${String(500 - n).padStart(3, '0')}`
+    // As it shows it to its author, removed or not
+    const itsPage = url => {
+        const id = `t3_${/comments\/(\w+)/.exec(url)[1]}`
+        const postThing = oldPost(id, {
+            author: USER,
+            authorId: USER_ID,
+            title: 'A title',
+            created: theirs.posts.find(post => post.id === id).created,
+            subreddit: 'pics',
+            text: '<p>What it says</p>',
+        })
+        return html(oldPage(oldThread([], { postThing })))
+    }
+    // So many posts, an hour apart from hours ago on, the last removed at a
+    // minute, in checks so many minutes apart
+    const start = async ({ count, hours = 1, removedAt = Infinity, interval = 1 }) => {
+        const last = postId(count)
+        const fields = { title: 'A title', selftext: 'What it says' }
+        await setUpTabs({
+            interval,
+            posts: T0 => {
+                const up = t => t < T0 + removedAt * MIN
+                const removed = { shown: up, own: t => (up(t) ? 'live' : 'removed') }
+                return Array.from({ length: count }, (_, i) => ({
+                    ...postOf(postId(i + 1), T0 - (hours + i) * HOUR, i + 1 === count ? removed : {}),
+                    fields,
+                }))
+            },
+        })
+        answering((kind, url) => {
+            if (theirs.json) return undefined
+            if (kind === 'own:comments') return tab('comments', url)
+            if (kind === 'own:submitted') return tab('posts', url)
+            return kind === 'own:item' ? itsPage(url) : undefined
+        })
+        const read = []
+        const until = async (from, to) => {
+            for (let m = from; m < to; m += interval) {
+                if ((await checkAt(m)).includes('own:item')) read.push(m)
+            }
+        }
+        const words = (id = last) => {
+            const { t, b } = __getLocalStorage().items_u_alice[id]
+            return [t, b]
+        }
+        return { last, read, until, words }
+    }
+    const WORDS = ['A title', 'What it says']
+
+    it('is told removed with its text, from its own page, read as its removal is counted', async () => {
+        const { last, read, until, words } = await start({ count: 30, removedAt: 12 })
+        await until(0, 12)
+        expect(words()).toEqual(['A title', undefined])
+        await until(12, 45)
+        expect(changes()).toEqual([[last, 1]])
+        expect(read).toHaveLength(1)
+        expect(words()).toEqual(WORDS)
+    })
+
+    it('has its text from Reddit’s JSON once that’s back, where an earlier version told it without', async () => {
+        const { last, until, words } = await start({ count: 3, removedAt: 12 })
+        await until(0, 45)
+        expect(changes()).toEqual([[last, 1]])
+        delete __getLocalStorage().items_u_alice[last].b
+        theirs.json = true
+        delete __getLocalStorage()[CAPABILITY_REST_KEY]
+        await until(45, 60)
+        expect(__getLocalStorage()).not.toHaveProperty('own_list_on_pages')
+        expect(words()).toEqual(WORDS)
+    })
+
+    // Of two older ones, whose own pages are read by turns, one an hour, one's
+    // is always read in a check that reads its card too
+    it('has it where one check reads both its card and its own page', async () => {
+        const { until, words } = await start({ count: 2, hours: 72, interval: 60 })
+        await until(0, 6 * 60)
+        expect([words(postId(1)), words(postId(2))]).toEqual([WORDS, WORDS])
+    })
 })
 
 describe('oldPageShows', () => {

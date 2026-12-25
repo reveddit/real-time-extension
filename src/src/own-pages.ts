@@ -826,7 +826,7 @@ const jsonItem = (
             body: record?.t || card?.body || '',
         }
     }
-    const selftext = record?.t ? record.b : card?.selftext
+    const selftext = record?.b || card?.selftext
     return { ...base, title: record?.t || card?.title || '', ...(selftext !== undefined && { selftext }) }
 }
 
@@ -1232,7 +1232,8 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const list = await updateOwnList(user, changes)
     const marks = pageMarks(list)
     const items = list.items.map(item => {
-        const card = cards.get(item.name) || pageWords.get(item.name)
+        // Old reddit's card of a post has no text, where its own page does
+        const card = { ...pageWords.get(item.name), ...cards.get(item.name) }
         return jsonItem(item, ctx.records?.[item.name], card, user, marks)
     })
     // One whose card no page has shown, as only the JSON's list gave it, has no

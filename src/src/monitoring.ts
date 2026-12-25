@@ -748,10 +748,15 @@ const noteOwnItemsRead = (user: string) => {
 
 // Those of a check's items that say what their record can't. An item only the
 // JSON's list gave, which keeps no words, has a record with none unless a card
-// showed it (own-pages.ts), and History has only its ID till its card, its own
-// page, or the JSON, once Reddit answers it again, gives them.
+// showed it (own-pages.ts), and old reddit's card of a post has its title alone.
+// History has only its ID, or its title, till its card, its own page, or the
+// JSON, once Reddit answers it again, gives them.
 const wordsLacking = (items: any[], records: Record<string, any>) =>
-    items.filter(({ name, body, title }) => records[name] && !records[name].t && (body || title))
+    items.filter(({ name, body, title, selftext }) => {
+        const record = records[name]
+        if (!record) return false
+        return (!record.t && !!(body || title)) || (!record.b && !!selftext && !isPlaceholderText(selftext))
+    })
 // Items' first records, and the words of those whose record has none
 const saveFirstRecords = (items: any[], user: string) => {
     const observed_utc = Math.floor(Date.now() / 1000)
