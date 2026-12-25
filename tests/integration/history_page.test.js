@@ -5,24 +5,9 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { APPROVED, LOCKED, REMOVED, UNLOCKED } from '../../src/src/common'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openHistory } from '../mocks/extension-page.js'
 
-// React runs a page's last effects in a task of its own: let it, before the
-// next test's start takes the page's window away under it
-afterEach(() => new Promise(resolve => setTimeout(resolve, 20)))
-
-const openHistory = (sync, local, search = '', prepare = () => {}) =>
-    openPage(
-        () => {
-            globalThis.window.location = { search }
-            // The welcome banner was dismissed
-            vi.stubGlobal('localStorage', { getItem: () => '1' })
-            prepare()
-            return import('../../src/src/history.tsx')
-        },
-        { user_subscriptions: {}, other_subscriptions: {}, ...sync },
-        local,
-    )
+afterEach(lastEffects)
 
 // The words of each action listed, in order
 const bodies = document => Array.from(document.querySelectorAll('.md-body')).map(body => body.textContent.trim())
@@ -33,25 +18,16 @@ const chosen = document => named(kinds(document).filter(button => button.getAttr
 
 // Before the first changes, with the welcome banner still up
 describe("the history page's first scan", () => {
-    const openFresh = (sync, local) =>
-        openPage(
-            () => {
-                globalThis.window.location = { search: '' }
-                vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
-                return import('../../src/src/history.tsx')
-            },
-            { user_subscriptions: {}, other_subscriptions: {}, ...sync },
-            local,
-        )
     const SCANNING = 'Scanning your recent posts and comments…'
     const NONE = 'No actions observed since extension installation.'
 
     // A check whose lookup failed still ends, and writes last_check
     it("is scanning until a check has read the user's items, though checks have run", async () => {
-        const { document, storageChanged, __getLocalStorage } = await openFresh(
-            { last_check: 1700000000 },
-            { last_logged_in_user: 'alice', own_items_check: { user: 'alice', failing: 1700000000000 } },
-        )
+        const { document, storageChanged, __getLocalStorage } = await openHistory({
+            sync: { last_check: 1700000000 },
+            local: { last_logged_in_user: 'alice', own_items_check: { user: 'alice', failing: 1700000000000 } },
+            banner: true,
+        })
         await vi.waitFor(() => expect(document.body.textContent).toContain(SCANNING))
         expect(document.body.textContent).not.toContain(NONE)
 
@@ -62,40 +38,40 @@ describe("the history page's first scan", () => {
     })
 
     it('with nobody signed in to Reddit, a check that has run is enough', async () => {
-        const { document } = await openFresh({ last_check: 1700000000 }, {})
+        const { document } = await openHistory({ sync: { last_check: 1700000000 }, banner: true })
         await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
     })
 })
 
 describe('the history page', () => {
     it("shows an account named other's changes with its words, apart from followed items'", async () => {
-        const { document } = await openHistory(
-            {
+        const { document } = await openHistory({
+            sync: {
                 user_subscriptions: { other: true },
                 changes_u_other: [{ i: 't1_mine', o: 1, g: REMOVED, n: 0 }],
                 changes_other: [{ i: 't1_followed', o: 2, g: REMOVED, n: 0 }],
             },
-            {
+            local: {
                 items_u_other: { t1_mine: { t: 'words of mine', c: 0, p: 't3_post' } },
                 items_other: { t1_followed: { t: 'words I follow', c: 0, p: 't3_post' } },
             },
-        )
+        })
         // Newest first
         await vi.waitFor(() => expect(bodies(document)).toEqual(['words I follow', 'words of mine']))
     })
 
     // The extension can't tell a moderator's removal from Reddit's filters or admins (the user, 12-19)
     it('calls a removal removed, without saying who removed it', async () => {
-        const { document } = await openHistory(
-            {
+        const { document } = await openHistory({
+            sync: {
                 user_subscriptions: { alice: true },
                 changes_u_alice: [
                     { i: 't1_gone', o: 2, g: REMOVED, n: 0 },
                     { i: 't1_open', o: 1, g: UNLOCKED, n: 0 },
                 ],
             },
-            { items_u_alice: { t1_gone: { t: 'words of mine', c: 0, p: 't3_post' } } },
-        )
+            local: { items_u_alice: { t1_gone: { t: 'words of mine', c: 0, p: 't3_post' } } },
+        })
         await vi.waitFor(() => expect(bodies(document)[0]).toBe('words of mine'))
         expect(named(kinds(document))).toContain('Removed 1')
         const badge = Array.from(document.querySelectorAll('span, div')).find(
@@ -111,10 +87,10 @@ describe('the history page', () => {
         ['a post you follow in r/pics', 't3_followed', { t: 'a title I follow', c: 0, s: 'pics' }],
         ['a comment you follow', 't1_old', { t: 'kept before its community was', c: 0 }],
     ])('calls a followed item "%s", with no username', async (words, id, kept) => {
-        const { document } = await openHistory(
-            { changes_other: [{ i: id, o: 1, g: REMOVED, n: 0 }] },
-            { items_other: { [id]: kept } },
-        )
+        const { document } = await openHistory({
+            sync: { changes_other: [{ i: id, o: 1, g: REMOVED, n: 0 }] },
+            local: { items_other: { [id]: kept } },
+        })
         const about = () =>
             Array.from(document.querySelectorAll('span')).find(span => / you follow| by /.test(span.textContent))
         await vi.waitFor(() => expect(about()?.textContent).toBe(words))
@@ -133,13 +109,13 @@ describe("the history's filter and order", () => {
         t1_lost: [REMOVED, 350],
     }
     const openWith = ids =>
-        openHistory(
-            {
+        openHistory({
+            sync: {
                 user_subscriptions: { alice: true },
                 changes_u_alice: ids.map(i => ({ i, o: ACTIONS[i][1], g: ACTIONS[i][0], n: 0 })),
             },
-            { items_u_alice: Object.fromEntries(ids.map(i => [i, { t: i.slice(3), c: ACTIONS[i][2] }])) },
-        )
+            local: { items_u_alice: Object.fromEntries(ids.map(i => [i, { t: i.slice(3), c: ACTIONS[i][2] }])) },
+        })
     const ALL = ['t1_quick', 't1_lock', 't1_slow', 't1_back']
     const press = (document, name) =>
         kinds(document)
@@ -235,16 +211,16 @@ describe("the history page opened at an account's change", () => {
     const open = async (search, banner = false) => {
         const scrolledTo = []
         const replaceState = vi.fn()
-        const page = await openHistory(SYNC, {}, search, () => {
+        const prepare = () => {
             const { window } = globalThis
-            if (banner) vi.stubGlobal('localStorage', { getItem: () => null })
             window.location.pathname = '/src/history.html'
             window.history = { replaceState }
             // What's scrolled to, by its label and its words, which are its id here
             window.HTMLElement.prototype.scrollIntoView = function () {
                 scrolledTo.push(this.textContent.match(/^(removed|approved).*?(t1_[ab]\d)/).slice(1))
             }
-        })
+        }
+        const page = await openHistory({ sync: SYNC, search, banner, prepare })
         await vi.waitFor(() => expect(page.document.querySelectorAll('.md-body')).toHaveLength(5))
         return { ...page, scrolledTo, replaceState }
     }
@@ -285,16 +261,7 @@ describe("the history page opened at an account's change", () => {
 // The post-install landing page (?welcome=1) offers the personal archive too
 // (the user, 12-03), with one click to turn it on
 describe('the welcome banner', () => {
-    const openWelcome = local =>
-        openPage(
-            () => {
-                globalThis.window.location = { search: '?welcome=1' }
-                vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
-                return import('../../src/src/history.tsx')
-            },
-            { user_subscriptions: {}, other_subscriptions: {} },
-            local,
-        )
+    const openWelcome = () => openHistory({ search: '?welcome=1', banner: true })
     const invite = document => document.querySelector('.archive-invite')
 
     // The archive's invite names moderators or Reddit, from Reddit's own notices on what people read
@@ -327,17 +294,14 @@ describe('a warning about checks', () => {
     const WARNING_LINE =
         "⚠ Your posts and comments may not be checked right now. Click the extension's icon in your toolbar to see why."
     const openWith = (local, status = {}) =>
-        openPage(
-            () => {
-                globalThis.window.location = { search: '' }
-                vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+        openHistory({
+            local,
+            banner: true,
+            prepare: () => {
                 chrome.runtime.sendMessage = (message, callback) =>
                     callback?.(message.action === 'get-diag-status' ? status : undefined)
-                return import('../../src/src/history.tsx')
             },
-            { user_subscriptions: {}, other_subscriptions: {} },
-            local,
-        )
+        })
     const heading = document => document.querySelector('h2')?.textContent
 
     it('stands first while a warning does, and the welcome says monitoring, not active', async () => {

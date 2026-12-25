@@ -38,12 +38,9 @@ const WARNINGS = {
 const SAYS_STOPPED = /aren't being checked|\bpaused\b|will resume/
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
-// A test that ends just after a render leaves React a task that reads window
-afterEach(async () => {
-    await new Promise(resolve => setTimeout(resolve, 20))
-})
+afterEach(lastEffects)
 
 const MINUTE = 60 * 1000
 const NOW = Date.now()

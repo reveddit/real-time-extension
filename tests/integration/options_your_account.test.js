@@ -2,12 +2,9 @@
 // of every account signed in to before, which nothing checks (round 7, M5).
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
-// A test that ends just after a render leaves React a task that reads window
-afterEach(async () => {
-    await new Promise(resolve => setTimeout(resolve, 20))
-})
+afterEach(lastEffects)
 
 // Added as each was signed in to, and never taken off (storage.ts)
 const SIGNED_IN_BEFORE = { alice_example: true, bob_example: true, carol_example: true }

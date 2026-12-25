@@ -7,11 +7,9 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
-// React runs a page's last effects in a task of its own: let it, before the
-// next test's start takes the page's window away under it
-afterEach(() => new Promise(resolve => setTimeout(resolve, 20)))
+afterEach(lastEffects)
 
 // Emotion loads once for this file, and puts every page's styles in the first
 // one's head

@@ -19,7 +19,7 @@ import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webexte
 import { parseHTML, DOMParser } from 'linkedom'
 import { loadBackground } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { openPage } from '../mocks/extension-page.js'
+import { openHistory } from '../mocks/extension-page.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { ALARM_NAME, REMOVED } from '../../src/src/common'
@@ -532,24 +532,17 @@ describe('with no sign-in under way', () => {
     })
 })
 
-// Last, as a page loads fresh copies of the modules (openPage)
+// Last, as a page loads fresh copies of the modules (openHistory)
 describe("the history page's Open on Reddit, for a comment whose post isn't kept", () => {
     it('sends nothing to reddit while a second account signs in', async () => {
         vi.useRealTimers()
-        const { document, window } = await openPage(
-            () => {
-                globalThis.window.location = { search: '' }
-                // The welcome banner was dismissed
-                vi.stubGlobal('localStorage', { getItem: () => '1' })
-                return import('../../src/src/history.tsx')
-            },
-            {
+        const { document, window } = await openHistory({
+            sync: {
                 user_subscriptions: { [USER]: true },
-                other_subscriptions: {},
                 [`changes_u_${USER}`]: [{ i: 't1_nopost', o: 1, g: REMOVED, n: 0 }],
             },
-            { [`items_u_${USER}`]: { t1_nopost: { t: 'words of mine', c: 0 } }, ...signingIn() },
-        )
+            local: { [`items_u_${USER}`]: { t1_nopost: { t: 'words of mine', c: 0 } }, ...signingIn() },
+        })
         window.open = vi.fn()
         const openOnReddit = () =>
             Array.from(document.querySelectorAll('button')).find(button =>

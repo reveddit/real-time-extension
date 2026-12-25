@@ -3,12 +3,9 @@
 // the moment it's made (OPTIONS-AUDIT-2026-12.md, decided 12-19).
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
-// A test that ends just after a render leaves React a task that reads window
-afterEach(async () => {
-    await new Promise(resolve => setTimeout(resolve, 20))
-})
+afterEach(lastEffects)
 
 const ON = { track: true, notify: true }
 const BADGE = { track: true, notify: false }

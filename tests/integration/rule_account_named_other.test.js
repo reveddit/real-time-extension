@@ -19,7 +19,7 @@ import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from
 import { loadBackground } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { json, blockPage } from '../mocks/responses.js'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openHistory, openPage } from '../mocks/extension-page.js'
 import { REMOVED } from '../../src/src/common'
 import {
     FOLLOWED_NOTIFICATION,
@@ -201,19 +201,6 @@ const clickPopupRow = async index => {
     return page
 }
 
-// History, as history_page.test.js opens it, with the welcome banner dismissed
-const openHistory = (search = '', sync = SYNC, prepare = () => {}) =>
-    openPage(
-        () => {
-            globalThis.window.location = { search }
-            vi.stubGlobal('localStorage', { getItem: () => '1' })
-            prepare()
-            return import('../../src/src/history.tsx')
-        },
-        sync,
-        LOCAL,
-    )
-
 const REVEDDIT = 'https://www.reveddit.com/v/pics/'
 const REDDIT = 'https://www.reddit.com/r/pics/'
 
@@ -311,7 +298,7 @@ const rows = [
     [
         'the history page shows each change with the words its own side kept',
         async () => {
-            const { document } = await openHistory()
+            const { document } = await openHistory({ sync: SYNC, local: LOCAL })
             // Newest first
             await vi.waitFor(() => expect(bodies(document)).toEqual(['words I follow', 'words of mine']))
         },
@@ -319,7 +306,7 @@ const rows = [
     [
         "the history page names u/other on the account's change, and no one on followed items'",
         async () => {
-            const { document } = await openHistory()
+            const { document } = await openHistory({ sync: SYNC, local: LOCAL })
             const about = () =>
                 Array.from(document.querySelectorAll('span'))
                     .map(span => span.textContent)
@@ -332,11 +319,12 @@ const rows = [
         async () => {
             const both = { ...SYNC, [followed.changes]: [{ i: MINE, o: NOW - 200, g: REMOVED, n: 0 }] }
             const scrolledTo = []
-            await openHistory(`?u=${ACCOUNT}&at=${MINE}`, both, () => {
+            const prepare = () => {
                 globalThis.window.HTMLElement.prototype.scrollIntoView = function () {
                     scrolledTo.push(this.querySelector('.md-body').textContent.trim())
                 }
-            })
+            }
+            await openHistory({ sync: both, local: LOCAL, search: `?u=${ACCOUNT}&at=${MINE}`, prepare })
             await vi.waitFor(() => expect(scrolledTo).toEqual(['words of mine']))
         },
     ],
@@ -706,7 +694,8 @@ beforeEach(() => {
     _resetLoggedInFetchState()
 })
 
-afterEach(() => {
+afterEach(async () => {
+    await lastEffects()
     globalThis.chrome = CHROME
     // linkedom's window sets what it doesn't have on the global, so the history
     // page's window.location replaces the extension's location

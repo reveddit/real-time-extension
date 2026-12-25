@@ -10,7 +10,7 @@ import 'fake-indexeddb/auto'
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { DOMParser } from 'linkedom'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 import {
     keepComments,
     showCopies,
@@ -64,10 +64,8 @@ beforeEach(async () => {
     copied = []
     await clearArchive()
 })
-// React runs a page's last effects in a task of its own: let it, before the
-// next test's start takes the page's window away under it
 afterEach(async () => {
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await lastEffects()
     closeArchiveStore()
 })
 

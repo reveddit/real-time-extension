@@ -4,12 +4,9 @@
 // drawn, its tooltips and what a screen reader says for a control included.
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
-// A test that ends just after a render leaves React a task that reads window
-afterEach(async () => {
-    await new Promise(resolve => setTimeout(resolve, 20))
-})
+afterEach(lastEffects)
 
 // A term people needn't know, or a status code like 429. The popup's warnings
 // hold no numbers, so their test refuses any from 100 to 599. This page counts

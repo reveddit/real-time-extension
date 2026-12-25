@@ -26,3 +26,21 @@ export const openPage = async (load, sync = {}, local = {}) => {
     const storageChanged = (changes, area) => listeners.forEach(listener => listener(changes, area))
     return { document, window, ...storage, storageChanged }
 }
+
+// The History page, with its welcome banner dismissed unless it's asked for.
+// prepare: a test's own fakes, once the page's window is there.
+export const openHistory = ({ sync, local, search = '', banner = false, prepare = () => {} } = {}) =>
+    openPage(
+        () => {
+            globalThis.window.location = { search }
+            vi.stubGlobal('localStorage', { getItem: () => (banner ? null : '1'), setItem() {}, removeItem() {} })
+            prepare()
+            return import('../../src/src/history.tsx')
+        },
+        { user_subscriptions: {}, other_subscriptions: {}, ...sync },
+        local,
+    )
+
+// React runs a page's last effects in a task of its own: a test file that opens
+// one lets it after each test, before the next one takes the page's window away
+export const lastEffects = () => new Promise(resolve => setTimeout(resolve, 20))

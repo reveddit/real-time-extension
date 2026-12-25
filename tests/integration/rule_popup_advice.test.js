@@ -21,7 +21,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import browserMock, { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { checkAt, commentOf, DAY, kindOf, MIN, NO_TREE, setUp, tearDown, USER } from '../mocks/backup-checks.js'
 import { cookie, fill, find } from '../mocks/cookies.js'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 import { loadMoreEl, thingIdEl } from '../mocks/public-profile.js'
 import { blockPage, res } from '../mocks/responses.js'
 import { profileComment, profileFeed, profilePost } from '../reddit-markup.js'
@@ -160,8 +160,7 @@ beforeEach(() => {
     browserMock.tabs.get = vi.fn(async id => ({ id }))
 })
 afterEach(async () => {
-    // A test that ends just after a render leaves React a task that reads window
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await lastEffects()
     vi.useRealTimers()
     // The one the checks use, where a page put its own
     globalThis.chrome = chrome

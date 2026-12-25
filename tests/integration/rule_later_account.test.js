@@ -16,7 +16,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { __resetStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openHistory, openPage } from '../mocks/extension-page.js'
 import { checkAt, commentOf, MIN, tearDown } from '../mocks/backup-checks.js'
 import { quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 import { PRODUCT_NAME, REMOVED } from '../../src/src/common'
@@ -72,16 +72,6 @@ const popupRows = async (...args) => {
     await new Promise(resolve => setTimeout(resolve, 20))
     return names()
 }
-const openHistory = (sync = SYNC) =>
-    openPage(
-        () => {
-            globalThis.window.location = { search: '' }
-            vi.stubGlobal('localStorage', { getItem: () => '1' })
-            return import('../../src/src/history.tsx')
-        },
-        sync,
-        LOCAL,
-    )
 
 const rows = [
     [
@@ -116,7 +106,7 @@ const rows = [
     [
         'History shows its changes with their words, under its name',
         async () => {
-            const { document } = await openHistory()
+            const { document } = await openHistory({ sync: SYNC, local: LOCAL })
             await vi.waitFor(() => expect(document.querySelector('.md-body')?.textContent.trim()).toBe('words of mine'))
             expect(document.body.textContent).toContain('comment by u/alice')
         },
@@ -170,8 +160,7 @@ const CHROME = globalThis.chrome
 const LOCATION = globalThis.location
 beforeEach(() => __resetStorage(SYNC, LOCAL))
 afterEach(async () => {
-    // A test that ends just after a render leaves React a task that reads window
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await lastEffects()
     globalThis.chrome = CHROME
     globalThis.location = LOCATION
 })
@@ -226,7 +215,7 @@ describe("an account's unseen changes count while it's signed in, and for 30 day
     })
 
     it('stay in History after that, and go with "mark all as seen"', async () => {
-        const { document } = await openHistory(changedDaysAgo(300))
+        const { document } = await openHistory({ sync: changedDaysAgo(300), local: LOCAL })
         await vi.waitFor(() => expect(document.body.textContent).toContain('words of mine'))
         globalThis.chrome = CHROME
         __resetStorage(changedDaysAgo(300), { ...LOCAL, last_logged_in_user: 'carol' })

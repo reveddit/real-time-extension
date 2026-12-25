@@ -9,7 +9,7 @@ import '../mocks/chrome-api.js'
 
 import fs from 'fs'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openPage } from '../mocks/extension-page.js'
+import { lastEffects, openPage } from '../mocks/extension-page.js'
 
 const HISTORY = [
     { version: '0.0.6.6', notes: ['words of the last'] },
@@ -43,8 +43,7 @@ const buttonNamed = (document, text) => [...document.querySelectorAll('button')]
 const linksOf = document => [...document.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])
 
 afterEach(async () => {
-    // React's scheduler, before the fake DOM goes
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await lastEffects()
     delete chrome.runtime.getManifest
     delete chrome.runtime.openOptionsPage
     if (chrome.extension) chrome.extension.inIncognitoContext = false
