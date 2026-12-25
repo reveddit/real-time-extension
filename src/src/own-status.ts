@@ -57,7 +57,7 @@ function flagOwnStatus(
     }
 }
 
-// Own profile: a removed item looks perfectly normal to its author, so each
+// Own profile: a removed comment looks perfectly normal to its author, so each
 // highlighted item gets the "!" jump badge that leads to the note under the
 // filter bar. Old reddit: a new entry in the item's button row, right after
 // "permalink"/"comments". New reddit: the credit bar (the "r/sub · 2 mo. ago"
@@ -170,8 +170,8 @@ function injectOwnFilterBar(isNewReddit: boolean, hasRemoved: boolean, hasLocked
     if (hasLocked) bar.appendChild(mk('locked', 'locked', false))
 
     // The own-view note: this bar only exists on the viewer's own profile, and
-    // reddit shows an author their removed content as if it were live, but for
-    // some that it took down itself.
+    // reddit shows an author a comment moderators removed as if it were live, on
+    // every page. A removed post can carry a notice, for its author too.
     let note: HTMLElement | null = null
     if (hasRemoved) {
         note = document.createElement('div')
@@ -179,9 +179,9 @@ function injectOwnFilterBar(isNewReddit: boolean, hasRemoved: boolean, hasLocked
         note.appendChild(createNoteMark(false))
         const text = document.createElement('span')
         text.textContent =
-            'Items marked removed usually look normal to you: reddit mostly shows you your own removed ' +
-            'content as if it were still up. To see what everyone else sees, open one in a ' +
-            'private/incognito window or while logged in as another account.'
+            'Reddit never tells you when moderators remove your comments: they still look normal to you. To see ' +
+            'what everyone else sees, open one in a private/incognito window or while logged in as another ' +
+            'account. Removed posts can show a notice, even to you.'
         note.appendChild(text)
     }
 

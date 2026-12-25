@@ -20,7 +20,7 @@ Reveddit real-time is developed independently and is not officially endorsed by 
 
 https://www.reveddit.com/about/donate
 
-Note, the extension can't check your own comments in private, quarantined or 18+ (NSFW) communities or on 18+ posts, since reddit doesn't show those to everyone. It reports those, and posts there, only when reddit marks them removed.
+Note, the extension can't tell when moderators remove your comments in private, quarantined or 18+ (NSFW) communities or on 18+ posts, since reddit doesn't show those to everyone and never tells you. Posts there are reported only when reddit marks them removed.
 
 VERSION HISTORY:
 
