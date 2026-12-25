@@ -128,10 +128,11 @@ export const keptVerdict = <V extends string>(entry: { v: V; t: number }, meta: 
     entry.v === 'live' && entry.t < (meta?.removal_told_utc || 0) * 1000 ? 'removed' : entry.v
 
 // A kept read of Reddit's notice on a comment that's neither told removed nor
-// being counted. The check that made it began the count that told it, so it's
-// from before another view or computer told it's back, or from while removals
-// went untracked. It starts no removal: it says nothing till the comment is read
-// again, as soon as a live one is.
+// being counted. The check that made it began a count, so it's from before
+// another view or computer told it's back, or from while removals went
+// untracked, unless that check was cut short before it saved the count. It
+// starts no removal: it says nothing till the comment is read again, as soon as
+// a live one is.
 export const isPastNotice = (entry: { v: string }, meta: AuthItemMeta | undefined): boolean =>
     entry.v === 'reddit' && !meta?.known_removed && !meta?.confirming
 

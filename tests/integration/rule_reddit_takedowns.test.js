@@ -493,6 +493,42 @@ describe('one back up isn’t told removed again', () => {
             expect(said()).toEqual([])
         },
     )
+    // The mark is still kept then, and holds up a count of its own alone
+    const comeBack = async (view, shown) => {
+        await setUp({ view, shown })
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        await run(TAKEN, 40)
+        theirs.json = false
+        await run(40, 200)
+        putBack()
+        otherTells(APPROVED)
+        await run(200, 300)
+        expect(said()).toEqual([REMOVAL])
+        // Others don't see it, on their profile or its own page
+        Object.assign(theComment(), { shown: false, own: 'removed' })
+    }
+    it.each(each(Object.keys(VIEWS), SHOWN))(
+        'by that mark, as others’ view misses it once since: %s, %s',
+        async (view, shown) => {
+            await comeBack(view, shown)
+            const m = await till(300, counted)
+            Object.assign(theComment(), { shown: shown === 'listed', own: 'live' })
+            await run(m, m + 400)
+            expect(said()).toEqual([REMOVAL])
+        },
+    )
+    it.each(each(Object.keys(VIEWS), SHOWN))(
+        'and a moderators’ removal since is told, and its end, while Reddit still refuses that JSON: %s, %s',
+        async (view, shown) => {
+            await comeBack(view, shown)
+            const m = await till(300, () => said().length === 2)
+            Object.assign(theComment(), { shown: shown === 'listed', own: 'live' })
+            // Said once before, "reapproved" needs some 60 checks in a row
+            await run(m, m + 600)
+            expect(said()).toEqual([REMOVAL, REMOVAL, BACK])
+        },
+    )
     it.each(Object.keys(VIEWS))('nor is what was kept a failed read, so a count of those ends: %s', async view => {
         // With no post of theirs, whose thread a second account may read then
         await setUp({ ...OLDER, view, only: !!VIEWS[view] })
@@ -584,6 +620,16 @@ describe('one still down that another computer calls reapproved each time', () =
         theComment().fields = { ...MARK, locked: true }
         await calledBack(60, 600)
         expect(said()).toEqual([REMOVAL, 'Your comment in r/pics was locked.'])
+    })
+    it('nor for one answer of their JSON without its mark', async () => {
+        await start(HOW['by their JSON, listed'])
+        await run(TAKEN, 60)
+        theComment().fields = undefined
+        await run(60, 60 + EVERY)
+        theComment().fields = MARK
+        await run(60 + EVERY, 80)
+        await calledBack(80, 600)
+        expect(said()).toEqual([REMOVAL])
     })
     it.each(Object.keys(HOW))('is told at once when it’s taken down again: %s', async how => {
         await start(HOW[how])

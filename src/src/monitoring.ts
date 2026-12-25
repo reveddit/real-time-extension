@@ -885,9 +885,10 @@ const checkOwnListOnPages = async (
             return true
         }
         // The mark the JSON last gave a comment Reddit took down, which its card
-        // can't show gone, keeps a removal that's told or being counted. It
-        // starts none, as another computer may have told since that it's back.
-        const markStands = (name: string) => name in recorded || records[name]?.r > 0
+        // can't show gone, keeps a removal that was told by it, or is being
+        // counted by it (m). It starts none, as another computer may have told
+        // since that it's back, and keeps up none that began without it.
+        const markStands = (name: string) => recorded[name]?.m || (records[name]?.r > 0 && records[name].m)
         const itemLookup = Object.fromEntries(
             check.listing.map(({ removal_reason, ...item }) => [
                 item.name,
@@ -1554,6 +1555,8 @@ function markChanges(
                 if (newLocalStorageItem.getCount(seen_key) > 0 || cutShort) {
                     newLocalStorageItem.resetCount(seen_key)
                     if (cutShort) newLocalStorageItem.resetCount('r')
+                    // One check that saw it live has taken this off (isJustTold)
+                    if (alert_type === REMOVED && takenDown.has(name)) newLocalStorageItem.m = 1
                     newLocalStorageItems[name] = newLocalStorageItem
                 }
             } else if (isJustTold(name, newLocalStorageItem)) {
