@@ -63,7 +63,6 @@ import {
     setWarningBadge,
     statusListsLock,
     addMissingUserLists,
-    forgetApprovals,
     inContentScript,
     byBackground,
 } from './storage'
@@ -591,12 +590,7 @@ const checkForChanges_loggedInUser = async (
                     answer = GOOD
                 }
                 said = either(said, answer)
-                if (answer === GOOD) {
-                    // Older ones of these are told as an install's older finds
-                    // are, not as news
-                    const takenBefore = await rememberOwnList(loggedInUser, listing)
-                    if (takenBefore.length) await forgetApprovals(loggedInUser, takenBefore).catch(() => {})
-                }
+                if (answer === GOOD) await rememberOwnList(loggedInUser, listing)
                 ;(listing as any[]).forEach((item: any) => {
                     if (item.data && item.data.name) {
                         // format from reddit

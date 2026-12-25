@@ -53,7 +53,8 @@ const CLASSES = {
 // Checks every 5 minutes: their comment, age hours old, taken down at TAKEN, is
 // told at TOLD.
 // 'hidden', their profile shows others none of it, so others' view reads its
-// own page. The rest is what the JSON says of it (backup-tabs.js).
+// own page. newer, how many comments they've made since. The rest is what the
+// JSON says of it (backup-tabs.js).
 const EVERY = 5
 const TAKEN = 10
 const TOLD = TAKEN + 2 * EVERY
@@ -63,6 +64,7 @@ const setUp = async ({
     view = 'signed out',
     shown = 'listed',
     age = 2,
+    newer = 1,
     only,
     own,
     firstPage,
@@ -78,7 +80,10 @@ const setUp = async ({
             T0 = start
             const theirs = { ...commentOf(COMMENT, T0 - age * HOUR, { shown: shown === 'listed', own }), ...says }
             const older = commentOf('t1_a01', T0 - (age + 1) * HOUR)
-            return only ? [theirs] : [commentOf('t1_c01', T0 - HOUR), theirs, older]
+            const since = Array.from({ length: newer }, (_, i) =>
+                commentOf(`t1_c${(newer - i).toString(36).padStart(2, 0)}`, T0 - HOUR - i),
+            )
+            return only ? [theirs] : [...since, theirs, older]
         },
         posts: () => (only ? [] : [postOf('t3_a02', T0 - (age + 2) * HOUR)]),
     })
@@ -115,7 +120,7 @@ const told = () =>
     (__getSyncStorage().changes_u_alice || []).map(({ i, g, o }) => [i, g, Math.floor((o - T0 / 1000) / 60)])
 const recorded = () => __getSyncStorage().removed_u_alice
 const counted = () => __getLocalStorage().items_u_alice?.[COMMENT]?.r
-const deleteIt = () => (theirs.comments = theirs.comments.filter(({ id }) => id !== COMMENT))
+const deleteIt = (deleted = COMMENT) => (theirs.comments = theirs.comments.filter(({ id }) => id !== deleted))
 const putBack = () => Object.assign(theComment(), { own: 'live', fields: undefined, seenFields: undefined })
 // Synced storage as another computer's checks leave it, once it has told it
 // removed, by its own JSON (a) or another view, or reapproved
@@ -283,6 +288,38 @@ describe('one that was down before the update', () => {
         await run(40, 400)
         expect(said()).toEqual([OLDER])
     })
+    it('is still an older find where its approval stays on at first, as browsers refuse a write now and then', async () => {
+        await setUp(DAYS)
+        await run(0, TAKEN)
+        takeDown(BY_OWN_JSON)
+        update()
+        const { sync } = browserMock.storage
+        const { set } = sync
+        let refused = 0
+        vi.spyOn(sync, 'set').mockImplementation(async items => {
+            if (Object.keys(items).join() === 'approved_u_alice' && refused++ < 2) throw new Error('write limit')
+            return set(items)
+        })
+        await run(TAKEN, 100)
+        expect(refused).toBe(3)
+        expect(said()).toEqual([OLDER])
+    })
+    // Reddit lists the newest 100 alone, so it was on none till now
+    it.each(Object.keys(VIEWS))(
+        'is still an older find when it comes back into the newest 100 as they delete a newer one: %s',
+        async view => {
+            await setUp({ ...DAYS, view, newer: 100 })
+            __getSyncStorage().approved_u_alice[COMMENT] = { c: theComment().created / 1000, u: false }
+            update()
+            takeDown(BY_OWN_JSON)
+            await run(0, 30)
+            expect(said()).toEqual([])
+            deleteIt('t1_c01')
+            await run(30, 100)
+            expect(told().map(([id, type]) => [id, type])).toEqual([[COMMENT, REMOVED]])
+            expect(said()).toEqual([OLDER])
+        },
+    )
     it('is only counted on the icon where removals don’t notify', async () => {
         await setUp(DAYS)
         __getSyncStorage().options.removal_status.notify = false

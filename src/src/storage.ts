@@ -603,7 +603,8 @@ export const forgetApprovals = (user: string, ids: string[]): Promise<void> =>
         const approved = (await syncGet(key))[key] || {}
         if (!ids.some(id => id in approved)) return
         for (const id of ids) delete approved[id]
-        await syncSet({ [key]: approved })
+        // Not syncSet, which hides a refusal
+        await browser.storage.sync.set({ [key]: approved })
     })
 
 // Answers with why it didn't subscribe, when it didn't. The subscription and

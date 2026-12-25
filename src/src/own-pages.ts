@@ -54,6 +54,7 @@ import {
 } from './parse_html/profile-cards'
 import type { CheckVerdict } from './archive-messages'
 import { getFullIDsFromPath } from './common'
+import { forgetApprovals } from './storage'
 import { lookupItemsByLoggedInUserWithAuth } from './reddit-auth'
 import {
     endOwnTabStreaks,
@@ -255,9 +256,12 @@ const rememberedCount = async (user: string): Promise<number> => {
 // minute, and most find the list as the last one did. Only the person's own
 // items go on it. Written in turn, so two checks at once can't mix their reads
 // and writes. A refusal never comes here, so it never overwrites the list.
-// Answers, for the first list with Reddit's marks alone, with the comments that
-// Reddit had already taken down.
-export const rememberOwnList = async (user: string, listing: any[]): Promise<string[]> => {
+// Comments Reddit may have taken down long ago are told as an install's older
+// finds are, not as news (forgetApprovals): those marked on the first list with
+// its marks, and later any older than the whole list kept, as they come back
+// into the newest 100 when a newer one is deleted. That's done before the list
+// is kept, so where it fails, the next check does it.
+export const rememberOwnList = async (user: string, listing: any[]): Promise<void> => {
     const lower = user.toLowerCase()
     const theirs = listing
         .map(item => item?.data || item)
@@ -266,15 +270,17 @@ export const rememberOwnList = async (user: string, listing: any[]): Promise<str
     const id = String(theirs.find(item => item.author_fullname)?.author_fullname || '')
     const key = ownListKey(user)
     try {
-        return await oneAtATime(key, async () => {
+        await oneAtATime(key, async () => {
             const kept = await readLocal<RememberedList | null>(key, null)
+            const oldest = kept?.marks ? (kept.items.slice(-1)[0]?.created_utc ?? 0) : Infinity
+            const before = items.filter(item => item.created_utc < oldest && isTakenDown(item.name, item))
+            const names = before.map(({ name }) => name)
+            if (names.length) await forgetApprovals(user, names)
             const list: RememberedList = { id: id || kept?.id || '', items, marks: true }
             if (JSON.stringify(kept) !== JSON.stringify(list)) await browser.storage.local.set({ [key]: list })
-            return kept?.marks ? [] : items.filter(item => isTakenDown(item.name, item)).map(({ name }) => name)
         })
     } catch {
         // The next good answer keeps it
-        return []
     }
 }
 
