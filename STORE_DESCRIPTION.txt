@@ -24,6 +24,9 @@ Note, the extension can't check your own comments in private, quarantined or 18+
 
 VERSION HISTORY:
 
+2026/12/24 - 0.0.6.6
+- small fixes to History, notices of older finds and problem reports
+
 2026/12/24 - 0.0.6.5
 - new icon; tells you when Reddit itself removes your comment; History keeps what it said
 
