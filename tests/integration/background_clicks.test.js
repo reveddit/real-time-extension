@@ -16,6 +16,7 @@ import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getSeenRelease } from '../../src/src/news'
+import { REPORT_DETAILS } from '../../src/src/report'
 
 // The check a Connect starts
 vi.mock('../../src/src/monitoring', async importOriginal => ({ ...(await importOriginal()), checkForChanges: vi.fn() }))
@@ -139,6 +140,13 @@ describe('a notification click', () => {
             expect.objectContaining({ url: chrome.runtime.getURL('src/history.html') }),
         )
     })
+})
+
+// The form keeps a report's details for a reload (content-revddit-start.ts)
+it("a click that clears the log takes a report's copy of it too", async () => {
+    __getLocalStorage()[REPORT_DETAILS] = { l: 'reveddit real-time diagnostic log' }
+    expect(await background.send({ action: 'clear-diag-log' })).toEqual({ ok: true })
+    expect(__getLocalStorage()).not.toHaveProperty(REPORT_DETAILS)
 })
 
 // The popup's Connect, which the welcome page polls with quiet set

@@ -1503,7 +1503,8 @@ function markChanges(
     const [seen_key, alert_key] = alert_type === REMOVED ? (['n', 'r'] as const) : (['ln', 'lr'] as const)
     // Told here by Reddit's mark (m), and called reapproved since by another
     // computer. On a version before 0.0.6.5, that one can't see the mark, and
-    // does so for as long as the removal stands: it's told again once a day.
+    // does so for as long as the removal stands: it's told again once a day. One
+    // dated ahead of now, by that computer's clock, is just told too.
     const isJustTold = (name: string, record: LocalStorageItem) =>
         alert_type === REMOVED &&
         takenDown.has(name) &&

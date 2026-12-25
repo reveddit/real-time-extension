@@ -157,7 +157,7 @@ test.describe('Popup page', () => {
         await expect(options.getByRole('dialog', { name: 'Connect a second account' })).toBeVisible()
     })
 
-    test('report a problem opens the form, whose page gets the version, browser and log, once', async ({
+    test('report a problem opens the form, whose page gets the version, browser and log, and again on a reload', async ({
         context,
         worker,
         openPage,
@@ -201,10 +201,8 @@ test.describe('Popup page', () => {
         expect(details.b).toMatch(/^(Chrome \d+|unknown browser)$/)
         expect(details.l).toMatch(/^reveddit real-time diagnostic log\n/)
         expect(details.h).toBe(false)
-        // Forgotten once given
-        await expect.poll(() => worker.evaluate(() => chrome.storage.local.get('report_details'))).toEqual({})
-        await form.evaluate(() => window.ask())
-        expect(await got(2)).toBeNull()
+        await form.reload()
+        expect(await got(1)).toEqual(details)
 
         // A report is filed as a GitHub issue, which can't pass 65,536 characters:
         // the log is cut to fit. The popup has no switch that hides the ids, so

@@ -190,7 +190,8 @@ export const trackedThings = (storage: Record<string, any>): { thing: string; is
 // note of older removals. Only the account signed in is checked, so another's
 // lists stay as they were when it last was, maybe years ago (before 0.0.3.2,
 // every one subscribed was checked). It counts for 30 days after its last
-// change, and again once it's signed in. History lists its changes either way.
+// change, one dated ahead of now by another computer's clock too, and again once
+// it's signed in. History lists its changes either way.
 const COUNTS_FOR_S = 30 * 24 * 60 * 60
 export const isCounted = (storage: Record<string, any>, thing: string, isUser: boolean, signedIn?: string): boolean => {
     const changes: any[] = storage[getObjectName('changes', thing, isUser)] || []

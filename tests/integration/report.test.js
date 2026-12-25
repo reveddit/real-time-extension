@@ -162,13 +162,22 @@ describe("the form's page", () => {
     }
     const answer = details => [{ type: 'reveddit-report-response', details }, 'https://feedback.reveddit.com']
 
-    it('gets the details left for it, which the background then forgets', async () => {
+    it('gets the details left for it, and again once reloaded, or in a second form', async () => {
         __resetStorage({}, { [REPORT_DETAILS]: DETAILS })
+        for (let i = 0; i < 2; i++) {
+            const page = await open(REPORT_FORM_URL)
+            expect(page.posted).toEqual([])
+            page.ask()
+            expect(page.posted).toEqual([answer(DETAILS)])
+        }
+        expect(sent).toEqual([])
+    })
+
+    it('is told there are none where the browser can’t read its storage', async () => {
+        vi.spyOn(chrome.storage.local, 'get').mockImplementation((_, callback) => callback(undefined))
         const page = await open(REPORT_FORM_URL)
-        expect(page.posted).toEqual([])
         page.ask()
-        expect(page.posted).toEqual([answer(DETAILS)])
-        expect(sent).toEqual([{ action: 'forget-report' }])
+        expect(page.posted).toEqual([answer(null)])
     })
 
     it.each([
@@ -182,7 +191,7 @@ describe("the form's page", () => {
         expect(sent).toEqual([])
     })
 
-    it('gets none from more than 5 minutes ago, which are forgotten too', async () => {
+    it('gets none from more than 5 minutes ago, which the background then forgets', async () => {
         __resetStorage({}, { [REPORT_DETAILS]: { ...DETAILS, t: 1_000_000 - 5 * 60 * 1000 } })
         const page = await open(REPORT_FORM_URL)
         page.ask()

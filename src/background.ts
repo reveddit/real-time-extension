@@ -458,12 +458,14 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             .catch(err => sendResponse({ error: String(err?.message || err) }))
         return true
     } else if (request.action === 'forget-report') {
-        // The report form's page has the details left for it (report.ts)
+        // The details left for the report form's page are too old for it (report.ts)
         chrome.storage.local.remove(REPORT_DETAILS)
         sendResponse({ ok: true })
         return true
     } else if (request.action === 'clear-diag-log') {
         dlog('ui', '[reveddit] diagnostic log cleared from options page')
+        // With the copy a report left for its form
+        chrome.storage.local.remove(REPORT_DETAILS)
         clearDiagLog()
             .then(() => sendResponse({ ok: true }))
             .catch(() => sendResponse({ ok: false }))
