@@ -20,6 +20,7 @@ import {
     recordAbsentVerifyOutcome,
     authSaysItemRemoved,
     isTakenDown,
+    publicViewResult,
     publicViewUncheckedReason,
     notePublicViewUnchecked,
     viewerCheckedLast,
@@ -350,28 +351,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     for (const id of ids) {
         const meta = authItemsMeta[id] || {}
         const takenDown = isTakenDown(id, meta) || absentVerdicts[id] === 'reddit'
-        const carried = {
-            locked: !!meta.locked,
-            ...(meta.created_utc !== undefined && { created_utc: meta.created_utc }),
-            // Marks results whose removed/approved status came from the public
-            // profile comparison. Quarantined/NSFW/private-sub items are never
-            // visible in that view, so their "missing" must not count as removed —
-            // the classification loop uses this flag to exempt them.
-            _public_view: true,
-            // Removed by Reddit's own mark (monitoring.ts markChanges)
-            ...(takenDown && { _taken_down: true }),
-        }
-        // The synthetic removed shape passes isRemovedComment (author+body
-        // start with '[') and isRemovedPost (is_robot_indexable === false).
-        const syntheticRemoved = {
-            data: {
-                name: id,
-                author: '[deleted]',
-                body: '[removed]',
-                is_robot_indexable: false,
-                ...carried,
-            },
-        }
+        const { carried, syntheticRemoved } = publicViewResult(id, meta, takenDown)
         const isPost = id.startsWith('t3_')
         // The author's own view is authoritative when it already shows removal.
         const authSaysRemoved = authSaysItemRemoved(id, meta)

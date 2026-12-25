@@ -47,6 +47,7 @@ import {
     OlderRead,
     ProfileReading,
     ownReading,
+    publicViewResult,
     recordViewerPaginationOutcome,
     withOlderPages,
 } from './lookup-status'
@@ -1170,16 +1171,7 @@ export const lookupItemsByID_fromViewer = async (
         const item = listed.get(id)
         const verdict = verdicts[id]
         const takenDown = isTakenDown(id, m) || isTakenDown(id, item) || verdict === 'reddit'
-        // As the public view marks its results (lookupItemsByID_fromPublicProfile)
-        const carried = {
-            locked: !!m.locked,
-            ...(m.created_utc !== undefined && { created_utc: m.created_utc }),
-            _public_view: true,
-            ...(takenDown && { _taken_down: true }),
-        }
-        const syntheticRemoved = {
-            data: { name: id, author: '[deleted]', body: '[removed]', is_robot_indexable: false, ...carried },
-        }
+        const { carried, syntheticRemoved } = publicViewResult(id, m, takenDown)
         if (
             reading.keptOnly.has(id) &&
             (m.known_removed || m.confirming) &&

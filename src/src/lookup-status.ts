@@ -202,6 +202,28 @@ export const withOlderPages = <P extends Listed>(profile: P, older: OlderRead, a
 export const publicViewUncheckedReason = (id: string, meta: AuthItemMeta | undefined): string =>
     authMarksRemoved(id, meta) ? '' : publiclyInvisibleReason(meta)
 
+// The lookups' result for an item in others' view: what every result carries
+// from its author's own JSON, and the whole of one they can't see
+export const publicViewResult = (id: string, meta: AuthItemMeta, takenDown: boolean) => {
+    const carried = {
+        locked: !!meta.locked,
+        ...(meta.created_utc !== undefined && { created_utc: meta.created_utc }),
+        // Marks results whose removed/approved status came from the public
+        // profile comparison. Quarantined/NSFW/private-sub items are never
+        // visible in that view, so their "missing" must not count as removed —
+        // the classification loop uses this flag to exempt them.
+        _public_view: true,
+        // Removed by Reddit's own mark (monitoring.ts markChanges)
+        ...(takenDown && { _taken_down: true }),
+    }
+    // The synthetic removed shape passes isRemovedComment (author+body
+    // start with '[') and isRemovedPost (is_robot_indexable === false).
+    const syntheticRemoved = {
+        data: { name: id, author: '[deleted]', body: '[removed]', is_robot_indexable: false, ...carried },
+    }
+    return { carried, syntheticRemoved }
+}
+
 export const PROFILE_PUBLICLY_EMPTY = 'profile_publicly_empty'
 
 export const WWW_DETECT_FAILURES_KEY = 'www_detect_consecutive_failures'
