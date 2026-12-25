@@ -329,11 +329,23 @@ describe('one that was down before the update', () => {
         await run(TAKEN, 100)
         expect([said(), onIcon()]).toEqual([[], true])
     })
-    it('is told of apart from an older one moderators removed, which the icon alone counts, as before', async () => {
+    it('is told of where an older one moderators removed isn’t, which the icon alone counts, as before', async () => {
         await setUp({ ...DAYS, shown: 'hidden', own: 'removed' })
         update()
         await run(0, 100)
         expect([said(), onIcon()]).toEqual([[], true])
+    })
+    it('is told with the older ones moderators removed that the same check found, as the icon counts them all', async () => {
+        await setUp(DAYS)
+        takeDown(BY_OWN_JSON)
+        Object.assign(
+            theirs.comments.find(({ id }) => id === 't1_a01'),
+            { shown: false, own: 'removed' },
+        )
+        update()
+        await run(0, 100)
+        expect(Object.keys(recorded()).sort()).toEqual(['t1_a01', COMMENT])
+        expect(said()).toEqual([OLDER.replace('1', '2')])
     })
     // Vitest fails the run on a rejection nothing catches
     it('is counted on the icon alone when what the install said can’t be read', async () => {

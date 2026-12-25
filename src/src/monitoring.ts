@@ -1265,8 +1265,9 @@ const checkForChanges_thing_byId = async (
                 backlogCount += r.backlog.length
                 return r
             }
-            // Older comments that Reddit itself had taken down
-            let olderTakedowns: string[] = []
+            // Older removals to tell of: all this check found, as the icon counts
+            // them, where Reddit itself took one of them down
+            let olderRemovals: string[] = []
             const context: MarkChangesContext = {
                 changes,
                 itemLookup,
@@ -1280,14 +1281,15 @@ const checkForChanges_thing_byId = async (
                 takenDown,
             }
             if (removal_status.track) {
-                olderTakedowns = mergeResult(
+                const { backlog } = mergeResult(
                     markChanges(
                         { current: removed, type: REMOVED, known: known_removed },
                         { current: approved, type: APPROVED, known: known_approved },
                         removal_status.notify,
                         context,
                     ),
-                ).backlog.filter(id => takenDown.has(id))
+                )
+                if (backlog.some(id => takenDown.has(id))) olderRemovals = backlog
             }
             if (lock_status.track && !onPages) {
                 mergeResult(
@@ -1361,11 +1363,11 @@ const checkForChanges_thing_byId = async (
                     'recent',
                 )
             }
-            if (olderTakedowns.length && removal_status.notify) {
+            if (olderRemovals.length && removal_status.notify) {
                 // An install's summary has them while it's still to come
                 getBacklogSummaryState()
                     .then(({ summarySent }) => {
-                        if (summarySent) announceBacklog(`${olderTakedowns.length} older`, 'removed', olderTakedowns)
+                        if (summarySent) announceBacklog(`${olderRemovals.length} older`, 'removed', olderRemovals)
                     })
                     .catch(() => {})
             }
