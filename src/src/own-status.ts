@@ -170,7 +170,8 @@ function injectOwnFilterBar(isNewReddit: boolean, hasRemoved: boolean, hasLocked
     if (hasLocked) bar.appendChild(mk('locked', 'locked', false))
 
     // The own-view note: this bar only exists on the viewer's own profile, and
-    // reddit shows an author their removed content as if it were live.
+    // reddit shows an author their removed content as if it were live, but for
+    // some that it took down itself.
     let note: HTMLElement | null = null
     if (hasRemoved) {
         note = document.createElement('div')
@@ -178,9 +179,9 @@ function injectOwnFilterBar(isNewReddit: boolean, hasRemoved: boolean, hasLocked
         note.appendChild(createNoteMark(false))
         const text = document.createElement('span')
         text.textContent =
-            'Items marked removed look normal to you: reddit shows you your own removed content as if it ' +
-            'were still up. To see what everyone else sees, open one in a private/incognito window or ' +
-            'while logged in as another account.'
+            'Items marked removed usually look normal to you: reddit mostly shows you your own removed ' +
+            'content as if it were still up. To see what everyone else sees, open one in a ' +
+            'private/incognito window or while logged in as another account.'
         note.appendChild(text)
     }
 

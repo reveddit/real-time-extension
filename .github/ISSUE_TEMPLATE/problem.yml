@@ -24,7 +24,8 @@ body:
     attributes:
       label: Diagnostic log (optional)
       description: >-
-        If you came here from the extension or its report form, the log is already on your clipboard, so just paste it.
+        If you came here from the extension, or its report form says so, the log is already on your clipboard, so just
+        paste it.
         Otherwise, in the extension's options, press "Copy the log" under Troubleshooting.
         This report is public. Your username is left out of the log, but anyone can find it from the ids of your posts
         and comments. The report form takes those out for you. If you didn't come from it, turn on
