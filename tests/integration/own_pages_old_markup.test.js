@@ -7,8 +7,8 @@
 import './../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, MIN, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
+import { page } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, MIN, oldPage, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { oldPageShows } from '../../src/src/parse_html/profile-cards'
@@ -16,20 +16,13 @@ import { commentEl, commentsPage } from '../mocks/public-profile.js'
 import { oldComment, oldListing, oldPost, oldProfilePage, oldThread } from '../reddit-markup.js'
 
 const HOUR = 60 * MIN
-// Old reddit's page as their login reads it: its r.setup names the reader, the
-// account's id in base 10
-const oldPage = body =>
-    `<!doctype html><html><head><script>r.setup({"ajax_domain": "old.reddit.com", "logged": "${USER}", ` +
-    `"user_id": ${parseInt(USER_ID.slice(3), 36)}, "cur_screen_name": "comments"})</script></head><body>${body}</body></html>`
-const html = body => res(200, body, 'text/html; charset=utf-8')
-
 const PAGE = 25
 // The tab of theirs, a page of 25 from after's on: all their comments, or none
 const tab = (kind, url) => {
     const after = new URL(url).searchParams.get('after')
     const from = after ? theirs[kind].findIndex(({ id }) => id === after) + 1 : 0
     const shown = theirs[kind].slice(from, from + PAGE)
-    if (!shown.length) return html(oldPage(oldProfilePage([]) + '<p id="noresults" class="error">nothing</p>'))
+    if (!shown.length) return page(oldPage(oldProfilePage([]) + '<p id="noresults" class="error">nothing</p>'))
     const card = ({ id, created, subreddit, post }) =>
         id.startsWith('t3_')
             ? oldPost(id, { author: USER, authorId: USER_ID, title: 'A title', created, subreddit })
@@ -43,7 +36,7 @@ const tab = (kind, url) => {
                   post,
               })
     const more = theirs[kind].length > from + PAGE
-    return html(oldPage(oldListing(shown.map(card), { ...(more && { after: shown.at(-1).id }) })))
+    return page(oldPage(oldListing(shown.map(card), { ...(more && { after: shown.at(-1).id }) })))
 }
 
 // 40 comments an hour apart, so the first page ends at the 25th; the 30th is
@@ -81,7 +74,7 @@ const run = async ownPage => {
     answering((kind, url) => {
         if (kind === 'own:comments') return tab('comments', url)
         if (kind === 'own:submitted') return tab('posts', url)
-        return kind === 'own:item' ? html(ownPage) : undefined
+        return kind === 'own:item' ? page(ownPage) : undefined
     })
     const read = []
     let missing
@@ -152,7 +145,7 @@ describe('a text post on an old reddit account’s pages', () => {
             subreddit: 'pics',
             text: '<p>What it says</p>',
         })
-        return html(oldPage(oldThread([], { postThing })))
+        return page(oldPage(oldThread([], { postThing })))
     }
     // So many posts, an hour apart from hours ago on, the last removed at a
     // minute, in checks so many minutes apart

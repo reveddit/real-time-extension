@@ -9,7 +9,7 @@
 
 import { vi, expect } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, __getSyncStorage } from './webextension-polyfill.js'
-import { json, res, blockPage } from './responses.js'
+import { json, res, blockPage, page } from './responses.js'
 import { cookie, fill, cookiesApi } from './cookies.js'
 import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from './public-profile.js'
 import { checkForChanges } from '../../src/src/monitoring'
@@ -73,6 +73,12 @@ export const takenPage = (id, { notice, ...options } = {}) => {
 export const NO_TREE =
     '<!DOCTYPE html><html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>'
 
+// As www sends a page to an account set to old reddit: its r.setup names the
+// reader, the account's id in base 10
+export const oldPage = body =>
+    `<!doctype html><html><head><script>r.setup({"ajax_domain": "old.reddit.com", "logged": "${USER}", ` +
+    `"user_id": ${parseInt(USER_ID.slice(3), 36)}, "cur_screen_name": "comments"})</script></head><body>${body}</body></html>`
+
 // Each request, by who makes it, as own_pages.test.js and viewer_pages.test.js
 // tell them apart: the person's login (own), signed out (public), or the
 // second account (viewer)
@@ -91,7 +97,6 @@ export const kindOf = (url, init) => {
     return `${who}:item`
 }
 
-const page = html => res(200, html, 'text/html; charset=utf-8')
 // A tab's page as a login reads it: its frame names its reader. after: the
 // id its next batch starts after.
 export const tabPage = (cards, { reader = USER_ID, name = USER, after, route = 'profile_comments' } = {}) =>

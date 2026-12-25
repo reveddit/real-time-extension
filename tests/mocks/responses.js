@@ -22,6 +22,9 @@ export const json = (status, data, type = 'application/json; charset=UTF-8') => 
     text: async () => JSON.stringify(data),
 })
 
+// A page
+export const page = html => res(200, html, 'text/html; charset=utf-8')
+
 // Reddit's edge turning a request away: its "network security" page, a 403
 // that isn't JSON
 export const blockPage = () => res(403, 'network security', 'text/html; charset=utf-8')

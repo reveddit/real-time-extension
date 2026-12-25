@@ -13,7 +13,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { json, res } from '../mocks/responses.js'
+import { json, page, res } from '../mocks/responses.js'
 import {
     answering,
     checkAt,
@@ -27,7 +27,16 @@ import {
     USER,
     USER_ID,
 } from '../mocks/backup-checks.js'
-import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
+import {
+    LAST_COMMENT,
+    LAST_POST,
+    listOf,
+    postOf,
+    quickReads,
+    setUpTabs,
+    theirs,
+    thirtyEach,
+} from '../mocks/backup-tabs.js'
 import { REMOVED } from '../../src/src/common'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { ownListKey } from '../../src/src/own-pages'
@@ -243,41 +252,19 @@ describe('a check that reads a card and then stops', () => {
 describe('an item only the JSON’s list gave', () => {
     beforeEach(quickReads)
     afterEach(() => vi.unstubAllGlobals())
-    // Two pages of comments, a post past its tab's first page, and one on it
-    const LAST = 't1_a01'
-    const POSTS = ['t3_b99', 't3_a01']
-    const HOURS = 3600 * 1000
-    const known = {
-        comments: T0 =>
-            Array.from({ length: 30 }, (_, i) => commentOf(i === 29 ? LAST : `t1_b${99 - i}`, T0 - (i + 1) * HOURS)),
-        posts: T0 =>
-            Array.from({ length: 30 }, (_, i) =>
-                postOf(i === 29 ? POSTS[1] : i ? `t3_b${99 - i}` : POSTS[0], T0 - (i + 1.5) * HOURS),
-            ),
-    }
-    const onList = T0 => ({
-        [ownListKey(USER)]: {
-            id: USER_ID,
-            items: [...known.comments(T0), ...known.posts(T0)]
-                .sort((a, b) => b.created - a.created)
-                .map(({ id, created, post }) => ({
-                    name: id,
-                    created_utc: Math.floor(created / 1000),
-                    permalink: `/r/pics/comments/${post.slice(3)}/a_title/${id.startsWith('t1_') ? `${id.slice(3)}/` : ''}`,
-                })),
-        },
-    })
+    // Their newest post, whose card its tab's first page shows
+    const POST = 't3_b99'
 
     it('has its record once its tab’s first page is read, with its card’s words if that shows it, else with none', async () => {
-        await setUpTabs({ ...known, local: onList })
+        await setUpTabs({ ...thirtyEach, local: T0 => listOf(thirtyEach, T0) })
         await checkAt(0)
         expect(Object.keys(local().items_u_alice)).toHaveLength(60)
         const hours = id => Math.round((Date.now() / 1000 - recordOf(id).c) / 3600)
-        expect(recordOf(LAST)).toMatchObject({ t: '', p: 't3_abc123', s: 'pics', n: 0, r: 0 })
-        expect(hours(LAST)).toBe(30)
-        expect(recordOf(POSTS[1])).toMatchObject({ t: '', s: 'pics', n: 0, r: 0 })
+        expect(recordOf(LAST_COMMENT)).toMatchObject({ t: '', p: 't3_abc123', s: 'pics', n: 0, r: 0 })
+        expect(hours(LAST_COMMENT)).toBe(30)
+        expect(recordOf(LAST_POST)).toMatchObject({ t: '', s: 'pics', n: 0, r: 0 })
         expect(recordOf('t1_b99')).toMatchObject({ t: 'Words' })
-        expect(recordOf(POSTS[0])).toMatchObject({ t: 'A post of theirs' })
+        expect(recordOf(POST)).toMatchObject({ t: 'A post of theirs' })
         asked.ids = []
         await checkAt(1)
         expect(asked.ids).toHaveLength(60)
@@ -286,49 +273,40 @@ describe('an item only the JSON’s list gave', () => {
 
     it('has none from a tab not read yet, so a post on its first page gets its title a check later', async () => {
         // An older post's own page is due as both tabs are, so one tab waits
-        const old = { ...known, posts: T0 => [...known.posts(T0), postOf('t3_a00', T0 - 4 * DAY)] }
-        await setUpTabs({ ...old, local: onList })
-        local()[ownListKey(USER)].items.push({
-            name: 't3_a00',
-            created_utc: Math.floor((Date.now() - 4 * DAY) / 1000),
-            permalink: '/r/pics/comments/a00/a_title/',
-        })
+        const old = { ...thirtyEach, posts: T0 => [...thirtyEach.posts(T0), postOf('t3_a00', T0 - 4 * DAY)] }
+        await setUpTabs({ ...old, local: T0 => listOf(old, T0) })
         const made = await checkAt(0)
         expect(made.filter(kind => kind.startsWith('own:'))).toEqual(['own:comments', 'own:item'])
-        expect(recordOf(POSTS[0])).toBeUndefined()
-        expect(recordOf(LAST)).toMatchObject({ t: '' })
+        expect(recordOf(POST)).toBeUndefined()
+        expect(recordOf(LAST_COMMENT)).toMatchObject({ t: '' })
         expect(await checkAt(1)).toContain('own:submitted')
-        expect(recordOf(POSTS[0])).toMatchObject({ t: 'A post of theirs' })
+        expect(recordOf(POST)).toMatchObject({ t: 'A post of theirs' })
     })
 
     it.each([
         ['a comment', 't1_b99', { t: 'Words' }],
-        ['a post', POSTS[0], { t: 'Its title', b: 'What it says' }],
+        ['a post', POST, { t: 'Its title', b: 'What it says' }],
     ])('takes its words from %s’s card, where its record has none, as its removal is told', async (_, id, words) => {
         const wordless = T0 => ({ t: '', o: 1, c: Math.floor(T0 / 1000) - 3600, n: 0, r: 9, p: 't3_abc123', s: 'pics' })
         // Its own tab's read is due, and the other's isn't
         const read = T0 => kind => ({ at: id.startsWith(kind) ? 0 : T0 - MIN })
         const tabs = T0 => ({ user: USER, comments: read(T0)('t1_'), submitted: read(T0)('t3_') })
         await setUpTabs({
-            ...known,
-            local: T0 => ({ ...onList(T0), items_u_alice: { [id]: wordless(T0) }, own_pages: tabs(T0) }),
+            ...thirtyEach,
+            local: T0 => ({ ...listOf(thirtyEach, T0), items_u_alice: { [id]: wordless(T0) }, own_pages: tabs(T0) }),
         })
         for (const item of [...theirs.comments, ...theirs.posts]) {
             if (item.id === id) Object.assign(item, { shown: false, own: 'removed' })
         }
-        const card = profilePost(POSTS[0], {
+        const card = profilePost(POST, {
             author: USER,
-            created: new Date(Date.now() - 1.5 * HOURS).toISOString(),
+            created: new Date(Date.now() - 1.5 * HOUR).toISOString(),
             subreddit: 'pics',
             postTitle: 'Its title',
             text: 'What it says',
             attributes: `author-id="${USER_ID}" user-id="${USER_ID}" post-type="text"`,
         })
-        answering(kind =>
-            kind === 'own:submitted'
-                ? res(200, tabPage([card], { route: 'profile_posts' }), 'text/html; charset=utf-8')
-                : undefined,
-        )
+        answering(kind => (kind === 'own:submitted' ? page(tabPage([card], { route: 'profile_posts' })) : undefined))
         await checkAt(0)
         expect(changes()).toEqual([[id, REMOVED]])
         expect(recordOf(id)).toMatchObject(words)

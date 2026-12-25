@@ -6,7 +6,7 @@
 // for any source import.
 
 import { vi } from 'vitest'
-import { json, res } from './responses.js'
+import { json, page, res } from './responses.js'
 import { commentEl, commentsPage, emptyStatePage, loadMoreEl, thingIdEl } from './public-profile.js'
 import {
     closedCommunityPage,
@@ -19,7 +19,7 @@ import {
     USER_ID,
 } from './backup-checks.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
-import { OWN_LIST_REFUSALS_KEY } from '../../src/src/own-pages'
+import { OWN_LIST_REFUSALS_KEY, ownListKey } from '../../src/src/own-pages'
 import { postElement, profileBatch, profileComment, profilePost } from '../reddit-markup.js'
 
 // What the person has on Reddit now, newest first. A test deletes an item by
@@ -32,6 +32,32 @@ export const theirs = { comments: [], posts: [], json: false, viewerJson: false 
 // A post of theirs, as commentOf makes a comment
 export const postOf = (id, created, options) => commentOf(id, created, { post: id, ...options })
 
+// 30 comments and 30 posts an hour apart, more than a tab's first page shows:
+// the last of each has its card past it
+export const LAST_COMMENT = 't1_a01'
+export const LAST_POST = 't3_a02'
+const HOUR = 3600 * 1000
+export const thirtyEach = {
+    comments: T0 =>
+        Array.from({ length: 30 }, (_, i) => commentOf(i === 29 ? LAST_COMMENT : `t1_b${99 - i}`, T0 - (i + 1) * HOUR)),
+    posts: T0 =>
+        Array.from({ length: 30 }, (_, i) => postOf(i === 29 ? LAST_POST : `t3_b${99 - i}`, T0 - (i + 1.5) * HOUR)),
+}
+// Their list as the JSON's last answer left it: each item's name, time and
+// link, and no words
+export const listOf = ({ comments, posts }, T0) => ({
+    [ownListKey(USER)]: {
+        id: USER_ID,
+        items: [...comments(T0), ...posts(T0)]
+            .sort((a, b) => b.created - a.created)
+            .map(({ id, created, post }) => ({
+                name: id,
+                created_utc: Math.floor(created / 1000),
+                permalink: `/r/pics/comments/${post.slice(3)}/a_title/${id.startsWith('t1_') ? `${id.slice(3)}/` : ''}`,
+            })),
+    },
+})
+
 const VIEWER = { reader: 't2_bob1', name: 'bob' }
 // How many cards a batch has, and a tab's first page unless a test says it's
 // Reddit's own size (SMALL)
@@ -40,7 +66,6 @@ export const SMALL = { comments: 8, posts: 3 }
 let first = {}
 const iso = ms => new Date(ms).toISOString().replace('Z', '000+0000')
 const b64 = s => Buffer.from(s).toString('base64')
-const page = html => res(200, html, 'text/html; charset=utf-8')
 const now = value => (typeof value === 'function' ? value(Date.now()) : value)
 
 const isPost = item => item.id.startsWith('t3_')

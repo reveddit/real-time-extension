@@ -163,7 +163,7 @@ describe("the What's new page's list of releases", () => {
         expect(notes).toEqual(HISTORY.slice(0, 3).map(release => release.notes))
     })
 
-    it("counts as a look at the installed one, whose card in the popup is then done", async () => {
+    it('counts as a look at the installed one, whose card in the popup is then done', async () => {
         const page = await openWhatsNew({
             version: '0.0.6.6',
             since: '0.0.6.2',

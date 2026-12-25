@@ -16,13 +16,21 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, DAY, MIN, refuse, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
-import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
+import { page, res } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, DAY, MIN, oldPage, refuse, tearDown, USER } from '../mocks/backup-checks.js'
+import {
+    LAST_COMMENT as COMMENT,
+    LAST_POST as POST,
+    listOf,
+    postOf,
+    quickReads,
+    setUpTabs,
+    theirs,
+    thirtyEach,
+} from '../mocks/backup-tabs.js'
 import { APPROVED, ChangeForStorage, LOCKED, REMOVED } from '../../src/src/common'
 import { toRow } from '../../src/src/history-rows'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
-import { ownListKey } from '../../src/src/own-pages'
 import { wordsOnPage } from '../../src/src/parse_html/profile-cards'
 import { addLocalStorageItems } from '../../src/src/storage'
 import { comment, commentPage, oldComment, oldPost, oldThread, postElement, slottedComment } from '../reddit-markup.js'
@@ -32,37 +40,14 @@ import { comment, commentPage, oldComment, oldPost, oldThread, postElement, slot
 vi.hoisted(() => (Math.random = () => 0.1))
 
 const HOUR = 60 * MIN
-// 30 comments and 30 posts, a page of each tab showing 25: the last of each,
-// whose cards no page shows, and a post older than two days, whose own page is
-// read in its turn, once an hour
-const COMMENT = 't1_a01'
-const POST = 't3_a02'
+// With a post older than two days, whose own page is read in its turn, once an
+// hour
 const OLDER = 't3_a00'
-const known = {
-    comments: T0 =>
-        Array.from({ length: 30 }, (_, i) => commentOf(i === 29 ? COMMENT : `t1_b${99 - i}`, T0 - (i + 1) * HOUR)),
-    posts: T0 => Array.from({ length: 30 }, (_, i) => postOf(i === 29 ? POST : `t3_b${99 - i}`, T0 - (i + 1.5) * HOUR)),
-}
-const withOlder = { ...known, posts: T0 => [...known.posts(T0), postOf(OLDER, T0 - 4 * DAY)] }
-// Their list as the JSON's last answer left it: each item's name, time and link
-const setUpListed = async ({ comments, posts, local = () => ({}), ...rest } = {}) => {
-    const items = { comments: comments || known.comments, posts: posts || known.posts }
-    const listed = ({ id, created, post }) => ({
-        name: id,
-        created_utc: Math.floor(created / 1000),
-        permalink: `/r/pics/comments/${post.slice(3)}/a_title/${id.startsWith('t1_') ? `${id.slice(3)}/` : ''}`,
-    })
-    await setUpTabs({
-        ...rest,
-        ...items,
-        local: T0 => ({
-            [ownListKey(USER)]: {
-                id: USER_ID,
-                items: [...items.comments(T0), ...items.posts(T0)].sort((a, b) => b.created - a.created).map(listed),
-            },
-            ...local(T0),
-        }),
-    })
+const withOlder = { ...thirtyEach, posts: T0 => [...thirtyEach.posts(T0), postOf(OLDER, T0 - 4 * DAY)] }
+// The JSON's last answer listed them all
+const setUpListed = ({ local = () => ({}), ...rest } = {}) => {
+    const items = { ...thirtyEach, ...rest }
+    return setUpTabs({ ...items, local: T0 => ({ ...listOf(items, T0), ...local(T0) }) })
 }
 
 const recordOf = id => __getLocalStorage().items_u_alice?.[id]
@@ -83,14 +68,9 @@ const remove = (...ids) => {
     }
 }
 
-const html = body => res(200, body, 'text/html; charset=utf-8')
 // As Reddit serves it: a page read back from a tab has its attributes in small letters
 const newPage = body =>
     `<!DOCTYPE html><html><body><shreddit-app>${body.replaceAll('thingid=', 'thingId=')}</shreddit-app></body></html>`
-// As www sends it to an account set to old reddit
-const oldPage = body =>
-    `<!doctype html><html><head><script>r.setup({"logged": "${USER}", "user_id": ${parseInt(USER_ID.slice(3), 36)}})</script>` +
-    `</head><body>${body}</body></html>`
 const commentIn = options => newPage(commentPage(COMMENT, { author: USER, ...options }))
 const postIn = options => newPage(postElement(POST, { author: USER, ...options }))
 const oldCommentIn = options =>
@@ -100,7 +80,7 @@ const oldPostIn = options => oldPage(oldThread([], { postThing: oldPost(POST, { 
 const ownPages = pages =>
     answering((kind, url) => {
         const id = kind === 'own:item' && Object.keys(pages).find(name => url.includes(`/${name.slice(3)}/`))
-        return id ? (typeof pages[id] === 'function' ? pages[id]() : html(pages[id])) : undefined
+        return id ? (typeof pages[id] === 'function' ? pages[id]() : page(pages[id])) : undefined
     })
 
 // Checks a minute apart from one minute to another, or till the items' removals
@@ -200,7 +180,7 @@ describe('what a check reads and then can’t go on with', () => {
         const answers = [res(429, 'Too Many Requests', 'text/html; charset=utf-8')]
         ownPages({
             [COMMENT]: commentIn({ text: 'What they wrote' }),
-            [POST]: () => answers.shift() || html(postIn({ postTitle: 'What they asked' })),
+            [POST]: () => answers.shift() || page(postIn({ postTitle: 'What they asked' })),
         })
         expect(await checkAt(0)).toEqual(['own:item', 'own:item'])
         expect([recordOf(COMMENT), recordOf(POST)]).toMatchObject([
@@ -219,7 +199,7 @@ describe('what a check reads and then can’t go on with', () => {
             [COMMENT]: () => {
                 const mine = { ...recordOf(COMMENT), r: 2, o: 5 }
                 saved.push(addLocalStorageItems({ [COMMENT]: mine }, USER, true))
-                return html(commentIn({ text: 'What they wrote' }))
+                return page(commentIn({ text: 'What they wrote' }))
             },
         })
         // Others' views say nothing from then on, so this check counts nothing

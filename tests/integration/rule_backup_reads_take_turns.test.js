@@ -20,8 +20,8 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, tearDown, USER, USER_ID } from '../mocks/backup-checks.js'
+import { page, res } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, oldPage, tearDown, USER } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
 import { oldThread, postElement } from '../reddit-markup.js'
 import { REMOVED } from '../../src/src/common'
@@ -32,17 +32,11 @@ vi.hoisted(() => (Math.random = () => 0.1))
 
 const HOUR = 60 * MIN
 const id = n => `t1_c${String(900 - n).padStart(3, '0')}`
-const page = html => res(200, html, 'text/html; charset=utf-8')
 const refused = () => res(403, '<html><body>Forbidden</body></html>', 'text/html; charset=utf-8')
 
 // Own pages that say nothing of a comment, each time they're read
 const SILENT = {
-    'come in old reddit’s markup, without it': () =>
-        page(
-            `<!doctype html><html><head><script>r.setup({"ajax_domain": "old.reddit.com", "logged": "${USER}", ` +
-                `"user_id": ${parseInt(USER_ID.slice(3), 36)}, "cur_screen_name": "comments"})</script></head>` +
-                `<body>${oldThread([])}</body></html>`,
-        ),
+    'come in old reddit’s markup, without it': () => page(oldPage(oldThread([]))),
     'are refused': () => refused(),
     'have no comments at all': () => page(NO_TREE),
 }
