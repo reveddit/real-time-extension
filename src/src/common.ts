@@ -67,7 +67,8 @@ export function detectIsNewReddit(): boolean {
     if (document.getElementById('header') || document.getElementById('siteTable')) return false
     return false
 }
-const maxRedditContentLength = 10000
+// Reddit's limit for a post. A comment's is lower.
+const maxRedditContentLength = 40000
 // Named outright, not as chrome[name], which Firefox's linter reads as an API it lacks
 export const actionApi = (): typeof chrome.action =>
     __BUILT_FOR__ === 'chrome' ? chrome.action : (chrome as any).browserAction
@@ -143,12 +144,15 @@ export const getFullIDsFromPath = (
     return [postID, commentID, user, subreddit]
 }
 
+// Keeps what markdown reads: two spaces at a line's end break it, and those at
+// its start make it code or a list in a list. Between words, one is as good as
+// many.
 export const reformatRedditText = (body: string): string => {
     return body
         .replace(/&amp;/g, '&')
         .replace(/&gt;/g, '>')
         .replace(/&lt;/g, '<')
-        .replace(/[^\S\n]+/g, ' ')
+        .replace(/(\S)[^\S\n]+(?=\S)/g, '$1 ')
         .substr(0, maxRedditContentLength)
 }
 

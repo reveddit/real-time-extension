@@ -258,8 +258,9 @@ const rememberedCount = async (user: string): Promise<number> => {
 // and writes. A refusal never comes here, so it never overwrites the list.
 // Comments Reddit may have taken down long ago are told as an install's older
 // finds are, not as news (forgetApprovals): those marked on the first list with
-// its marks, and later any older than the whole list kept, as they come back
-// into the newest 100 when a newer one is deleted. That's done before the list
+// its marks, and later any older than all comments on the list kept, as they come
+// back into the newest 100 when a newer one is deleted. A post doesn't count: one
+// pinned to the profile is on the list however old it is. That's done before the list
 // is kept, so where it fails, the next check does it.
 export const rememberOwnList = async (user: string, listing: any[]): Promise<void> => {
     const lower = user.toLowerCase()
@@ -272,7 +273,9 @@ export const rememberOwnList = async (user: string, listing: any[]): Promise<voi
     try {
         await oneAtATime(key, async () => {
             const kept = await readLocal<RememberedList | null>(key, null)
-            const oldest = kept?.marks ? (kept.items.slice(-1)[0]?.created_utc ?? 0) : Infinity
+            const comments = kept?.items.filter(({ name }) => name.startsWith('t1_')) ?? []
+            const [last] = (comments.length ? comments : (kept?.items ?? [])).slice(-1)
+            const oldest = kept?.marks ? (last?.created_utc ?? 0) : Infinity
             const before = items.filter(item => item.created_utc < oldest && isTakenDown(item.name, item))
             const names = before.map(({ name }) => name)
             if (names.length) await forgetApprovals(user, names)

@@ -1,6 +1,13 @@
 import browser from 'webextension-polyfill'
 import { dlogSummary, dlog } from './diaglog'
-import { getNotifyFlags, getOptions, getPublicLiveKey, OWN_ITEMS_CHECK_KEY, setWarningBadge } from './storage'
+import {
+    appendNotificationLog,
+    getNotifyFlags,
+    getOptions,
+    getPublicLiveKey,
+    OWN_ITEMS_CHECK_KEY,
+    setWarningBadge,
+} from './storage'
 import { VIEWER_FAILURES_KEY, ViewerAccount, getViewer, isSignedInViewer } from './viewer'
 import { isLoginWalled } from './www-fetcher'
 import { readLocal, isFresh } from './request-gates'
@@ -337,7 +344,7 @@ export const recordCheckOutcome = (checked: boolean) =>
         n => dlog('cycle', `[reveddit] nothing checked this cycle — consecutive failures: ${n}`),
         async () => {
             const { error_status } = (await browser.storage.local.get({ error_status: '' })) as any
-            if (!error_status || PARTIAL_WARNINGS.has(error_status)) {
+            if (!error_status || PARTIAL_WARNINGS.has(error_status) || PUBLIC_VIEW_WARNINGS.has(error_status)) {
                 setWarningBadge(CHECKS_FAILING)
             }
         },
@@ -429,12 +436,11 @@ export const PUBLIC_PROFILE_UNAVAILABLE_KEY = 'public_profile_unavailable'
 
 const PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS = 24 * 3600 * 1000
 
-// The account whose profile is a 404 to others. Kept until a check loads it
-// again, over checks that failed, so since is when it was first noticed. One
-// that loads and lists nothing isn't hidden: moderators may have removed all
-// that was on it.
+// An account whose profile is a 404 to others, stored under its name in lower
+// case. Kept until a check loads it again, over checks that failed or of another
+// account, so since is when it was first noticed. One that loads and lists
+// nothing isn't hidden: moderators may have removed all that was on it.
 interface UnavailableProfile {
-    user: string
     // The last check that found it so
     t: number
     // The first one. 0.0.6.5 and earlier kept t alone.
@@ -443,17 +449,25 @@ interface UnavailableProfile {
     told?: true
 }
 
-const readUnavailableProfile = async (username: string): Promise<UnavailableProfile | undefined> => {
-    const stored: any = await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null)
-    return String(stored?.user || '').toLowerCase() === username.toLowerCase() ? stored : undefined
-}
+// 0.0.6.6 and earlier kept one account's, with its name in it
+const hiddenAccounts = (stored: any): Map<string, UnavailableProfile> =>
+    new Map(typeof stored?.user === 'string' ? [[stored.user.toLowerCase(), stored]] : Object.entries(stored || {}))
+// An account's, out of what's stored
+export const hiddenAccountOf = (stored: unknown, username: string): UnavailableProfile | undefined =>
+    hiddenAccounts(stored).get(username.toLowerCase())
 
-// A check loaded the account's profile as others see it. Another account's
-// record stays: it's for that one's own checks to end.
+const readUnavailableProfile = async (username: string): Promise<UnavailableProfile | undefined> =>
+    hiddenAccountOf(await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null), username)
+
+// A check loaded the account's profile as others see it
 export const notePublicProfileAvailable = async (username: string) => {
     try {
-        // Removed only when set: this runs on every good lookup
-        if (await readUnavailableProfile(username)) {
+        const accounts = hiddenAccounts(await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null))
+        // Saved only when it was there: this runs on every good lookup
+        if (!accounts.delete(username.toLowerCase())) return
+        if (accounts.size) {
+            await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: Object.fromEntries(accounts) })
+        } else {
             await browser.storage.local.remove(PUBLIC_PROFILE_UNAVAILABLE_KEY)
         }
     } catch {
@@ -471,27 +485,24 @@ const HIDDEN_ACCOUNT_TELL_MS = 10 * 60 * 1000
 const notePublicProfileUnavailable = async (username: string) => {
     try {
         const now = Date.now()
-        const before = await readUnavailableProfile(username)
+        const accounts = hiddenAccounts(await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null))
+        const before = accounts.get(username.toLowerCase())
         // One ahead of now, by a clock since put right, is counted from now
         const since = Math.min(before?.since || before?.t || now, now)
         const tell =
             !before?.told &&
             now - since >= HIDDEN_ACCOUNT_TELL_MS &&
             (await getOptions(options => getNotifyFlags(options).removal))
-        const record: UnavailableProfile = {
-            user: username,
-            t: now,
-            since,
-            ...((tell || before?.told) && { told: true }),
-        }
+        accounts.set(username.toLowerCase(), { t: now, since, ...((tell || before?.told) && { told: true }) })
         // Saved first: one that can't be saved would be told again at every check
-        await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: record })
+        await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: Object.fromEntries(accounts) })
         if (tell) {
-            void createNotification({
-                notificationId: `${HIDDEN_ACCOUNT_NOTICE}${username}`,
+            const notice = {
                 title: PRODUCT_NAME,
                 message: 'Only you can see your Reddit account. It may be shadowbanned.',
-            })
+            }
+            void createNotification({ notificationId: `${HIDDEN_ACCOUNT_NOTICE}${username}`, ...notice })
+            await appendNotificationLog({ ts: now, id: username, ...notice, source: 'hidden_account' })
         }
     } catch {
         /* ignored */
@@ -856,6 +867,12 @@ const PARTIAL_WARNINGS = new Set<string>([
     OWN_TAB_FAILING.comments.warning,
     OWN_TAB_FAILING.submitted.warning,
 ])
+
+// The public view's own, which stop the checks. A cycle that read nothing at all,
+// the person's list neither, says more, so it takes over from them too: their
+// advice doesn't help while Reddit or the connection is down. Not partial ones,
+// as haveChecksStopped tells those apart.
+const PUBLIC_VIEW_WARNINGS = new Set<string>(['public_view_unavailable', PUBLIC_VIEW_UNREADABLE])
 
 // Warnings that don't say whether the checks go on, and are up either way: one
 // request was blocked while another answered, or Reddit asks for a login only

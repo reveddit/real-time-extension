@@ -101,7 +101,8 @@ const LOCAL = {
 const HISTORY = 'src/history.html'
 // At the account's change
 const HISTORY_AT_MINE = `${HISTORY}?u=${ACCOUNT}&at=${MINE}`
-const FOLLOWED_ON_REVEDDIT = `https://www.reveddit.com/info?id=${FOLLOWED}&removal_status=all`
+// At followed items' own, whose rows name no account
+const HISTORY_AT_FOLLOWED = `${HISTORY}?at=${FOLLOWED}`
 
 // --- Reading the results ---
 
@@ -263,7 +264,7 @@ const rows = [
             await vi.waitFor(() =>
                 expect(shown()).toEqual([
                     [chrome.runtime.getURL(HISTORY), '2'],
-                    [FOLLOWED_ON_REVEDDIT, '1 / 1'],
+                    [chrome.runtime.getURL(HISTORY_AT_FOLLOWED), '1 / 1'],
                 ]),
             )
         },
@@ -363,7 +364,7 @@ const rows = [
         "a click on the popup's row for followed items marks only theirs seen and clears only theirs",
         async () => {
             const page = await clickPopupRow(1)
-            expect(chrome.tabs.create).toHaveBeenCalledWith({ url: FOLLOWED_ON_REVEDDIT })
+            expect(chrome.tabs.create).toHaveBeenCalledWith({ url: chrome.runtime.getURL(HISTORY_AT_FOLLOWED) })
             await vi.waitFor(() => expect(pendingNames(page.__getLocalStorage())).toEqual([ACCOUNT]))
             expect(unseenOf(page.__getSyncStorage())).toEqual({ account: [MINE, MINE2], followed: [] })
         },
@@ -375,14 +376,14 @@ const rows = [
             expect(unseenOf(__getSyncStorage())).toEqual({ account: [], followed: [] })
         },
     ],
-    [
-        "u/other's page on reveddit.com marks the account's items seen, and no followed item",
+    ...['user/other', 'u/other', 'y/other', 'y/OTHER'].map(path => [
+        `u/other's page on reveddit.com, /${path}/, marks the account's items seen, and no followed item`,
         async () => {
-            const page = await openContentScript('https://www.reveddit.com/user/other/')
+            const page = await openContentScript(`https://www.reveddit.com/${path}/`)
             await markShownSeen(page, [MINE, MINE2])
             expect(unseenOf(page.sync())).toEqual({ account: [], followed: [FOLLOWED] })
         },
-    ],
+    ]),
     [
         "an info page on reveddit.com marks followed items seen, and none of the account's",
         async () => {
@@ -453,12 +454,14 @@ const rows = [
         },
     ],
     [
-        "a click on followed items' notification opens them on reveddit, marks only theirs seen and clears only theirs",
+        "a click on followed items' notification opens History at them, marks only theirs seen and clears only theirs",
         async () => {
             const open = vi.spyOn(chrome.tabs, 'create')
             background.clickNotification(`${FOLLOWED_NOTIFICATION}|1700000000000`)
             await vi.waitFor(() =>
-                expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: FOLLOWED_ON_REVEDDIT })),
+                expect(open).toHaveBeenCalledWith(
+                    expect.objectContaining({ url: chrome.runtime.getURL(HISTORY_AT_FOLLOWED) }),
+                ),
             )
             await vi.waitFor(() => expect(pendingNames(__getLocalStorage())).toEqual([ACCOUNT]))
             expect(unseenOf(__getSyncStorage())).toEqual({ account: [MINE, MINE2], followed: [] })
@@ -614,14 +617,15 @@ const rows = [
         },
     ],
     [
-        'the followed items page shows them with their own words, and links to them alone on reveddit',
+        'the followed items page shows them with their own words, and links to what happened to them',
         async () => {
             const { document } = await openPage(() => import('../../src/src/other.tsx'), SYNC, LOCAL)
             await vi.waitFor(() => expect(bodies(document)).toEqual(['words I follow']))
-            const viewAll = Array.from(document.querySelectorAll('a')).find(a =>
-                a.textContent.startsWith('View all current statuses'),
-            )
-            expect(viewAll.getAttribute('href')).toBe(FOLLOWED_ON_REVEDDIT)
+            const links = Array.from(document.querySelectorAll('a'))
+            const toHistory = links.find(a => a.textContent.startsWith('See what happened'))
+            expect(toHistory.getAttribute('href')).toBe(chrome.runtime.getURL(HISTORY))
+            // None looks an item up on reveddit.com by its id alone, which takes an API key there
+            expect(links.map(a => a.getAttribute('href')).filter(href => href.includes('/info'))).toEqual([])
         },
     ],
     [

@@ -118,6 +118,30 @@ describe.each(LISTS)('back from an outage, the list read from %s', list => {
     })
 })
 
+// Its advice, such as a www.reddit.com tab, is no help while nothing answers
+it.each(['refuses the logged-out view', 'sends the logged-out view pages it cannot read'])(
+    'says Reddit or the connection may be down once that comes back, where Reddit %s',
+    async name => {
+        const row = ROWS[name]
+        start({ ...row, list: 'its JSON' })
+        await checkAt(0)
+        net = 'refusing'
+        for (let m = 1; m <= 6; m++) await checkAt(m)
+        expect(status()).toBe(row.says[0])
+        // A check that failed once or twice is no outage yet
+        net = 'offline'
+        const says = []
+        for (let m = 20; m <= 24; m++) {
+            await checkAt(m)
+            says.push(status())
+        }
+        expect(says).toEqual([...Array(4).fill(row.says[0]), 'checks_failing'])
+        net = 'refusing'
+        await checkAt(30)
+        expect(status()).toBe(row.says[0])
+    },
+)
+
 it('says nothing at the first refusal with no outage before it, as one is often gone by the next check', async () => {
     start({ ...ROWS['refuses the logged-out view'], list: 'its JSON' })
     await checkAt(0)

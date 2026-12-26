@@ -28,7 +28,7 @@ import {
 } from './ui/components'
 import { tokens } from './ui/tokens'
 import { markdownToHTML } from './ui/markdown'
-import { redditItemUrl } from './ui/links'
+import { redditItemUrl, revedditItemUrl } from './ui/links'
 
 export interface ChangeRow {
   id: string | null
@@ -47,6 +47,8 @@ export interface ChangeRow {
   text: string
   body: string
   href: string
+  // none for a comment whose post isn't known
+  revedditHref: string
   needsResolve: boolean
   seenCount: number | null
 }
@@ -154,12 +156,8 @@ export function ChangeCard({
             Open on Reddit ↗
           </BlueLink>
         )}
-        {row.id && (
-          <MutedLink
-            href={`https://www.reveddit.com/info?id=${encodeURIComponent(row.id)}`}
-            target="_blank"
-            rel="noreferrer"
-          >
+        {row.revedditHref && (
+          <MutedLink href={row.revedditHref} target="_blank" rel="noreferrer">
             View on reveddit ↗
           </MutedLink>
         )}
@@ -204,15 +202,18 @@ export function toRow(
 
   const postId = item && typeof item !== 'string' ? (item as LocalStorageItem).getPostID?.() : undefined
   let href = '#'
+  let revedditHref = ''
   let needsResolve = false
   if (isComment(id!)) {
     if (postId) {
       href = redditItemUrl(id!, postId)
+      revedditHref = revedditItemUrl(id!, postId, subreddit)
     } else {
       needsResolve = true
     }
   } else {
     href = redditItemUrl(id!)
+    revedditHref = revedditItemUrl(id!, undefined, subreddit)
   }
 
   return {
@@ -231,6 +232,7 @@ export function toRow(
     text,
     body,
     href,
+    revedditHref,
     needsResolve,
     seenCount,
   }

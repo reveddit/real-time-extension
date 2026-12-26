@@ -136,14 +136,14 @@ const rows = [
         },
     ],
     [
-        "its page on reveddit.com adds nothing that no check has recorded, as one subscribed's does",
+        "its page on reveddit.com adds nothing that no check has recorded, nor does one subscribed's",
         async () => {
             const LISTS = ['removed', 'approved', 'locked', 'unlocked']
             const shown = LISTS.map(list => ({ [`t1_${list}`]: NOW - 600 }))
             for (const user of ['alice', 'carol']) await markIDsAsSeenHere(user, true, ...shown)
             const ids = user => LISTS.map(list => Object.keys(__getSyncStorage()[`${list}_u_${user}`]))
             expect(ids('alice')).toEqual([[GONE], [], [], []])
-            expect(ids('carol')).toEqual(LISTS.map(list => [`t1_${list}`]))
+            expect(ids('carol')).toEqual([[], [], [], []])
         },
     ],
     [

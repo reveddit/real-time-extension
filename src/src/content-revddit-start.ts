@@ -7,7 +7,7 @@
 // localStorage stamps content.ts writes at document_idle, the mark can't
 // outlive a disabled or removed extension. Not registered on reddit.com, which
 // should not learn the extension is installed.
-import { REPORT_DETAILS, REPORT_DETAILS_MS, REPORT_FORM_URL } from './report'
+import { isReportFresh, REPORT_DETAILS, REPORT_FORM_URL } from './report'
 import type { ReportDetails } from './report'
 
 document.documentElement.setAttribute('data-reveddit-extension', chrome.runtime.getManifest().version)
@@ -22,8 +22,7 @@ if (location.origin + location.pathname === REPORT_FORM_URL) {
         if (source !== window || data?.type !== 'reveddit-report-request') return
         chrome.storage.local.get(REPORT_DETAILS, stored => {
             const left = stored?.[REPORT_DETAILS] as ReportDetails | null | undefined
-            // A time ahead of now, as after the clock was set back, counts as recent
-            const details = left && Date.now() - left.t < REPORT_DETAILS_MS ? left : null
+            const details = left && isReportFresh(left) ? left : null
             window.postMessage({ type: 'reveddit-report-response', details }, location.origin)
             if (left && !details) runtimeAny.sendMessage({ action: 'forget-report' }, () => void runtimeAny.lastError)
         })

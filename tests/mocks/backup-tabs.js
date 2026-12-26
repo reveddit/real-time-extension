@@ -170,7 +170,9 @@ const jsonOf = (item, fields = item.fields) => ({
 })
 const listing = () => {
     const all = [...theirs.comments, ...theirs.posts].filter(item => Date.now() >= item.posted)
-    const newest = all.sort((a, b) => b.created - a.created).slice(0, 100)
+    // One pinned to the profile comes first, however old it is
+    const order = item => (item.pinned ? Infinity : item.created)
+    const newest = all.sort((a, b) => order(b) - order(a)).slice(0, 100)
     const children = newest.map(item => ({ kind: item.id.slice(0, 2), data: jsonOf(item) }))
     return json(200, { kind: 'Listing', data: { after: null, children } })
 }

@@ -76,3 +76,48 @@ test('a reveddit.com page learns whether it is the visitor’s own, both ways, a
     await page.goto('https://example.com/')
     expect(await page.evaluate(() => typeof window.chrome?.runtime?.sendMessage)).toBe('undefined')
 })
+
+// As the site draws it: its items come well after the page, in its main part,
+// with a count of them (its ItemList.tsx)
+test("the visitor's own page on reveddit.com clears the icon's count of the removals it shows", async ({
+    context,
+    worker,
+    installed,
+}) => {
+    await installed()
+    const c = Math.floor(Date.now() / 1000) - 7200
+    const lists = {
+        user_subscriptions: { Sample_Reader: true },
+        removed_u_Sample_Reader: { t1_shown: { c, u: true }, t1_older: { c, u: true } },
+        ...Object.fromEntries(['approved', 'locked', 'unlocked'].map(list => [`${list}_u_Sample_Reader`, {}])),
+        changes_u_Sample_Reader: [],
+    }
+    await worker.evaluate(async lists => {
+        await chrome.storage.local.set({ last_logged_in_user: 'Sample_Reader' })
+        await chrome.storage.sync.set(lists)
+    }, lists)
+    await context.route('https://www.reveddit.com/**', route =>
+        route.fulfill({
+            contentType: 'text/html',
+            body: '<!doctype html><html><body><main class="main"><h1>Loading</h1></main></body></html>',
+        }),
+    )
+    const page = await context.newPage()
+    await page.goto('https://www.reveddit.com/y/sample_reader/')
+    await page.waitForFunction(() => localStorage.getItem('hasNotifierExtension') === 'true')
+    await page.evaluate(c => {
+        const item = (id, kind) => `<div class="comment ${kind}" id="${id}" data-created_utc="${c}"></div>`
+        document.querySelector('main').innerHTML =
+            '<span id="numItemsLoaded" data-numitemsloaded="2" hidden></span>' +
+            item('t1_shown', 'removed') +
+            item('t1_up', '')
+    }, c)
+    const removed = () =>
+        worker.evaluate(() => chrome.storage.sync.get(null).then(sync => sync.removed_u_Sample_Reader))
+    await expect.poll(removed).toEqual({ t1_shown: { c, u: false }, t1_older: { c, u: true } })
+    await expect.poll(() => worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('1')
+    // One up that no check has recorded yet is left to it
+    expect(
+        await worker.evaluate(() => chrome.storage.sync.get(null).then(sync => sync.approved_u_Sample_Reader)),
+    ).toEqual({})
+})

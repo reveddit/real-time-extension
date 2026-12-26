@@ -18,6 +18,7 @@ import {
   TEST_SENT_TEXT,
   clearNewBadge,
   OWN_ITEMS_CHECK_KEY,
+  historyUrlFor,
 } from './storage'
 import { OWN_PAGES_ON_KEY } from './own-pages'
 import {
@@ -41,7 +42,12 @@ import {
   PendingUpdate,
 } from './news'
 import { VIEWER_KEY } from './viewer'
-import { haveChecksStopped, PUBLIC_PROFILE_UNAVAILABLE_KEY, WWW_TAB_FAILURES_KEY } from './lookup-status'
+import {
+  haveChecksStopped,
+  hiddenAccountOf,
+  PUBLIC_PROFILE_UNAVAILABLE_KEY,
+  WWW_TAB_FAILURES_KEY,
+} from './lookup-status'
 import { canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { UnseenRow, ToggleSwitch, CurrentUserSection, RemovalsRow } from './popup-rows'
 import {
@@ -284,8 +290,8 @@ function Popup() {
   // The last check of the person's items, which with the warning says whether the checks go on
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
-  // The account others can't see, and since when (lookup-status.ts)
-  const [hiddenAccount, setHiddenAccount] = useState<{ user?: string; since?: number } | null>(null)
+  // The accounts others can't see, and since when (lookup-status.ts)
+  const [hiddenAccounts, setHiddenAccounts] = useState<unknown>(null)
   // null until the tab query answers
   const [wwwTabOpen, setWwwTabOpen] = useState<boolean | null>(null)
   // The connected second account (viewer.ts), if any
@@ -386,7 +392,7 @@ function Popup() {
         setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
         setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
         setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
-        setHiddenAccount(result?.[PUBLIC_PROFILE_UNAVAILABLE_KEY] || null)
+        setHiddenAccounts(result?.[PUBLIC_PROFILE_UNAVAILABLE_KEY])
         setOnPages(!!result?.[OWN_PAGES_ON_KEY])
         setEveryCheck(refreshesEveryCheck(result?.[EVERY_CHECK_KEY]))
         setViewerPages(result?.[VIEWER_PAGES_KEY] || null)
@@ -457,8 +463,7 @@ function Popup() {
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
-      if (changes[PUBLIC_PROFILE_UNAVAILABLE_KEY])
-        setHiddenAccount(changes[PUBLIC_PROFILE_UNAVAILABLE_KEY].newValue || null)
+      if (changes[PUBLIC_PROFILE_UNAVAILABLE_KEY]) setHiddenAccounts(changes[PUBLIC_PROFILE_UNAVAILABLE_KEY].newValue)
       if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
       if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
       if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
@@ -699,10 +704,11 @@ function Popup() {
   }
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
   const checksStopped = haveChecksStopped(errorStatus || '', itemsCheck)
+  const hiddenAccount = hiddenAccountOf(hiddenAccounts, currentUser || '')
 
   let otherUrl = chrome.runtime.getURL('src/other.html')
   if (userData && userData.otherUnseen.length) {
-    otherUrl = `https://www.reveddit.com/info?id=${userData.otherUnseen.join(',')}&removal_status=all`
+    otherUrl = historyUrlFor(null, userData.otherUnseen)
   }
 
   return (
@@ -779,7 +785,7 @@ function Popup() {
             currentUser={currentUser}
             wwwTabOpen={wwwTabOpen}
             wwwTabFailures={wwwTabFailures}
-            isHidden={!!hiddenAccount && hiddenAccount.user === currentUser}
+            isHidden={!!hiddenAccount}
             hiddenSince={hiddenAccount?.since}
             reconnectSuccess={reconnectSuccess}
             reconnecting={reconnecting}

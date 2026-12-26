@@ -12,6 +12,7 @@ import { loadBackground } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { refusing, res } from '../mocks/responses.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
+import { ALARM_NAME } from '../../src/src/common'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { checkForChanges } from '../../src/src/monitoring'
@@ -89,12 +90,12 @@ describe('a notification click', () => {
         expect(saved?.removed_u_foo_backlog?.t1_x?.u).toBe(false)
     })
 
-    it("on followed items' opens them and marks them seen, apart from u/other's", async () => {
+    it("on followed items' opens History at them and marks them seen, apart from u/other's", async () => {
         __getLocalStorage().pending_notifications = { 'reveddit:followed': {}, other: {} }
         background.clickNotification('reveddit:followed|1700000000000')
         await settle()
         expect(chrome.tabs.create).toHaveBeenCalledWith(
-            expect.objectContaining({ url: 'https://www.reveddit.com/info?id=t1_z&removal_status=all' }),
+            expect.objectContaining({ url: chrome.runtime.getURL('src/history.html?at=t1_z') }),
         )
         expect(__getSyncStorage().removed_other.t1_z.u).toBe(false)
         expect(__getSyncStorage().removed_u_other.t1_y.u).toBe(true)
@@ -147,6 +148,21 @@ it("a click that clears the log takes a report's copy of it too", async () => {
     __getLocalStorage()[REPORT_DETAILS] = { l: 'reveddit real-time diagnostic log' }
     expect(await background.send({ action: 'clear-diag-log' })).toEqual({ ok: true })
     expect(__getLocalStorage()).not.toHaveProperty(REPORT_DETAILS)
+})
+
+// Else its log would outlive the log itself, for someone who never sends another
+it('the check forgets the details a report left once its form no longer takes them', async () => {
+    const left = minutes => ({ l: 'the log', t: Date.now() + minutes * 60 * 1000 })
+    for (const [details, stays] of [
+        [left(-4), true],
+        [left(-6), false],
+        [left(6), false],
+    ]) {
+        __getLocalStorage()[REPORT_DETAILS] = details
+        background.alarm(ALARM_NAME)
+        await settle()
+        expect(REPORT_DETAILS in __getLocalStorage()).toBe(stays)
+    }
 })
 
 // The popup's Connect, which the welcome page polls with quiet set

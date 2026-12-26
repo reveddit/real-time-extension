@@ -356,7 +356,7 @@ describe('fitting a save under the total', () => {
 
 describe('marking items seen from a reveddit page', () => {
     // The newest three of the account's 125 entries are unseen. The page shows
-    // them and 40 older items, which the page's mark adds.
+    // them and 40 older items, on no list, which it doesn't add.
     let newest
     let pageIds
     beforeEach(() => {
@@ -379,17 +379,35 @@ describe('marking items seen from a reveddit page', () => {
         })
     })
 
-    it('marks the newest seen though the added entries would carry the lists over the limit', async () => {
-        const added = { ...__getSyncStorage()[keys.approved] }
-        for (const [id, c] of Object.entries(pageIds)) if (!(id in added)) added[id] = { c, u: false }
-        expect(itemBytes(keys.approved, added)).toBeGreaterThan(LIMIT)
+    it('marks them seen, and adds none', async () => {
+        const before = Object.keys(__getSyncStorage()[keys.approved])
+        await new Promise(resolve => markIDsAsSeenIfSubscribed(USER, true, {}, pageIds, {}, pageIds, resolve))
+        const stored = __getSyncStorage()
+        for (const key of [keys.approved, keys.unlocked]) {
+            expect(Object.keys(stored[key])).toEqual(before)
+            expect(Object.values(stored[key]).filter(({ u }) => u)).toEqual([])
+        }
+    })
+
+    // "false" is a letter longer than "true"
+    it('marks the newest seen though that would carry the lists over the limit', async () => {
+        const sync = __getSyncStorage()
+        const long = {}
+        for (const [id, entry] of Object.entries(entries('b', 200, OLD))) {
+            if (itemBytes(keys.approved, { ...long, [id]: { ...entry, u: true } }) > LIMIT) break
+            long[id] = { ...entry, u: true }
+        }
+        for (const key of [keys.approved, keys.unlocked]) sync[key] = structuredClone(long)
+        pageIds = Object.fromEntries(Object.entries(long).map(([id, { c }]) => [id, String(c)]))
+        const marked = Object.fromEntries(Object.entries(long).map(([id, entry]) => [id, { ...entry, u: false }]))
+        expect(itemBytes(keys.approved, marked)).toBeGreaterThan(LIMIT)
 
         await new Promise(resolve => markIDsAsSeenIfSubscribed(USER, true, {}, pageIds, {}, pageIds, resolve))
 
         expect(refusals).toEqual([])
         const stored = __getSyncStorage()
         for (const key of [keys.approved, keys.unlocked]) {
-            for (const id of newest) expect(stored[key][id].u).toBe(false)
+            for (const id of Object.keys(long).slice(0, 3)) expect(stored[key][id].u).toBe(false)
             expect(itemBytes(key, stored[key])).toBeLessThanOrEqual(LIMIT - 256)
         }
     })

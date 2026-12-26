@@ -30,6 +30,10 @@ export const LOGIN_WALL_INFO_URL = 'https://www.reveddit.com/about/reddit-login/
 // What a shadowban is, on reveddit.com
 export const SHADOWBAN_INFO_URL = 'https://www.reveddit.com/about/faq/#shadowban'
 
+// Whether they were just left. A time ahead of now, as after the clock was set
+// back, counts by how far it is, as one before now does.
+export const isReportFresh = ({ t }: ReportDetails) => Math.abs(Date.now() - t) < REPORT_DETAILS_MS
+
 export interface ReportDetails {
     v: string // version
     b: string // browser

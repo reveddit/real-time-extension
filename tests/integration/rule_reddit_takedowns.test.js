@@ -305,10 +305,11 @@ describe('one that was down before the update', () => {
         expect(said()).toEqual([OLDER])
     })
     // Reddit lists the newest 100 alone, so it was on none till now
-    it.each(Object.keys(VIEWS))(
-        'is still an older find when it comes back into the newest 100 as they delete a newer one: %s',
-        async view => {
-            await setUp({ ...DAYS, view, newer: 100 })
+    it.each([...Object.keys(VIEWS).map(view => [view, false]), ['signed out', true]])(
+        'is still an older find when it comes back into the newest 100 as they delete a newer one: %s, with an older post pinned: %s',
+        async (view, pinned) => {
+            await setUp({ ...DAYS, view, newer: pinned ? 99 : 100 })
+            theirs.posts[0].pinned = pinned
             __getSyncStorage().approved_u_alice[COMMENT] = { c: theComment().created / 1000, u: false }
             update()
             takeDown(BY_OWN_JSON)

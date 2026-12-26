@@ -1,6 +1,5 @@
 import {
     actionApi,
-    ItemForStorage,
     LocalStorageItem,
     sortDict_by_numberValuedAttribute,
     trimDict_by_numberValuedAttribute,
@@ -375,7 +374,7 @@ export type NotificationLogEntry = {
     title: string
     message: string
     itemIds?: string[]
-    source: 'recent' | 'retry' | 'backlog_summary'
+    source: 'recent' | 'retry' | 'backlog_summary' | 'hidden_account'
 }
 
 export const getNotificationLog = (): Promise<NotificationLogEntry[]> =>
@@ -469,33 +468,33 @@ export const markThingSeen = (
         return unseen
     })
 
-// History's address for an account just marked seen: at the first of what was
-// unseen (markThingSeen's answer), or with nothing unseen, at its top
-export const historyUrlFor = (user: string, [first]: string[]): string =>
-    chrome.runtime.getURL(`src/history.html${first ? `?u=${encodeURIComponent(user)}&at=${first}` : ''}`)
+// History's address for an account just marked seen, or for followed items
+// (null, as its rows have them): at the first of what was unseen (markThingSeen's
+// answer), or with nothing unseen, at its top
+export const historyUrlFor = (user: string | null, [first]: string[]): string => {
+    const whose = user === null ? '' : `u=${encodeURIComponent(user)}&`
+    return chrome.runtime.getURL(`src/history.html${first ? `?${whose}at=${first}` : ''}`)
+}
 
 const markSeenForStorageKey = (
     storage: Record<string, any>,
     storage_keys: Record<string, string>,
     key: string,
     ids: Record<string, any>,
-    adds: boolean,
 ) => {
     const storage_item = storage[storage_keys[key]]
     if (!storage_item) return
     Object.keys(ids).forEach(id => {
-        if (id in storage_item) {
-            storage_item[id].u = false
-        } else if (adds) {
-            storage_item[id] = new ItemForStorage(ids[id], false)
-        }
+        if (id in storage_item) storage_item[id].u = false
     })
 }
 
 // A reveddit page's items load well after the page read sync storage, and a
 // check may save in between. So marking reads storage again, in the lists'
 // turn, and saves only the lists it marks: the page's copy would undo that
-// save, and announce again a removal the save recorded. Answers whether it saved.
+// save, and announce again a removal the save recorded. What no check has
+// recorded yet is left to it: marked seen here, its removal would never be told.
+// Answers whether it saved.
 export const markIDsAsSeenHere = (
     user: string,
     is_user: boolean,
@@ -510,14 +509,12 @@ export const markIDsAsSeenHere = (
         if (!storage || !trackedThings(storage).some(({ thing, isUser }) => thing === user && isUser === is_user)) {
             return false
         }
-        // What no check has recorded yet is added, as seen, for an account
-        // subscribed only: for one that just has lists, a check still tells it
-        const adds = is_user && !!storage.user_subscriptions?.[user]
-        markSeenForStorageKey(storage, storage_keys, 'removed', removed_ids, adds)
-        markSeenForStorageKey(storage, storage_keys, 'approved', approved_ids, adds)
-        markSeenForStorageKey(storage, storage_keys, 'locked', locked_ids, adds)
-        markSeenForStorageKey(storage, storage_keys, 'unlocked', unlocked_ids, adds)
-        // The entries added here have to fit like the monitoring save's
+        markSeenForStorageKey(storage, storage_keys, 'removed', removed_ids)
+        markSeenForStorageKey(storage, storage_keys, 'approved', approved_ids)
+        markSeenForStorageKey(storage, storage_keys, 'locked', locked_ids)
+        markSeenForStorageKey(storage, storage_keys, 'unlocked', unlocked_ids)
+        // Seen takes a letter more than unseen, so they have to fit like the
+        // monitoring save's
         const lists = Object.fromEntries(
             Object.values(storage_keys)
                 .filter(key => storage[key])

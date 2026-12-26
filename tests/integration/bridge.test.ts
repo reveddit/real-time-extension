@@ -384,10 +384,10 @@ describe('handleBridgeFetch', () => {
         })
         const entries = (...ids: string[]) => Object.fromEntries(ids.map(id => [id, { c: 1, u: false }]))
         const REMOVED = entries('t1_gone', 't1_staff', 't3_gone', 't3_link')
-        const read = async (request: Record<string, any>, sync: Record<string, any> = {}) => {
+        const read = async (request: Record<string, any>, sync: Record<string, any> = {}, local = {}) => {
             __resetStorage(
                 { removed_u_alice: REMOVED, collapsed_u_alice: entries('t1_folded'), ...sync },
-                { last_logged_in_user: 'alice' },
+                { last_logged_in_user: 'alice', ...local },
             )
             globalThis.fetch = vi.fn(async () => json(200, LIST())) as any
             const { data } = await handleBridgeFetch({ url, ...request })
@@ -417,6 +417,13 @@ describe('handleBridgeFetch', () => {
             expect(Object.values(items).filter((i: any) => i.reveddit_collapsed)).toHaveLength(1)
             const off = await read({ own: true }, { options: { collapse_status: { track: false } } })
             expect(JSON.stringify(off)).not.toMatch(/reveddit_collapsed/)
+        })
+
+        // The remote switch is for when it says what isn't so
+        it('says none while the check is paused from afar', async () => {
+            const paused = await read({ own: true }, {}, { dev_disable_collapse_check: true })
+            expect(JSON.stringify(paused)).not.toMatch(/reveddit_collapsed/)
+            expect(paused.t1_gone.reveddit_own_body).toBe('my words')
         })
 
         it('brings nothing of the kind to a page that doesn’t ask, or about anyone else’s items', async () => {

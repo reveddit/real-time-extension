@@ -90,6 +90,7 @@ import {
     isViewerBlockedItem,
 } from './common'
 import { dlog, consoleOnly } from './diaglog'
+import { isCollapseCheckOff } from './remote-pauses'
 import { getPublicModlogsFeed } from './bridge-config'
 import { fetchLoggedIn, isBlockPage, withDeadline } from './logged-in-fetch'
 import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext } from './viewer'
@@ -220,8 +221,10 @@ const getPublicViewContext = async (me: string, current = true, ownList = false)
             ...(withCollapsed ? [own.collapsed, 'options'] : []),
         ])) as Record<string, any>
         keys.forEach(key => Object.keys(stored[key] || {}).forEach(id => context.knownRemoved.add(id)))
-        // With the check switched off, what it found before gets no newer
-        if (withCollapsed && getCollapseStatus(stored.options).track) {
+        // Each was seen collapsed once, in its first two days, and isn't read
+        // again. None is passed on while the check is off, by the person's choice
+        // or by the remote switch, which is for when it finds what isn't so.
+        if (withCollapsed && getCollapseStatus(stored.options).track && !(await isCollapseCheckOff())) {
             Object.keys(stored[own.collapsed] || {}).forEach(id => withCollapsed.add(id))
         }
         if (me) {
@@ -571,7 +574,8 @@ const ITEM_NAME = /^t[13]_[a-z0-9]{1,13}$/
 // has them as removed, and only in the thread at the page's address (url), so a
 // page can't try names from anywhere on Reddit. The answer names the account
 // only along with its words, as the page shows who wrote them. What Reddit's own
-// staff removed keeps their notice, as on the user's own page.
+// staff took down is among them where its record kept the words (monitoring.ts
+// keepTakenWords), as in History. A record of their notice alone gives none.
 export const answerOwnWords = async (ids: any, { url, otherIdentity }: { url: string; otherIdentity: boolean }) => {
     if (
         !Array.isArray(ids) ||

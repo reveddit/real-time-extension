@@ -70,7 +70,7 @@ import { ARCHIVE_SETTINGS_KEY, getRateLimitBackoffRemainingMs, getSyncUsageLine 
 import { installWebRequestHeaders, installDnrHeaderRules } from './src/header-rules'
 import { installPublicCookies } from './src/public-cookies'
 import { installDevLog, createDevActionHandler, installReplayInstall } from './src/background-dev'
-import { REPORT_DETAILS } from './src/report'
+import { isReportFresh, REPORT_DETAILS, ReportDetails } from './src/report'
 import {
     isArchiveAction,
     handleArchiveMessage,
@@ -869,10 +869,7 @@ const notificationClicked = (name: string) => {
             if (isUser) {
                 url = historyUrlFor(thing, unseenIDs)
             } else {
-                url = chrome.runtime.getURL('src/other.html')
-                if (unseenIDs.length) {
-                    url = `https://www.reveddit.com/info?id=${unseenIDs.join(',')}&removal_status=all`
-                }
+                url = unseenIDs.length ? historyUrlFor(null, unseenIDs) : chrome.runtime.getURL('src/other.html')
             }
             updateBadgeUnseenCount()
             clearPendingNotification(name).catch(() => {})
@@ -894,6 +891,15 @@ if (__BUILT_FOR__ === 'chrome') {
         event.notification.close()
     })
 }
+
+// The details a problem report left for its form's page, once they're too old for
+// it (report.ts). The page asks only while it's open, and the log in them
+// outlives the log itself otherwise.
+const forgetOldReport = () =>
+    chrome.storage.local.get(REPORT_DETAILS, stored => {
+        const left = stored?.[REPORT_DETAILS] as ReportDetails | null | undefined
+        if (left && !isReportFresh(left)) chrome.storage.local.remove(REPORT_DETAILS)
+    })
 
 let lastAlarm = 0
 
@@ -953,6 +959,7 @@ if (!chrome.extension.inIncognitoContext) {
                 .catch(() => {})
             // And the personal archive's daily prune, which keeps its own day
             pruneArchiveDaily().catch(() => {})
+            forgetOldReport()
         }
     })
 }

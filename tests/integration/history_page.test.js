@@ -61,6 +61,39 @@ describe('the history page', () => {
     })
 
     // The extension can't tell a moderator's removal from Reddit's filters or admins (the user, 12-19)
+    // The site looks an item up by its id alone only for people with an API key
+    it('links to reveddit.com at the thread, and not where the post isn’t known', async () => {
+        const { document } = await openHistory({
+            sync: {
+                user_subscriptions: { alice: true },
+                changes_u_alice: ['t1_full', 't1_nosub', 't1_nopost', 't3_post', 't3_gone'].map((i, n) => ({
+                    i,
+                    o: 9 - n,
+                    g: REMOVED,
+                    n: 0,
+                })),
+            },
+            local: {
+                items_u_alice: {
+                    t1_full: { t: 'words', c: 0, p: 't3_abc', s: 'pics' },
+                    t1_nosub: { t: 'words', c: 0, p: 't3_abc' },
+                    t1_nopost: { t: 'words', c: 0, s: 'pics' },
+                    t3_post: { t: 'title', c: 0, s: 'pics' },
+                },
+            },
+        })
+        await vi.waitFor(() => expect(document.querySelectorAll('.md-body, a').length).toBeGreaterThan(6))
+        const links = Array.from(document.querySelectorAll('a')).filter(a =>
+            a.textContent.startsWith('View on reveddit'),
+        )
+        expect(links.map(a => a.getAttribute('href').replace('https://www.reveddit.com', ''))).toEqual([
+            '/v/pics/comments/abc/-/full/?context=3#t1_full',
+            '/comments/abc/-/nosub/?context=3#t1_nosub',
+            '/v/pics/comments/post/',
+            '/comments/gone/',
+        ])
+    })
+
     it('calls a removal removed, without saying who removed it', async () => {
         const { document } = await openHistory({
             sync: {
@@ -239,6 +272,26 @@ describe("the history page opened at an account's change", () => {
         expect([...document.querySelectorAll('.md-body')].slice(1)).toEqual(rows)
         expect(rows.every(row => row.isConnected)).toBe(true)
         expect(scrolledTo).toHaveLength(1)
+    })
+
+    // Followed items' rows have no account, nor has their address
+    it("scrolls to a followed item's, not to an account's of the same one", async () => {
+        const scrolledTo = []
+        const { document } = await openHistory({
+            sync: { ...SYNC, changes_other: [{ i: 't1_a2', o: 5, g: REMOVED, n: 0 }] },
+            search: '?at=t1_a2',
+            prepare: () => {
+                const { window } = globalThis
+                window.location.pathname = '/src/history.html'
+                window.history = { replaceState() {} }
+                window.HTMLElement.prototype.scrollIntoView = function () {
+                    scrolledTo.push(this.textContent)
+                }
+            },
+        })
+        await vi.waitFor(() => expect(document.querySelectorAll('.md-body')).toHaveLength(6))
+        expect(scrolledTo).toHaveLength(1)
+        expect(scrolledTo[0]).toContain('a comment you follow')
     })
 
     it('scrolls to the first row under the welcome banner, which fills the top', async () => {

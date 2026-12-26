@@ -17,6 +17,7 @@ import {
     PUBLIC_PROFILE_UNAVAILABLE_KEY,
     reportPublicProfileShadowban,
 } from '../../src/src/lookup-status'
+import { PRODUCT_NAME } from '../../src/src/common'
 import { lookupItemsByID_fromPublicProfile } from '../../src/src/requests'
 import { USER, emptyStatePage, GONE, FEED_OK, meta, installFetch, defaultRoutes } from '../mocks/public-profile.js'
 import { res } from '../mocks/responses.js'
@@ -101,7 +102,40 @@ describe('an account others can’t see', () => {
         expect(await getHiddenSince('alice')).toBe(START)
     })
 
-    it('takes the time an earlier version kept', async () => {
+    // As someone with two switches between them
+    it('keeps its own time, and its one notification, beside another that’s hidden', async () => {
+        for (let i = 0; i < 4; i++) {
+            await found('alice')
+            later(5)
+            await found('Bob')
+            later(5)
+        }
+        expect(await getHiddenSince('alice')).toBe(START)
+        expect(await getHiddenSince('bob')).toBe(START + 5 * MINUTE)
+        expect(notified).toEqual([NOTICE, noticeFor('Bob')])
+        await notePublicProfileAvailable('ALICE')
+        expect(await getHiddenSince('alice')).toBeUndefined()
+        expect(await getHiddenSince('bob')).toBe(START + 5 * MINUTE)
+        await notePublicProfileAvailable('bob')
+        expect(__getLocalStorage()).not.toHaveProperty(PUBLIC_PROFILE_UNAVAILABLE_KEY)
+    })
+
+    it('takes the time an earlier version kept, of the one account it did', async () => {
+        const kept = { user: 'Alice', t: START, since: START - 5 * MINUTE, told: true }
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = kept
+        expect(await isPublicProfileUnavailable('alice')).toBe(true)
+        await found('bob')
+        later(20)
+        await found()
+        expect(await getHiddenSince('alice')).toBe(START - 5 * MINUTE)
+        expect(await getHiddenSince('bob')).toBe(START)
+        expect(notified).toEqual([])
+        await notePublicProfileAvailable('alice')
+        expect(await isPublicProfileUnavailable('alice')).toBe(false)
+        expect(await isPublicProfileUnavailable('bob')).toBe(true)
+    })
+
+    it('takes the time an earlier version still kept, without when it was first noticed', async () => {
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'alice', t: START - 5 * MINUTE }
         await found()
         expect(await getHiddenSince('alice')).toBe(START - 5 * MINUTE)
@@ -124,6 +158,16 @@ describe('its notification', () => {
             await found()
         }
         expect(notified).toEqual([NOTICE])
+    })
+
+    it('is in the notification log, as those of removals are', async () => {
+        await found()
+        expect(__getLocalStorage().notification_log).toBeUndefined()
+        later(10)
+        for (let i = 0; i < 2; i++) await found()
+        expect(__getLocalStorage().notification_log).toEqual([
+            { ts: START + 10 * MINUTE, id: 'alice', title: PRODUCT_NAME, message: NOTICE[1], source: 'hidden_account' },
+        ])
     })
 
     it('names its account in its ID, for the click on it', async () => {

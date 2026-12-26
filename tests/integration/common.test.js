@@ -138,15 +138,23 @@ describe('reformatRedditText', () => {
         expect(reformatRedditText('hello &amp; world &gt; &lt;')).toBe('hello & world > <')
     })
 
-    it('collapses horizontal whitespace but preserves newlines', () => {
-        expect(reformatRedditText('hello   \n  world')).toBe('hello \n world')
-        expect(reformatRedditText('a   b')).toBe('a b')
-        expect(reformatRedditText('* item1\n* item2')).toBe('* item1\n* item2')
+    it('makes one space of those between words', () => {
+        expect(reformatRedditText('a   b \t c')).toBe('a b c')
+        expect(reformatRedditText('a  b  c  d')).toBe('a b c d')
     })
 
-    it('truncates at maxRedditContentLength', () => {
-        const long = 'a'.repeat(10001)
-        expect(reformatRedditText(long).length).toBe(10000)
+    // The site draws a thread's own removed comments from these words
+    it.each([
+        ['a line break', 'one  \ntwo'],
+        ['a list in a list', '* one\n    * two'],
+        ['code', '    if (a) {\n        b()'],
+        ['paragraphs', 'one\n\ntwo'],
+    ])('keeps the spaces markdown reads as %s', (_, text) => {
+        expect(reformatRedditText(text)).toBe(text)
+    })
+
+    it("keeps as much as Reddit's longest post", () => {
+        expect(reformatRedditText('a'.repeat(40001))).toHaveLength(40000)
     })
 })
 

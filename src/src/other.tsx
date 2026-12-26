@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react'
 import styled from '@emotion/styled'
-import { getItemFromLocalStorage, unsubscribeId, getIDs_thing } from './storage'
+import { getItemFromLocalStorage, historyUrlFor, unsubscribeId, getIDs_thing } from './storage'
 import { getPrettyDate, isComment, sortDict_by_numberValuedAttribute, LocalStorageItem } from './common'
 import { mountPage } from './ui/global'
-import { redditItemUrl } from './ui/links'
+import { redditItemUrl, revedditItemUrl } from './ui/links'
 import {
   Card, CardHeader, CardMeta, CardBody, CardActions,
   BlueLink, MutedLink, Button,
@@ -40,19 +40,20 @@ interface SubscriptionRow {
   formattedCreated: string
   formattedCreatedFull: string
   href: string
+  // none for a comment whose post isn't known
   revedditHref: string
 }
 
 function buildRedditHref(id: string, isCommentItem: boolean, postId?: string): string {
   if (isCommentItem) {
-    return postId ? redditItemUrl(id, postId) : `https://www.reveddit.com/info?id=${encodeURIComponent(id)}`
+    return postId ? redditItemUrl(id, postId) : `https://www.reddit.com/api/info?id=${encodeURIComponent(id)}`
   }
   return redditItemUrl(id)
 }
 
 function Other() {
   const [rows, setRows] = useState<SubscriptionRow[]>([])
-  const [viewAllHref, setViewAllHref] = useState<string | null>(null)
+  const [hasChanges, setHasChanges] = useState(false)
   const [loaded, setLoaded] = useState(false)
 
   const load = () => {
@@ -60,12 +61,7 @@ function Other() {
       chrome.storage.sync.get(undefined, syncStorage => {
         const subs = syncStorage.other_subscriptions || {}
         const { unseen, seen } = getIDs_thing('other', false, syncStorage)
-        const allIds = [...new Set([...unseen, ...seen])]
-        setViewAllHref(
-          allIds.length
-            ? `https://www.reveddit.com/info?id=${allIds.join(',')}&removal_status=all`
-            : null
-        )
+        setHasChanges(unseen.length + seen.length > 0)
 
         const next: SubscriptionRow[] = []
         sortDict_by_numberValuedAttribute(subs, 't').forEach(([id, sub]) => {
@@ -109,7 +105,7 @@ function Other() {
             formattedCreated: createdUTC ? getPrettyDate(createdUTC) : '',
             formattedCreatedFull: createdUTC ? new Date(createdUTC * 1000).toString() : '',
             href: buildRedditHref(id, isCommentItem, postId),
-            revedditHref: `https://www.reveddit.com/info?id=${encodeURIComponent(id)}`,
+            revedditHref: isCommentItem && !postId ? '' : revedditItemUrl(id, postId, subreddit),
           })
         })
 
@@ -135,11 +131,9 @@ function Other() {
           Up to 100. When the list is full, the ones followed longest ago are dropped. Following a post follows
           the post itself, not its comments.
         </p>
-        {viewAllHref && (
+        {hasChanges && (
           <p>
-            <BlueLink href={viewAllHref} target="_blank" rel="noreferrer">
-              View all current statuses on reveddit ↗
-            </BlueLink>
+            <BlueLink href={historyUrlFor(null, [])}>See what happened to them on History</BlueLink>
           </p>
         )}
       </PageHeader>
@@ -185,9 +179,11 @@ function Other() {
           )}
           <CardActions>
             <BlueLink href={row.href} target="_blank" rel="noreferrer">Open on Reddit ↗</BlueLink>
-            <MutedLink href={row.revedditHref} target="_blank" rel="noreferrer">
-              View on reveddit ↗
-            </MutedLink>
+            {row.revedditHref && (
+              <MutedLink href={row.revedditHref} target="_blank" rel="noreferrer">
+                View on reveddit ↗
+              </MutedLink>
+            )}
             <Button variant="ghost" onClick={() => handleUnsubscribe(row.id)}>
               unfollow
             </Button>

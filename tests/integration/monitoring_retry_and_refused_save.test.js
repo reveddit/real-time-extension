@@ -18,6 +18,7 @@ import {
     markIDsAsSeenIfSubscribed,
     unsubscribeId,
 } from '../../src/src/storage'
+import { REMOVED } from '../../src/src/common'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 
@@ -403,16 +404,19 @@ describe('a save after storage changed during the lookup', () => {
         expect(sync[keys.unlocked][ID]).toBeDefined()
     })
 
-    it('keeps what a reveddit page marked seen meanwhile, so finding it removed later tells nothing', async () => {
+    // It was once kept as seen, and then neither told nor on History
+    it('leaves a removal a reveddit page showed first to the check that finds it, which tells it', async () => {
         const sync = __getSyncStorage()
         const copy = structuredClone(sync)
         await new Promise(resolve => markIDsAsSeenIfSubscribed(USER, true, { t1_gone: NOW - 600 }, {}, {}, {}, resolve))
         await checkOfUser(copy)
-        expect(sync[keys.removed].t1_gone).toEqual({ c: NOW - 600, u: false })
+        expect(sync[keys.removed]).toEqual({})
         const gone = { ...item, name: 't1_gone', author: '[deleted]', body: '[removed]' }
-        await checkFrom(structuredClone(sync), USER, true, gone, { t1_gone: gone })
-        expect(sync[keys.changes]).toEqual([])
-        expect(sync[keys.removed].t1_gone.u).toBe(false)
+        for (let i = 0; i < 5; i++) {
+            await checkFrom(structuredClone(sync), USER, true, gone, { t1_gone: gone })
+        }
+        expect(sync[keys.changes].map(({ i, g }) => [i, g])).toEqual([['t1_gone', REMOVED]])
+        expect(sync[keys.removed].t1_gone.u).toBe(true)
     })
 
     it('keeps what a reveddit page marked seen while the check read its records', async () => {

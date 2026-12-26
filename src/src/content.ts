@@ -297,14 +297,20 @@ import browser from 'webextension-polyfill'
         if (matches) {
             isReddit = matches[1] === 'reddit.com'
             const pathParts = window.location.pathname.split('/')
-            if (pathParts[1] === 'user' && pathParts.length >= 3 && pathParts[2]) {
-                user = window.location.pathname.split('/')[2]
+            // The site's are at /y/, where /u/ and /user/ lead
+            if (['y', 'u', 'user'].includes(pathParts[1]) && pathParts[2]) {
+                user = pathParts[2]
                 isUserPage = true
             } else if (pathParts[1] === 'info') {
                 isInfoPage = true
             }
         }
         getSubscribedUsers_withSeenAndUnseenIDs((users, storage) => {
+            // As its lists spell it, however the address does
+            if (isUserPage) {
+                const inLowerCase = user.toLowerCase()
+                user = Object.keys(users).find(name => name.toLowerCase() === inLowerCase) ?? user
+            }
             const subscribed_users_lowercase = Object.keys(users)
                 .filter(x => x !== FOLLOWED_NOTIFICATION)
                 .map(x => x.toLowerCase())

@@ -191,8 +191,11 @@ describe("the form's page", () => {
         expect(sent).toEqual([])
     })
 
-    it('gets none from more than 5 minutes ago, which the background then forgets', async () => {
-        __resetStorage({}, { [REPORT_DETAILS]: { ...DETAILS, t: 1_000_000 - 5 * 60 * 1000 } })
+    it.each([
+        ['from more than 5 minutes ago', -5],
+        ['from as far ahead, as after the clock was set back', 5],
+    ])('gets none %s, which the background then forgets', async (_, minutes) => {
+        __resetStorage({}, { [REPORT_DETAILS]: { ...DETAILS, t: 1_000_000 + minutes * 60 * 1000 } })
         const page = await open(REPORT_FORM_URL)
         page.ask()
         expect(page.posted).toEqual([answer(null)])

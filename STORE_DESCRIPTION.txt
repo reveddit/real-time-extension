@@ -24,6 +24,9 @@ Note, the extension can't tell when moderators remove your comments in private, 
 
 VERSION HISTORY:
 
+2026/12/27 - 0.0.6.7
+- links from History to reveddit.com work again, and your page there clears the icon's count; keeps the line breaks in what your removed comments said
+
 2026/12/26 - 0.0.6.6
 - tells you when only you can see your account; on reveddit.com, shows what your removed comments said; small fixes to History, notices of older finds and problem reports
 
