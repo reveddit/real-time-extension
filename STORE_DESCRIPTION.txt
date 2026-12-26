@@ -1,26 +1,36 @@
-Reveddit real-time watches the posts and comments you make on reddit, plus any others you follow, and tells you when one is removed, locked, reapproved or unlocked. If you turn it on, it also keeps a private copy of the posts and comments you read on new and old reddit, only in your browser, shows your saved copy in place of any that moderators or reddit remove later, and lists them by community. You can also watch people you choose and be told when their posts or comments are removed.
+Moderators can remove your Reddit comments without telling you. They still look normal to you, but nobody else sees them. Reveddit real-time tells you when it happens. It also saves what you read, if you turn that on, so you can still see other people's comments after they're removed.
 
-Features:
+★ KNOW WHEN YOUR POSTS AND COMMENTS ARE REMOVED
+- You get a notification and a count on the icon when moderators or Reddit remove, lock or reapprove something of yours.
+- History lists every change, and what your comment said.
+- Your removed comments are marked on your profile and in threads, on new and old Reddit.
+- It also tells you when only you can see your account.
 
-★ Automatic notification of mod-removed, reapproved, locked or unlocked reddit content
-★ Optional: a private copy of the posts and comments you read, kept only in your browser, shown in place of ones removed later and listed by community
-★ Optional: watch people you choose, and be told when their posts or comments are removed
-★ Monitor your own account, plus any comments and posts you choose
-★ Works with both new and old reddit layouts
-★ Highlight your removed or locked comments and posts on your profile and in threads
-★ Show removal status of posts on their reddit.com comments pages, including for private subreddits, on both new and old reddit
-★ Show locked status of posts on old reddit subreddit pages
-★ View the history of observed changes
+★ SEE OTHER PEOPLE'S REMOVED COMMENTS (optional)
+- Turn on private copies, and it saves the posts and comments you read, only in your browser.
+- If moderators or Reddit remove one later, you still see it in its thread, with who wrote it.
+- One list has all of them, newest first or by subreddit.
+- You can also watch people you choose, and be told when their posts or comments are removed.
 
-Upon installing the extension, it automatically watches the account you're logged in to reddit with. To monitor another account, create a separate browser profile, log into reddit as that account, and install the extension there.
+Looking for deleted comments? It can't show what was gone before you read it, or what people delete themselves. The sooner you turn it on, the more it can show you.
 
-To follow other comments or posts, click the bell beneath the item on new reddit or `follow-rev` on old reddit, or right-click a link to it and choose `reveddit follow`. Following a post doesn't follow its comments, only the post itself.
+★ FOLLOW ANY POST OR COMMENT
+Click the bell beneath it on new Reddit or `follow-rev` on old Reddit, or right-click a link to it and choose `reveddit follow`. You get told when it's removed or locked. Following a post doesn't follow its comments, only the post itself.
 
-Reveddit real-time is developed independently and is not officially endorsed by or affiliated with reddit. Enhancements will be added as they are developed. You can support this work through a non-tax-deductible donation:
+★ FREE AND PRIVATE
+- No sign-up. It uses the Reddit login you already have, and sends it only to reddit.com.
+- No analytics and no tracking.
+- Its code is public: https://github.com/reveddit/real-time-extension
+
+GOOD TO KNOW
+
+It watches the account you're signed in to Reddit with. To watch another one as well, create a separate browser profile, sign in to Reddit there with that account, and install the extension there too.
+
+It can't tell when moderators remove your comments in private, quarantined or 18+ (NSFW) subreddits or on 18+ posts, since Reddit doesn't show those to everyone and never tells you. Posts there are reported only when Reddit marks them removed.
+
+Reveddit real-time is developed independently, and is not officially endorsed by or affiliated with Reddit. You can support this work through a non-tax-deductible donation:
 
 https://www.reveddit.com/about/donate
-
-Note, the extension can't tell when moderators remove your comments in private, quarantined or 18+ (NSFW) communities or on 18+ posts, since reddit doesn't show those to everyone and never tells you. Posts there are reported only when reddit marks them removed.
 
 VERSION HISTORY:
 

@@ -1,11 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 280" width="440" height="280" font-family="Inter" font-weight="700">
-    <clipPath id="water"><path d="M-74 132C-51.68 127.41 -34.32 127.41 -12 132C10.32 136.59 27.68 136.59 50 132C72.32 127.41 89.68 127.41 112 132C134.32 136.59 151.68 136.59 174 132C196.32 127.41 213.68 127.41 236 132C258.32 136.59 275.68 136.59 298 132C320.32 127.41 337.68 127.41 360 132C382.32 136.59 399.68 136.59 422 132C444.32 127.41 461.68 127.41 484 132V280H-74Z"/></clipPath>
-    <path fill="#2f8bd8" d="M0 0H440V280H0Z"/>
-    <g fill="#fff"><path d="M38 99.16H51.22V280H38ZM51.22 111.01C55.36 102.47 62.8 98.06 72.72 98.06V120.65L60.32 119.83C54.26 122.03 51.22 127.26 51.22 134.98Z"/><circle cx="72.72" cy="112.66" r="14.6"/><text x="88.35" y="146" font-size="85.8">eveddit</text></g>
-    <circle fill="#071c30" cx="74.37" cy="112.66" r="6.89"/>
-    <g clip-path="url(#water)">
-        <path fill="#0f5aa9" d="M0 0H440V280H0Z"/>
-        <g fill="#79bdf0"><path d="M38 99.16H51.22V280H38ZM51.22 111.01C55.36 102.47 62.8 98.06 72.72 98.06V120.65L60.32 119.83C54.26 122.03 51.22 127.26 51.22 134.98Z"/><circle cx="72.72" cy="112.66" r="14.6"/><text x="88.35" y="146" font-size="85.8">eveddit</text></g>
-    </g>
-    <text x="88.35" y="210" font-size="48" fill="#fff">real-time</text>
+    <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#07090c"/><stop offset=".5" stop-color="#0c1016"/><stop offset="1" stop-color="#172230"/></linearGradient>
+        <radialGradient id="glow"><stop stop-color="#2f8bd8" stop-opacity=".5"/><stop offset=".3" stop-color="#2f8bd8" stop-opacity=".27"/><stop offset=".62" stop-color="#2f8bd8" stop-opacity=".08"/><stop offset="1" stop-color="#2f8bd8" stop-opacity="0"/></radialGradient>
+        <linearGradient id="sea" x2="0" y2="1"><stop stop-color="#0b2a4e"/><stop offset="1" stop-color="#06182c"/></linearGradient>
+        <path id="crest" d="M-62 216C-39.68 211.4 -22.32 211.4 0 216C22.32 220.6 39.68 220.6 62 216C84.32 211.4 101.68 211.4 124 216C146.32 220.6 163.68 220.6 186 216C208.32 211.4 225.68 211.4 248 216C270.32 220.6 287.68 220.6 310 216C332.32 211.4 349.68 211.4 372 216C394.32 220.6 411.68 220.6 434 216C456.32 211.4 473.68 211.4 496 216C518.32 220.6 535.68 220.6 558 216"/>
+        <clipPath id="water"><path d="M-62 216C-39.68 211.4 -22.32 211.4 0 216C22.32 220.6 39.68 220.6 62 216C84.32 211.4 101.68 211.4 124 216C146.32 220.6 163.68 220.6 186 216C208.32 211.4 225.68 211.4 248 216C270.32 220.6 287.68 220.6 310 216C332.32 211.4 349.68 211.4 372 216C394.32 220.6 411.68 220.6 434 216C456.32 211.4 473.68 211.4 496 216C518.32 220.6 535.68 220.6 558 216V280H-62Z"/></clipPath>
+        <g id="name"><path d="M38 62.16H51.22V290H38ZM51.22 74.01C55.36 65.47 62.8 61.06 72.72 61.06V83.65L60.32 82.83C54.26 85.03 51.22 90.26 51.22 97.98Z"/><circle cx="72.72" cy="75.66" r="14.6"/><text x="88.35" y="109" font-size="85.8">eveddit</text></g>
+    </defs>
+    <path fill="url(#sky)" d="M0 0H440V220.6H0Z"/>
+    <circle fill="url(#glow)" cx="250" cy="210" r="300"/>
+    <path fill="url(#sea)" clip-path="url(#water)" d="M0 211.4H440V280H0Z"/>
+    <use href="#crest" fill="none" stroke="#79bdf0" stroke-width="1" opacity=".65"/>
+    <use href="#name" fill="#fff"/>
+    <circle fill="#071c30" cx="74.37" cy="75.66" r="6.89"/>
+    <use href="#name" fill="#79bdf0" clip-path="url(#water)"/>
+    <text x="88.35" y="173" font-size="48" fill="#fff">real-time</text>
 </svg>

@@ -1,6 +1,6 @@
 {
     "name": "reveddit real-time",
-    "description": "reveddit notifies you when your reddit content is removed.",
+    "description": "Know when your Reddit comments are removed. It can also save what you read, so you still see other people's after they're removed.",
     "version": "0.0.6.7",
     "minimum_chrome_version": "101",
     "permissions": [

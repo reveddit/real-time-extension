@@ -1,7 +1,9 @@
 <!doctype html>
 <!-- A store screenshot, 1280x800: scripts/store-screenshots.mjs puts in its
-     words and the picture of one of the extension's pages. The name in the
-     water is the promo tiles' (tile-440x280.svg). -->
+     words and the picture of one of the extension's pages. The one of a thread
+     on Reddit is drawn here, and what the extension adds to it is as its
+     archive-fill.ts draws it. The night, the water and the name standing in it
+     are the demo video's, on reveddit.com. -->
 <html lang="en">
     <head>
         <meta charset="utf-8" />
@@ -12,6 +14,9 @@
                 src: url(inter.woff2);
                 font-weight: 400 700;
             }
+            :root {
+                --ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            }
             * {
                 box-sizing: border-box;
                 margin: 0;
@@ -19,7 +24,7 @@
             body {
                 height: 800px;
                 overflow: hidden;
-                background: #2f8bd8;
+                background: #0c1016;
                 color: #fff;
                 font-family: Inter;
                 -webkit-font-smoothing: antialiased;
@@ -27,29 +32,32 @@
             body > * {
                 position: absolute;
             }
-            .sea {
+            .world {
                 inset: 0;
             }
             .words {
                 left: 56px;
-                top: 72px;
-                width: 440px;
+                top: 66px;
+                width: 446px;
             }
             h1 {
                 font-size: 58px;
                 line-height: 1.08;
                 letter-spacing: -0.022em;
+                text-wrap: balance;
             }
             p {
-                margin-top: 22px;
+                margin-top: 20px;
                 font-size: 26px;
                 font-weight: 600;
-                line-height: 1.38;
+                line-height: 1.36;
                 text-wrap: balance;
+                color: #c5d0da;
             }
             .page,
             .browser,
-            .notice {
+            .notice,
+            .thread {
                 border-radius: 18px;
                 background: #fff;
                 box-shadow: 0 16px 48px rgb(7 28 48 / 0.28);
@@ -77,7 +85,10 @@
             }
 
             /* The popup, under the extension's icon in a browser's toolbar */
-            body:not(.popup) :is(.browser, .notice) {
+            body:not(.popup) .browser,
+            body:not(.popup, .reddit) .notice,
+            body:not(.reddit) .thread,
+            .reddit .page {
                 display: none;
             }
             .popup .page {
@@ -102,6 +113,9 @@
                 padding: 0 52px 0 30px;
                 border-radius: 18px 18px 0 0;
                 background: #fff;
+            }
+            .toolbar > svg {
+                fill: #5b6b7a;
             }
             .address {
                 flex: 1;
@@ -141,6 +155,7 @@
                 top: 632px;
                 width: 640px;
                 padding: 20px 26px;
+                background: #fff;
                 color: #1a1a1b;
                 font-size: 24px;
                 line-height: 1.38;
@@ -151,34 +166,201 @@
             }
             .notice b {
                 display: block;
+                color: #1a1a1b;
+            }
+
+            /* A thread on Reddit, 1.42 times its size */
+            .thread {
+                left: 532px;
+                top: 56px;
+                width: 493px;
+                zoom: 1.42;
+                left: calc(532px / 1.42);
+                top: calc(56px / 1.42);
+                padding: 16px 18px 12px;
+                border-radius: 13px;
+                background: #fff;
+                color: #0f1a1c;
+                font: 14px/20px var(--ui);
+            }
+            .thread .by,
+            .thread .row {
+                display: flex;
+                align-items: center;
+                font-size: 12px;
+                color: #5c6c74;
+                white-space: nowrap;
+            }
+            .thread .by {
+                gap: 5px;
+                height: 32px;
+            }
+            .thread .by b {
+                color: #0f1a1c;
+                font-weight: 650;
+            }
+            .thread h2 {
+                margin: -4px 0 8px;
+                font-size: 19px;
+                line-height: 25px;
+                letter-spacing: -0.01em;
+            }
+            .thread .row {
+                gap: 15px;
+                height: 30px;
+                font-weight: 600;
+                color: #43545c;
+            }
+            .thread .row span {
+                display: flex;
+                align-items: center;
+                gap: 5px;
+            }
+            .thread .row svg {
+                width: 16px;
+                height: 16px;
+            }
+            .thread .comment {
+                position: relative;
+                display: grid;
+                grid-template-columns: 32px 1fr;
+                column-gap: 8px;
+            }
+            .thread .comment .comment {
+                margin-top: 6px;
+            }
+            .thread .comment:has(.comment)::before {
+                content: '';
+                position: absolute;
+                left: 15.5px;
+                top: 36px;
+                bottom: 4px;
+                width: 1px;
+                background: #dfe5e8;
+            }
+            .face {
+                position: relative;
+                overflow: hidden;
+                width: 32px;
+                height: 32px;
+                border-radius: 50%;
+                background: var(--face);
+            }
+            .face::before,
+            .face::after {
+                content: '';
+                position: absolute;
+                border-radius: 50%;
+                background: rgb(255 255 255 / 0.88);
+            }
+            .face::before {
+                left: 8px;
+                top: 6.5px;
+                width: 16px;
+                height: 16px;
+            }
+            .face::after {
+                left: 3px;
+                top: 22px;
+                width: 26px;
+                height: 19px;
+            }
+            /* archive-fill.ts: a kept copy's line and words */
+            .kept-by {
+                padding-top: 6px;
+                font-size: 12px;
+                line-height: 19px;
+                color: #787c7e;
+            }
+            .kept-by b {
+                font-weight: 600;
+                color: #0f1a1c;
+            }
+            .kept-by i {
+                display: inline-block;
+                margin: 0 2px;
+                padding: 0 7px;
+                border-radius: 999px;
+                background: #c8322d;
+                color: #fff;
+                font: 700 11px/16px var(--ui);
+            }
+            .kept {
+                margin: 4px 0 2px;
+                padding: 6px 9px;
+                border-left: 3px solid #ff585b;
+                background: rgb(255 88 91 / 0.07);
+                font-size: 15px;
+                line-height: 1.45;
+            }
+            .reddit .notice {
+                left: 532px;
+                width: 700px;
+                top: 618px;
+                gap: 18px;
+                padding: 16px 25px;
+                font-size: 23px;
+            }
+            .reddit .notice .face {
+                --face: #aeb8bf;
+                zoom: 1.42;
+                flex: none;
+            }
+            .reddit .notice img,
+            .popup .notice .face {
+                display: none;
             }
         </style>
     </head>
     <body>
-        <svg class="sea" width="1280" height="800" font-family="Inter" font-weight="700">
+        <svg class="world" width="1280" height="800" font-family="Inter" font-weight="700">
             <defs>
+                <linearGradient id="sky" x2="0" y2="1">
+                    <stop stop-color="#07090c" />
+                    <stop offset="0.5" stop-color="#0c1016" />
+                    <stop offset="1" stop-color="#172230" />
+                </linearGradient>
+                <radialGradient id="glow">
+                    <stop stop-color="#2f8bd8" stop-opacity="0.5" />
+                    <stop offset="0.3" stop-color="#2f8bd8" stop-opacity="0.27" />
+                    <stop offset="0.62" stop-color="#2f8bd8" stop-opacity="0.08" />
+                    <stop offset="1" stop-color="#2f8bd8" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="sea" x2="0" y2="1">
+                    <stop stop-color="#0b2a4e" />
+                    <stop offset="1" stop-color="#06182c" />
+                </linearGradient>
+                <filter id="soft" x="-5%" y="-200%" width="110%" height="500%">
+                    <feGaussianBlur stdDeviation="5" />
+                </filter>
+                <path
+                    id="crest"
+                    d="M-68 716c61.2-12.15 108.8-12.15 170 0s108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0"
+                />
                 <g id="name">
                     <path
-                        d="M38 99.16H51.22V400H38ZM51.22 111.01C55.36 102.47 62.8 98.06 72.72 98.06V120.65L60.32 119.83C54.26 122.03 51.22 127.26 51.22 134.98Z"
+                        d="M56 519.16H69.22V820H56ZM69.22 531.01C73.36 522.47 80.8 518.06 90.72 518.06V540.65L78.32 539.83C72.26 542.03 69.22 547.26 69.22 554.98Z"
                     />
-                    <circle cx="72.72" cy="112.66" r="14.6" />
-                    <text x="88.35" y="146" font-size="85.8">eveddit</text>
+                    <circle cx="90.72" cy="532.66" r="14.6" />
+                    <text x="106.35" y="566" font-size="85.8">eveddit</text>
                 </g>
                 <clipPath id="water">
                     <path
-                        d="M-68 132c61.2-12.15 108.8-12.15 170 0s108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0V400H-68Z"
+                        d="M-68 716c61.2-12.15 108.8-12.15 170 0s108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0 108.8-12.15 170 0 108.8 12.15 170 0V820H-68Z"
                     />
                 </clipPath>
             </defs>
-            <g transform="translate(18 496)">
-                <use href="#name" fill="#fff" />
-                <circle fill="#071c30" cx="74.37" cy="112.66" r="6.89" />
-                <g clip-path="url(#water)">
-                    <path fill="#0f5aa9" d="M-68 0H1300V400H-68Z" />
-                    <use href="#name" fill="#79bdf0" />
-                </g>
-                <text x="88.35" y="210" font-size="48" fill="#fff">real-time</text>
+            <g>
+                <path fill="url(#sky)" d="M0 0H1280V730H0Z" />
+                <circle fill="url(#glow)" cx="760" cy="700" r="720" />
+                <g clip-path="url(#water)"><path fill="url(#sea)" d="M0 700H1280V800H0Z" /></g>
+                <use href="#crest" fill="none" stroke="#5aaeee" stroke-width="6" opacity="0.35" filter="url(#soft)" />
+                <use href="#crest" fill="none" stroke="#79bdf0" stroke-width="1.5" opacity="0.65" />
             </g>
+            <use href="#name" fill="#fff" />
+            <circle fill="#071c30" cx="92.37" cy="532.66" r="6.89" />
+            <g clip-path="url(#water)"><use href="#name" fill="#79bdf0" /></g>
+            <text x="106.35" y="628" font-size="48" fill="#fff">real-time</text>
         </svg>
         <div class="words">
             <h1></h1>
@@ -188,7 +370,7 @@
             <div class="toolbar">
                 <span class="address"></span>
                 <span class="icon"><img src="../src/icons/32.svg" alt="" /><span class="count"></span></span>
-                <svg width="8" height="36" fill="#5b6b7a">
+                <svg width="8" height="36">
                     <circle cx="4" cy="4" r="3.6" />
                     <circle cx="4" cy="18" r="3.6" />
                     <circle cx="4" cy="32" r="3.6" />
@@ -196,9 +378,130 @@
             </div>
         </div>
         <div class="page"><img alt="" /></div>
+        <div class="thread">
+            <div class="by"><b>r/CityTransitTalk</b>• 12 hr. ago</div>
+            <h2>New bus schedule starts Monday</h2>
+            <div class="comment">
+                <span class="face" style="--face: #46a758"></span>
+                <div>
+                    <div class="by"><b>north_fern_ok</b>• 11 hr. ago</div>
+                    Does anyone know which routes get cut?
+                    <div class="row">
+                        <span
+                            ><svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linejoin="round"
+                                stroke-linecap="round"
+                            >
+                                <path d="M12 3.5 4.5 12h4.6v8.5h5.8V12h4.6z" /></svg
+                            >31<svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linejoin="round"
+                                stroke-linecap="round"
+                            >
+                                <path d="M12 20.5 4.5 12h4.6V3.5h5.8V12h4.6z" /></svg></span
+                        ><span
+                            ><svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linejoin="round"
+                                stroke-linecap="round"
+                            >
+                                <path d="M4 5.5h16v10H10l-4.5 3.5v-3.5H4z" /></svg
+                            >Reply</span
+                        ><span
+                            ><svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linejoin="round"
+                                stroke-linecap="round"
+                            >
+                                <path
+                                    d="M13.5 5.5 20 11.5l-6.5 6v-3.6c-4.6 0-7.4 1.2-9.5 4.1.6-5.2 3.4-8.5 9.5-9.2z"
+                                /></svg
+                            >Share</span
+                        >
+                    </div>
+                    <div class="comment">
+                        <span class="face" style="--face: #3c97de"></span>
+                        <div>
+                            <div class="kept-by">
+                                <b>u/route_nine_rider</b> · 57 points · 10 hours ago <i>Removed by moderators</i><br />
+                                Your copy, stored 5 hours ago
+                            </div>
+                            <div class="kept">The 14, after 9 PM. It’s on page 3 of the plan.</div>
+                            <div class="comment">
+                                <span class="face" style="--face: #8b6fc9"></span>
+                                <div>
+                                    <div class="by"><b>mapleandrain</b>• 9 hr. ago</div>
+                                    Thanks, I would have missed that.
+                                    <div class="row">
+                                        <span
+                                            ><svg
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="1.8"
+                                                stroke-linejoin="round"
+                                                stroke-linecap="round"
+                                            >
+                                                <path d="M12 3.5 4.5 12h4.6v8.5h5.8V12h4.6z" /></svg
+                                            >6<svg
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="1.8"
+                                                stroke-linejoin="round"
+                                                stroke-linecap="round"
+                                            >
+                                                <path d="M12 20.5 4.5 12h4.6V3.5h5.8V12h4.6z" /></svg></span
+                                        ><span
+                                            ><svg
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="1.8"
+                                                stroke-linejoin="round"
+                                                stroke-linecap="round"
+                                            >
+                                                <path d="M4 5.5h16v10H10l-4.5 3.5v-3.5H4z" /></svg
+                                            >Reply</span
+                                        ><span
+                                            ><svg
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="1.8"
+                                                stroke-linejoin="round"
+                                                stroke-linecap="round"
+                                            >
+                                                <path
+                                                    d="M13.5 5.5 20 11.5l-6.5 6v-3.6c-4.6 0-7.4 1.2-9.5 4.1.6-5.2 3.4-8.5 9.5-9.2z"
+                                                /></svg
+                                            >Share</span
+                                        >
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
         <div class="notice">
             <img src="../src/icons/icon.svg" alt="" />
-            <div><b>reveddit real-time</b><span></span></div>
+            <span class="face"></span>
+            <div><b></b><span class="says"></span></div>
         </div>
     </body>
 </html>

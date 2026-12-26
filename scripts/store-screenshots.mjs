@@ -5,12 +5,17 @@
 //   yarn screenshots
 //
 // It builds the extension, takes each page in SHOTS in Chromium, and sets it
-// beside its headline in graphics/shot.html, in the look of the promo tiles.
-// What's drawn there, not taken, is the toolbar and the notification around
-// the popup. A publish puts the files shared.json names on the stores' pages.
+// beside its headline in graphics/shot.html, in the look of the promo tiles
+// and the demo video on reveddit.com. What's drawn there, not taken, is the
+// toolbar and the notification around the popup, and a thread on Reddit with a
+// saved copy in it. A publish puts the files shared.json names on the stores'
+// pages.
 //
 // They show the extension alone, never reveddit.com: its user pages are no
-// longer the main thing (the user, 12-24).
+// longer the main thing (the user, 12-24). Their words are the ones people use
+// in the answers to why they uninstalled it: many had wanted to "see other
+// people's" removed comments (the user, 12-26). They say "removed", as the
+// extension doesn't show what people delete themselves.
 //
 // extension-browser.mjs starts the extension, and sets its clock.
 
@@ -54,45 +59,64 @@ const MINE = [
     },
 ]
 
-// A thread the account read, as its copies are kept (archive-store.ts), one of
-// its comments removed since
-const THREAD = 't3_th1'
-const copy = (id, author, score, written, html, more) => ({
+// Other people's comments the account read, as their copies are kept
+// (archive-store.ts), all removed since. The first one is in the drawn thread
+// on Reddit too (shot.html)
+const THREADS = {
+    t3_th1: ['CityTransitTalk', 'New bus schedule starts Monday'],
+    t3_th2: ['BackyardGrowers', 'Best places for native plants?'],
+    t3_th3: ['PhoneRepairHelp', 'Is the battery recall worth it?'],
+}
+const copy = (id, author, score, written, post, html, found) => ({
     id,
     author,
     score,
     created: NOW - written,
-    html,
-    subreddit: 'BackyardGrowers',
+    html: `<p>${html}</p>`,
+    subreddit: THREADS[post][0],
     readAt: NOW - 5 * HOUR,
-    ...more,
+    post,
+    parent: post,
+    removedAt: NOW - found,
+    how: 'thread',
 })
 const COPIES = {
-    posts: [
-        copy(THREAD, 'sunny_side_plot', 42, 9 * HOUR, '', {
-            title: 'Best places for native plants?',
-        }),
-    ],
+    threads: Object.entries(THREADS).map(([post, [, title]]) => ({ post, title, lastVisit: NOW - 5 * HOUR })),
     comments: [
-        copy('t1_cb1', 'north_fern_ok', 31, 8 * HOUR, '<p>The one on Mill Road has a good list.</p>', {
-            post: THREAD,
-            parent: THREAD,
-        }),
-        copy('t1_cb2', 'tin_kettle_tam', 14, 7 * HOUR, '<p>It closed last spring. Call before you drive out.</p>', {
-            post: THREAD,
-            parent: 't1_cb1',
-            removedAt: NOW - 40 * MINUTE,
-            how: 'thread',
-        }),
-        copy('t1_cb3', 'mapleandrain', 6, 6 * HOUR, '<p>Thanks, that saved me the trip.</p>', {
-            post: THREAD,
-            parent: 't1_cb2',
-        }),
+        copy(
+            't1_cb1',
+            'route_nine_rider',
+            57,
+            10 * HOUR,
+            't3_th1',
+            'The 14, after 9 PM. It’s on page 3 of the plan.',
+            40 * MINUTE,
+        ),
+        copy(
+            't1_cb2',
+            'tin_kettle_tam',
+            14,
+            7 * HOUR,
+            't3_th2',
+            'It closed last spring. Call before you drive out.',
+            3 * HOUR,
+        ),
+        copy(
+            't1_cb3',
+            'solder_and_tea',
+            88,
+            28 * HOUR,
+            't3_th3',
+            'It covers the older model too. Check the number under the base.',
+            4 * HOUR,
+        ),
     ],
 }
 
 // Each screenshot's file, headline and line, the page beside them, what has to
-// be stored for it, and what has to be done or show there first
+// be stored for it, what has to be done or show there first, and where on it
+// the picture starts. Chrome's store shows two at a time, so the first two are
+// what everyone sees, and takes five at most
 const SHOTS = [
     {
         file: 'shot-1-popup.png',
@@ -105,31 +129,40 @@ const SHOTS = [
             await page.evaluate(() => chrome.runtime.sendMessage({ action: 'update-badge' }))
             await page.waitForFunction(async () => /^\d+$/.test(await chrome.action.getBadgeText({})))
         },
+        notice: ['reveddit real-time', `Your comment in r/${MINE[0].community} was removed.`], // as monitoring.ts words it
     },
     {
-        file: 'shot-2-history.png',
-        title: 'See what was removed, and what it said',
-        text: 'History lists them, newest first.',
-        page: 'history.html',
-        // By a key, which leaves no pointer over the page
-        ready: page => page.getByRole('button', { name: 'Got it' }).press('Enter'),
+        file: 'shot-2-reddit.png',
+        title: 'See other people’s removed comments',
+        text: 'Turn on copies, and it saves what you read. If it’s removed later, you still see it.',
+        name: 'reddit',
+        notice: ['What everyone else sees', 'Comment removed by moderator'],
     },
     {
-        file: 'shot-3-thread.png',
-        title: 'Keep what you read, even if it’s removed later',
-        text: 'Optional. The copies stay in your browser.',
+        file: 'shot-3-list.png',
+        title: 'Find them all in one list',
+        text: 'Removed comments you read, newest first or by subreddit.',
         page: 'removals.html',
         local: { personal_archive: { on: true } },
         ready: async page => {
             // Opening it made the store its copies go in
             await page.getByText('None yet.').waitFor()
             await page.evaluate(keep, COPIES)
-            await page.goto(`${page.url()}?thread=${THREAD}&at=${COPIES.comments[1].id}`)
-            await page.getByText('Found removed').waitFor()
+            await page.reload()
+            await page.getByText(COPIES.comments[0].author).first().waitFor()
         },
+        from: 'Newest found first',
     },
     {
-        file: 'shot-4-options.png',
+        file: 'shot-4-history.png',
+        title: 'See your own removed comments, and what they said',
+        text: 'History lists every change, newest first.',
+        page: 'history.html',
+        // By a key, which leaves no pointer over the page
+        ready: page => page.getByRole('button', { name: 'Got it' }).press('Enter'),
+    },
+    {
+        file: 'shot-5-options.png',
         title: 'Choose what you hear about',
         text: 'A notification, a count on the icon, or nothing.',
         page: 'options.html',
@@ -155,10 +188,14 @@ const keep = async copies => {
     db.close()
 }
 
-// In a page of the extension: what to take of it, from its title down, or all
-// of the popup, which has none
-const cut = () => {
-    const y = document.querySelector('h1')?.getBoundingClientRect().top ?? 0
+// In a page of the extension: what to take of it, from its title or the given
+// heading down, or all of the popup, which has none
+const cut = from => {
+    const headings = [...document.querySelectorAll('h1, h2, h3')]
+    const top = from
+        ? headings.find(h => h.textContent.trim().toLowerCase() === from.toLowerCase())
+        : headings.find(h => h.tagName === 'H1')
+    const y = top?.getBoundingClientRect().top ?? 0
     return { x: 0, y, width: innerWidth, height: Math.min(innerHeight, document.body.offsetHeight) - y }
 }
 
@@ -168,12 +205,15 @@ const lay = async ({ name, title, text, notice, picture, count, color }) => {
     document.body.className = name
     put('h1', title)
     put('p', text)
-    put('.notice span', notice)
+    put('.notice b', notice?.[0])
+    put('.notice .says', notice?.[1])
     put('.count', count)
     document.querySelector('.count').style.background = `rgb(${color.slice(0, 3)})`
+    await document.fonts.load('700 1em Inter')
+    if (!picture) return
     const image = document.querySelector('.page img')
     image.src = `data:image/png;base64,${picture}`
-    await Promise.all([image.decode(), document.fonts.load('700 1em Inter')])
+    await image.decode()
 }
 
 await withExtension(async ({ context, worker, read, write, open }) => {
@@ -210,29 +250,32 @@ await withExtension(async ({ context, worker, read, write, open }) => {
         dismissed_archive_invite: true,
     })
 
-    for (const { file, title, text, page: from, width = 500, local = {}, ready } of SHOTS) {
-        await write('local', local)
-        // High enough that no page scrolls to what's asked for in it
-        const page = await open(from, {
-            width,
-            height: 900,
-            status: { lastCheck: NOW / 1000, nextCheck: NOW + MINUTE },
-        })
-        await ready(page)
-        const png = await page.screenshot({ animations: 'disabled', clip: await page.evaluate(cut) })
-        await page.close()
+    for (const { file, title, text, notice, name, page: at, width = 500, local = {}, ready, from } of SHOTS) {
+        let picture
+        if (at) {
+            await write('local', local)
+            // High enough that no page scrolls to what's asked for in it
+            const page = await open(at, {
+                width,
+                height: 1500,
+                status: { lastCheck: NOW / 1000, nextCheck: NOW + MINUTE },
+            })
+            await ready(page)
+            const png = await page.screenshot({ animations: 'disabled', clip: await page.evaluate(cut, from) })
+            picture = png.toString('base64')
+            await page.close()
+        }
 
         // Opened again for each: one that drew another before differs by a shade here and there
         const layout = await context.newPage()
         await layout.setViewportSize({ width: 1280, height: 800 })
         await layout.goto(pathToFileURL(path.join(GRAPHICS, 'shot.html')).href)
         await layout.evaluate(lay, {
-            name: path.parse(from).name,
+            name: name || path.parse(at).name,
             title,
             text,
-            // As monitoring.ts words it
-            notice: `Your comment in r/${MINE[0].community} was removed.`,
-            picture: png.toString('base64'),
+            notice,
+            picture,
             count: await worker.evaluate(() => chrome.action.getBadgeText({})),
             color: await worker.evaluate(() => chrome.action.getBadgeBackgroundColor({})),
         })

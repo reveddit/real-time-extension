@@ -12,8 +12,8 @@
         "smallTile": "graphics/tile-440x280.png",
         "largeTile": "graphics/tile-1400x560.png",
         "screenshots": [
-          "graphics/shot-1-popup.png", "graphics/shot-2-history.png", "graphics/shot-3-thread.png",
-          "graphics/shot-4-options.png"
+          "graphics/shot-1-popup.png", "graphics/shot-2-reddit.png", "graphics/shot-3-list.png",
+          "graphics/shot-4-history.png", "graphics/shot-5-options.png"
         ]
       },
       "checks": [
