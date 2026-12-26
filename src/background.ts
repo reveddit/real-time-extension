@@ -40,7 +40,7 @@ import {
 import { dropRetiredRests } from './src/request-gates'
 import { setupContextualMenu } from './src/contextMenus'
 import browser from 'webextension-polyfill'
-import { answerOwnPage, handleBridgeFetch } from './src/bridge'
+import { answerOwnPage, answerOwnWords, handleBridgeFetch } from './src/bridge'
 import { tabLoginOf } from './src/tab-login'
 import {
     applyRemoteConfig,
@@ -419,6 +419,16 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         }
         answerOwnPage(request.user, isOtherIdentity(sender?.tab)).then(sendResponse)
         return true
+    } else if (request.action === 'own-words') {
+        // And its ask for the words of the visitor's own removed comments in
+        // the thread its address shows
+        const url = sender?.tab?.url || sender?.url || ''
+        if (!isBridgePage(url)) {
+            sendResponse({ ok: false, error: 'forbidden' })
+            return true
+        }
+        answerOwnWords(request.ids, { url, otherIdentity: isOtherIdentity(sender?.tab) }).then(sendResponse)
+        return true
     } else if (SITE_ACTIONS.includes(request.action)) {
         // reveddit.com's asks for the archive's copies of removed comments
         // (archive-background.ts siteCopiesMessage), relayed by its content
@@ -582,6 +592,14 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
         case 'own-page':
             // And ask, before they load a user page, whether it's the visitor's own
             answerOwnPage(message.user, isOtherIdentity(sender.tab)).then(sendResponse)
+            break
+        case 'own-words':
+            // And, in a thread, for the words of the visitor's own removed
+            // comments. Its address is the tab's, as for the copies below.
+            answerOwnWords(message.ids, {
+                url: (sender.frameId === 0 && sender.tab?.url) || '',
+                otherIdentity: isOtherIdentity(sender.tab),
+            }).then(sendResponse)
             break
         case SITE_COPIES:
         case SITE_COPY:

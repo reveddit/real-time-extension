@@ -232,6 +232,36 @@ import browser from 'webextension-polyfill'
                 )
         }
         window.addEventListener('message', onOwnPageRequest)
+        // And its ask for the words of the visitor's own removed comments in the
+        // thread it shows (bridge.ts answerOwnWords). The names go on as plain
+        // strings, as the copies' do; the background checks the rest.
+        const onOwnWordsRequest = (e: MessageEvent) => {
+            const d: any = e.data
+            if (e.source !== window || !d || d.type !== 'reveddit-own-words-request' || typeof d.id !== 'number') {
+                return
+            }
+            if (!extensionAlive()) {
+                window.removeEventListener('message', onOwnWordsRequest)
+                return
+            }
+            const ids =
+                Array.isArray(d.ids) && d.ids.length <= MAX_SITE_IDS
+                    ? Array.from(d.ids, (one: unknown) => (typeof one === 'string' ? one : ''))
+                    : undefined
+            Promise.resolve(browser.runtime.sendMessage({ action: 'own-words', ids }))
+                .catch(() => undefined)
+                .then((answer: any) =>
+                    window.postMessage(
+                        {
+                            type: 'reveddit-own-words-response',
+                            id: d.id,
+                            reply: answer && typeof answer === 'object' ? answer : { ok: false, error: 'failed' },
+                        },
+                        window.location.origin,
+                    ),
+                )
+        }
+        window.addEventListener('message', onOwnWordsRequest)
         // Dev builds: test scripts on the local website (localhost:8080) reach
         // the background's dev actions through here, as Chrome pages do directly.
         if (__DEV__ && window.location.origin === 'http://localhost:8080') {

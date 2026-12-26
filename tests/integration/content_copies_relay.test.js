@@ -216,3 +216,51 @@ describe("the content script's relay for the visitor's own page", () => {
         ])
     })
 })
+
+// And the ask for the words of the visitor's own removed comments in a thread
+// (bridge.ts answerOwnWords, own_words.test.js), as
+// { type: 'reveddit-own-words-request', id, ids }
+describe("the content script's relay for the visitor's own words", () => {
+    const REPLY = { ok: true, author: 'alice', words: { t1_a: { body: 'Hello' } } }
+
+    it('sends the names on as strings, and posts the answer back to the page’s own origin', async () => {
+        const page = await open(REVEDDIT, async () => REPLY)
+        await page.post({ type: 'reveddit-own-words-request', id: 1, ids: ['t1_a', { name: 't1_b' }], url: 'x' })
+        await page.post({ type: 'reveddit-own-words-request', id: 2, ids: 't1_a' })
+        await page.post({ type: 'reveddit-own-words-request', id: 3, ids: Array(501).fill('t1_a') })
+        expect(page.sent).toEqual([
+            { action: 'own-words', ids: ['t1_a', ''] },
+            { action: 'own-words', ids: undefined },
+            { action: 'own-words', ids: undefined },
+        ])
+        expect(page.posted).toEqual(
+            [1, 2, 3].map(id => ({
+                data: { type: 'reveddit-own-words-response', id, reply: REPLY },
+                origin: 'https://www.reveddit.com',
+            })),
+        )
+    })
+
+    it('takes no other window’s ask, and none on reddit.com', async () => {
+        const page = await open()
+        await page.post({ type: 'reveddit-own-words-request', id: 1, ids: ['t1_a'] }, {})
+        await page.post({ type: 'reveddit-own-words-request', id: 'x', ids: ['t1_a'] })
+        const reddit = await open('https://www.reddit.com/r/pics/comments/abc123/a_title/')
+        await reddit.post({ type: 'reveddit-own-words-request', id: 1, ids: ['t1_a'] })
+        expect([page.sent, page.posted, reddit.sent, reddit.posted]).toEqual([[], [], [], []])
+    })
+
+    it('still answers when the background fails, and stops once an update leaves it behind', async () => {
+        const page = await open(REVEDDIT, async () => Promise.reject(new Error('Could not establish connection.')))
+        await page.post({ type: 'reveddit-own-words-request', id: 1, ids: ['t1_a'] })
+        expect(page.posted.map(p => p.data.reply)).toEqual([{ ok: false, error: 'failed' }])
+        const id = chrome.runtime.id
+        chrome.runtime.id = undefined
+        try {
+            await page.post({ type: 'reveddit-own-words-request', id: 2, ids: ['t1_a'] })
+        } finally {
+            chrome.runtime.id = id
+        }
+        expect(page.posted).toHaveLength(1)
+    })
+})

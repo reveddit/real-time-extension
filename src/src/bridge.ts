@@ -58,7 +58,9 @@
 // words of what was removed (reveddit_own_body, reveddit_own_selftext), beside
 // [removed], and reveddit_collapsed on comments found collapsed for others.
 // They are fields of their own, so a page that doesn't know them shows what it
-// always did. They go to the page in this browser and to no server.
+// always did. They go to the page in this browser and to no server. A thread
+// there gets the words of the user's own removed comments too, by a question of
+// its own that needs no request (answerOwnWords).
 // Monitoring's own public-view fetches stay logged out.
 //
 // A reveddit.com tab in a Firefox private window reads with its own login
@@ -70,6 +72,7 @@
 import browser from 'webextension-polyfill'
 import {
     getCollapseStatus,
+    getLocalStorageItems,
     getRateLimitBackoffRemainingMs,
     getMsSinceLastRateLimitHit,
     getObjectNamesForThing,
@@ -79,7 +82,13 @@ import {
 import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
 import { getHiddenSince, isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
-import { isPlaceholderText, isRemovedInModView, isViewerBlockedItem } from './common'
+import {
+    getFullIDsFromPath,
+    isPlaceholderText,
+    isRemovedInModView,
+    isTitleStandIn,
+    isViewerBlockedItem,
+} from './common'
 import { dlog, consoleOnly } from './diaglog'
 import { getPublicModlogsFeed } from './bridge-config'
 import { fetchLoggedIn, isBlockPage, withDeadline } from './logged-in-fetch'
@@ -542,6 +551,61 @@ export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     }
     const hiddenSince = await getHiddenSince(me)
     return { ok: true, own: 'yes', ...(hiddenSince && { hiddenSince }) }
+}
+
+// As many as the site asks about at once, for the copies too (archive-messages.ts)
+const MAX_OWN_WORDS_IDS = 500
+const ITEM_NAME = /^t[13]_[a-z0-9]{1,13}$/
+
+// The words of the user's own removed comments, and of their removed post, for
+// the reveddit.com thread that shows them as [removed] (0.0.6.6). From what
+// monitoring stored, with no request to reddit, whichever way the page read the
+// thread. Of the names asked about, only the user's own, only while monitoring
+// has them as removed, and only in the thread at the page's address (url), so a
+// page can't try names from anywhere on Reddit. The answer names the account
+// only along with its words, as the page shows who wrote them. What Reddit's own
+// staff removed keeps their notice, as on the user's own page.
+export const answerOwnWords = async (ids: any, { url, otherIdentity }: { url: string; otherIdentity: boolean }) => {
+    if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > MAX_OWN_WORDS_IDS ||
+        !ids.every(id => typeof id === 'string' && ITEM_NAME.test(id))
+    ) {
+        return { ok: false, error: 'bad_request' }
+    }
+    const none = { ok: true, words: {} }
+    let path = ''
+    try {
+        path = new URL(url).pathname.toLowerCase()
+    } catch {
+        // no address, no thread
+    }
+    const [thread] = getFullIDsFromPath(path)
+    const me = !thread || otherIdentity || inIncognitoContext() ? '' : await getLoggedInUser()
+    if (!me) {
+        return none
+    }
+    const { removed } = getObjectNamesForThing(me, true)
+    const [records, known]: Record<string, any>[] = await Promise.all([
+        getLocalStorageItems(me, true) as Promise<Record<string, any>>,
+        browser.storage.sync.get({ [removed]: {} }).then((stored: any) => stored[removed] as Record<string, any>),
+    ]).catch(() => [{}, {}])
+    const words: Record<string, { body: string } | { title: string; selftext: string }> = {}
+    for (const id of new Set<string>(ids)) {
+        const record = records[id]
+        // Removed at the last check, though not told of yet, or too long ago
+        // for the list of known removals
+        const isRemoved = record && (id in known || record.r > 0)
+        const isComment = id.startsWith('t1_')
+        if (!isRemoved || !record.t || isTitleStandIn(record.t) || (isComment ? record.p : id) !== thread) {
+            continue
+        }
+        words[id] = isComment
+            ? { body: record.t }
+            : { title: record.t, selftext: isPlaceholderText(record.b) ? '' : record.b || '' }
+    }
+    return Object.keys(words).length ? { ok: true, author: me, words } : none
 }
 
 // A bridge 429 must enter the shared backoff; monitoring's next cycle needs to

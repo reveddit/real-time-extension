@@ -139,8 +139,8 @@ const BRIDGE = { action: 'bridge-fetch', url: 'https://www.reddit.com/user/spez/
 
 // The page's messages: everything externally_connectable takes, and what the
 // relays forward (content.ts): the bridge's fetch, the ask whether a user page
-// is the visitor's own, and the site's two asks for copies, which have rows of
-// their own below
+// is the visitor's own, the one for the words of their own removed comments, and
+// the site's two asks for copies, which have rows of their own below
 const rows = [
     ['the version, in Chrome', () => fromSiteInChrome({ action: 'version' })],
     ["the bridge's fetch, in Chrome", () => fromSiteInChrome(BRIDGE)],
@@ -150,6 +150,8 @@ const rows = [
         "whether a page is their own, through Firefox's relay",
         () => fromSiteInFirefox({ action: 'own-page', user: 'alice' }),
     ],
+    ['their own words, in Chrome', () => fromSiteInChrome({ action: 'own-words', ids: ['t1_a'] })],
+    ["their own words, through Firefox's relay", () => fromSiteInFirefox({ action: 'own-words', ids: ['t1_a'] })],
     ['a dev action, in Chrome', () => fromSiteInChrome({ action: 'dev-get-state' })],
     ['an unknown action, in Chrome', () => fromSiteInChrome({ action: 'something-else' })],
     ...ARCHIVE_ACTIONS.flatMap(action => [
