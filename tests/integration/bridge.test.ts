@@ -356,6 +356,88 @@ describe('handleBridgeFetch', () => {
         })
     })
 
+    // What only the user sees of their own list (0.0.6.6): the words of what was
+    // removed and which comments others see collapsed, in fields of their own
+    describe('own: true on the user’s own list', () => {
+        const url = 'https://www.reddit.com/user/alice/.json'
+        const mine = (kind: string, name: string, extra: Record<string, any>) => ({
+            kind,
+            data: { name, author: 'Alice', score: 3, ...extra },
+        })
+        const LIST = () => ({
+            kind: 'Listing',
+            data: {
+                children: [
+                    mine('t1', 't1_gone', { body: 'my words', body_html: 'my words' }),
+                    mine('t1', 't1_up', { body: 'still up' }),
+                    mine('t1', 't1_folded', { body: 'folded' }),
+                    mine('t1', 't1_staff', { body: '[ Removed by Reddit ]' }),
+                    mine('t3', 't3_gone', { is_self: true, selftext: 'my post', is_robot_indexable: true }),
+                    mine('t3', 't3_link', { is_self: false, selftext: '', is_robot_indexable: true }),
+                    // Not theirs, though on the list
+                    {
+                        kind: 't1',
+                        data: { name: 't1_theirs', author: 'bob', body: 'their words', removed: true, score: 3 },
+                    },
+                ],
+            },
+        })
+        const entries = (...ids: string[]) => Object.fromEntries(ids.map(id => [id, { c: 1, u: false }]))
+        const REMOVED = entries('t1_gone', 't1_staff', 't3_gone', 't3_link')
+        const read = async (request: Record<string, any>, sync: Record<string, any> = {}) => {
+            __resetStorage(
+                { removed_u_alice: REMOVED, collapsed_u_alice: entries('t1_folded'), ...sync },
+                { last_logged_in_user: 'alice' },
+            )
+            globalThis.fetch = vi.fn(async () => json(200, LIST())) as any
+            const { data } = await handleBridgeFetch({ url, ...request })
+            expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+            return Object.fromEntries(data.data.children.map((c: any) => [c.data.name, c.data]))
+        }
+        const OWN_FIELDS = /reveddit_(own|collapsed)/
+
+        it('brings the words of what was removed, beside [removed]', async () => {
+            const items = await read({ own: true })
+            expect(items.t1_gone).toMatchObject({
+                body: '[removed]',
+                author: '[deleted]',
+                reveddit_own_body: 'my words',
+            })
+            expect(items.t1_gone.body_html).not.toContain('my words')
+            expect(items.t3_gone).toMatchObject({ selftext: '[removed]', reveddit_own_selftext: 'my post' })
+            // No words of theirs to bring: still up, reddit's own removal, and a link
+            for (const id of ['t1_up', 't1_staff', 't3_link']) {
+                expect(JSON.stringify(items[id]), id).not.toMatch(/reveddit_own/)
+            }
+        })
+
+        it('says which comments others see collapsed, while that is checked', async () => {
+            const items = await read({ own: true })
+            expect(items.t1_folded).toMatchObject({ body: 'folded', reveddit_collapsed: true })
+            expect(Object.values(items).filter((i: any) => i.reveddit_collapsed)).toHaveLength(1)
+            const off = await read({ own: true }, { options: { collapse_status: { track: false } } })
+            expect(JSON.stringify(off)).not.toMatch(/reveddit_collapsed/)
+        })
+
+        it('brings nothing of the kind to a page that doesn’t ask, or about anyone else’s items', async () => {
+            expect(JSON.stringify(await read({}))).not.toMatch(OWN_FIELDS)
+            expect(JSON.stringify(await read({ own: 'yes' }))).not.toMatch(OWN_FIELDS)
+            const items = await read({ own: true })
+            expect(JSON.stringify(items.t1_theirs)).not.toMatch(OWN_FIELDS)
+            expect(items.t1_theirs.body).toBe('[removed]')
+        })
+
+        it('nor anywhere but on the user’s own list', async () => {
+            for (const elsewhere of [
+                'https://www.reddit.com/user/bob/.json',
+                'https://www.reddit.com/api/info.json?id=t1_gone',
+                'https://www.reddit.com/comments/abc123.json',
+            ]) {
+                expect(JSON.stringify(await read({ own: true, url: elsewhere })), elsewhere).not.toMatch(OWN_FIELDS)
+            }
+        })
+    })
+
     it("a 429 enters the shared backoff; a resource's own 403 leaves the user's warning alone", async () => {
         globalThis.fetch = vi.fn(async () => json(403, { reason: 'private', message: 'Forbidden', error: 403 }))
         expect(await handleBridgeFetch({ url: URL_INFO })).toMatchObject({ ok: false, status: 403 })
@@ -634,8 +716,14 @@ describe('0.0.5.27 release review fixes: the public view', () => {
                 json: {
                     data: {
                         things: [
-                            { kind: 't1', data: { name: 't1_pub', author: 'bob', body: 'x', subreddit_type: 'public' } },
-                            { kind: 't1', data: { name: 't1_priv', author: 'bob', body: 'x', subreddit_type: 'private' } },
+                            {
+                                kind: 't1',
+                                data: { name: 't1_pub', author: 'bob', body: 'x', subreddit_type: 'public' },
+                            },
+                            {
+                                kind: 't1',
+                                data: { name: 't1_priv', author: 'bob', body: 'x', subreddit_type: 'private' },
+                            },
                         ],
                     },
                 },
@@ -665,7 +753,9 @@ describe('0.0.5.27 release review fixes: the public view', () => {
             json: async () => data,
         })
         try {
-            globalThis.fetch = vi.fn(async () => ok({ kind: 't5', data: { display_name: 'secret', subreddit_type: 'private' } }))
+            globalThis.fetch = vi.fn(async () =>
+                ok({ kind: 't5', data: { display_name: 'secret', subreddit_type: 'private' } }),
+            )
             expect(await handleBridgeFetch({ url: 'https://www.reddit.com/r/secret/about.json' })).toMatchObject({
                 ok: false,
                 status: 403,
@@ -674,7 +764,10 @@ describe('0.0.5.27 release review fixes: the public view', () => {
             await new Promise(r => setTimeout(r, 350))
             globalThis.fetch = vi.fn(async () =>
                 ok([
-                    { kind: 'Listing', data: { children: [{ kind: 't3', data: { name: 't3_s', subreddit_type: 'private' } }] } },
+                    {
+                        kind: 'Listing',
+                        data: { children: [{ kind: 't3', data: { name: 't3_s', subreddit_type: 'private' } }] },
+                    },
                     { kind: 'Listing', data: { children: [] } },
                 ]),
             )

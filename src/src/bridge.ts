@@ -54,6 +54,11 @@
 //   view (the shadowban signature, lookup-status.ts), the bridge answers 404 for
 //   it, as reddit does logged out. The page that tells the user of it asks with
 //   own: true (0.0.6.6) for the items they alone can see.
+// The same own: true gets two things more, on the user's own lists alone: the
+// words of what was removed (reveddit_own_body, reveddit_own_selftext), beside
+// [removed], and reveddit_collapsed on comments found collapsed for others.
+// They are fields of their own, so a page that doesn't know them shows what it
+// always did. They go to the page in this browser and to no server.
 // Monitoring's own public-view fetches stay logged out.
 //
 // A reveddit.com tab in a Firefox private window reads with its own login
@@ -64,6 +69,7 @@
 
 import browser from 'webextension-polyfill'
 import {
+    getCollapseStatus,
     getRateLimitBackoffRemainingMs,
     getMsSinceLastRateLimitHit,
     getObjectNamesForThing,
@@ -174,23 +180,41 @@ interface PublicViewContext {
     me: string
     // The user's items monitoring's last pass saw in the logged-out view
     verifiedLive: Set<string>
+    // On a list of the user's own that asked for more (own: true): their
+    // comments found collapsed for others. Missing on any other.
+    ownCollapsed?: Set<string>
 }
 
 // current: me is the browser's logged-in account, whose lists monitoring keeps
-// up to date. A private window signed in as another account isn't.
-const getPublicViewContext = async (me: string, current = true): Promise<PublicViewContext> => {
-    const context: PublicViewContext = { knownRemoved: new Set(), me: me.toLowerCase(), verifiedLive: new Set() }
+// up to date. A private window signed in as another account isn't. ownList: a
+// list of theirs whose page asked for what only they see of it.
+const getPublicViewContext = async (me: string, current = true, ownList = false): Promise<PublicViewContext> => {
+    const context: PublicViewContext = {
+        knownRemoved: new Set(),
+        me: me.toLowerCase(),
+        verifiedLive: new Set(),
+        ...(ownList && { ownCollapsed: new Set<string>() }),
+    }
     try {
         // The logged-in account's removed hash is the one monitoring keeps
         // current; other subscribed accounts' hashes go stale while it's
         // logged in as someone else, and an item approved since would read
         // removed. Followed items ('other') are checked whoever is logged in.
         const keys = [getObjectNamesForThing('other', false).removed]
+        const own = getObjectNamesForThing(me, true)
         if (me && current) {
-            keys.push(getObjectNamesForThing(me, true).removed)
+            keys.push(own.removed)
         }
-        const stored = (await browser.storage.sync.get(keys)) as Record<string, any>
+        const withCollapsed = me && current && context.ownCollapsed
+        const stored = (await browser.storage.sync.get([
+            ...keys,
+            ...(withCollapsed ? [own.collapsed, 'options'] : []),
+        ])) as Record<string, any>
         keys.forEach(key => Object.keys(stored[key] || {}).forEach(id => context.knownRemoved.add(id)))
+        // With the check switched off, what it found before gets no newer
+        if (withCollapsed && getCollapseStatus(stored.options).track) {
+            Object.keys(stored[own.collapsed] || {}).forEach(id => withCollapsed.add(id))
+        }
         if (me) {
             const liveKey = getPublicLiveKey(me)
             const live: any = await readLocal(liveKey, null)
@@ -242,6 +266,19 @@ const markPubliclyRemoved = (kind: string, item: any) => {
                 item.selftext_html = REMOVED_SELFTEXT_HTML
             }
         }
+    }
+}
+
+// The user's own item on their own list, with what only they see of it (see the
+// top). Before markPubliclyRemoved, which writes over the words. What Reddit
+// itself removed has none: its author reads "[ Removed by Reddit ]" too.
+const addOwnView = (kind: string, item: any, isRemoved: boolean, collapsed: Set<string>) => {
+    const [field, words] = kind === 't1' ? ['body', item.body] : ['selftext', item.selftext]
+    if (isRemoved && typeof words === 'string' && words && !isPlaceholderText(words)) {
+        item['reveddit_own_' + field] = words
+    }
+    if (collapsed.has(item.name)) {
+        item.reveddit_collapsed = true
     }
 }
 
@@ -375,13 +412,14 @@ export const toPublicView = (json: any, context: PublicViewContext): any => {
         }
         const data = node.data
         if ((node.kind === 't1' || node.kind === 't3') && data && typeof data === 'object') {
-            if (context.knownRemoved.has(data.name) || isRemovedInModView(data)) {
+            const isRemoved = context.knownRemoved.has(data.name) || isRemovedInModView(data)
+            const isOwn = Boolean(context.me) && String(data.author || '').toLowerCase() === context.me
+            if (isOwn && context.ownCollapsed) {
+                addOwnView(node.kind, data, isRemoved, context.ownCollapsed)
+            }
+            if (isRemoved) {
                 markPubliclyRemoved(node.kind, data)
-            } else if (
-                context.me &&
-                String(data.author || '').toLowerCase() === context.me &&
-                !context.verifiedLive.has(data.name)
-            ) {
+            } else if (isOwn && !context.verifiedLive.has(data.name)) {
                 data.reveddit_unverified = true
             }
             if (isViewerBlockedItem(data)) {
@@ -587,7 +625,9 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         current = who.name.toLowerCase() === me.toLowerCase()
         me = who.name
     }
-    if (request?.own !== true && ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
+    const isOwnList = ownProfileUser(url, me)
+    const asksAsOwner = request?.own === true
+    if (!asksAsOwner && isOwnList && (await isPublicProfileUnavailable(me))) {
         return { ok: false, status: 404 }
     }
     recentTimes.push(now)
@@ -633,7 +673,7 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
                 return {
                     ok: true,
                     status: r.status,
-                    data: toPublicView(json, await getPublicViewContext(me, current)),
+                    data: toPublicView(json, await getPublicViewContext(me, current, isOwnList && asksAsOwner)),
                     view: 'logged_in',
                 }
             } catch (err: any) {
