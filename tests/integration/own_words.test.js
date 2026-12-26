@@ -4,7 +4,8 @@
 // what monitoring has as removed, only in the thread at the page's address, and
 // only for www.reveddit.com, in Chrome and Edge directly and in Firefox through
 // the content script's relay. A private window's or a container's tab gets
-// none, as its account isn't the stored one.
+// none, as its account isn't the stored one, and nor does any once nobody is
+// signed in to reddit.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -12,6 +13,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
+import { cookie, fill } from '../mocks/cookies.js'
 
 // Chrome's path, which loadBackground doesn't keep
 const external = []
@@ -61,6 +63,7 @@ beforeEach(() => {
             items_other: { t1_followed: record({ t: 'Someone else wrote this' }) },
         },
     )
+    fill([cookie('reddit_session', 'alices')])
     chrome.extension.inIncognitoContext = false
     fetched.mockClear()
     globalThis.fetch = fetched
@@ -110,6 +113,14 @@ describe.each([
         expect(await send(ask('t1_told'))).toEqual(NONE)
         __resetStorage({}, { last_logged_in_user: 'Alice' })
         expect(await send(ask('t1_told'))).toEqual(NONE)
+    })
+
+    // Whoever uses the browser after a sign-out may be someone else
+    it('are none, with no name, once nobody is signed in to reddit', async () => {
+        fill([])
+        expect(await send(ask('t1_told', 't1_counting', THREAD))).toEqual(NONE)
+        fill([cookie('reddit_session', 'alices')])
+        expect((await send(ask('t1_told'))).words).toHaveProperty('t1_told')
     })
 
     it.each([

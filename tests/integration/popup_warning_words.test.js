@@ -62,8 +62,7 @@ describe("the popup's warnings", () => {
     it.each(STATUSES)('%s holds no em-dash and no technical term', status => {
         for (const way of WAYS) {
             const words = shown(status, way)
-            // The one with a title needs no sign beside it
-            if (status !== 'profile_publicly_empty') expect(words).toContain('⚠')
+            expect(words).toContain('⚠')
             expect(words, JSON.stringify(way)).not.toContain('—')
             expect(words, JSON.stringify(way)).not.toMatch(TECHNICAL)
         }
@@ -71,7 +70,8 @@ describe("the popup's warnings", () => {
 
     // The owner's pick (12-25)
     it('for an account others can’t see says so, since when, and what to do', () => {
-        const words = since => shown('profile_publicly_empty', { hiddenSince: since }).replace(/\s+/g, ' ')
+        const words = since =>
+            shown('profile_publicly_empty', { isHidden: true, hiddenSince: since }).replace(/\s+/g, ' ')
         const thisYear = new Date().getFullYear()
         expect(words(new Date(thisYear, 11, 23, 9).getTime()).trim()).toBe(
             'Only you can see your account Reddit hides your profile, posts and comments from everyone else, most ' +
@@ -81,6 +81,22 @@ describe("the popup's warnings", () => {
         expect(words(new Date(thisYear - 1, 11, 23, 9).getTime())).toContain(`Noticed on December 23, ${thisYear - 1}.`)
         // A warning kept from before the update, until the next check
         expect(words(undefined)).toContain('What does this mean? Removal alerts are paused until it ends.')
+        expect(words(undefined)).not.toMatch(TECHNICAL)
+        expect(words(undefined)).not.toContain('—')
+    })
+
+    // Moderators' removals can empty a profile that anyone can still open
+    it('for a profile with nothing on it says only that', () => {
+        const words = shown('profile_publicly_empty', {}).replace(/\s+/g, ' ').trim()
+        expect(words).toBe(
+            '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. ' +
+                'You can appeal at reddit.com/appeals.',
+        )
+    })
+
+    it('of a hidden account doesn’t take another warning’s place', () => {
+        for (const status of STATUSES.filter(status => status !== 'profile_publicly_empty'))
+            expect(shown(status, { isHidden: true }), status).toBe(shown(status, {}))
     })
 
     it('would catch the term the blocked-request warning had', () => {

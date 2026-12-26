@@ -846,12 +846,10 @@ const notificationClicked = (name: string) => {
         if (isRedditName(person)) createTab(chrome.runtime.getURL(`src/removals.html?u=${person}`))
         return
     }
-    // The account is hidden from others: its page on reveddit, which says so
-    if (name === HIDDEN_ACCOUNT_NOTICE) {
-        chrome.storage.local.get(['last_logged_in_user'], local => {
-            const user = String(local?.last_logged_in_user || '')
-            if (user) createTab(`https://www.reveddit.com/user/${encodeURIComponent(user)}/`)
-        })
+    // An account hidden from others: its page on reveddit, which says so
+    if (name.startsWith(HIDDEN_ACCOUNT_NOTICE)) {
+        const user = name.slice(HIDDEN_ACCOUNT_NOTICE.length)
+        createTab(`https://www.reveddit.com/user/${encodeURIComponent(user)}/`)
         return
     }
     const isUser = name !== FOLLOWED_NOTIFICATION

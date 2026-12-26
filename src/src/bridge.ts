@@ -529,20 +529,27 @@ const ownProfileUser = (url: string, me: string): boolean => {
     return Boolean(me && name && name.toLowerCase() === me.toLowerCase())
 }
 
+// The account a reveddit.com page may be told of: the one monitoring knows,
+// while the browser is signed in to reddit. The name stays stored after a
+// sign-out, and whoever uses the browser then may be someone else.
+// otherIdentity: a private window's or a container's tab, whose account isn't
+// the stored one.
+const accountToTell = async (otherIdentity: boolean) =>
+    otherIdentity || inIncognitoContext() || !(await hasRedditLoginCookie()) ? '' : await getLoggedInUser()
+
 // Whether the user page reveddit.com is about to load is the visitor's own
 // (0.0.6.6), so that it reads that one here even when it has an API key, which
 // can't tell what was removed, and doesn't take a page whose removals a
 // moderator sees for the moderator's own. From what monitoring stored, with no
 // request to reddit. It never names the account: a page that knows a name gets
-// yes or no, as that person's items here already say (reveddit_unverified).
-// otherIdentity: a private window's or a container's tab, whose account isn't
-// the stored one. While others can't see the account, hiddenSince says since
-// when (ms).
+// yes or no, as that person's items here already say (reveddit_unverified),
+// and with nobody signed in it's told neither. While others can't see the
+// account, hiddenSince says since when (ms).
 export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (typeof user !== 'string' || !/^[\w-]{1,30}$/.test(user)) {
         return { ok: false, error: 'bad_request' }
     }
-    const me = otherIdentity || inIncognitoContext() ? '' : await getLoggedInUser()
+    const me = await accountToTell(otherIdentity)
     if (!me) {
         return { ok: true, own: 'unknown' }
     }
@@ -582,7 +589,7 @@ export const answerOwnWords = async (ids: any, { url, otherIdentity }: { url: st
         // no address, no thread
     }
     const [thread] = getFullIDsFromPath(path)
-    const me = !thread || otherIdentity || inIncognitoContext() ? '' : await getLoggedInUser()
+    const me = thread ? await accountToTell(otherIdentity) : ''
     if (!me) {
         return none
     }

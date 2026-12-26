@@ -23,7 +23,6 @@ import {
     publicViewUncheckedReason,
     authMarksRemoved,
     PROFILE_PUBLICLY_EMPTY,
-    notePublicProfileAvailable,
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
 import { logActivityHourly } from './activity-counts'
@@ -747,16 +746,24 @@ const noteOwnItemsRead = (user: string) => {
     })
 }
 
+// Whether text on an item is Reddit's notice in place of words it took down. On
+// an item with Reddit's mark, any text in brackets is that, as it comes in the
+// browser's own language.
+const isTakenNotice = (text = '', item: any) =>
+    isRedditRemovalText(text) || (!!item.removal_reason && /^\[.*\]$/.test(text.replace(/\\/g, '')))
+
 // Those of a check's items that say what their record can't. An item only the
 // JSON's list gave, which keeps no words, has a record with none unless a card
 // showed it (own-pages.ts), and old reddit's card of a post has its title alone.
 // History has only its ID, or its title, till its card, its own page, or the
 // JSON, once Reddit answers it again, gives them.
 const wordsLacking = (items: any[], records: Record<string, any>) =>
-    items.filter(({ name, body, title, selftext }) => {
+    items.filter(item => {
+        const { name, body, title, selftext } = item
         const record = records[name]
         if (!record) return false
-        return (!record.t && !!(body || title)) || (!record.b && !!selftext && !isPlaceholderText(selftext))
+        const isText = !!selftext && !isPlaceholderText(selftext) && !isTakenNotice(selftext, item)
+        return (!record.t && !!(body || title)) || (!record.b && isText)
     })
 // Items' first records, and the words of those whose record has none
 const saveFirstRecords = (items: any[], user: string) => {
@@ -768,11 +775,9 @@ const saveFirstRecords = (items: any[], user: string) => {
 // Where Reddit took the person's words down itself, it may give them its notice
 // too, and their record then has the only copy left, so it keeps them: a
 // comment's, a post's title, with its text where that's gone too ("[removed]"
-// or none), or a post's text alone. On an item with Reddit's mark, any text in
-// brackets is that notice, as it comes in the browser's own language.
+// or none), or a post's text alone.
 const keepTakenWords = (record: LocalStorageItem, { t, b }: LocalStorageItem, item: any) => {
-    const isNotice = (text = '') =>
-        isRedditRemovalText(text) || (!!item.removal_reason && /^\[.*\]$/.test(text.replace(/\\/g, '')))
+    const isNotice = (text?: string) => isTakenNotice(text, item)
     if (t && (isNotice(record.t) || (!isComment(item.name) && isTitleStandIn(record.t)))) {
         record.t = t
         if (!record.b || isPlaceholderText(record.b) || isNotice(record.b)) record.b = b
@@ -912,7 +917,6 @@ const checkOwnListOnPages = async (
             // are empty by now too, as they've deleted everything since
             const empty = error?.message === PROFILE_PUBLICLY_EMPTY
             if (!empty || !(await deletedEverything(user, stillGo, check))) throw error
-            await notePublicProfileAvailable(user)
         })
         itemsRead = true
         await noteOwnItemsRead(user)

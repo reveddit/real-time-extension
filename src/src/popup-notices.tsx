@@ -451,17 +451,11 @@ const WARNINGS: Record<string, Warning> = {
   checks_failing: {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
   },
-  // Others see no profile, or one with nothing on it (lookup-status.ts). Its
-  // words and buttons are the owner's pick (12-25), and reveddit.com's box on
-  // the person's own page says the same.
+  // Others see a profile with nothing on it. Moderators may have removed all
+  // that was there, so this claims no more. Without a profile, it's
+  // HIDDEN_ACCOUNT.
   profile_publicly_empty: {
-    title: 'Only you can see your account',
-    text:
-      'Reddit hides your profile, posts and comments from everyone else, most likely with a shadowban. ' +
-      "Reddit doesn't tell people about those.",
-    button: ['Appeal to Reddit', () => chrome.tabs.create({ url: 'https://www.reddit.com/appeals', active: true })],
-    fallback: ['What does this mean?', () => chrome.tabs.create({ url: SHADOWBAN_INFO_URL, active: true })],
-    note: since => `${since ? `Noticed on ${dayOf(since)}. ` : ''}Removal alerts are paused until it ends.`,
+    text: '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. You can appeal at reddit.com/appeals.',
   },
   login_required: {
     text: (
@@ -549,6 +543,18 @@ const WARNINGS: Record<string, Warning> = {
     fallback: CONNECT_SECOND,
   },
 }
+// Others see no profile (lookup-status.ts). Its words and buttons are the
+// owner's pick (12-25), and reveddit.com's box on the person's own page says the
+// same.
+const HIDDEN_ACCOUNT: Warning = {
+  title: 'Only you can see your account',
+  text:
+    'Reddit hides your profile, posts and comments from everyone else, most likely with a shadowban. ' +
+    "Reddit doesn't tell people about those.",
+  button: ['Appeal to Reddit', () => chrome.tabs.create({ url: 'https://www.reddit.com/appeals', active: true })],
+  fallback: ['What does this mean?', () => chrome.tabs.create({ url: SHADOWBAN_INFO_URL, active: true })],
+  note: since => `${since ? `Noticed on ${dayOf(since)}. ` : ''}Removal alerts are paused until it ends.`,
+}
 const WarningTitle = styled.strong`
   display: block;
   margin-bottom: 2px;
@@ -570,6 +576,7 @@ export function ErrorNotice({
   currentUser,
   wwwTabOpen,
   wwwTabFailures,
+  isHidden = false,
   hiddenSince,
   reconnectSuccess,
   reconnecting,
@@ -582,7 +589,8 @@ export function ErrorNotice({
   wwwTabOpen: boolean
   // The public view's lookups in a row that failed with a tab open (lookup-status.ts)
   wwwTabFailures: number
-  // When the account was first found hidden from others (ms), while it is
+  // Others see no profile at all, and since when (ms), if known
+  isHidden?: boolean
   hiddenSince?: number
   reconnectSuccess: boolean | null
   reconnecting: boolean
@@ -596,7 +604,11 @@ export function ErrorNotice({
     )
   const offersSecondAccount = (w?: Warning) => !!w && [w.button, w.fallback, w.lasting?.button].includes(CONNECT_SECOND)
   const asViewer = offersSecondAccount(WARNINGS[errorStatus]) && isSignedInViewer(viewerName, currentUser || '')
-  const warning = asViewer ? SIGNED_IN_AS_VIEWER : WARNINGS[errorStatus]
+  const warning = asViewer
+    ? SIGNED_IN_AS_VIEWER
+    : isHidden && errorStatus === 'profile_publicly_empty'
+      ? HIDDEN_ACCOUNT
+      : WARNINGS[errorStatus]
   if (!warning) {
     return (
       <div>

@@ -779,7 +779,8 @@ function Popup() {
             currentUser={currentUser}
             wwwTabOpen={wwwTabOpen}
             wwwTabFailures={wwwTabFailures}
-            hiddenSince={hiddenAccount?.user === currentUser ? hiddenAccount?.since : undefined}
+            isHidden={!!hiddenAccount && hiddenAccount.user === currentUser}
+            hiddenSince={hiddenAccount?.since}
             reconnectSuccess={reconnectSuccess}
             reconnecting={reconnecting}
             onReconnect={handleReconnect}

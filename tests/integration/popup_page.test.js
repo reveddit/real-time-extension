@@ -67,6 +67,44 @@ const warningIn = async document => {
     }
 }
 
+// Two states share a status: others see no profile at all, or one with nothing
+// on it, as when moderators removed all that was there. Only the record of the
+// first (lookup-status.ts) lets the popup say that only its owner can see it.
+describe('the warning of an account that shows nothing to others', () => {
+    const HIDDEN = 'Only you can see your account'
+    const EMPTY = '⚠ Your profile appears empty to logged-out users, possibly a shadowban.'
+    const open = account =>
+        openPopup({
+            local: {
+                error_status: 'profile_publicly_empty',
+                last_logged_in_user: 'Alice',
+                ...(account && { public_profile_unavailable: account }),
+            },
+        })
+    const now = Date.now()
+
+    it.each([
+        ['one that’s hidden', { user: 'Alice', t: now, since: now }, HIDDEN, EMPTY],
+        ['one an earlier version found hidden', { user: 'Alice', t: now }, HIDDEN, EMPTY],
+        ['one whose profile is empty', undefined, EMPTY, HIDDEN],
+        ['one whose profile is empty, another being hidden', { user: 'Bob', t: now, since: now }, EMPTY, HIDDEN],
+    ])('is right for %s', async (_, account, says, not) => {
+        const { document } = await open(account)
+        await vi.waitFor(() => expect(document.body.textContent).toContain(says))
+        expect(document.body.textContent).not.toContain(not)
+    })
+
+    it('follows the checks while the popup is open', async () => {
+        const { document, storageChanged } = await open(undefined)
+        const shows = text => vi.waitFor(() => expect(document.body.textContent).toContain(text))
+        await shows(EMPTY)
+        storageChanged({ public_profile_unavailable: { newValue: { user: 'Alice', t: now, since: now } } }, 'local')
+        await shows(HIDDEN)
+        storageChanged({ public_profile_unavailable: {} }, 'local')
+        await shows(EMPTY)
+    })
+})
+
 describe('the follow switch', () => {
     // A follow's first check can take as long as a read does, and the switch
     // shows what's followed, so it can't wait for that.

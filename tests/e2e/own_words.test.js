@@ -33,6 +33,13 @@ test("a thread on reveddit.com gets the words of the visitor's own removed comme
     worker,
     extensionId,
 }) => {
+    const signIn = () =>
+        worker.evaluate(() =>
+            chrome.cookies.set({ url: 'https://www.reddit.com/', name: 'reddit_session', value: 'test' }),
+        )
+    const signOut = () =>
+        worker.evaluate(() => chrome.cookies.remove({ url: 'https://www.reddit.com/', name: 'reddit_session' }))
+    await signIn()
     await worker.evaluate(items => chrome.storage.local.set({ last_logged_in_user: 'Alice', items_u_Alice: items }), {
         t1_mine: record('t1_mine'),
         t1_live: record('t1_live', { r: 0 }),
@@ -48,9 +55,17 @@ test("a thread on reveddit.com gets the words of the visitor's own removed comme
     await page.waitForFunction(() => localStorage.getItem('hasNotifierExtension') === 'true')
     expect(await throughRelay(page, 1)).toEqual(MINE)
 
+    // Signed out of reddit, though the name stays stored
+    const NONE = { ok: true, words: {} }
+    await signOut()
+    expect(await inChrome(page, extensionId)).toEqual(NONE)
+    expect(await throughRelay(page, 2)).toEqual(NONE)
+    await signIn()
+    expect(await throughRelay(page, 3)).toEqual(MINE)
+
     // Each goes by the address the browser has now, as the site moves between
     // its pages with pushState
     await page.evaluate(() => history.pushState(null, '', '/y/Alice/'))
-    expect(await inChrome(page, extensionId)).toEqual({ ok: true, words: {} })
-    expect(await throughRelay(page, 2)).toEqual({ ok: true, words: {} })
+    expect(await inChrome(page, extensionId)).toEqual(NONE)
+    expect(await throughRelay(page, 4)).toEqual(NONE)
 })

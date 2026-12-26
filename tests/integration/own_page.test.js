@@ -3,7 +3,8 @@
 // unknown, from what monitoring stored, never a name and never a request to
 // reddit. Only www.reveddit.com may ask, in Chrome and Edge directly and in
 // Firefox through the content script's relay, and a private window's or a
-// container's tab learns nothing, as its account isn't the stored one.
+// container's tab learns nothing, as its account isn't the stored one. Nor does
+// any once nobody is signed in to reddit, though the name stays stored.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -11,6 +12,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
+import { cookie, fill } from '../mocks/cookies.js'
 import { HIDDEN_ACCOUNT_NOTICE, PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status'
 
 // Chrome's path, which loadBackground doesn't keep
@@ -36,6 +38,7 @@ const HOUR = 3600 * 1000
 const fetched = vi.fn(() => new Promise(() => {}))
 beforeEach(() => {
     __resetStorage({}, { last_logged_in_user: 'Alice' })
+    fill([cookie('reddit_session', 'alices')])
     chrome.extension.inIncognitoContext = false
     fetched.mockClear()
     globalThis.fetch = fetched
@@ -57,6 +60,15 @@ describe.each([
         expect(await send(ask('alice'))).toEqual({ ok: true, own: 'unknown' })
     })
 
+    it('is unknown once nobody is signed in to reddit, whoever was, hidden or not', async () => {
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', t: Date.now(), since: Date.now() }
+        // A cookie reddit gives everyone is no login
+        for (const left of [[], [cookie('edgebucket', 'x')]]) {
+            fill(left)
+            for (const user of ['alice', 'bob']) expect(await send(ask(user))).toEqual({ ok: true, own: 'unknown' })
+        }
+    })
+
     it('never says whose page it would be', async () => {
         for (const user of ['bob', 'alice2', '']) expect(JSON.stringify(await send(ask(user)))).not.toMatch(/alice/i)
     })
@@ -66,14 +78,12 @@ describe.each([
         async user => expect(await send(ask(user))).toEqual({ ok: false, error: 'bad_request' }),
     )
 
-    it('says since when others can’t see the account, missing or empty, while that’s so', async () => {
+    it('says since when others can’t see the account, while that’s so', async () => {
         const since = Date.now() - 50 * HOUR
-        for (const empty of [undefined, true]) {
-            __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', t: Date.now(), since, empty }
-            expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since })
-            // Nothing of it on anyone else's page
-            expect(await send(ask('bob'))).toEqual({ ok: true, own: 'no' })
-        }
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', t: Date.now(), since }
+        expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since })
+        // Nothing of it on anyone else's page
+        expect(await send(ask('bob'))).toEqual({ ok: true, own: 'no' })
         // No check has found it so for a day
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY].t = Date.now() - 25 * HOUR
         expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes' })
@@ -113,18 +123,14 @@ describe('who learns whose page it is', () => {
 describe('a click on the notification of a hidden account', () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
-    it('opens the account’s page on reveddit, which says so', async () => {
-        const create = vi.spyOn(chrome.tabs, 'create').mockImplementation(() => {})
-        background.clickNotification(`${HIDDEN_ACCOUNT_NOTICE}|1700000000000`)
-        await settle()
-        expect(create.mock.calls.map(([tab]) => tab.url)).toEqual(['https://www.reveddit.com/user/Alice/'])
-    })
-
-    it('opens nothing once no account is known', async () => {
-        const create = vi.spyOn(chrome.tabs, 'create').mockImplementation(() => {})
-        __resetStorage({}, {})
-        background.clickNotification(`${HIDDEN_ACCOUNT_NOTICE}|1700000000000`)
-        await settle()
-        expect(create).not.toHaveBeenCalled()
-    })
+    it.each([['Alice'], ['Bob'], [undefined]])(
+        'opens that account’s page on reveddit, which says so, with %s signed in since',
+        async last_logged_in_user => {
+            __resetStorage({}, { last_logged_in_user })
+            const create = vi.spyOn(chrome.tabs, 'create').mockImplementation(() => {})
+            background.clickNotification(`${HIDDEN_ACCOUNT_NOTICE}Alice_-1|1700000000000`)
+            await settle()
+            expect(create.mock.calls.map(([tab]) => tab.url)).toEqual(['https://www.reveddit.com/user/Alice_-1/'])
+        },
+    )
 })

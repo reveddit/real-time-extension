@@ -352,6 +352,13 @@ describe('Reddit takes the words down itself and gives its notice in their place
             {},
             ['A post of theirs'],
         ],
+        ...['[entfernt]', IN_GERMAN, String.raw`\[entfernt\]`].map(selftext => [
+            `a post that had no text, the notice in German: ${selftext}`,
+            POST,
+            { ...gone, fields: { title: IN_GERMAN, selftext, removal_reason: 'legal' } },
+            {},
+            ['A post of theirs'],
+        ]),
         [
             'a post whose title the moderators’ removal replaced, its text edited since',
             POST,

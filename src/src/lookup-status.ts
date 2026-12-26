@@ -429,16 +429,16 @@ export const PUBLIC_PROFILE_UNAVAILABLE_KEY = 'public_profile_unavailable'
 
 const PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS = 24 * 3600 * 1000
 
-// The account whose profile others can't see. Kept until a check finds it
-// again, over checks that failed, so since is when it was first noticed.
+// The account whose profile is a 404 to others. Kept until a check loads it
+// again, over checks that failed, so since is when it was first noticed. One
+// that loads and lists nothing isn't hidden: moderators may have removed all
+// that was on it.
 interface UnavailableProfile {
     user: string
     // The last check that found it so
     t: number
     // The first one. 0.0.6.5 and earlier kept t alone.
     since?: number
-    // It's there but lists nothing, not a 404
-    empty?: true
     // Its one notification was sent
     told?: true
 }
@@ -448,9 +448,8 @@ const readUnavailableProfile = async (username: string): Promise<UnavailableProf
     return String(stored?.user || '').toLowerCase() === username.toLowerCase() ? stored : undefined
 }
 
-// A check found the account's items where others see them, or found them all
-// deleted by their author. Another account's record stays: it's for that one's
-// own checks to end.
+// A check loaded the account's profile as others see it. Another account's
+// record stays: it's for that one's own checks to end.
 export const notePublicProfileAvailable = async (username: string) => {
     try {
         // Removed only when set: this runs on every good lookup
@@ -464,15 +463,17 @@ export const notePublicProfileAvailable = async (username: string) => {
 
 // One notification for a shadowban, once a second check finds it too, this long
 // after the first: checks can run every minute, and one bad answer of Reddit's
-// can last for two of them (the owner, 12-25)
-export const HIDDEN_ACCOUNT_NOTICE = 'reveddit:hidden_account'
+// can last for two of them (the owner, 12-25). Its ID ends in the account's
+// name, for the click on it: another account may be signed in by then.
+export const HIDDEN_ACCOUNT_NOTICE = 'reveddit:hidden_account:'
 const HIDDEN_ACCOUNT_TELL_MS = 10 * 60 * 1000
 
-const notePublicProfileUnavailable = async (username: string, missing: boolean) => {
+const notePublicProfileUnavailable = async (username: string) => {
     try {
         const now = Date.now()
         const before = await readUnavailableProfile(username)
-        const since = before?.since || before?.t || now
+        // One ahead of now, by a clock since put right, is counted from now
+        const since = Math.min(before?.since || before?.t || now, now)
         const tell =
             !before?.told &&
             now - since >= HIDDEN_ACCOUNT_TELL_MS &&
@@ -481,14 +482,13 @@ const notePublicProfileUnavailable = async (username: string, missing: boolean) 
             user: username,
             t: now,
             since,
-            ...(!missing && { empty: true }),
             ...((tell || before?.told) && { told: true }),
         }
         // Saved first: one that can't be saved would be told again at every check
         await browser.storage.local.set({ [PUBLIC_PROFILE_UNAVAILABLE_KEY]: record })
         if (tell) {
             void createNotification({
-                notificationId: HIDDEN_ACCOUNT_NOTICE,
+                notificationId: `${HIDDEN_ACCOUNT_NOTICE}${username}`,
                 title: PRODUCT_NAME,
                 message: 'Only you can see your Reddit account. It may be shadowbanned.',
             })
@@ -501,11 +501,11 @@ const notePublicProfileUnavailable = async (username: string, missing: boolean) 
 // Whether the profile is a 404 for others, as the bridge then answers too
 export const isPublicProfileUnavailable = async (username: string): Promise<boolean> => {
     const stored = await readUnavailableProfile(username)
-    return !!stored && !stored.empty && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
+    return !!stored && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
 }
 
-// When the account was first found hidden from others, a 404 or empty, while
-// it still is; undefined when it isn't
+// When the account was first found hidden from others, while it still is;
+// undefined when it isn't
 export const getHiddenSince = async (username: string): Promise<number | undefined> => {
     const stored = await readUnavailableProfile(username)
     return stored && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
@@ -516,14 +516,16 @@ export const getHiddenSince = async (username: string): Promise<number | undefin
 // The shadowban signature, as one warning instead of N removal alerts. Thrown
 // (not returned) so monitoring skips this cycle without clearing the warning.
 // missing: the profile is a 404 logged out, which the bridge then answers for
-// it too; an empty profile still exists, so the bridge keeps serving it.
+// it too, and which the person is told of as an account only they can see. An
+// empty profile still exists, so the bridge keeps serving it, and the popup says
+// no more than that (popup-notices.tsx).
 export const reportPublicProfileShadowban = async (
     username: string,
     what: string,
     missing: boolean,
 ): Promise<never> => {
     dlog('feed', `[reveddit] public profile for ${username} is ${what} - possible shadowban`)
-    await notePublicProfileUnavailable(username, missing)
+    if (missing) await notePublicProfileUnavailable(username)
     // Missing or empty, none of the user's items shows logged out: the bridge
     // must not keep presenting the last pass's as seen publicly
     try {

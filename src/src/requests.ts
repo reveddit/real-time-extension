@@ -199,8 +199,9 @@ export const lookupItemsByID_fromPublicProfile = async (
         const reason = profile.error || 'unrecognized response'
         // Both profile tabs are a 404 while the logged-in view lists items:
         // logged out, the account doesn't exist, which is how a site-wide
-        // shadowban (or a suspension) looks. Same warning as an empty profile,
-        // once a profile known to exist still loads.
+        // shadowban (or a suspension) looks. Same status as an empty profile,
+        // where the popup says more (popup-notices.tsx HIDDEN_ACCOUNT), once a
+        // profile known to exist still loads.
         if (ids.length && profile.missing) {
             if (await controlProfileLoads(fetchHtml)) {
                 await recordWwwDetectOutcome(true)
@@ -237,6 +238,8 @@ export const lookupItemsByID_fromPublicProfile = async (
             `[reveddit] u/${username} hides their ${tabs} from logged-out visitors; each is checked on its own page`,
         )
     }
+    // It loads, so others can see the account, though maybe nothing on it
+    await notePublicProfileAvailable(username)
     if (profile.emptyProfile && ids.length) {
         // An account whose every item is NSFW, quarantined or in a private
         // subreddit is publicly empty by design, not shadowbanned: fall through
@@ -259,8 +262,6 @@ export const lookupItemsByID_fromPublicProfile = async (
             await reportPublicProfileShadowban(username, 'empty', false)
         }
     }
-    // An empty one says whether it's hidden only once its items' pages are read
-    if (!profile.emptyProfile) await notePublicProfileAvailable(username)
     await recordPaginationOutcome(unread)
     const mayReadOwnPage = ownPagePace(countNow)
     const { verdicts: postVerdicts, owed: postsOwed } = await verifyFeedPresentPosts(
@@ -343,7 +344,6 @@ export const lookupItemsByID_fromPublicProfile = async (
     ) {
         await reportPublicProfileShadowban(username, 'empty', false)
     }
-    if (profile.emptyProfile) await notePublicProfileAvailable(username)
     if (!absentToVerify.length) {
         // Nothing absent needs a page verdict (or verification is off), so the
         // "can't confirm removals" warning has nothing left to warn about

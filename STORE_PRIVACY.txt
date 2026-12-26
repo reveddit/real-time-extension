@@ -60,7 +60,7 @@ Adds two items to the right-click menu on links to reddit and reveddit. "reveddi
 
 NOTIFICATIONS
 
-The extension shows a notification when content the user monitors is removed, locked, unlocked, approved again or collapsed for other readers, when someone the user watches has a post or comment removed, and when the user asks for a test notification.
+The extension shows a notification when content the user monitors is removed, locked, unlocked, approved again or collapsed for other readers, when only the user can see their own Reddit account, as with a shadowban, when someone the user watches has a post or comment removed, and when the user asks for a test notification.
 
 
 ALARMS

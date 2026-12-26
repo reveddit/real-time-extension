@@ -47,6 +47,13 @@ test('a reveddit.com page learns whether it is the visitor’s own, both ways, a
         expect(await inChrome(user)).toEqual(answer)
         expect(await throughRelay(user, id)).toEqual(answer)
     }
+    const signIn = () =>
+        worker.evaluate(() =>
+            chrome.cookies.set({ url: 'https://www.reddit.com/', name: 'reddit_session', value: 'test' }),
+        )
+    const signOut = () =>
+        worker.evaluate(() => chrome.cookies.remove({ url: 'https://www.reddit.com/', name: 'reddit_session' }))
+    await signIn()
     // No check has seen an account yet
     await worker.evaluate(() => chrome.storage.local.remove(['last_logged_in_user', 'public_profile_unavailable']))
     await expectBoth('sample_reader', 1, { ok: true, own: 'unknown' })
@@ -61,6 +68,9 @@ test('a reveddit.com page learns whether it is the visitor’s own, both ways, a
         since,
     )
     await expectBoth('sample_reader', 4, { ok: true, own: 'yes', hiddenSince: since })
+    // Signed out, though the name stays stored
+    await signOut()
+    await expectBoth('sample_reader', 5, { ok: true, own: 'unknown' })
 
     // The browser lets no other site ask
     await page.goto('https://example.com/')
