@@ -294,13 +294,16 @@ export const isStreakLong = async (key: string): Promise<boolean> => {
 }
 
 // ok ends the streak. Else it grows by one, say logs it, and at STREAK_WARN_AT
-// warn raises the warning. A storage failure anywhere in this stops it there,
-// unreported.
+// warn raises the warning. listRead: a failure of this kind comes once the
+// person's list was read, so Reddit answers, and where the failed checks'
+// warning (CHECKS_FAILING) is still up, warn takes its place at the first one.
+// A storage failure anywhere in this stops it there, unreported.
 export const recordStreak = async (
     key: string,
     ok: boolean,
     say?: (failures: number) => void,
     warn?: () => void | Promise<void>,
+    listRead = false,
 ) => {
     try {
         if (ok) {
@@ -311,7 +314,7 @@ export const recordStreak = async (
         const failures = Number(stored[key] || 0) + 1
         await browser.storage.local.set({ [key]: failures })
         say?.(failures)
-        if (failures >= STREAK_WARN_AT) {
+        if (failures >= STREAK_WARN_AT || (listRead && (await readLocal('error_status', '')) === CHECKS_FAILING)) {
             await warn?.()
         }
     } catch {
@@ -411,6 +414,9 @@ export const recordWwwDetectOutcome = async (
             setWarningBadge(
                 loginWall ? LOGIN_REQUIRED : unreadable ? PUBLIC_VIEW_UNREADABLE : 'public_view_unavailable',
             ),
+        // The login page's warning asks for a second account, and the next
+        // check's new cookies may get past it, so it keeps its five
+        !loginWall,
     )
 }
 
@@ -661,6 +667,7 @@ export const recordViewerOutcome = (ok: boolean, reason = '') =>
         ok,
         n => dlog('feed', `[reveddit] second-account lookup failed — consecutive failures: ${n} (${reason})`),
         () => setWarningBadge(VIEWER_UNAVAILABLE),
+        true,
     )
 
 // While the second account rests after Reddit refused its JSON, the logged-out
