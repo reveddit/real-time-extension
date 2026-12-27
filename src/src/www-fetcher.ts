@@ -250,12 +250,14 @@ export const _fetchViaExecuteScript = async (
 // route. New cookies don't end the wait: reddit kept refusing the same routes
 // right after a start-over. Each route keeps its own time, so one whose tab has
 // opened since is asked at once, and a fetch asks every route whose wait is
-// over, as one may load while the others are refused. The profile's older pages
-// start with the route its first pages load by, which reddit serves now. A
-// solved challenge's URL still works on the next route (verified 2026-10-21),
-// so a refusal right after a solve costs one request, not a new challenge.
-// Kinds of page keep separate memories, since reddit has refused them
-// differently, and the memory survives restarts.
+// over, as one may load while the others are refused. An install whose early
+// tries don't pay stops making them (EARLY_TRIES_IN_A_ROW): a route then waits
+// half an hour after every 403, and a fetch asks one of those a 403 rested. The
+// profile's older pages start with the route its first pages load by, which
+// reddit serves now. A solved challenge's URL still works on the next route
+// (verified 2026-10-21), so a refusal right after a solve costs one request,
+// not a new challenge. Kinds of page keep separate memories, since reddit has
+// refused them differently, and the memory survives restarts.
 // Other failures (a 429, a 404) are about the client or the page, so they
 // never switch routes. Nor does a login page (login-wall-config.ts): every
 // route is logged out alike, so the fetch ends there, and that kind of page is
@@ -309,6 +311,30 @@ export const WWW_SOFT_REFUSAL_MS = 30 * 60 * 1000
 // Counted since a page of that kind last loaded, by any route.
 export const WWW_BLOCKED_WAITS_MS = [15, 15, 30].map(minutes => minutes * 60 * 1000)
 
+// The half-hour rule: the wait after every 403 where early tries have stopped
+export const WWW_BLOCKED_RETRY_MS = 30 * 60 * 1000
+
+// An early try is one that rule wouldn't have sent yet. Whether they ever load
+// a page differs by person and network, so each install judges its own, for
+// both kinds of profile page together: after 20 in a row with no page it makes
+// one a day until one loads. A run of 5 would also stop them where one in five
+// loads. And it never makes more than 12 in 24 hours, for pages that load and
+// fail by turns, where a load keeps ending the run while the checks still fail.
+export const EARLY_TRIES_IN_A_ROW = 20
+export const EARLY_TRIES_A_DAY = 12
+const DAY_MS = 24 * 3600 * 1000
+
+// The last 20, oldest first: when each was answered, and whether a page loaded.
+// A captcha or a page the caller can't read is no page. A network error isn't
+// kept, nor is an answer that says nothing about the route (a 429, a 404, a
+// login page or a challenge).
+export const WWW_EARLY_TRIES_KEY = 'www_early_tries'
+
+interface EarlyTry {
+    t: number
+    loaded: boolean
+}
+
 // Pause before trying another route, so a refusal isn't answered with a burst
 // (the captcha came in bursts during back-to-back requests, 2026-10-21).
 // Mutable for tests.
@@ -316,11 +342,13 @@ export const _wwwRouteTiming = { switchDelayMs: 500 }
 
 // A route's last outcome for a kind of page: t is when it happened, until (set
 // only by a refusal) is when the route stops resting, and blocks is how many
-// 403s it has got since a page of that kind last loaded
+// 403s it has got since a page of that kind last loaded. due is set only by an
+// early try's 403, which leaves the half hour of the one before it running.
 interface RouteRecord {
     t: number
     until?: number
     blocks?: number
+    due?: number
 }
 
 // A rest a 403 began: only a 403 rests WWW_HARD_REFUSAL_MS from its refusal
@@ -328,10 +356,29 @@ interface RouteRecord {
 const restsAfter403 = (record: RouteRecord | undefined): boolean =>
     !!record?.until && record.until - record.t >= WWW_HARD_REFUSAL_MS
 
-// How long the profile hold lasts from a 403. One with no count, stored before
-// there was any or cleared since by a load, is a first one.
-const holdMs = (record: RouteRecord): number =>
-    WWW_BLOCKED_WAITS_MS[Math.min(record.blocks || 1, WWW_BLOCKED_WAITS_MS.length) - 1]
+// When the half-hour rule asks a route again
+const dueAt = (record: RouteRecord): number => record.due || record.t + WWW_BLOCKED_RETRY_MS
+
+// How long the profile hold lasts from a 403: by the half-hour rule while early
+// tries are stopped, else by the route's count of 403s. One with no count,
+// stored before there was any or cleared since by a load, is a first one.
+const holdMs = (record: RouteRecord, stopped: boolean): number =>
+    stopped
+        ? dueAt(record) - record.t
+        : WWW_BLOCKED_WAITS_MS[Math.min(record.blocks || 1, WWW_BLOCKED_WAITS_MS.length) - 1]
+
+// Until when early tries are stopped, and why: undefined while they aren't
+const earlyStop = (tries: EarlyTry[], now: number): { until: number; why: string } | undefined => {
+    const run = tries.slice(-EARLY_TRIES_IN_A_ROW)
+    const last = run[EARLY_TRIES_IN_A_ROW - 1]
+    if (last && now - last.t < DAY_MS && !run.some(({ loaded }) => loaded)) {
+        return { until: last.t + DAY_MS, why: `${EARLY_TRIES_IN_A_ROW} in a row loaded no page` }
+    }
+    const first = tries[tries.length - EARLY_TRIES_A_DAY]
+    if (first && now - first.t < DAY_MS) {
+        return { until: first.t + DAY_MS, why: `${EARLY_TRIES_A_DAY} in 24 hours` }
+    }
+}
 
 // The kinds of page the profile hold applies to: the monitored profile's own
 // pages, where a 403 is about the route. An item's page can be refused for
@@ -391,10 +438,12 @@ const readRouteState = (raw: any, now: number): WwwRouteState => {
             }
             const until = Number((record as any)?.until)
             const blocks = Math.floor(Number((record as any)?.blocks))
+            const due = Number((record as any)?.due)
             routes[route] = {
                 t,
                 ...(until > 0 && { until: Math.min(until, t + WWW_HARD_REFUSAL_MS) }),
                 ...(blocks > 0 && { blocks }),
+                ...(due > 0 && { due: Math.min(due, t + WWW_BLOCKED_RETRY_MS) }),
             }
         }
         const servedT = Number(stored.served?.t)
@@ -417,6 +466,10 @@ const readRouteState = (raw: any, now: number): WwwRouteState => {
     }
     return state
 }
+
+// The early tries stored, without those a clock that ran ahead left in the future
+const readEarlyTries = (raw: any, now: number): EarlyTry[] =>
+    Array.isArray(raw) ? raw.filter(entry => entry?.t > 0 && entry.t <= now && typeof entry.loaded === 'boolean') : []
 
 // Another lookup's saved state merged into this one's, the newest record per
 // route winning, so lookups that overlap don't undo each other's refusals
@@ -533,9 +586,18 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
     const tabUsable = () => contentScriptAlive || injectionUsable
 
     let state: WwwRouteState = {}
+    // The early tries as last read or saved, and this fetcher's own since
+    let savedTries: EarlyTry[] = []
+    const newTries: EarlyTry[] = []
+    const earlyTries = () => [...savedTries, ...newTries]
     try {
-        const stored = (await browser.storage.local.get([WWW_ROUTE_STATE_KEY, ...OLD_ROUTE_STATE_KEYS])) as any
+        const stored = (await browser.storage.local.get([
+            WWW_ROUTE_STATE_KEY,
+            WWW_EARLY_TRIES_KEY,
+            ...OLD_ROUTE_STATE_KEYS,
+        ])) as any
         state = readRouteState(stored[WWW_ROUTE_STATE_KEY], Date.now())
+        savedTries = readEarlyTries(stored[WWW_EARLY_TRIES_KEY], Date.now())
         if (OLD_ROUTE_STATE_KEYS.some(key => stored[key] !== undefined)) {
             await browser.storage.local.remove(OLD_ROUTE_STATE_KEYS)
         }
@@ -559,11 +621,19 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         dirty = false
         try {
             await oneAtATime(WWW_ROUTE_STATE_KEY, async () => {
-                const stored = ((await browser.storage.local.get({ [WWW_ROUTE_STATE_KEY]: null })) as any)[
-                    WWW_ROUTE_STATE_KEY
-                ]
-                mergeRouteState(state, readRouteState(stored, Date.now()))
-                await browser.storage.local.set({ [WWW_ROUTE_STATE_KEY]: state })
+                const stored = (await browser.storage.local.get([WWW_ROUTE_STATE_KEY, WWW_EARLY_TRIES_KEY])) as any
+                mergeRouteState(state, readRouteState(stored[WWW_ROUTE_STATE_KEY], Date.now()))
+                // Another lookup's early tries stay beside this one's
+                const mine = newTries.length
+                const tries = [...readEarlyTries(stored[WWW_EARLY_TRIES_KEY], Date.now()), ...newTries]
+                    .sort((a, b) => a.t - b.t)
+                    .slice(-EARLY_TRIES_IN_A_ROW)
+                await browser.storage.local.set({
+                    [WWW_ROUTE_STATE_KEY]: state,
+                    ...(mine > 0 && { [WWW_EARLY_TRIES_KEY]: tries }),
+                })
+                savedTries = tries
+                newTries.splice(0, mine)
             })
         } catch {
             /* ignored */
@@ -675,7 +745,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         }
     }
 
-    const noteRefusal = (kind: WwwPageKind, route: WwwRoute, err: RouteError) => {
+    const noteRefusal = (kind: WwwPageKind, route: WwwRoute, err: RouteError, early: boolean) => {
         const now = Date.now()
         const own = kindState(kind).routes
         const is403 = err.status === 403
@@ -683,8 +753,19 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             t: now,
             until: now + (is403 ? WWW_HARD_REFUSAL_MS : WWW_SOFT_REFUSAL_MS),
             blocks: (own[route]?.blocks || 0) + (is403 ? 1 : 0),
+            ...(is403 && early && { due: dueAt(own[route]!) }),
         }
         dirty = true
+    }
+    // The log says when early tries stop, and when they go on after that
+    const noteEarlyTry = (loaded: boolean) => {
+        const before = earlyTries()
+        newTries.push({ t: Date.now(), loaded })
+        const stop = earlyStop(earlyTries(), Date.now())
+        if (stop || (before.length && earlyStop(before, before[before.length - 1].t))) {
+            const how = stop ? `stop until ${new Date(stop.until).toISOString()}: ${stop.why}` : 'go on again'
+            dlog('feed', `[reveddit] early tries at www profile pages after a 403 ${how}`)
+        }
     }
     // A served page also ends the kind's login wall: served moves past it. And
     // every route's count of 403s starts over.
@@ -762,11 +843,15 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         // The profile hold (explained above): each route a 403 rested waits out
         // its own time, and is then tried in the next fetch that needs it
         const blocked = new Set([...resting].filter(route => HELD_KINDS.has(kind) && restsAfter403(routes[route])))
-        const held = new Set([...blocked].filter(route => isFresh(routes[route]!.t, holdMs(routes[route]!), now)))
+        const stopped = !!earlyStop(earlyTries(), now)
+        const held = new Set(
+            [...blocked].filter(route => isFresh(routes[route]!.t, holdMs(routes[route]!, stopped), now)),
+        )
         // Resting routes follow the rest, soonest back first. All stay
         // fallbacks, since one may turn out unable to run (a tab route with
         // its tab gone), but of those with no hold, only the first that sends a
-        // request is tried.
+        // request is tried, and the same of those whose hold is over while early
+        // tries are stopped.
         const candidates = [
             ...usable.filter(route => !resting.has(route)),
             ...[...resting].filter(route => !held.has(route)).sort((a, b) => restingUntil(a) - restingUntil(b)),
@@ -805,7 +890,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         }
         let failure: RouteError | null = null
         let unreadable: string | null = null
-        let restingTried = false
+        // Which resting routes were tried: blocked ones (true), others (false)
+        const restingTried = new Set<boolean>()
         // A resting route left untried, so not every route answered
         let untried = false
         const refusedEverywhere = () => !untried && outcomes.length > 0 && outcomes.every(o => o === '403')
@@ -813,10 +899,11 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         const before = { ...routes }
         // What each route asked again after its hold got, to judge the waits by
         const again: string[] = []
-        const noteAgain = (route: WwwRoute, answer: string) => {
+        const noteAgain = (route: WwwRoute, answer: string, early: boolean) => {
             if (blocked.has(route)) {
                 again.push(`${route} ${answer} after ${Math.round((now - before[route]!.t) / 60000)} min`)
             }
+            if (early && answer !== 'network') noteEarlyTry(answer === 'loaded')
         }
         try {
             for (const route of candidates) {
@@ -828,7 +915,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                     break
                 }
                 const oneOfMany = resting.has(route) && !blocked.has(route)
-                if (oneOfMany && restingTried) {
+                if (resting.has(route) && (oneOfMany || stopped) && restingTried.has(blocked.has(route))) {
+                    untried = true
+                    continue
+                }
+                // The try before this one may have been the last, or the day's one
+                const early = blocked.has(route) && Date.now() < dueAt(routes[route]!)
+                if (early && earlyStop(earlyTries(), Date.now())) {
                     untried = true
                     continue
                 }
@@ -851,9 +944,9 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                         noteLoginWall(kind, route, err)
                         throw err
                     }
-                    restingTried ||= oneOfMany
-                    noteRefusal(kind, route, err)
-                    noteAgain(route, describeFailure(err))
+                    if (resting.has(route)) restingTried.add(blocked.has(route))
+                    noteRefusal(kind, route, err, early)
+                    noteAgain(route, describeFailure(err), early)
                     ended(describeFailure(err), oneOfMany)
                     refused.push(`${route} ${describeFailure(err)}`)
                     // A 403 decides what the whole fetch reports
@@ -862,13 +955,13 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                     }
                     continue
                 }
-                restingTried ||= oneOfMany
+                if (resting.has(route)) restingTried.add(blocked.has(route))
                 const verdict = judgePage(html, url, accept)
                 if (verdict === 'challenge' && !once) {
                     return html
                 }
                 if (verdict === 'served') {
-                    noteAgain(route, 'loaded')
+                    noteAgain(route, 'loaded', early)
                     noteServed(kind, route, refused)
                     return html
                 }
@@ -878,8 +971,8 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
                     throw err
                 }
                 const err = new RouteError(`www.reddit.com request refused: ${verdict}`, 'refused')
-                noteRefusal(kind, route, err)
-                noteAgain(route, verdict)
+                noteRefusal(kind, route, err, early)
+                noteAgain(route, verdict, early)
                 ended(verdict, oneOfMany)
                 refused.push(`${route} ${verdict}`)
                 if (verdict === 'unrecognized') {
@@ -929,7 +1022,7 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
             return unreadable
         }
         if (!failure && held.size) {
-            const next = Math.min(...[...held].map(route => routes[route]!.t + holdMs(routes[route]!)))
+            const next = Math.min(...[...held].map(route => routes[route]!.t + holdMs(routes[route]!, stopped)))
             throw new RouteError(
                 `${httpFailure(403).message} (every route that can run got a 403 for ${kind} pages; ` +
                     `next try after ${new Date(next).toISOString()})`,

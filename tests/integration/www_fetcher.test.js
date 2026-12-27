@@ -16,6 +16,8 @@ import {
     WWW_HARD_REFUSAL_MS,
     WWW_SOFT_REFUSAL_MS,
     WWW_BLOCKED_WAITS_MS,
+    WWW_EARLY_TRIES_KEY,
+    EARLY_TRIES_A_DAY,
     _wwwRouteTiming,
     wwwPageKind,
     isSupportedRedditTab,
@@ -483,7 +485,9 @@ describe('getWwwHtmlFetcher routes', () => {
             expect(older).toBeLessThanOrEqual(HALF_HOURS_A_DAY + 3)
         })
 
-        it('of one first page, while the other loads, cost at most twice what half hours do', async () => {
+        // Each load starts the count over and ends a run of early tries, and the
+        // checks fail all the same: without the day's limit it's twice as many
+        it('of one first page, while the other loads, cost little more than half hours alone', async () => {
             let refused = 0
             globalThis.fetch = vi.fn(async url => {
                 if (url === FEED) return res(200, 'PAGE')
@@ -491,7 +495,256 @@ describe('getWwwHtmlFetcher routes', () => {
                 return res(403, 'BLOCK')
             })
             await checks(0, 24 * 60)
-            expect(refused).toBeLessThanOrEqual(2 * HALF_HOURS_A_DAY)
+            expect(refused).toBeLessThanOrEqual(HALF_HOURS_A_DAY + 2 * EARLY_TRIES_A_DAY)
+        })
+
+        // An early try is one half hours alone wouldn't have sent yet. Each
+        // install judges its own, as other people may be refused for longer
+        describe('asked again early', () => {
+            const DAY = 24 * 60
+            const tries = () => __getLocalStorage()[WWW_EARLY_TRIES_KEY] || []
+            // Early tries some minutes from START, none of which loaded a page
+            // but those at these places
+            const given = (minutes, loaded = []) => {
+                __getLocalStorage()[WWW_EARLY_TRIES_KEY] = minutes.map((minute, i) => ({
+                    t: START + minute * MINUTE,
+                    loaded: loaded.includes(i),
+                }))
+            }
+            // n of them, two a day, too few for the day's limit
+            const inARow = (n, lastAt = -60) => Array.from({ length: n }, (_, i) => lastAt - (n - 1 - i) * (DAY / 2))
+            const at = minute => new Date(START + minute * MINUTE).toISOString()
+            // What the log said of them
+            const SAID = '[reveddit] early tries at www profile pages after a 403 '
+            const said = () =>
+                console.log.mock.calls.flatMap(([line]) => (line.startsWith(SAID) ? [line.slice(SAID.length)] : []))
+            beforeEach(() => vi.spyOn(console, 'log').mockImplementation(() => {}))
+
+            // Each block is refused at once, 15 minutes on and 15 more, and
+            // then loads by a route whose half hour is up
+            it('stop after 20 in a row with no page, then come one a day, as one request, until one loads', async () => {
+                const early = []
+                for (let day = 0; day < 12; day++) {
+                    answersByCache(BLOCKED)
+                    expect((await checkAt(day * DAY)).asked).toEqual(EVERY)
+                    // The day's one try on the tenth day loads
+                    if (day === 9) answersByCache({})
+                    early.push((await checkAt(day * DAY + 15)).asked.length)
+                    answersByCache({})
+                    await checks(day * DAY + 30, day * DAY + 33)
+                }
+                // On the tenth day that try and the check's other page
+                expect(early).toEqual([3, 3, 3, 3, 3, 3, 2, 1, 1, 2, 3, 3])
+                expect(said()).toEqual([
+                    `stop until ${at(7 * DAY + 15)}: 20 in a row loaded no page`,
+                    `stop until ${at(8 * DAY + 15)}: 20 in a row loaded no page`,
+                    `stop until ${at(9 * DAY + 15)}: 20 in a row loaded no page`,
+                    'go on again',
+                ])
+                expect(tries()).toHaveLength(20)
+            })
+
+            it('once stopped, leave each route half an hour after every 403, and a read asks one', async () => {
+                given(inARow(19))
+                answersByCache(BLOCKED)
+                expect(await checks(0, 95, [FEED])).toEqual({
+                    0: EVERY,
+                    // The 20th in a row, so the other two wait out their half hour
+                    15: ['no-store'],
+                    30: ['no-cache'],
+                    31: ['reload'],
+                    32: ['no-store'],
+                    60: ['no-cache'],
+                    61: ['reload'],
+                    62: ['no-store'],
+                    90: ['no-cache'],
+                    91: ['reload'],
+                    92: ['no-store'],
+                })
+            })
+
+            it('once stopped, leave the failure saying when the half hour is up', async () => {
+                given(inARow(20))
+                answersByCache(BLOCKED)
+                for (const kind of [FEED, PROFILE_PARTIAL]) {
+                    await checkAt(0, [kind])
+                    expect((await checkAt(20, [kind])).ended).toContain(
+                        `${HELD}${wwwPageKind(kind)} pages; next try after ${at(30)}`,
+                    )
+                }
+            })
+
+            it("don't move the half hour of the 403 before them, by which a route is asked once they stop", async () => {
+                given(inARow(19))
+                answersByCache({ 'no-store': 403 })
+                await checkAt(0)
+                answersByCache(BLOCKED)
+                expect(await checks(5, 37, [FEED])).toEqual({
+                    5: ['no-cache', 'reload'],
+                    15: ['no-store'],
+                    // Not at minute 45, half an hour after that one's 403
+                    30: ['no-store'],
+                    35: ['no-cache'],
+                    36: ['reload'],
+                })
+            })
+
+            it('leave no route waiting longer than half an hour after its 403, whatever storage says', async () => {
+                given(inARow(20))
+                const t = START
+                const record = { t, until: t + WWW_HARD_REFUSAL_MS, blocks: 2, due: t + 5 * 60 * MINUTE }
+                __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+                    profile: { routes: Object.fromEntries(EVERY.map(cache => [`background:${cache}`, record])) },
+                }
+                answersByCache(BLOCKED)
+                expect(Object.keys(await checks(1, 33, [FEED]))).toEqual(['30', '31', '32'])
+            })
+
+            it('go on while one of the last 20 loaded a page', async () => {
+                answersByCache(BLOCKED)
+                // Each one that fails pushes the page's place one back
+                for (const [place, asked] of [
+                    [0, 1],
+                    [1, 2],
+                    [2, 3],
+                    [10, 3],
+                    [19, 3],
+                ]) {
+                    __resetStorage()
+                    given(inARow(20), [place])
+                    await checkAt(0)
+                    expect((await checkAt(15)).asked, String(place)).toEqual(EVERY.slice(0, asked))
+                }
+                // A page before the last 20 says nothing
+                __resetStorage()
+                given(inARow(21), [0])
+                await checkAt(0)
+                expect((await checkAt(15)).asked).toEqual([])
+            })
+
+            it('are never more than 12 in 24 hours, pages loaded or not', async () => {
+                // 11 of them, ten minutes apart, the first a day old at minute 60
+                const minutes = Array.from({ length: 11 }, (_, i) => 60 - DAY + i * 10)
+                given(minutes, [0, 1, 3, 5, 7, 9, 10])
+                answersByCache(BLOCKED)
+                expect(await checks(0, 30, [FEED])).toEqual({ 0: EVERY, 15: ['no-store'] })
+                answersByCache({})
+                expect((await checkAt(30)).ended).toBe('PAGE')
+                answersByCache(BLOCKED)
+                expect(await checks(40, 70, [FEED])).toEqual({
+                    40: ['no-cache', 'reload'],
+                    41: ['no-store'],
+                    // 15 minutes were up at minute 55, but the day only now has
+                    // room for one
+                    60: ['no-cache'],
+                })
+                expect(said()).toEqual([`stop until ${at(60)}: 12 in 24 hours`, `stop until ${at(70)}: 12 in 24 hours`])
+            })
+
+            it.each([
+                ['a captcha', CAPTCHA, true],
+                ['a page the caller can’t read', 'ODD', true],
+                ['a 403', 403, true],
+                ['a network error', new TypeError('Failed to fetch'), false],
+            ])('that get %s: whether it counts as one with no page', async (_, answer, counts) => {
+                given(inARow(19))
+                answersByCache(BLOCKED)
+                await checkAt(0)
+                answersByCache({ 'no-store': answer, 'no-cache': 403, reload: 403 })
+                vi.setSystemTime(START + 15 * MINUTE)
+                await (await getWwwHtmlFetcher()).fetchHtml(FEED, html => html === 'PAGE').catch(() => {})
+                // The 20th in a row stops them, so what's asked after it wasn't
+                // the 20th
+                expect(cachesTried()).toEqual(counts ? ['no-store'] : ['no-store', 'no-cache'])
+                expect(tries()).toHaveLength(20)
+            })
+
+            it.each([
+                ['a 429', 429],
+                ['a 404', 404],
+                ['a challenge', challenge],
+            ])("that get %s, which says nothing about the route, aren't kept", async (_, answer) => {
+                answersByCache(BLOCKED)
+                await checkAt(0)
+                answersByCache({ 'no-store': answer })
+                expect((await checkAt(15, [FEED])).asked).toEqual(['no-store'])
+                expect(__getLocalStorage()).not.toHaveProperty(WWW_EARLY_TRIES_KEY)
+            })
+
+            it("are none of the tries once a route's half hour is up, as after its second 15 minutes", async () => {
+                answersByCache(BLOCKED)
+                await checks(0, 100)
+                expect(tries()).toEqual(EVERY.map(() => ({ t: START + 15 * MINUTE, loaded: false })))
+            })
+
+            it('count for the older pages and the first pages together, and stop for both', async () => {
+                given(inARow(19))
+                globalThis.fetch = vi.fn(async url => (url === FEED ? res(200, 'PAGE') : res(403, 'BLOCK')))
+                await checkAt(0, [FEED, PROFILE_PARTIAL])
+                expect(await checks(1, 33, [PROFILE_PARTIAL])).toEqual({
+                    15: ['no-store'],
+                    30: ['no-cache'],
+                    31: ['reload'],
+                    32: ['no-store'],
+                })
+                answersByCache(BLOCKED)
+                expect(await checks(33, 66, [FEED])).toEqual({
+                    33: EVERY,
+                    63: ['no-store'],
+                    64: ['no-cache'],
+                    65: ['reload'],
+                })
+            })
+
+            it('are each kept once, whatever else their check saves', async () => {
+                answersByCache(BLOCKED)
+                await checkAt(0)
+                globalThis.fetch = vi.fn(async url => (url === FEED ? res(200, 'PAGE') : res(403, 'BLOCK')))
+                // The comments load early. The same route is refused the posts,
+                // and then the other two are, early
+                expect((await checkAt(15)).asked).toEqual(['no-store', 'no-store', 'no-cache', 'reload'])
+                expect(tries().map(({ loaded }) => loaded)).toEqual([true, false, false])
+            })
+
+            it('are kept by time from two lookups at once, without any a fast clock left in the future', async () => {
+                answersByCache(BLOCKED)
+                await checkAt(0)
+                given([-60, 60])
+                vi.setSystemTime(START + 15 * MINUTE)
+                const [slow, quick] = [await getWwwHtmlFetcher(), await getWwwHtmlFetcher()]
+                // The slow one's second answer comes after the quick one is done
+                let answer
+                const second = new Promise(resolve => (answer = resolve))
+                globalThis.fetch.mockClear()
+                globalThis.fetch.mockResolvedValueOnce(res(403, 'BLOCK')).mockReturnValueOnce(second)
+                const read = slow.fetchHtml(FEED).catch(() => {})
+                while (globalThis.fetch.mock.calls.length < 2) await new Promise(resolve => setTimeout(resolve))
+                vi.setSystemTime(START + 16 * MINUTE)
+                await quick.fetchHtml(FEED).catch(() => {})
+                vi.setSystemTime(START + 17 * MINUTE)
+                answer(res(403, 'BLOCK'))
+                await read
+                expect(tries().map(({ t }) => (t - START) / MINUTE)).toEqual([-60, 15, 16, 16, 16, 17, 17])
+            })
+
+            it('go on when the kept ones make no sense, or were kept by a clock that ran ahead', async () => {
+                answersByCache(BLOCKED)
+                const t = START - 60 * MINUTE
+                for (const kept of [
+                    'x',
+                    { length: 20 },
+                    Array(20).fill(null),
+                    Array(20).fill({ t: 'x', loaded: false }),
+                    Array(20).fill({ t }),
+                    Array(20).fill({ t: START + DAY * MINUTE, loaded: false }),
+                ]) {
+                    __resetStorage()
+                    __getLocalStorage()[WWW_EARLY_TRIES_KEY] = kept
+                    await checkAt(0)
+                    expect((await checkAt(15)).asked, JSON.stringify(kept).slice(0, 60)).toEqual(EVERY)
+                    expect(tries()).toHaveLength(3)
+                }
+            })
         })
     })
 

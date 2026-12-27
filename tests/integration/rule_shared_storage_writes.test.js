@@ -75,7 +75,12 @@ import {
     recoverViewerConnect,
 } from '../../src/src/viewer'
 import { storeRedditCookies } from '../../src/src/reddit-cookies'
-import { getWwwHtmlFetcher, WWW_ROUTE_STATE_KEY } from '../../src/src/www-fetcher'
+import {
+    getWwwHtmlFetcher,
+    WWW_ROUTE_STATE_KEY,
+    WWW_EARLY_TRIES_KEY,
+    WWW_HARD_REFUSAL_MS,
+} from '../../src/src/www-fetcher'
 import { PUBLIC_COOKIES_KEY } from '../../src/src/public-cookies'
 import {
     GOOD,
@@ -589,6 +594,34 @@ const overlaps = [
             expect(state.archive?.served?.route).toBeDefined()
         },
     },
+    // ... and the early tries, saved in the same turn. Each lookup makes one, by
+    // the route whose 403 is 20 minutes old, while the others wait
+    {
+        name: 'the early tries keep those of two lookups that save at once',
+        setup: async context => {
+            const after403 = ago => ({ t: Date.now() - ago, until: Date.now() - ago + WWW_HARD_REFUSAL_MS })
+            __getLocalStorage()[WWW_ROUTE_STATE_KEY] = {
+                profile: {
+                    routes: {
+                        'background:reload': after403(20 * 60 * 1000),
+                        'background:no-cache': after403(0),
+                        'background:default': after403(0),
+                    },
+                },
+            }
+            vi.stubGlobal('fetch', async () => blockPage())
+            context.lookup = await getWwwHtmlFetcher()
+            context.other = await getWwwHtmlFetcher()
+        },
+        keys: WWW_EARLY_TRIES_KEY,
+        first: context => context.lookup.fetchHtml('https://www.reddit.com/user/alice/comments/').catch(() => {}),
+        second: context => context.other.fetchHtml('https://www.reddit.com/user/alice/comments/').catch(() => {}),
+        expect: () =>
+            expect(__getLocalStorage()[WWW_EARLY_TRIES_KEY]).toEqual([
+                { t: expect.any(Number), loaded: false },
+                { t: expect.any(Number), loaded: false },
+            ]),
+    },
 
     // The own list's refused checks in a row and the remembered list
     // (own-pages.ts): monitoring's check, which overlaps the next one when it
@@ -870,12 +903,12 @@ describe('the same two writes one after the other', () => {
     })
 })
 
-// What only the background's checks keep: the www route memory, the page
-// verdicts, the failure streaks, the profile control, the profile's older
-// pages, the second account's verdicts and its sign-in, and the cookie
-// snapshot. One check runs at a time (rule_check_cycles), so each is written
-// in sequence, except the www route memory, which a clicked check's fetcher
-// saves too, one save at a time (the row above). The logged-out reads'
+// What only the background's checks keep: the www route memory, its early
+// tries, the page verdicts, the failure streaks, the profile control, the
+// profile's older pages, the second account's verdicts and its sign-in, and
+// the cookie snapshot. One check runs at a time (rule_check_cycles), so each is
+// written in sequence, except the www route memory, which a clicked check's
+// fetcher saves too, one save at a time (the row above). The logged-out reads'
 // cookies are the background's alone too: it holds them in memory and saves
 // them, and a page only reads their marker (public-cookies.ts). So are what
 // monitoring's login check last found and the personal archive's check rests
@@ -895,6 +928,7 @@ const BACKGROUND_ONLY = [
     CHECK_REST_LOGIN_KEY,
     CHECK_GATED_KEY,
     WWW_ROUTE_STATE_KEY,
+    WWW_EARLY_TRIES_KEY,
     PUBLIC_COOKIES_KEY,
     'www_post_page_verdicts',
     'www_absent_item_verdicts',
