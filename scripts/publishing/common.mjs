@@ -162,6 +162,14 @@ export function assertPictures() {
     if (problems.length) stop(problems.join('\n'), "They're named in shared.json (listingPictures).", "a listing picture the stores won't take")
 }
 
+// The link to put in this store's listing as its video, '' for none: shared.json's
+// (listingVideo) goes in with the one version it names, until the store has that one
+export function listingVideo(store) {
+    const { version, url } = SETTINGS.listingVideo || {}
+    const status = readPublishStatus()
+    return version === status.version && !status.published[store] ? url : ''
+}
+
 // EDGE_API_KEY_EXPIRY, when it's set, warns two weeks ahead and stops once it's passed
 function checkEdgeKeyExpiry() {
     const expiry = process.env.EDGE_API_KEY_EXPIRY

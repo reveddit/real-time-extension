@@ -1,14 +1,14 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
-// The step between a store's upload and its submit: the listing's description and
-// pictures, and the privacy answers, which Chrome's and Edge's APIs can't set. The
+// The step between a store's upload and its submit: the listing's description, video
+// and pictures, and the privacy answers, which Chrome's and Edge's APIs can't set. The
 // publishing Chrome puts them in and checks the store kept them. When it can't, this
 // waits while you do, or, with nobody at a terminal, stops before the submit.
 import fs from 'fs'
 import path from 'path'
 import {
     DESCRIPTION, ROOT, SETTINGS, c, copyToClipboard, descriptionChangedSince, getManifest, isInteractive, listingPictures,
-    logPublishEvent, openUrl, prompt, readDescription, reportReview, requireEnv, stop, wouldStop,
+    listingVideo, logPublishEvent, openUrl, prompt, readDescription, reportReview, requireEnv, stop, wouldStop,
 } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 import { ChromeNotStarted, hasProfile, openForSignIn, openPublishingChrome } from './publishing-chrome.mjs'
@@ -40,7 +40,7 @@ function readPrivacyAnswers() {
 
 // What a store's forms should hold, from the files
 export const answersFor = store =>
-    formAnswers(store, { description: readDescription() || '', answers: readPrivacyAnswers(), versionLine: SETTINGS.versionLine })
+    formAnswers(store, { description: readDescription() || '', video: listingVideo(store), answers: readPrivacyAnswers(), versionLine: SETTINGS.versionLine })
 
 // Stop unless the files have what these stores' forms take: an answer to all they ask
 // about this manifest, and a description that fits
@@ -238,7 +238,11 @@ export async function setListing({ store, commit, url, explain, save, enter }) {
         if (!isInteractive()) stop(`${error.message} Nothing was submitted.`, hintFor(error), `the store's forms weren't filled in: ${error.message}`)
         console.log(c.yellow(`⚠ ${error.message}`))
     }
-    if (!hasText) for (const line of explain) console.log(line)
+    if (!hasText) {
+        const video = listingVideo(store)
+        for (const line of explain) console.log(line)
+        if (video) console.log(`Put this in there too, as the listing's video: ${video}`)
+    }
     const pictures = listingPictures(store).flatMap(({ name, files }) => files.map(({ file }) => `  - ${name}: ${file}`))
     if (pictures.length) console.log(['Put these pictures in there too, where it has others:', ...pictures].join('\n'))
     await pauseForListing({ store, commit, url, save, hasText, enter: hasText ? 'Press ENTER once the pictures are saved > ' : enter })

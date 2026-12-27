@@ -47,6 +47,9 @@ export const GIT_ENV = {
     GIT_ALLOW_PROTOCOL: 'file',
 }
 
+// The box in each store's listing for a video's address
+export const VIDEO_BOX = { chrome: 'Global promo video', edge: 'YouTube video URL' }
+
 // The settings under test: this repo's own, or each case the shared source lists
 export const CASES = process.env.PUBLISH_TEST_CASES
     ? JSON.parse(fs.readFileSync(process.env.PUBLISH_TEST_CASES, 'utf8'))
@@ -219,9 +222,10 @@ if (!args.includes('--remote-debugging-pipe')) {
             if (!opened || mode('blank')) return seen
             if (isOverview()) return { ...seen, submissions: mode('no-cards') ? [] : cards() }
             const privacy = at.pathname.endsWith('/privacy')
-            const names = Object.keys(forms[store]).filter(name => (name === 'Description') !== privacy)
+            // The listing has a box for a video too, empty until one is saved
+            const names = privacy ? Object.keys(forms[store]).filter(name => !['Description', options.line].includes(name)) : ['Description', options.line]
             const asked = privacy && mode('asks') ? [{ name: 'Describe the other user data', value: '', open: true }] : []
-            return { ...seen, boxes: [...names.map(name => ({ name, value: typed[name] ?? forms[store][name], open: !mode('locked') })), ...asked] }
+            return { ...seen, boxes: [...names.map(name => ({ name, value: typed[name] ?? forms[store][name] ?? '', open: !mode('locked') })), ...asked] }
         },
         fill({ name, text }) {
             typed[name] = text
@@ -649,7 +653,10 @@ export function publishCase(kase) {
     const privacy = (reason = 'It keeps settings.') =>
         `The stores' questions, answered.\n\nSINGLE PURPOSE\n\nTesting.\n\n\nHOST PERMISSIONS\n\nIt reads example.com.\n\n\nSTORAGE\n\n${reason}\n`
     // What the fake Chrome's forms hold for a store
-    const forms = store => JSON.parse(fs.readFileSync(path.join(tmp, 'forms.json'), 'utf8'))[store]
+    const allForms = () => JSON.parse(fs.readFileSync(path.join(tmp, 'forms.json'), 'utf8'))
+    const forms = store => allForms()[store]
+    // Puts text in one of a store's boxes, as you would in its dashboard
+    const setForm = (store, box, text) => fs.writeFileSync(path.join(tmp, 'forms.json'), JSON.stringify({ ...allForms(), [store]: { ...forms(store), [box]: text } }))
     // The pictures a store's listing shows, by their MD5: { kind: [md5] }. `setShown` has it
     // show others, each { name, bytes }.
     const shownFile = () => path.join(tmp, 'pictures', 'shown.json')
@@ -861,7 +868,7 @@ export function publishCase(kase) {
 
     return {
         settings, stores, listing, checks, BUILD, sourceZip, FAIL, ORIGIN,
-        write, read, exists, gitIn, git, commitAll, description, setVersion, privacy, forms, shown, setShown, status, published, events, built, ran,
+        write, read, exists, gitIn, git, commitAll, description, setVersion, privacy, forms, setForm, shown, setShown, status, published, events, built, ran,
         submitted, sorted, outsideFiles, run, runInTerminal,
     }
 }

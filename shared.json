@@ -16,6 +16,7 @@
           "graphics/shot-4-history.png", "graphics/shot-5-options.png"
         ]
       },
+      "listingVideo": { "version": "0.0.6.7", "url": "https://www.youtube.com/watch?v=61wnvVU5F6Q" },
       "checks": [
         { "script": "preflight", "label": "Preflight" },
         { "script": "test:signin:chrome", "label": "The real sign-in test", "skipFlag": "--skip-signin" }

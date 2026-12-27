@@ -74,6 +74,9 @@ export const PICTURES = {
 }
 const MOST_SCREENSHOTS = 5 // Chrome's limit, the lowest
 
+// The one way to write a video's address that Chrome's and Edge's listings both take
+const VIDEO_LINK = /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/
+
 const isText = v => typeof v === 'string' && v.length > 0
 const isTextList = v => Array.isArray(v) && v.every(isText)
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -105,6 +108,12 @@ const RULES = {
         )
             ? ''
             : `listingPictures must map some of icon, logo, smallTile and largeTile to a file, and screenshots to a list of 1 to ${MOST_SCREENSHOTS}`,
+    // The YouTube video for Chrome's and Edge's listings, and the one version it goes in
+    // with. Once a store has that version, its listing's video is left as the store has it.
+    listingVideo: v =>
+        v && Object.keys(v).sort().join() === 'url,version' && isText(v.version) && /^\d+(\.\d+)*$/.test(v.version) && VIDEO_LINK.test(v.url)
+            ? ''
+            : 'listingVideo must be { version, url }, with the version it goes in with and a link like https://www.youtube.com/watch?v=1234567890A',
     // The yarn script that makes each store's production build
     build: v =>
         v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([s, script]) => STORES.includes(s) && isText(script))
@@ -166,6 +175,7 @@ export function withDefaults(s) {
         notesGlobal: '',
         privacyFile: '',
         listingPictures: {},
+        listingVideo: null,
         checks: [{ script: 'preflight' }],
         clearEnv: [],
         sourceZip: 'source.zip',

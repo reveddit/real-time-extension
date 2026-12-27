@@ -1,7 +1,7 @@
 // Synced from the shared source (see shared.json): change it there, not here.
 //
 // The forms no store API can set, in Chrome's and Edge's dashboards: the listing's
-// description and pictures, and the privacy answers. This puts the files' text and
+// description, video and pictures, and the privacy answers. This puts the files' text and
 // pictures in, saves them as a draft, then opens every form again and compares it with
 // the files, since a save can put back what another open page of the same item still
 // holds. Edge's dashboard is also the only place that tells of a review there, and
@@ -40,6 +40,8 @@ const DASHBOARDS = {
             description: { page: 'listing', save: 'Save draft', saved: 'Item saved' },
             privacy: { page: 'privacy', save: 'Save draft', saved: 'Item saved' },
         },
+        // The box in the listing for a video's address
+        video: 'Global promo video',
         // For each of the listing's pictures (settings.mjs), the button that removes it and
         // the one that asks for a file. Only its place tells the boxes for the last three
         // apart. A removal is asked about first, and each change is in the draft at once,
@@ -71,6 +73,7 @@ const DASHBOARDS = {
             description: { page: 'listings', open: '^Edit .+ language details page$', save: 'Save draft', saved: 'Draft saved successfully' },
             privacy: { page: 'privacy', save: 'Save & Continue', saved: 'Draft saved successfully' },
         },
+        video: 'YouTube video URL',
         // A removal is asked about first, and each change is in the draft at once
         pictures: Object.fromEntries(
             Object.entries({ logo: 'app-logos', smallTile: 'promo-tiles[size=Small]', largeTile: 'promo-tiles[size=Large]', screenshots: 'screenshots' }).map(
@@ -156,13 +159,17 @@ export function descriptionWithin(description, longest, versionLine) {
     return cuts.findLast(cut => cut.length <= longest) || ''
 }
 
-// Each form's answers for a store: [{ box, text }]
-export function formAnswers(store, { description, answers, versionLine }) {
-    const longest = DASHBOARDS[store].longestDescription
+// Each form's answers for a store: [{ box, text }]. Without a `video` to put in, the
+// listing's own is left alone.
+export function formAnswers(store, { description, video, answers, versionLine }) {
+    const { longestDescription: longest, video: videoBox } = DASHBOARDS[store]
     if (!clean(description)) throw new FormProblem('There is no description to put in the listing.')
     const text = descriptionWithin(clean(description), longest, versionLine)
     if (!text) throw new FormProblem(`The description is too long for ${dashboardName(store)}, which takes ${longest} characters, even with the newest version alone.`)
-    return { description: [{ box: FIRST_BOX.description, text }], ...(answers.length && { privacy: answers }) }
+    return {
+        description: [{ box: FIRST_BOX.description, text }, ...(video ? [{ box: videoBox, text: video }] : [])],
+        ...(answers.length && { privacy: answers }),
+    }
 }
 
 // --- Inside a store's page ---
@@ -170,7 +177,7 @@ export function formAnswers(store, { description, answers, versionLine }) {
 // Runs in the page, which gets only this function's text, so it uses nothing from
 // outside itself. Edge keeps its boxes and buttons in shadow roots, which a plain
 // querySelectorAll doesn't look into.
-export function inPage(job, { name, pattern, within, nth, last, asked, text, kinds } = {}) {
+export function inPage(job, { name, pattern, within, nth, last, asked, text, kinds, line } = {}) {
     const inside = root => [...root.querySelectorAll('*')].flatMap(e => (e.shadowRoot ? [e, ...inside(e.shadowRoot)] : [e]))
     const all = inside(document)
     const shown = e => e.getClientRects().length > 0
@@ -182,7 +189,9 @@ export function inPage(job, { name, pattern, within, nth, last, asked, text, kin
         const label = attribute(box, 'aria-label') || attribute(box, 'label') || firstLine(box.closest('label')) || firstLine(box.labels?.[0])
         return label.replace(/\s*\*$/, '') // the star of a required one
     }
-    const boxes = all.filter(e => e.tagName === 'TEXTAREA' && shown(e))
+    // Of the boxes for a single line, only the one of that name: the others aren't filled in
+    const isLine = e => e.matches('input[type=text], input[type=url]') && nameOf(e) === line
+    const boxes = all.filter(e => (e.tagName === 'TEXTAREA' || isLine(e)) && shown(e))
     const isOn = e => e.checked ?? e.getAttribute('aria-checked') === 'true'
     const isButton = e => e.matches('button, [role=button]') || /-button$/i.test(e.tagName)
     const buttons = all.filter(e => isButton(e) && shown(e))
@@ -223,9 +232,12 @@ export function inPage(job, { name, pattern, within, nth, last, asked, text, kin
         if (!box) return false
         box.focus()
         // Past the page's own setter, then the events that tell the page of the change
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, text)
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value').set.call(box, text)
         for (const type of ['input', 'change']) box.dispatchEvent(new Event(type, { bubbles: true, composed: true }))
         box.blur()
+        // Partner Center takes in a single line as you leave its box, which a page in a
+        // window behind others isn't told of
+        if (isLine(box)) for (const type of ['blur', 'focusout']) box.dispatchEvent(new FocusEvent(type, { bubbles: type === 'focusout', composed: true }))
         return true
     }
     if (job === 'pictures') {
@@ -260,7 +272,7 @@ export function inPage(job, { name, pattern, within, nth, last, asked, text, kin
 // A store's dashboard in the publishing Chrome's page. `ids` name the item
 // ({ publisher, item }), and `origin` is for the tests.
 export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origin) {
-    const { name, overview, cancel, tries, patience, url, forms, pictures, savesPictures, confirm, shows } = DASHBOARDS[store]
+    const { name, overview, cancel, tries, patience, url, forms, video, pictures, savesPictures, confirm, shows } = DASHBOARDS[store]
     const wrongAccount = `The account signed in to ${name} can't open this extension.`
     let account = null
     // What the page answers, null while it's between two addresses
@@ -269,7 +281,7 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
             if (page.closed()) throw error
             return null
         })
-    const look = () => ask('read')
+    const look = () => ask('read', { line: video })
 
     const press = async (button, form) => {
         const answer = await page.run(inPage, 'press', button)
@@ -543,7 +555,7 @@ export function openDashboard(page, store, ids, origin = DASHBOARDS[store].origi
                 if (!before[what].different.length) continue
                 const { different } = await check(what)
                 for (const { name: box, text } of different) {
-                    if (!(await page.run(inPage, 'fill', { name: box, text }))) throw new FormProblem(`${name}'s ${FORM_NAMES[what]} changed while it was being filled in, so it wasn't saved.`)
+                    if (!(await page.run(inPage, 'fill', { name: box, text, line: video }))) throw new FormProblem(`${name}'s ${FORM_NAMES[what]} changed while it was being filled in, so it wasn't saved.`)
                 }
                 await save(what)
                 changed.push(...different.map(b => b.name))

@@ -7,15 +7,15 @@
     "publish": {
       "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
       "scripts/lib/env.mjs": "90209d4390712182fda7c61f34fc6421f5b8fb95e5f6708260c9e07ae8548d64",
-      "scripts/publishing/__tests__/publish-forms.test.mjs": "03d8012e0c027702940354eed9723f1ce8cdce670a83bb1893920fa974833c02",
-      "scripts/publishing/__tests__/publish-harness.mjs": "c79aaecc61cf098e74df8d151a310d5d2e01845c3c3ea9961b1eb433cdc0cd93",
+      "scripts/publishing/__tests__/publish-forms.test.mjs": "fdedacdc7c4902cf2321a822c0862920d060335eb9cc49d786b22c2404bc4a2f",
+      "scripts/publishing/__tests__/publish-harness.mjs": "8f24f91ba62b2fa7ef3f5621ef8f729130808bdeda6c686203e2f807e6634d7b",
       "scripts/publishing/__tests__/publish-pictures.test.mjs": "c015108e0c1024636433a8a0fbc5a212a4af4397385c650ac063e7cbfdfd3b3a",
       "scripts/publishing/__tests__/publish-release.test.mjs": "2931d0922fe6b79b715b779afaf79daec07d04c9edf5204f0b91cb5f421825e8",
       "scripts/publishing/__tests__/publish-reviews.test.mjs": "8e476a0904bace1568e96a60129f4b565406c3e51747a120c55c753ace9d779b",
       "scripts/publishing/__tests__/publish.test.mjs": "3c7ca533fe214d1a807d4ea15740c4b0782aff93eb08250943b591e565c78307",
       "scripts/publishing/chrome-api.mjs": "f960f7096a2ab1568d95ab4e8567e68c570f3077c96d7bfc70807ffc00dedba3",
-      "scripts/publishing/common.mjs": "0587cf9371a31fd6f71ffc45ff73a16a86501ee4c3056290d2d6007f0725a1e5",
-      "scripts/publishing/listing.mjs": "b246dc51b1a724fb644e49fae18675355d6666f49f854cb6a0361a06fdb0ccea",
+      "scripts/publishing/common.mjs": "a7cf7c4674d2d10e288b6e9b346952c61cf0dbf93bf955e034f824ed9ac2225d",
+      "scripts/publishing/listing.mjs": "2efa6df3205275d30915e1ab61b6e65e530dc11540ef4234bc93f35f8cf39d63",
       "scripts/publishing/pictures.mjs": "e3d30c8668321c21d869a9c8e2a93b4766fedaa2fc9983de88ed88baf6c07d6e",
       "scripts/publishing/publish-all.mjs": "75c82ba31f56fc80c6ca52adc81a05cdd3d8766c71a91fdebde8820ebf8f078d",
       "scripts/publishing/publish-chrome.mjs": "abd8ccc15b3ba1c5446d61099152c68d5a13e0db5226b012f2963fcfcc0d5668",
@@ -27,8 +27,8 @@
       "scripts/publishing/publishing-chrome.mjs": "1aea2c204c3fefa28f55d8b06068f4e09d421421ad3111023aab31a206bc22c1",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
       "scripts/publishing/reviews.mjs": "314e9b106a5ded8c4f3603356ad0b2581f81e9313ab3f1825b65e775c72499aa",
-      "scripts/publishing/settings.mjs": "fbe5dd6528e5b518a30705f948b7d5111259fbfbd8952ada866bcabe7ef31305",
-      "scripts/publishing/store-forms.mjs": "33f8760e5b703897fae4797f17ad63e5e4205c15a25f773c6f8c4bde967760b4"
+      "scripts/publishing/settings.mjs": "493fdd105cc76b81f4e2ffa7e57155f4f309e3c61419c8be3c1ee900c937cd51",
+      "scripts/publishing/store-forms.mjs": "bff74244e720d4d336d71fb5f724d0de5ace1c1dbda5dae40446b0d3f27c73de"
     },
     "reddit-ids": {
       "scripts/reddit-ids.test.mjs": "381fabad8ef389814a808674063dcbac9889714e69938295bc1ccf066fdf7157",

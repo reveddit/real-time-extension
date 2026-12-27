@@ -7,8 +7,9 @@
 import { describe, it, expect } from 'vitest'
 import fs from 'fs'
 import path from 'path'
+import { settingsProblems } from '../settings.mjs'
 import { descriptionWithin, formAnswers, privacyAnswers, privacyProblems } from '../store-forms.mjs'
-import { CASES, ROOT, SLOW, publishCase, repo, tmp } from './publish-harness.mjs'
+import { CASES, ROOT, SLOW, VERSION, VIDEO_BOX, publishCase, repo, tmp } from './publish-harness.mjs'
 
 describe("what the stores' forms should hold", () => {
     const FILE = 'About this file.\n\nNOT A HEADING, as it goes on\n\nSINGLE PURPOSE\n\nOne thing.\n\n\nHOST PERMISSIONS\n\nWhy.\n\nMORE WHY\nin the same answer.\n\n\nDECLARATIVENETREQUEST\n\nRules.\n'
@@ -61,7 +62,8 @@ describe("what the stores' forms should hold", () => {
     })
 })
 
-describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 'firefox')))("the stores' forms with $name", kase => {
+const LISTED = CASES.filter(kase => kase.settings.stores.some(store => store !== 'firefox'))
+describe.each(LISTED)("the stores' forms with $name", kase => {
     const {
         settings, stores, listing, write, read, commitAll, setVersion, privacy, forms, published, events, submitted, sorted, run, runInTerminal,
     } = publishCase(kase)
@@ -413,5 +415,80 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
             if (settings.privacyFile) expect(privacyProblems(answers, JSON.parse(file('src/manifest.json')), settings.privacyFile)).toEqual([])
             for (const store of listing) formAnswers(store, { description: file('STORE_DESCRIPTION.txt'), answers, versionLine: settings.versionLine })
         })
+    })
+})
+
+const LINK = 'https://www.youtube.com/watch?v=1234567890A'
+
+it("the listing's video is a link both stores take, with the version it goes in with", () => {
+    const problemsOf = listingVideo =>
+        settingsProblems({ stores: ['chrome'], showsReleaseNotes: true, versionLine: 'version', githubRelease: 'owner/name', notBuildInputs: [], listingVideo })
+    expect(problemsOf({ version: '1.2.3', url: LINK })).toEqual([])
+    const urls = ['https://youtu.be/1234567890A', `${LINK}&t=10s`, LINK.replace('https', 'http'), LINK.slice(0, -1), 'demo.mp4']
+    for (const wrong of [null, LINK, [], {}, { url: LINK }, { version: '1.2.3' }, { version: 1.2, url: LINK }, { version: 'next', url: LINK }, { version: '1.2.3', url: LINK, store: 'chrome' }, ...urls.map(url => ({ version: '1.2.3', url }))]) {
+        expect(problemsOf(wrong), JSON.stringify(wrong)).toEqual([expect.stringMatching(/^listingVideo must be/)])
+    }
+})
+
+// Each case with a video that goes in with the version under test
+const withVideo = kase => ({ ...kase, settings: { ...kase.settings, listingVideo: { version: VERSION, url: LINK } } })
+
+describe.each(LISTED.map(withVideo))("the listings' video with $name", kase => {
+    const { listing, commitAll, setVersion, forms, setForm, events, submitted, run, runInTerminal } = publishCase(kase)
+    const nextVersion = () => {
+        setVersion('1.2.4')
+        commitAll('the next version')
+    }
+
+    it.each(listing)('goes in with the version the setting names, and never again (%s)', SLOW, store => {
+        const box = VIDEO_BOX[store]
+        const first = run(`publish-${store}.mjs`)
+        expect(first.code, first.out).toBe(0)
+        expect(forms(store)[box]).toBe(LINK)
+        expect(first.out).toContain(`Filled in and saved: Description, ${box}`)
+        expect(events().find(e => e.event === 'forms saved').forms).toContain(box)
+
+        // Then the store's own stays, whether you changed it or took it out
+        for (const yours of ['https://www.youtube.com/watch?v=A0987654321', '']) {
+            setForm(store, box, yours)
+            expect(run('publish-forms.mjs', {}, [store]).out).toContain('its forms are as in the files')
+            for (const again of [run('publish-forms.mjs', {}, ['--save', store]), run(`publish-${store}.mjs`)]) expect(again.code, again.out).toBe(0)
+            expect(forms(store)[box]).toBe(yours)
+        }
+        // The other store hasn't got this version yet
+        for (const other of listing.filter(s => s !== store)) expect(run('publish-forms.mjs', {}, [other]).out).toContain(VIDEO_BOX[other])
+
+        nextVersion()
+        const next = run(`publish-${store}.mjs`)
+        expect(next.code, next.out).toBe(0)
+        expect(forms(store).Description).toContain('1.2.4')
+        expect(forms(store)[box]).toBe('')
+        for (const other of listing) expect(run('publish-forms.mjs', {}, [other]).out).not.toContain(VIDEO_BOX[other])
+    })
+
+    it.each(listing)("stops before submitting when the store doesn't keep it (%s)", SLOW, store => {
+        const r = run(`publish-${store}.mjs`, { FAKE_DASHBOARD: 'forgets' })
+        expect(r.code).toBe(1)
+        expect(r.out).toContain(`didn't keep what was saved: Description, ${VIDEO_BOX[store]}`)
+        expect(submitted(r.calls)).toBe(false)
+        // It's still to go in, then
+        expect(run(`publish-${store}.mjs`).code).toBe(0)
+        expect(forms(store)[VIDEO_BOX[store]]).toBe(LINK)
+    })
+
+    it.each(listing)('is named in a dry run, and when you paste the forms yourself (%s)', SLOW, async store => {
+        const dry = run(`publish-${store}.mjs`, {}, ['--dry-run'])
+        expect(dry.code, dry.out).toBe(0)
+        expect(dry.out).toContain(`these differ from the files: Description, ${VIDEO_BOX[store]}`)
+        expect(forms(store)[VIDEO_BOX[store]]).toBeUndefined()
+
+        const byHand = () => runInTerminal(`publish-${store}.mjs`, { PUBLISH_CHROME_PROFILE: path.join(tmp, 'none') })
+        const there = await byHand()
+        expect(there.code, there.out).toBe(0)
+        expect(there.out).toContain(`as the listing's video: ${LINK}\n`)
+        nextVersion()
+        const next = await byHand()
+        expect(next.code, next.out).toBe(0)
+        expect(next.out).not.toContain(LINK)
     })
 })
