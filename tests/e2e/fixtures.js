@@ -24,10 +24,14 @@ export const test = base.extend({
                 `--load-extension=${extensionPath}`,
                 '--no-first-run',
                 '--disable-gpu',
+                // Nothing reaches a live site: no host's name resolves, this Mac's included
+                '--host-resolver-rules=MAP * ~NOTFOUND',
             ],
         })
-        // Nothing reaches a live site: what a test doesn't answer itself gets a 404,
-        // from the extension's pages and its worker alike. Routes added later win.
+        // What a test doesn't answer itself gets a 404, from the extension's pages and its
+        // worker alike. Routes added later win. They miss the first request of a tab opened
+        // by the extension or by a click with a key held, so that tab shows an error page:
+        // tabAddresses has the address it was opened at.
         await context.route(/^https?:\/\//, r => r.fulfill({ status: 404, body: '' }))
         await use(context)
         await context.close()
@@ -42,6 +46,15 @@ export const test = base.extend({
     ],
     extensionId: async ({ worker }, use) => {
         await use(worker.url().split('/')[2])
+    },
+    // The address of every tab, one whose page didn't load too, where page.url() has
+    // the error page's. The extension sees those of Reddit, reveddit.com and its own pages.
+    tabAddresses: async ({ worker }, use) => {
+        await use(() =>
+            worker.evaluate(() =>
+                chrome.tabs.query({}).then(tabs => tabs.map(({ pendingUrl, url }) => pendingUrl || url)),
+            ),
+        )
     },
     // A new tab on one of the extension's own pages, e.g. openPage('options.html#second-account')
     openPage: async ({ context, extensionId }, use) => {

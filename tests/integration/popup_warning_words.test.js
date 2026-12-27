@@ -9,7 +9,13 @@ import { describe, it, expect } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { ErrorNotice, OlderPagesNotice, OwnPagesNotice, WARNING_STATUSES } from '../../src/src/popup-notices'
+import {
+    ErrorNotice,
+    OlderPagesNotice,
+    OwnPagesNotice,
+    SigningInNotice,
+    WARNING_STATUSES,
+} from '../../src/src/popup-notices'
 import {
     OLDER_LINE_OFF,
     OLDER_LINE_ON,
@@ -66,6 +72,13 @@ describe("the popup's warnings", () => {
             expect(words, JSON.stringify(way)).not.toContain('—')
             expect(words, JSON.stringify(way)).not.toMatch(TECHNICAL)
         }
+    })
+
+    it('while a second account signs in holds none either', () => {
+        const words = wordsOf(createElement(SigningInNotice))
+        expect(words).toContain('⚠')
+        expect(words).not.toContain('—')
+        expect(words).not.toMatch(TECHNICAL)
     })
 
     // The owner's pick (12-25)

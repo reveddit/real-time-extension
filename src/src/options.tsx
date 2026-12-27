@@ -12,6 +12,7 @@ import {
   TEST_SENT_TEXT,
   setArchiveSettings,
   updateOptions,
+  writeOptions,
 } from './storage'
 import { MAX_WATCHED, WATCHED_KEY, watchedOf } from './archive-messages'
 import { clock, useDiagStatus } from './diag-status'
@@ -29,7 +30,7 @@ import {
 import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
 import { haveChecksStopped, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
-import { isViewerSignedOut, isViewerWarning, VIEWER_IDENTITY_KEY, VIEWER_KEY } from './viewer'
+import { isViewerSignedOut, isViewerWarning, VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from './viewer'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { Button } from './ui/components'
@@ -234,6 +235,12 @@ const THEMES: { value: ThemeMode; label: string }[] = [
   { value: 'light', label: 'Light' },
 ]
 
+// The minutes between checks a text gives, 0 where it's no whole number of them
+const minutesIn = (text: string) => {
+  const minutes = Number(text.trim())
+  return Number.isInteger(minutes) && minutes > 0 ? minutes : 0
+}
+
 const sendQuietly = (message: Record<string, unknown>) => sendMessageAny(message, () => void runtimeAny.lastError)
 
 let version = ''
@@ -277,10 +284,12 @@ function OptionsPage() {
   const [viewerToken, setViewerToken] = useState('')
   const [viewerPages, setViewerPages] = useState<ViewerPagesState>(null)
   // What says whether the checks go on at all: the warning that's up, the last
-  // check of the person's items, and who the second account last was
+  // check of the person's items, who the second account last was, and whether
+  // one is signing in, which stops them with no warning up
   const [warning, setWarning] = useState('')
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [viewerIdentity, setViewerIdentity] = useState<unknown>(null)
+  const [signingIn, setSigningIn] = useState(false)
   const [intervalText, setIntervalText] = useState('')
   const [intervalError, setIntervalError] = useState('')
   // What "Turn off all notifications" changed, for its undo
@@ -322,6 +331,7 @@ function OptionsPage() {
           'error_status',
           OWN_ITEMS_CHECK_KEY,
           VIEWER_IDENTITY_KEY,
+          VIEWER_CONNECT_KEY,
         ],
         res => {
           setEveryCheck(refreshesEveryCheck(res?.[EVERY_CHECK_KEY]))
@@ -332,6 +342,7 @@ function OptionsPage() {
           setWarning(String(res?.error_status || ''))
           setItemsCheck(res?.[OWN_ITEMS_CHECK_KEY])
           setViewerIdentity(res?.[VIEWER_IDENTITY_KEY])
+          setSigningIn(!!res?.[VIEWER_CONNECT_KEY])
         },
       )
     // The two pages modes are read as the checks read them: 'off' never reads
@@ -362,6 +373,7 @@ function OptionsPage() {
       if (changes.error_status) setWarning(String(changes.error_status.newValue || ''))
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[VIEWER_IDENTITY_KEY]) setViewerIdentity(changes[VIEWER_IDENTITY_KEY].newValue)
+      if (changes[VIEWER_CONNECT_KEY]) setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
     loadOptions()
@@ -378,6 +390,18 @@ function OptionsPage() {
   useEffect(() => {
     if (!typing) setIntervalText(storedInterval)
   }, [storedInterval, typing])
+  // A tab closed with the number still being typed never leaves the box, so it's
+  // saved as the page goes, and not before, as "15" starts as 1
+  useEffect(() => {
+    const minutes = minutesIn(intervalText)
+    if (!typing || !options || !minutes || String(minutes) === storedInterval) return
+    const saveNow = () => {
+      writeOptions(options, { interval: minutes }).catch(() => {})
+      setAlarm(minutes)
+    }
+    window.addEventListener('pagehide', saveNow)
+    return () => window.removeEventListener('pagehide', saveNow)
+  }, [typing, intervalText, storedInterval, options])
 
   const loaded = !!options && !!archive
   // Links into a group (#second-account, #personal-archive) land once it's there
@@ -432,9 +456,8 @@ function OptionsPage() {
 
   const saveInterval = () => {
     setTyping(false)
-    const text = intervalText.trim()
-    const minutes = Number(text)
-    if (!(Number.isInteger(minutes) && minutes > 0)) {
+    const minutes = minutesIn(intervalText)
+    if (!minutes) {
       setIntervalError('Not saved: enter a whole number of minutes, 1 or more.')
       setIntervalText(storedInterval)
       return
@@ -462,11 +485,11 @@ function OptionsPage() {
   const ownSince = sinceOf(ownPages)
   const viewerOnPages = !!viewerToken && viewerPages?.token === viewerToken && viewerPages?.view === 'pages'
   const viewerSince = viewerOnPages ? sinceOf(viewerPages) : 0
-  // While a warning says the checks have stopped, neither chip says they go on,
+  // While the checks have stopped, as a warning says, neither chip says they go on,
   // nor does the choice about new posts and comments, which says what it changes.
   // The second account's says why it isn't read through, in its section's
   // words, and that section says its reads go on only where the chip does.
-  const stopped = haveChecksStopped(warning, itemsCheck)
+  const stopped = signingIn || haveChecksStopped(warning, itemsCheck)
   const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
   const viewerNotRead = !viewerToken
     ? 'Not connected'

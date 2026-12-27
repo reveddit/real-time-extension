@@ -467,6 +467,29 @@ test.describe('Options page', () => {
         await expect(page.getByText('reset to defaults')).toHaveCount(0)
     })
 
+    // What a closing page waits for never reaches it, which only a real tab shows
+    test('keeps a number typed in "Minutes between checks" though its tab closes right after', async ({
+        worker,
+        openPage,
+        installed,
+    }) => {
+        await installed()
+        const page = await openPage('options.html')
+        const box = page.getByRole('textbox', { name: 'Minutes between checks' })
+        await expect(box).toHaveValue('1')
+        await box.selectText()
+        await page.keyboard.type('15')
+        await expect(box).toHaveValue('15')
+        const saved = () =>
+            worker.evaluate(async () => [
+                (await chrome.storage.sync.get('options')).options.interval,
+                (await chrome.alarms.get('notifyme')).periodInMinutes,
+            ])
+        expect(await saved()).toEqual([1, 1])
+        await page.close()
+        await expect.poll(saved).toEqual([15, 15])
+    })
+
     test('a narrow window shows the groups as a row of links, and a link into one lands below it', async ({
         context,
         extensionId,

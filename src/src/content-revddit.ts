@@ -1,7 +1,7 @@
 import { markIDsAsSeenIfSubscribed } from './storage'
 import { setTextAndFunction_subscribe, setTextAndFunction_unsubscribe } from './content-common'
 import { placeSubscribeLink } from './run-token'
-import { observe } from './dom-helpers'
+import { observe, whenShown } from './dom-helpers'
 
 export const revdditModifications = (
     storage: Record<string, any>,
@@ -15,9 +15,8 @@ export const revdditModifications = (
             document.querySelector('.main'),
             'data-numitemsloaded',
             1,
-            () => {
-                findIDsForUserAndMark(user, isUserPage)
-            },
+            // Nobody has seen what's on a page that isn't shown
+            () => whenShown(() => findIDsForUserAndMark(user, isUserPage)),
         )
     }
 

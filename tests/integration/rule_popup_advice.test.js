@@ -7,7 +7,8 @@
 // in the state they leave, the login check still refused:
 //   the popup's button leads to Options, whose button starts the sign-in, a
 //     working account being connected again without being disconnected first,
-//   the sign-in ends connected, and
+//   the sign-in ends connected, and with that the warning, whose advice has
+//     been followed, though no other warning does, and
 //   however else it ends, the account connected before is still there.
 //
 // Add every new warning that advises either.
@@ -177,7 +178,8 @@ const WAYS = [
 ]
 const buttonsIn = element => Array.from(element.querySelectorAll('button'))
 
-it('every warning that advises connecting a second account, or connecting it again, is here', () => {
+// The warnings that advise connecting a second account, or connecting it again
+const advising = () => {
     const says = (errorStatus, { tabs, failures }, viewerName) =>
         renderToStaticMarkup(
             createElement(ErrorNotice, {
@@ -191,10 +193,14 @@ it('every warning that advises connecting a second account, or connecting it aga
                 onReconnect() {},
             }),
         ).replace(/<style[^>]*>[\s\S]*?<\/style>|<[^>]*>/g, ' ')
-    const advising = [...WARNING_STATUSES, 'needs_user', 'logged_in_view_unavailable'].filter(status =>
+    return ALL_WARNINGS.filter(status =>
         WAYS.some(way => ['', USER].some(viewer => /\bconnect\b|second account/i.test(says(status, way, viewer)))),
     )
-    expect(new Set(Object.entries(STATES).map(([name, state]) => state.warning || name))).toEqual(new Set(advising))
+}
+const ALL_WARNINGS = [...WARNING_STATUSES, 'needs_user', 'logged_in_view_unavailable']
+
+it('every warning that advises connecting a second account, or connecting it again, is here', () => {
+    expect(new Set(Object.entries(STATES).map(([name, state]) => state.warning || name))).toEqual(new Set(advising()))
 })
 
 describe.each(Object.entries(STATES))('%s', (name, state) => {
@@ -271,6 +277,7 @@ describe.each(Object.entries(STATES))('%s', (name, state) => {
         expect(result()).toMatchObject({ ok: true })
         expect(account()).toMatchObject({ name: 'bob', cookies: [{ name: 'reddit_session', value: 'B-NEW' }] })
         expect(find('reddit_session').value).toBe('A-SESSION')
+        expect(local()).not.toHaveProperty('error_status')
     })
 
     it('however else the sign-in ends, the account connected before is still there', async () => {
@@ -306,6 +313,20 @@ describe.each(Object.entries(STATES))('%s', (name, state) => {
         expect(await startViewerConnect(USER)).toEqual({ ok: false, error: 'no_tab' })
         expect(account()).toEqual(before)
     })
+})
+
+it('a second account that connects ends no other warning', async () => {
+    const others = ALL_WARNINGS.filter(status => !advising().includes(status))
+    expect(others).toContain('checks_failing')
+    for (const status of others) {
+        await setUp({ comments })
+        local().error_status = status
+        expect(await startViewerConnect(USER)).toEqual({ ok: true })
+        fill([cookie('reddit_session', 'B-NEW')])
+        await finishViewerConnect(async () => 'bob')
+        expect(account()).toMatchObject({ name: 'bob' })
+        expect(local().error_status, status).toBe(status)
+    }
 })
 
 it('Options offers a working account the sign-in again only while a warning advises it', async () => {

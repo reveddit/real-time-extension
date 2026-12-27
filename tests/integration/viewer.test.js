@@ -233,7 +233,8 @@ describe('connecting a second account', () => {
         })
     })
 
-    it("a new second account starts without the last one's warning, but other warnings stay", async () => {
+    it("a new second account starts without the last one's warning, on the icon too, but other warnings stay", async () => {
+        const badge = vi.spyOn(globalThis.chrome.action, 'setBadgeText')
         __getLocalStorage().error_status = 'viewer_signed_out'
         __getLocalStorage().viewer_lookup_consecutive_failures = 3
         await startViewerConnect('alice')
@@ -241,6 +242,7 @@ describe('connecting a second account', () => {
         await finishViewerConnect(async () => 'carol')
         expect(__getLocalStorage().error_status).toBeUndefined()
         expect(__getLocalStorage().viewer_lookup_consecutive_failures).toBeUndefined()
+        expect(badge.mock.calls).toEqual([[{ text: '' }]])
 
         __getLocalStorage().error_status = 'login_required'
         await disconnectViewer()
@@ -261,7 +263,7 @@ describe('connecting a second account', () => {
         ['page checks resolving nothing', () => recordAbsentVerifyOutcome(false)],
         ["the profile's older pages unread", () => recordPaginationOutcome(true)],
     ])(
-        "a second account connecting ends the logged-out view's count of %s, and leaves its warning to the next check",
+        "a second account connecting ends the logged-out view's count of %s, and the warning that advised it",
         async (_, fail) => {
             for (let i = 0; i < 4; i++) await fail()
             const counts = Object.keys(__getLocalStorage()).filter(name => !name.startsWith('diag_'))
@@ -272,13 +274,14 @@ describe('connecting a second account', () => {
             await finishViewerConnect(async () => 'bob')
             expect(__getLocalStorage()[VIEWER_KEY]).toMatchObject({ name: 'bob' })
             for (const name of counts) expect(__getLocalStorage()).not.toHaveProperty(name)
-            expect(__getLocalStorage().error_status).toBe('profile_comments_unreadable')
+            expect(__getLocalStorage()).not.toHaveProperty('error_status')
         },
     )
 
-    it("a sign-in that connects nobody, and a second account disconnecting, leave the logged-out view's counts", async () => {
+    it("a sign-in that connects nobody, and a second account disconnecting, leave the logged-out view's counts and warning", async () => {
         __getLocalStorage().comments_tab_unreadable_consecutive = 3
         __getLocalStorage().www_detect_consecutive_failures = 2
+        __getLocalStorage().error_status = 'public_view_unavailable'
         await startViewerConnect('alice')
         signInAs(MAIN)
         await finishViewerConnect(async () => 'alice')
@@ -286,6 +289,7 @@ describe('connecting a second account', () => {
         await disconnectViewer()
         expect(__getLocalStorage().comments_tab_unreadable_consecutive).toBe(3)
         expect(__getLocalStorage().www_detect_consecutive_failures).toBe(2)
+        expect(__getLocalStorage().error_status).toBe('public_view_unavailable')
     })
 
     it("signing in to the user's own account again connects nothing", async () => {

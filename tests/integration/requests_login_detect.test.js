@@ -424,10 +424,10 @@ describe('a check for a remembered user', () => {
         fetchMock.mockImplementation(listing(listingBy('bob')))
         await check()
         expect(local.check_consecutive_failures).toBe(1)
-        // Theirs, in any case: this one's checked, so it adds no failure
+        // Theirs, in any case: this one's checked, so it ends the failures
         fetchMock.mockImplementation(listing(listingBy('Alice')))
         await check()
-        expect(local.check_consecutive_failures).toBe(1)
+        expect(local.check_consecutive_failures).toBeUndefined()
     })
 
     it('takes an empty listing under the remembered name as no news, neither a pass nor a failure', async () => {

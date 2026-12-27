@@ -16,7 +16,7 @@ import 'fake-indexeddb/auto'
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
-import { loadBackground } from '../mocks/background.js'
+import { loadBackground, loadedAhead } from '../mocks/background.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { MAX_SITE_IDS } from '../../src/src/archive-messages'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
@@ -208,6 +208,17 @@ describe('only what the page shows', () => {
         expect(await send(ask, site('/v/pics+askhistorians/'))).toEqual({ ok: true, ids: [] })
         expect(await send(ask, site('/'))).toEqual({ ok: true, ids: [] })
     })
+})
+
+it.each([
+    ['in Chrome', inChrome],
+    ["through the content script's relay", (message, sender) => background.send(message, sender)],
+])('a page loaded ahead of time gets those of its own thread, not of the one on screen, %s', async (_, send) => {
+    const other = 'https://www.reveddit.com/v/pics/comments/away/a_title/'
+    const ask = { action: 'local-copies', ids: ['t1_mods'] }
+    expect(await send(ask, loadedAhead(SITE))).toEqual({ ok: true, ids: ['t1_mods'] })
+    expect(await send(ask, loadedAhead(SITE, other))).toEqual({ ok: true, ids: ['t1_mods'] })
+    expect(await send(ask, loadedAhead(other, SITE))).toEqual({ ok: true, ids: [] })
 })
 
 describe('when it answers nothing', () => {

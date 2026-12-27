@@ -5,6 +5,16 @@
 import browserMock from './webextension-polyfill.js'
 import { cookiesApi } from './cookies.js'
 
+// Who a message is from while the browser loads its page ahead of time (prerenders
+// it), with another page still on screen in its tab, as Chromium 145 and 158 fill
+// it in (review-0607/verifiers/D.md)
+export const loadedAhead = (url, onScreen = 'https://www.reddit.com/r/pics/') => ({
+    url,
+    frameId: 8,
+    documentLifecycle: 'prerender',
+    tab: { id: 9, url: onScreen, incognito: false, cookieStoreId: 'firefox-default' },
+})
+
 const event = listeners => ({ addListener: fn => listeners?.push(fn), removeListener() {}, hasListener: () => false })
 
 export const loadBackground = async () => {

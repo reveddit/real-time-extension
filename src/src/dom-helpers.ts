@@ -22,6 +22,14 @@ export function observe(
     return observer
 }
 
+// A page the browser loads ahead of time (prerenders) may never be shown. What's
+// given to whenShown waits until it is, and on any other page runs now.
+export const isPrerendering = () => !!(document as { prerendering?: boolean }).prerendering
+export const whenShown = (run: () => void) => {
+    if (isPrerendering()) document.addEventListener('prerenderingchange', run, { once: true })
+    else run()
+}
+
 // Nothing goes on a page from an HTML string (tests/integration/rule_no_html_strings.test.js)
 const HTML_NS = 'http://www.w3.org/1999/xhtml'
 const SVG_NS = 'http://www.w3.org/2000/svg'

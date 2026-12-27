@@ -1,5 +1,6 @@
 // No screen says the checks of your posts and comments go on while a warning
-// says they've stopped (round 7's M6). Every warning is here, with what its
+// says they've stopped (round 7's M6), or while a second account signs in,
+// which stops them with no warning of its own. Every warning is here, with what its
 // own words say, and what the screens then say of the checks: in the popup,
 // its two quiet lines about the profile pages; in Options, the two chips in
 // "When Reddit stops answering the usual way", the words of the choice under
@@ -91,7 +92,7 @@ const openPopup = async local => {
     // with none stored, the lines
     await vi.waitFor(() => {
         expect(document.body.textContent).toContain('mark all as seen')
-        expect(local.error_status ? warning() : lines()[0]).toBeTruthy()
+        expect(local.error_status || local.viewer_connect ? warning() : lines()[0]).toBeTruthy()
     })
     await settled()
     return { ...page, warning, lines }
@@ -103,10 +104,12 @@ const openOptions = async (local, sync = SYNC) => {
     const page = await openPage(() => import('../../src/src/options.tsx'), sync, local)
     const { document } = page
     const section = () => document.getElementById('second-account').textContent
-    // The second account's section is up before the account it read from storage is
+    // The second account's section is up before the account it read from storage
+    // is, or the sign-in to one
+    const read = local.viewer_connect ? 'Waiting for you' : local.viewer_account?.name || 'Second account'
     await vi.waitFor(() => {
         expect(document.getElementById('checking')).toBeTruthy()
-        expect(section()).toContain(local.viewer_account?.name || 'Second account')
+        expect(section()).toContain(read)
     })
     await settled()
     // After its situation's words, past the styles that come inline with it
@@ -193,7 +196,61 @@ describe('a warning, and what the screens say of the checks under it', () => {
     })
 })
 
+// Checks are skipped for as long as it takes, up to 15 minutes (monitoring.ts)
+describe('while a second account signs in', () => {
+    const SIGNING_IN = { started: NOW - MINUTE, mainUser: 'someone', main: [], tabId: 7 }
+    const WAITING = "Waiting for you to sign in on Reddit's page."
+    const SAYS_SO = `⚠ Your posts and comments aren't being checked right now. ${WAITING}`
+
+    // What was up before: nothing, that a second account is needed, that the one
+    // connected was signed out, and that part of the checks fails
+    it.each(['', 'login_required', 'viewer_signed_out', 'own_posts_tab_failing', 'needs_user'])(
+        'both screens say nothing is checked, and why, with %o up before it',
+        async status => {
+            const local = { ...stored(status, READ_THEM), viewer_connect: SIGNING_IN }
+            const { document, warning, lines } = await openPopup(local)
+            expect(warning()).toBe(SAYS_SO)
+            expect(lines()).toEqual([])
+            // Nor what the warning before it advised, such as connecting one
+            expect(document.body.textContent.match(/⚠/g)).toHaveLength(1)
+            const buttons = Array.from(document.querySelectorAll('button')).map(b => b.textContent)
+            expect(buttons).toContain('Second account settings')
+            expect(buttons).not.toContain('Connect a second account')
+
+            const { chips, choice, section } = await openOptions(local)
+            expect(chips()).toEqual(['Not being checked right now', SECOND_WHEN_STOPPED[status] || 'Connected'])
+            expect(choice()).not.toMatch(GOES_ON)
+            expect(section()).toContain(WAITING)
+            expect(section()).not.toContain(THROUGH_IT)
+        },
+    )
+
+    it('and with no account connected before, that none is', async () => {
+        const { viewer_account, viewer_pages, ...first } = stored('', READ_THEM)
+        const { chips } = await openOptions({ ...first, viewer_connect: SIGNING_IN })
+        expect(chips()).toEqual(['Not being checked right now', 'Not connected'])
+    })
+})
+
 describe('while the screens are open', () => {
+    it('both say so as a second account starts to sign in, and go back as that ends', async () => {
+        const local = stored('', READ_THEM)
+        const popup = await openPopup(local)
+        const signingIn = newValue => ({ viewer_connect: { newValue } })
+        popup.storageChanged(signingIn({ started: NOW, mainUser: 'someone', main: [] }), 'local')
+        await vi.waitFor(() => expect(popup.warning()).toContain("aren't being checked right now"))
+        expect(popup.lines()).toEqual([])
+        popup.storageChanged(signingIn(undefined), 'local')
+        await vi.waitFor(() => expect(popup.lines()).toEqual([PAGES_LINE, OLDER_LINE]))
+        expect(popup.warning()).toBeUndefined()
+
+        const options = await openOptions(local)
+        options.storageChanged(signingIn({ started: NOW, mainUser: 'someone', main: [] }), 'local')
+        await vi.waitFor(() => expect(options.chips()).toEqual(['Not being checked right now', 'Connected']))
+        options.storageChanged(signingIn(undefined), 'local')
+        await vi.waitFor(() => expect(options.chips()).toEqual(expectedChips('', false)))
+    })
+
     it("the popup's lines go as such a warning comes, and come back as it goes", async () => {
         const { lines, warning, storageChanged } = await openPopup(stored('', READ_THEM))
         expect(lines()).toEqual([PAGES_LINE, OLDER_LINE])

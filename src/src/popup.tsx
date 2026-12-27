@@ -41,7 +41,7 @@ import {
   NewsMessage,
   PendingUpdate,
 } from './news'
-import { VIEWER_KEY } from './viewer'
+import { VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
 import {
   haveChecksStopped,
   hiddenAccountOf,
@@ -55,6 +55,7 @@ import {
   UpdateNotice,
   ReleaseNotice,
   ErrorNotice,
+  SigningInNotice,
   ArchiveInvite,
   ARCHIVE_RELEASE,
   OwnPagesNotice,
@@ -289,6 +290,8 @@ function Popup() {
   const [errorStatus, setErrorStatus] = useState<string | null>(null)
   // The last check of the person's items, which with the warning says whether the checks go on
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
+  // A second account is signing in, which stops the checks with no warning up
+  const [signingIn, setSigningIn] = useState(false)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
   // The accounts others can't see, and since when (lookup-status.ts)
   const [hiddenAccounts, setHiddenAccounts] = useState<unknown>(null)
@@ -385,10 +388,12 @@ function Popup() {
         VIEWER_PAGES_KEY,
         OLDER_TOO_KEY,
         OWN_ITEMS_CHECK_KEY,
+        VIEWER_CONNECT_KEY,
       ],
       result => {
         setErrorStatus(result?.error_status || null)
         setItemsCheck(result?.[OWN_ITEMS_CHECK_KEY])
+        setSigningIn(!!result?.[VIEWER_CONNECT_KEY])
         setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
         setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
         setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
@@ -462,6 +467,7 @@ function Popup() {
       // A check's change to the warning shows at once, as it does on the badge
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
+      if (changes[VIEWER_CONNECT_KEY]) setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
       if (changes[PUBLIC_PROFILE_UNAVAILABLE_KEY]) setHiddenAccounts(changes[PUBLIC_PROFILE_UNAVAILABLE_KEY].newValue)
       if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
@@ -703,7 +709,7 @@ function Popup() {
     )
   }
   const newsUrl = chrome.runtime.getURL('src/news-page.html')
-  const checksStopped = haveChecksStopped(errorStatus || '', itemsCheck)
+  const checksStopped = signingIn || haveChecksStopped(errorStatus || '', itemsCheck)
   const hiddenAccount = hiddenAccountOf(hiddenAccounts, currentUser || '')
 
   let otherUrl = chrome.runtime.getURL('src/other.html')
@@ -775,8 +781,11 @@ function Popup() {
       )}
 
       {/* First, as checks may be stopped. A notice waits until the popup
-          knows whether a tab is open, rather than offer one and take it back */}
+          knows whether a tab is open, rather than offer one and take it back.
+          While a second account signs in, that's what stops them */}
+      {signingIn && <SigningInNotice />}
       {errorStatus &&
+        !signingIn &&
         wwwTabOpen !== null &&
         (currentUser || errorStatus === 'logged_in_view_unavailable' || errorStatus === 'checks_failing') && (
           <ErrorNotice

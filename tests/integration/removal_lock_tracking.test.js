@@ -8,6 +8,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import { limitLocalStorage, localBytes } from '../mocks/full-storage.js'
 import { _checkForChanges_thing_byId } from '../../src/src/monitoring.ts'
 import { getObjectNamesForThing } from '../../src/src/storage.ts'
 import { REMOVED, APPROVED, LOCKED, UNLOCKED, DELETED } from '../../src/src/common.ts'
@@ -505,6 +506,32 @@ describe('a change after the first look', () => {
         for (let i = 0; i < MAX_CONFIRMATION; i++) await read(names)
         expect(list('removed')).toContain(ID)
         expect(announced()).toEqual(['Your comment was removed.'])
+    })
+})
+
+// Every record is written at once, the counts of a removal among them, and Chrome
+// and Edge refuse a write past 10 MB (storage.ts saveItems)
+describe('an account whose long posts leave the browser no room for one more', () => {
+    it('is still told of a removal, and keeps the new post whole', async () => {
+        const text = 'word '.repeat(8000)
+        const chapter = (name, o) => [name, { t: 'A chapter', b: text, o, c: CREATED, n: 0, r: 0 }]
+        seed(['approved'])
+        Object.assign(
+            __getLocalStorage()[localKey(USER)],
+            Object.fromEntries([chapter('t3_one', 2), chapter('t3_two', 3)]),
+        )
+        limitLocalStorage(localBytes() + 1000)
+        const common = { author: USER, created_utc: CREATED, subreddit: 'test' }
+        const next = { ...common, name: 't3_next', title: 'The next one', selftext: text, is_robot_indexable: true }
+        const mine = { ...common, name: ID, body: 'text', link_id: 't3_post' }
+        const gone = { ...mine, author: '[deleted]', body: '[removed]' }
+        for (let i = 0; i < MAX_CONFIRMATION; i++) {
+            await lookup([next, gone], USER, SUBSCRIBED_FROM_NA, { [ID]: mine, t3_next: next })
+        }
+        expect(list('removed')).toEqual([ID])
+        expect(announced()).toEqual(['Your comment in r/test was removed.'])
+        const { t3_one: one, t3_two: two, t3_next: last } = __getLocalStorage()[localKey(USER)]
+        expect([one, two, last].map(({ b }) => b.length)).toEqual([10000, 10000, 40000])
     })
 })
 

@@ -142,6 +142,32 @@ it.each(['refuses the logged-out view', 'sends the logged-out view pages it cann
     },
 )
 
+// Each check that reads the person's list ends the count of those that read
+// nothing, though Reddit refuses the logged-out view, for hours at times
+it.each(LISTS)('goes on saying what fails through a check missed since, the list read from %s', async list => {
+    start({ ...ROWS['refuses the logged-out view'], list })
+    await checkAt(0)
+    net = 'offline'
+    for (let m = 11; m <= 15; m++) await checkAt(m)
+    expect(status()).toBe('checks_failing')
+    net = 'refusing'
+    for (let m = 20; m <= 60; m += 10) await checkAt(m)
+    expect(status()).toBe('public_view_unavailable')
+    net = 'offline'
+    await checkAt(75)
+    expect(status()).toBe('public_view_unavailable')
+    // Five in a row are an outage again
+    net = 'refusing'
+    await checkAt(80)
+    net = 'offline'
+    const says = []
+    for (let m = 95; m <= 99; m++) {
+        await checkAt(m)
+        says.push(status())
+    }
+    expect(says).toEqual([...Array(4).fill('public_view_unavailable'), 'checks_failing'])
+})
+
 it('says nothing at the first refusal with no outage before it, as one is often gone by the next check', async () => {
     start({ ...ROWS['refuses the logged-out view'], list: 'its JSON' })
     await checkAt(0)

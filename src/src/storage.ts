@@ -252,12 +252,13 @@ const readLocal = <T, R = T>(
     pick: (value: T) => R = value => value as unknown as R,
 ): Promise<R> => browser.storage.local.get({ [key]: empty }).then((r: any) => pick(r[key] || empty))
 
+const saveLocal = (key: string, value: any) => browser.storage.local.set({ [key]: value })
 // update changes the value in place, or returns its replacement. One update of
 // a key at a time, in every context (one-at-a-time.ts), as each rewrites it whole.
-const updateLocal = <T>(key: string, empty: T, update: (value: T) => T | void): Promise<void> =>
+const updateLocal = <T>(key: string, empty: T, update: (value: T) => T | void, save = saveLocal): Promise<void> =>
     oneAtATime(key, async () => {
         const value = await readLocal(key, empty)
-        await browser.storage.local.set({ [key]: update(value) ?? value })
+        await save(key, update(value) ?? value)
     })
 
 // The personal archive's switch and how many days it keeps copies (archive-*.ts).
@@ -710,6 +711,27 @@ export const getLocalStorageItems = (thing: string, isUser: boolean) => {
     })
 }
 
+// Chrome and Edge give the whole extension 10 MB here, and refuse a write that
+// would pass it. A few hundred long posts do, and then no check could save the
+// counts by which their author's removals are told. So where there's no room, the
+// older half of the posts with more text than this keep only this much, then half
+// of the rest, until the write goes in. That leaves room for what else is saved
+// here too, such as the wait after a 429. A write that fails for another reason
+// cuts nothing. Only the message tells the two apart: it isn't a DOMException, as
+// the archive's is (archive-background.ts isQuotaError).
+const TEXT_KEPT_WITHOUT_ROOM = 10000
+const saveItems = (key: string, items: Record<string, any>): Promise<void> =>
+    saveLocal(key, items).catch(error => {
+        const long = sortDict_by_numberValuedAttribute(items, 'o').filter(
+            ([, { b }]) => b?.length > TEXT_KEPT_WITHOUT_ROOM,
+        )
+        if (!long.length || !/quota/i.test(String(error?.message))) throw error
+        for (const [id, item] of long.slice(long.length / 2)) {
+            items[id] = { ...item, b: item.b.slice(0, TEXT_KEPT_WITHOUT_ROOM) }
+        }
+        return saveItems(key, items)
+    })
+
 // A write rewrites the whole object, up to 1,000 items with their text, and
 // most checks have nothing to add. onlyNew: first records, which take the
 // place of none kept meanwhile, as one kept has its counts and its words. One
@@ -724,7 +746,7 @@ export const addLocalStorageItems = async (
     if (!Object.keys(items).length) {
         return
     }
-    await updateLocal<Record<string, any>>(getObjectName('items', thing, isUser), {}, storedItems => {
+    const update = (storedItems: Record<string, any>) => {
         for (const [id, item] of Object.entries(items)) {
             const kept = onlyNew && storedItems[id]
             const b = kept?.b || item.b
@@ -733,7 +755,8 @@ export const addLocalStorageItems = async (
         if (Object.keys(storedItems).length > MAX_LOCAL_STORAGE_ITEMS_PER_OBJECT) {
             return trimDict_by_numberValuedAttribute(storedItems, MAX_LOCAL_STORAGE_ITEMS_PER_OBJECT, 'o')
         }
-    })
+    }
+    await updateLocal(getObjectName('items', thing, isUser), {}, update, saveItems)
 }
 
 // The words a page shows for a followed comment, on its record in place of
@@ -850,10 +873,15 @@ const RETIRED_OPTIONS = ['custom_clientid', 'monitor_quarantined']
 export const updateOptions = (changes: Partial<SavedOptions>): Promise<void> =>
     oneAtATime('options', async () => {
         const { options } = (await browser.storage.sync.get('options')) as Record<string, any>
-        const next: Record<string, any> = { ...options, ...changes }
-        for (const key of RETIRED_OPTIONS) delete next[key]
-        await browser.storage.sync.set({ options: next })
+        await writeOptions(options, changes)
     })
+// The write alone, over the options as the page has them: for one that's closing,
+// which nothing it waits for reaches
+export const writeOptions = (options: Partial<SavedOptions>, changes: Partial<SavedOptions>): Promise<void> => {
+    const next: Record<string, any> = { ...options, ...changes }
+    for (const key of RETIRED_OPTIONS) delete next[key]
+    return browser.storage.sync.set({ options: next })
+}
 
 // --- Rate-limit backoff (shared across the monitoring alarm) ---
 // Reddit returns 403/429 when too many requests come from one client in a short

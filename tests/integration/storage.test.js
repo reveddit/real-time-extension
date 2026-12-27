@@ -6,6 +6,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import { limitLocalStorage, localBytes } from '../mocks/full-storage.js'
 import { REMOVED, APPROVED, LOCKED, UNLOCKED } from '../../src/src/common'
 
 import {
@@ -414,5 +415,75 @@ describe('addLocalStorageItems', () => {
         const stored = __getLocalStorage().items_other
         expect(Object.keys(stored)).toHaveLength(1000)
         expect(stored.t1_old).toBeUndefined()
+    })
+})
+
+// Chrome and Edge refuse a write past 10 MB, which a few hundred long posts fill
+describe('addLocalStorageItems, where the browser has no room for the whole', () => {
+    const WHOLE = 40000
+    const CUT = 10000
+    const post = (o, length = WHOLE) => ({ t: 'A chapter', o, b: 'x'.repeat(length) })
+    const lengths = () => Object.values(__getLocalStorage().items_u_alice).map(({ b }) => b?.length)
+    // Five posts, the first the oldest, and the room their whole texts take
+    beforeEach(() => {
+        const items = { t1_old: { t: 'A comment', o: 0 }, t3_short: post(0.5, 9000) }
+        for (let i = 1; i <= 5; i++) items[`t3_${i}`] = post(i)
+        __resetStorage({}, { items_u_alice: items, other: 'kept' })
+    })
+
+    it('keeps the start of the older half’s long texts, and the rest whole', async () => {
+        const set = limitLocalStorage(localBytes())
+        await addLocalStorageItems({ t3_6: post(6) }, 'alice', true)
+        expect(lengths()).toEqual([undefined, 9000, CUT, CUT, CUT, WHOLE, WHOLE, WHOLE])
+        expect(set).toHaveBeenCalledTimes(2)
+        // So the next one has room
+        await addLocalStorageItems({ t3_7: post(7) }, 'alice', true)
+        expect(lengths().filter(length => length === WHOLE)).toHaveLength(4)
+        expect(set).toHaveBeenCalledTimes(3)
+    })
+
+    it('goes on with half of the rest until it fits', async () => {
+        limitLocalStorage(110000)
+        await addLocalStorageItems({ t1_new: { t: 'Another', o: 6 } }, 'alice', true)
+        expect(lengths()).toEqual([undefined, 9000, CUT, CUT, CUT, CUT, WHOLE, undefined])
+        expect(__getLocalStorage().other).toBe('kept')
+    })
+
+    it('says so where even that doesn’t fit, and leaves what was stored', async () => {
+        const before = structuredClone(__getLocalStorage())
+        limitLocalStorage(50000)
+        await expect(addLocalStorageItems({ t1_new: { t: 'Another', o: 6 } }, 'alice', true)).rejects.toThrow('quota')
+        expect(__getLocalStorage()).toEqual(before)
+    })
+
+    // Firefox's words for it, where the disk is full
+    it('goes by the browser’s own word for it, whichever browser’s', async () => {
+        const { set } = browserMock.storage.local
+        vi.spyOn(browserMock.storage.local, 'set')
+            .mockRejectedValueOnce(
+                new Error('QuotaExceededError: storage.local API call exceeded its quota limitations.'),
+            )
+            .mockImplementation(set)
+        await addLocalStorageItems({ t3_6: post(6) }, 'alice', true)
+        expect(lengths()).toEqual([undefined, 9000, CUT, CUT, CUT, WHOLE, WHOLE, WHOLE])
+    })
+
+    it.each([
+        'An unexpected error occurred',
+        'IO error: 000123.log: No space left on device (ChromeMethodBFE: 9::WritableFileAppend::8)',
+        'Extension context invalidated.',
+        'Corruption: block checksum mismatch',
+    ])('cuts nothing when a write fails for another reason: %s', async message => {
+        const before = structuredClone(__getLocalStorage())
+        const { set } = browserMock.storage.local
+        const spy = vi
+            .spyOn(browserMock.storage.local, 'set')
+            .mockRejectedValueOnce(new Error(message))
+            .mockImplementation(set)
+        await expect(addLocalStorageItems({ t3_6: post(6) }, 'alice', true)).rejects.toThrow(message)
+        expect(spy).toHaveBeenCalledTimes(1)
+        expect(__getLocalStorage()).toEqual(before)
+        await addLocalStorageItems({ t3_6: post(6) }, 'alice', true)
+        expect(lengths()).toEqual([undefined, 9000, ...Array(6).fill(WHOLE)])
     })
 })

@@ -11,7 +11,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
-import { loadBackground } from '../mocks/background.js'
+import { loadBackground, loadedAhead } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { HIDDEN_ACCOUNT_NOTICE, PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status'
 
@@ -117,6 +117,14 @@ describe('who learns whose page it is', () => {
     it('nor Chrome’s incognito windows', async () => {
         chrome.extension.inIncognitoContext = true
         expect(await inChrome(ask('alice'))).toEqual({ ok: true, own: 'unknown' })
+    })
+})
+
+it('a page loaded ahead of time learns it through the relay too, by its own address, not the one on screen', async () => {
+    expect(await background.send(ask('alice'), loadedAhead(SITE))).toEqual({ ok: true, own: 'yes' })
+    expect(await background.send(ask('alice'), loadedAhead('https://example.com/', SITE))).toEqual({
+        ok: false,
+        error: 'forbidden',
     })
 })
 

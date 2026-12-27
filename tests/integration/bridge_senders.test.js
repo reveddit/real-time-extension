@@ -9,7 +9,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { loadBackground } from '../mocks/background.js'
+import { loadBackground, loadedAhead } from '../mocks/background.js'
 
 // Answer every request at once, so the bridge reaches its own checks. Not
 // loadBackground's fetch that never answers.
@@ -56,6 +56,19 @@ describe('who may use the bridge', () => {
         const expected = { ok: false, status: 0, error: 'not_logged_in' }
         expect(await fromPageInChrome(BRIDGE, WWW_PAGE)).toEqual(expected)
         expect(await background.send(BRIDGE, { tab: { id: 9, url: WWW_PAGE }, url: WWW_PAGE })).toEqual(expected)
+    })
+
+    it('goes by the page’s own address while it’s loaded ahead of time, not the one on screen', async () => {
+        for (const onScreen of ['https://www.reddit.com/', 'https://example.com/', 'chrome://newtab/', WWW_PAGE]) {
+            expect(await background.send(BRIDGE, loadedAhead(WWW_PAGE, onScreen)), onScreen).toEqual({
+                ok: false,
+                status: 0,
+                error: 'not_logged_in',
+            })
+            for (const url of OTHER_PAGES) {
+                expect(await background.send(BRIDGE, loadedAhead(url, onScreen)), url).toEqual(FORBIDDEN)
+            }
+        }
     })
 
     it('lists only www.reveddit.com in the manifest', () => {

@@ -12,7 +12,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { loadBackground } from '../mocks/background.js'
+import { loadBackground, loadedAhead } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 
 // Chrome's path, which loadBackground doesn't keep
@@ -151,6 +151,22 @@ describe('who gets them', () => {
 
     it('not a frame in another page', async () => {
         expect(await inChrome(ask('t1_told'), SITE, 3)).toEqual(NONE)
+    })
+
+    it.each([
+        ['in Chrome', (message, sender) => new Promise(done => external.forEach(hear => hear(message, sender, done)))],
+        ['through the relay', (message, sender) => background.send(message, sender)],
+    ])('a page loaded ahead of time, for its own thread, not the one on screen, %s', async (_, send) => {
+        const other = 'https://www.reveddit.com/v/pics/comments/zzz999/a_title/'
+        for (const onScreen of ['https://www.reddit.com/r/pics/', 'https://example.com/', 'chrome://newtab/', other]) {
+            const { words } = await send(ask('t1_told'), loadedAhead(SITE, onScreen))
+            expect(words, onScreen).toEqual({ t1_told: { body: 'Told of > *removed*' } })
+        }
+        expect(await send(ask('t1_told'), loadedAhead(other, SITE))).toEqual(NONE)
+        expect(await send(ask('t1_told'), loadedAhead('https://example.com/', SITE))).toMatchObject({
+            ok: false,
+            error: 'forbidden',
+        })
     })
 
     it('not a private window or a container in Firefox, nor Chrome’s incognito windows', async () => {

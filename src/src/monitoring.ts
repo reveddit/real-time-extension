@@ -600,6 +600,9 @@ const checkForChanges_loggedInUser = async (
                     itemLookup[item.name] = item
                 })
                 processedItems = true
+                // Reddit answers, so the checks missed before are over, though
+                // the lookup of these may fail yet
+                await recordCheckOutcome(true)
                 return checkForChanges_thing_byId(
                     ids,
                     loggedInUser,
@@ -734,7 +737,6 @@ const checkForChanges_loggedInUser = async (
 const noteOwnItemsRead = (user: string) => {
     noteItemsCheck(user, true)
     recordLoginDetectOutcome(false)
-    recordCheckOutcome(true)
     return lookupWarningToKeep(user).then(warning => {
         if (warning) {
             setWarningBadge(warning)
@@ -889,6 +891,7 @@ const checkOwnListOnPages = async (
             updateBadgeUnseenCount()
             return true
         }
+        await recordCheckOutcome(true)
         // The mark the JSON last gave a comment Reddit took down, which its card
         // can't show gone, keeps a removal that was told by it, or is being
         // counted by it (m). It starts none, as another computer may have told

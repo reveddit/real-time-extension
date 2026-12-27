@@ -389,6 +389,48 @@ describe('a sign-in nothing more is heard of', () => {
         connected()
     })
 
+    // A 429 can last for all of its 15 minutes, and each ask is three requests
+    it('is asked about less and less often while Reddit goes on refusing, and at once as a page loads in its tab', async () => {
+        const limited = () => res(429, '')
+        loginCheck = limited
+        page = limited
+        await signIn()
+        await settle(pageLoaded())
+        const asked = []
+        for (let minute = 1; minute < 15; minute++) {
+            await after(60 * SECOND)
+            const before = pagesRead().length
+            await recoverViewerConnect(whoIsSignedIn)
+            if (pagesRead().length > before) asked.push(minute)
+        }
+        expect(asked).toEqual([1, 2, 4, 8])
+        // With the one as they signed in
+        expect(requests('/')).toHaveLength(5 * 3)
+        page = () => html(tabOf())
+        await pageLoaded()
+        connected()
+    })
+
+    it('starts that over once Reddit says nobody is signed in', async () => {
+        await leftUnsure()
+        for (let minute = 0; minute < 6; minute++) {
+            await recoverViewerConnect(whoIsSignedIn)
+            await after(60 * SECOND)
+        }
+        loginCheck = () => json(200, { data: {} })
+        await pageLoaded()
+        expect(stored().unsure).toBe(false)
+        // They sign in again, and Reddit doesn't say who
+        loginCheck = blockPage
+        await pageLoaded()
+        for (let ask = 1; ask <= 2; ask++) {
+            await after(60 * SECOND)
+            globalThis.fetch.mockClear()
+            await recoverViewerConnect(whoIsSignedIn)
+            expect(pagesRead(), `ask ${ask}`).toHaveLength(1)
+        }
+    })
+
     it('sends only its own question at a check, which reads nothing for the person', async () => {
         await leftUnsure()
         await settle(checkForChanges())

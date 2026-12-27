@@ -97,6 +97,13 @@ initDiagPersistence()
 const isDevSitePage = (url: string) => __DEV__ && url.startsWith('http://localhost:8080/')
 const isBridgePage = (url: string) =>
     url.startsWith('https://www.reveddit.com/') || (__LOCAL_SITE__ && url.startsWith('http://localhost:8080/'))
+// The address a page's message goes by: its tab's, which is what the page shows
+// now. One the browser loads ahead of time (prerenders) isn't on screen yet: its
+// tab's address is another page's, and its frameId isn't 0, so it goes by its own.
+const isLoadedAhead = (sender?: chrome.runtime.MessageSender) =>
+    (sender as { documentLifecycle?: string } | undefined)?.documentLifecycle === 'prerender'
+const addressOf = (sender?: chrome.runtime.MessageSender) =>
+    (!isLoadedAhead(sender) && sender?.tab?.url) || sender?.url || ''
 
 if (__DEV__) {
     installDevLog()
@@ -447,7 +454,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         // private window reads with its own login (tab-login.ts). A container
         // tab is refused: these reads go out from the background, so a proxy
         // or VPN set for that container wouldn't carry them.
-        if (!isBridgePage(sender?.tab?.url || sender?.url || '')) {
+        if (!isBridgePage(addressOf(sender))) {
             sendResponse({ ok: false, status: 0, error: 'forbidden' })
             return true
         }
@@ -460,7 +467,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return true
     } else if (request.action === 'own-page') {
         // The same relay's ask whether a user page is the visitor's own
-        if (!isBridgePage(sender?.tab?.url || sender?.url || '')) {
+        if (!isBridgePage(addressOf(sender))) {
             sendResponse({ ok: false, error: 'forbidden' })
             return true
         }
@@ -469,7 +476,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     } else if (request.action === 'own-words') {
         // And its ask for the words of the visitor's own removed comments in
         // the thread its address shows
-        const url = sender?.tab?.url || sender?.url || ''
+        const url = addressOf(sender)
         if (!isBridgePage(url)) {
             sendResponse({ ok: false, error: 'forbidden' })
             return true
@@ -481,7 +488,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         // (archive-background.ts siteCopiesMessage), relayed by its content
         // script as the bridge's fetch is: only from a reveddit.com tab, and
         // only of what its address shows now
-        const url = sender?.tab?.url || sender?.url || ''
+        const url = addressOf(sender)
         siteCopiesMessage(request, { url, fromSite: isBridgePage(url), tab: sender?.tab }).then(sendResponse, () =>
             sendResponse({ ok: false, error: 'failed' }),
         )
@@ -621,6 +628,11 @@ if (__DEV__) {
 // page, and Firefox delivers only those here (it has no
 // externally_connectable).
 const isFromBridgePage = (sender: chrome.runtime.MessageSender) => !sender.id && isBridgePage(sender.url || '')
+// Its address, and none for a frame's ask, which goes by no page. A frame in a page
+// loaded ahead would pass for the page, but the site lets nothing frame it
+// (X-Frame-Options, its vite.config.js).
+const topAddressOf = (sender: chrome.runtime.MessageSender) =>
+    isLoadedAhead(sender) || sender.frameId === 0 ? addressOf(sender) : ''
 
 chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResponse) {
     const fromBridgePage = isFromBridgePage(sender)
@@ -644,7 +656,7 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
             // And, in a thread, for the words of the visitor's own removed
             // comments. Its address is the tab's, as for the copies below.
             answerOwnWords(message.ids, {
-                url: (sender.frameId === 0 && sender.tab?.url) || '',
+                url: topAddressOf(sender),
                 otherIdentity: isOtherIdentity(sender.tab),
             }).then(sendResponse)
             break
@@ -655,9 +667,9 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
             // (archive-background.ts siteCopiesMessage). That's the tab's:
             // sender.url stays the address the page loaded at, though the site
             // moves between its pages with pushState (measured in Chromium
-            // 2026-12-11). A frame's ask goes by no page.
+            // 2026-12-11).
             siteCopiesMessage(message, {
-                url: (sender.frameId === 0 && sender.tab?.url) || '',
+                url: topAddressOf(sender),
                 fromSite: fromBridgePage,
                 tab: sender.tab,
             }).then(sendResponse, () => sendResponse({ ok: false, error: 'failed' }))

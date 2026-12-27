@@ -34,6 +34,7 @@ import {
 } from './logged-in-fetch'
 import { getRemoteLoginCookies } from './news'
 import { readLocal, isFresh, forgetCapabilityRest } from './request-gates'
+import { updateBadgeUnseenCount } from './storage'
 import { Reader, walkProfilePages } from './parse_html/profile-cards'
 
 export const VIEWER_KEY = 'viewer_account'
@@ -74,8 +75,11 @@ interface ViewerConnect {
     mainUser: string
     main: StoredCookie[]
     tabId?: number
-    // Someone signed in, and reddit didn't say who when last asked
+    // Someone signed in, and reddit didn't say who when last asked, at askedAt,
+    // nor at any ask since unsureSince
     unsure?: boolean
+    unsureSince?: number
+    askedAt?: number
 }
 export interface ViewerConnectResult {
     ok: boolean
@@ -423,8 +427,12 @@ export const finishViewerConnect = (
             if (orCancel) {
                 const why = orCancel === 'timed_out' ? 'timed_out' : unsure ? 'unconfirmed' : 'not_signed_in'
                 await endConnect(why, unsure)
-            } else if (!!unsure !== !!pending.unsure) {
-                await browser.storage.local.set({ [VIEWER_CONNECT_KEY]: { ...pending, unsure: !!unsure } })
+            } else if (unsure || pending.unsure) {
+                const askedAt = Date.now()
+                const unsureSince = (pending.unsure && pending.unsureSince) || askedAt
+                await browser.storage.local.set({
+                    [VIEWER_CONNECT_KEY]: { ...pending, unsure: !!unsure, unsureSince, askedAt },
+                })
             }
             return
         }
@@ -439,7 +447,7 @@ export const finishViewerConnect = (
             connectedAt: Date.now(),
         }
         await browser.storage.local.set({ [VIEWER_KEY]: account })
-        await forgetViewerWarnings()
+        await forgetViewerWarnings(true)
         await forgetLoggedOutCounts()
         // A rest of the last account's JSON says nothing of this one's
         await forgetCapabilityRest('viewer_json')
@@ -466,6 +474,14 @@ export const finishViewerConnect = (
     return run
 }
 
+// Whether a tick asks again. Reddit can go on refusing for all of a sign-in's 15
+// minutes, as through a 429, and each ask is three requests or more. So each waits
+// as long again as reddit hasn't said by then: about 1, 2, 4 and 8 minutes after it
+// first didn't, with ticks a minute apart, which can come this much early.
+const TICK_EARLY_MS = 30 * 1000
+const isAskDue = ({ unsureSince = 0, askedAt = 0 }: ViewerConnect) =>
+    !isFresh(askedAt, askedAt - unsureSince - TICK_EARLY_MS, Date.now())
+
 // After the worker starts, and on each monitoring tick: a sign-in whose tab is
 // gone, or that has run too long, ends now. A tick also asks once more who
 // signed in where reddit last didn't say, as the browser may have no more to
@@ -485,7 +501,7 @@ export const recoverViewerConnect = async (whoAmI: () => Promise<string | null>,
             await finishViewerConnect(whoAmI, 'not_signed_in')
         }
     }
-    if (askAgain && pending.unsure && pending.mainUser) {
+    if (askAgain && pending.unsure && pending.mainUser && isAskDue(pending)) {
         await finishViewerConnect(whoAmI)
     }
 }
@@ -506,10 +522,24 @@ export const disconnectViewer = async () => {
 // connecting it again (popup-notices.tsx), which Options offers then.
 export const VIEWER_FAILURES_KEY = 'viewer_lookup_consecutive_failures'
 export const isViewerWarning = (status: unknown): boolean => String(status).startsWith('viewer_')
-const forgetViewerWarnings = async () => {
+// The logged-out view's warnings that advise connecting one (popup-notices.tsx
+// CONNECT_SECOND). Once one connects that's done, so they go too, and the next
+// check says what's still wrong.
+const ADVISE_CONNECTING = [
+    'login_required',
+    'public_view_unavailable',
+    'public_view_unreadable',
+    'profile_posts_unreadable',
+    'profile_comments_unreadable',
+    'profile_pagination_unavailable',
+]
+const forgetViewerWarnings = async (connected = false) => {
     try {
         const status = ((await browser.storage.local.get({ error_status: '' })) as any).error_status
-        await browser.storage.local.remove([VIEWER_FAILURES_KEY, ...(isViewerWarning(status) ? ['error_status'] : [])])
+        const isOver = isViewerWarning(status) || (connected && ADVISE_CONNECTING.includes(status))
+        await browser.storage.local.remove([VIEWER_FAILURES_KEY, ...(isOver ? ['error_status'] : [])])
+        // The icon's ! goes with the warning
+        if (isOver) await updateBadgeUnseenCount()
     } catch {
         /* ignored */
     }

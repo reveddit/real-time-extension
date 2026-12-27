@@ -647,3 +647,17 @@ export function ErrorNotice({
     </div>
   )
 }
+
+// While a second account signs in nothing is checked, and no warning says so
+// (monitoring.ts). In the words of checks_failing and of Options, whose section
+// has the button that ends the sign-in.
+export function SigningInNotice() {
+  return (
+    <div>
+      <MessageBanner variant="warning">
+        ⚠ Your posts and comments aren&apos;t being checked right now. Waiting for you to sign in on Reddit&apos;s page.
+      </MessageBanner>
+      <ActionBtn onClick={openSecondAccount}>Second account settings</ActionBtn>
+    </div>
+  )
+}

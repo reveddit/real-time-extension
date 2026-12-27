@@ -27,7 +27,7 @@ import {
     utcMs,
 } from './comment-dom'
 import { getMarkupConfig } from './markup-config'
-import { observe } from './dom-helpers'
+import { isPrerendering, observe, whenShown } from './dom-helpers'
 import { wordsOf } from './archive-words'
 import {
     dropKeptCopies,
@@ -663,17 +663,13 @@ let awaitingShow = false
 // showed (shownAt).
 export async function startArchive(isNewReddit: boolean, arrived = true) {
     listen(isNewReddit)
-    if ((document as { prerendering?: boolean }).prerendering) {
+    if (isPrerendering()) {
         if (awaitingShow) return
         awaitingShow = true
-        document.addEventListener(
-            'prerenderingchange',
-            () => {
-                awaitingShow = false
-                startArchive(isNewReddit)
-            },
-            { once: true },
-        )
+        whenShown(() => {
+            awaitingShow = false
+            startArchive(isNewReddit)
+        })
         return
     }
     clearEarlierRuns()

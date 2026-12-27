@@ -214,6 +214,48 @@ describe('minutes between checks', () => {
         )
     })
 
+    // Whatever a closing page waits for never comes, so nothing here is awaited
+    it('saves a number still being typed as the tab closes, and none of it before', async () => {
+        const create = vi.fn()
+        const stored = { interval: 3, seen_count: 2, custom_clientid: 'mine' }
+        const { control, type, window, __getSyncStorage } = await open({
+            options: stored,
+            load: () => {
+                chrome.alarms.create = create
+            },
+        })
+        const input = control('Minutes between checks')
+        for (const typed of ['1', '15']) {
+            type(input, typed)
+            await vi.waitFor(() => expect(input.value).toBe(typed))
+            await new Promise(resolve => setTimeout(resolve, 20))
+            expect(__getSyncStorage().options).toEqual(stored)
+        }
+        window.dispatchEvent(new window.Event('pagehide'))
+        expect(__getSyncStorage().options).toEqual({ interval: 15, seen_count: 2 })
+        expect(create.mock.calls).toEqual([[expect.any(String), expect.objectContaining({ periodInMinutes: 15 })]])
+    })
+
+    it.each(['0', '1.5', 'often', '', '3'])('saves nothing as the tab closes on %o', async value => {
+        const { control, type, window, default: browser } = await open({ options: { interval: 3 } })
+        const set = vi.spyOn(browser.storage.sync, 'set')
+        type(control('Minutes between checks'), value)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        window.dispatchEvent(new window.Event('pagehide'))
+        expect(set).not.toHaveBeenCalled()
+    })
+
+    it('saves nothing more as the tab closes once the box was left', async () => {
+        const { control, type, leave, window, __getSyncStorage } = await open({ options: { interval: 3 } })
+        type(control('Minutes between checks'), '15')
+        leave(control('Minutes between checks'))
+        await vi.waitFor(() => expect(__getSyncStorage().options.interval).toBe(15))
+        // Changed on another computer since
+        await chrome.storage.sync.set({ options: { interval: 6 } })
+        window.dispatchEvent(new window.Event('pagehide'))
+        expect(__getSyncStorage().options.interval).toBe(6)
+    })
+
     it.each(['0', '-2', '1.5', 'often', ''])(
         'refuses %o when the box is left, keeping what was stored',
         async value => {
