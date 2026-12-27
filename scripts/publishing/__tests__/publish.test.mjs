@@ -693,6 +693,9 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.code).toBe(0)
             expect(built(r.calls)).toEqual([])
             expect(r.calls).toContain(`amo description ${JSON.stringify(read('STORE_DESCRIPTION.txt').trim())}`)
+            // AMO's summary stays unless shared.json names one
+            const { firefoxSummary } = kase.settings
+            expect(r.calls.filter(line => line.startsWith('amo summary'))).toEqual(firefoxSummary ? [`amo summary ${JSON.stringify(firefoxSummary)}`] : [])
             expect(published()).toEqual([])
 
             const dry = run('publish-firefox.mjs', { FIREFOX_EXTENSION_ID: 'test@example.com' }, ['--text-only', '--dry-run'])

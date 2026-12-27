@@ -17,6 +17,7 @@
         ]
       },
       "listingVideo": { "version": "0.0.6.7", "url": "https://www.youtube.com/watch?v=61wnvVU5F6Q" },
+      "firefoxSummary": "Know when moderators remove your Reddit comments. They still look normal to you, but nobody else sees them. It can also save what you read, so you still see other people's comments after they're removed.",
       "checks": [
         { "script": "preflight", "label": "Preflight" },
         { "script": "test:signin:chrome", "label": "The real sign-in test", "skipFlag": "--skip-signin" }

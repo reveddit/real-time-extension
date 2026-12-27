@@ -430,6 +430,34 @@ it("the listing's video is a link both stores take, with the version it goes in 
     }
 })
 
+it("Firefox's summary is one line that AMO takes", () => {
+    const problemsOf = firefoxSummary =>
+        settingsProblems({ stores: ['firefox'], showsReleaseNotes: true, versionLine: 'version', githubRelease: 'owner/name', notBuildInputs: [], firefoxSummary })
+    for (const right of ['Tells you.', 'x'.repeat(250)]) expect(problemsOf(right)).toEqual([])
+    for (const wrong of [null, '', ' ', 'Two\nlines.', 'Ends in a space. ', 'x'.repeat(251), ['Tells you.'], { 'en-US': 'Tells you.' }]) {
+        expect(problemsOf(wrong), JSON.stringify(wrong)).toEqual([expect.stringMatching(/^firefoxSummary must be/)])
+    }
+})
+
+describe.each(CASES.filter(kase => kase.settings.stores.includes('firefox')).map(kase => ({ ...kase, settings: { ...kase.settings, firefoxSummary: "Tells you what's removed." } })))(
+    "Firefox's summary with $name",
+    kase => {
+        const { read, run } = publishCase(kase)
+
+        it('goes in with the description, with a version and without one', SLOW, () => {
+            for (const args of [[], ['--text-only']]) {
+                const r = run('publish-firefox.mjs', { FIREFOX_EXTENSION_ID: 'test@example.com' }, args)
+                expect(r.code, r.out).toBe(0)
+                expect(r.out).toContain('Store description and summary updated!')
+                expect(r.calls.filter(line => line.startsWith('amo '))).toEqual([
+                    `amo description ${JSON.stringify(read('STORE_DESCRIPTION.txt').trim())}`,
+                    'amo summary "Tells you what\'s removed."',
+                ])
+            }
+        })
+    },
+)
+
 // Each case with a video that goes in with the version under test
 const withVideo = kase => ({ ...kase, settings: { ...kase.settings, listingVideo: { version: VERSION, url: LINK } } })
 

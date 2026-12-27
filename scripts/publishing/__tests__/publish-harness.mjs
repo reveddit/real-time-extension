@@ -498,7 +498,7 @@ async function amoListing(method, rest, { headers, body }) {
         return json({ icon_url: 'https://addons.mozilla.org/user-media/addon_icons/0/1-64.png?modified=' + icon[0]?.md5.slice(0, 8), previews: previews.reverse() })
     }
     if (method === 'PATCH' && !rest && headers['Content-Type'] === 'application/json') {
-        log('amo description ' + JSON.stringify(JSON.parse(body).description['en-US']))
+        for (const [field, text] of Object.entries(JSON.parse(body))) log('amo ' + field + ' ' + JSON.stringify(text['en-US']))
         return json({})
     }
     if (method === 'DELETE' && rest.startsWith('previews/')) {

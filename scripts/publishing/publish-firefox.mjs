@@ -2,8 +2,8 @@
 //
 // Firefox Add-ons (AMO): zip the source for review (a git archive of the commit
 // built: AMO needs readable source for webpack builds), sign and submit the listed
-// version through web-ext, then set the store description and pictures through the AMO
-// API, which shows them at once. `--text-only` sets those without publishing, and
+// version through web-ext, then set the store description, summary and pictures through
+// the AMO API, which shows them at once. `--text-only` sets those without publishing, and
 // `--dry-run` stops before AMO gets anything. The add-on id comes from the built
 // manifest's gecko id unless FIREFOX_EXTENSION_ID is set.
 import fs from 'fs'
@@ -100,13 +100,13 @@ async function wrongPictures() {
 async function updateStoreListing(version) {
     console.log('\n' + c.yellow('[3/3] Updating the AMO store listing...'))
     try {
-        const description = readDescription()
-        if (description) {
-            const body = JSON.stringify({ description: { 'en-US': description } })
+        // The summary is left as AMO has it when shared.json names none
+        const texts = Object.entries({ description: readDescription(), summary: SETTINGS.firefoxSummary }).filter(([, text]) => text)
+        if (!texts.some(([field]) => field === 'description')) console.log('No description file: skipping the description.')
+        if (texts.length) {
+            const body = JSON.stringify(Object.fromEntries(texts.map(([field, text]) => [field, { 'en-US': text }])))
             await amo('', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body })
-            console.log(c.green('✔ Store description updated!'))
-        } else {
-            console.log('No description file: skipping the description.')
+            console.log(c.green(`✔ Store ${texts.map(([field]) => field).join(' and ')} updated!`))
         }
         for (const { name, set } of await wrongPictures()) {
             await set()
