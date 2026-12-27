@@ -81,7 +81,7 @@ import {
     RATE_LIMIT_BASE_MS,
 } from './storage'
 import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
-import { getHiddenSince, isPublicProfileUnavailable } from './lookup-status'
+import { getHiddenAccount, isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
 import {
     ChangeForStorage,
@@ -560,7 +560,8 @@ const accountToTell = async (otherIdentity: boolean) =>
 // request to reddit. It never names the account: a page that knows a name gets
 // yes or no, as that person's items here already say (reveddit_unverified),
 // and with nobody signed in it's told neither. While others can't see the
-// account, hiddenSince says since when (ms).
+// account, hiddenSince says since when (ms), and suspended (0.0.6.8) that it's
+// because Reddit suspended it.
 export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (typeof user !== 'string' || !/^[\w-]{1,30}$/.test(user)) {
         return { ok: false, error: 'bad_request' }
@@ -572,8 +573,7 @@ export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (me.toLowerCase() !== user.toLowerCase()) {
         return { ok: true, own: 'no' }
     }
-    const hiddenSince = await getHiddenSince(me)
-    return { ok: true, own: 'yes', ...(hiddenSince && { hiddenSince }) }
+    return { ok: true, own: 'yes', ...(await getHiddenAccount(me)) }
 }
 
 // As many as the site asks about at once, for the copies too (archive-messages.ts)

@@ -4,7 +4,7 @@ import { setWarningBadge } from './storage'
 import { hasRedditLoginCookie } from './viewer'
 import { MECHANISM_ME_CHALLENGE } from './news'
 import { solveChallenge } from './parse_html/new'
-import { isStreakLong, recordStreak } from './lookup-status'
+import { isStreakLong, recordStreak, Suspension } from './lookup-status'
 import { rehydrateStoredRedditCookies } from './reddit-cookies'
 import { flagIfRateLimited, isMechanismDisabled } from './request-gates'
 import { fetchLoggedIn, withDeadline, UNCACHED_MODES, WWW_FETCH_TIMEOUT_MS } from './logged-in-fetch'
@@ -87,6 +87,7 @@ export interface LoginDetectResult {
     // True when the browser holds no login cookie, so Reddit wasn't asked:
     // its "nobody" is the browser's word, not Reddit's
     unasked?: boolean
+    suspension?: Suspension
 }
 
 // Retry-with-solution when me.json serves the string-doubling challenge, same
@@ -100,7 +101,8 @@ const isMeChallengeSolveDisabled = () =>
     isMechanismDisabled(DEV_DISABLE_ME_CHALLENGE_KEY, MECHANISM_ME_CHALLENGE, false)
 
 type MeProbe =
-    | { state: 'user'; user: string }
+    // suspension: Reddit says the account is suspended
+    | { state: 'user'; user: string; suspension?: Suspension }
     | { state: 'loggedOut' }
     // status: reddit's answer's, when there was one
     | { state: 'indeterminate'; reason: string; html?: string; status?: number }
@@ -134,8 +136,11 @@ const probeMeJson = (url: string, send: MeSend = sendWithLogin, ms = WWW_FETCH_T
         }
         try {
             const data = JSON.parse(text)
-            const name = data?.data?.name
-            return name ? { state: 'user', user: String(name) } : { state: 'loggedOut' }
+            const { name, is_suspended, suspension_expiration_utc: ends } = data?.data || {}
+            if (!name) return { state: 'loggedOut' }
+            // No end is one for good (seen 2026-11-05, for a flag its owner could lift)
+            const suspension = is_suspended === true && { until: Number(ends) * 1000 || null }
+            return { state: 'user', user: String(name), ...(suspension && { suspension }) }
         } catch {
             return {
                 state: 'indeterminate',
@@ -202,7 +207,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
 
     let probe = await probeMeJsonWithChallengeRetry(primaryHost, log)
     if (probe.state === 'user') {
-        return { user: probe.user, indeterminate: false }
+        return { user: probe.user, indeterminate: false, suspension: probe.suspension }
     }
     let sawLoggedOut = probe.state === 'loggedOut'
     let lastReason: string | undefined = probe.state === 'indeterminate' ? probe.reason : undefined
@@ -213,7 +218,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
         const fallbackHost = primaryHost === 'www.reddit.com' ? 'old.reddit.com' : 'www.reddit.com'
         probe = await probeMeJsonWithChallengeRetry(fallbackHost, log)
         if (probe.state === 'user') {
-            return { user: probe.user, indeterminate: false }
+            return { user: probe.user, indeterminate: false, suspension: probe.suspension }
         }
         sawLoggedOut = sawLoggedOut || probe.state === 'loggedOut'
         lastReason = probe.state === 'indeterminate' ? probe.reason : lastReason
@@ -226,7 +231,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
         if (rehydrated) {
             probe = await probeMeJsonWithChallengeRetry(primaryHost, log)
             if (probe.state === 'user') {
-                return { user: probe.user, indeterminate: false }
+                return { user: probe.user, indeterminate: false, suspension: probe.suspension }
             }
             if (probe.state === 'indeterminate') {
                 log('auth', 'Failed to authenticate with stored cookies')

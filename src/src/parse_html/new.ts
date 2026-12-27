@@ -63,7 +63,8 @@ export interface PublicProfileData {
     // Why pagination ended early, when a page past the first failed. The
     // lookup stays valid with the coverage reached.
     paginationStopped?: string
-    // Both tabs answered 404: logged out, the account doesn't exist
+    // Both tabs answered 404, or with the page of an account that's gone
+    // (isGoneAccountPage): logged out, the account doesn't exist
     missing?: boolean
     // A tab landed on reddit's login page (login-wall-config.ts)
     loginWall?: boolean
@@ -108,6 +109,11 @@ const EMPTY_STATE_REGEX = /have any (posts|comments) yet/i
 // stats to learn more about them." (verified 2026-10-26; the owner and
 // logged-in visitors still see the items)
 const HIDDEN_STATE_REGEX = /likes to keep their (posts|comments) hidden/i
+// The page in place of an account's that others can't see: "suspended", with a 404
+// (Wayback, 2025-07-03), or "banned", with a 200 (2025-12-03), of one suspended for
+// good. The title's id tells it from the same words in a profile.
+const GONE_ACCOUNT_REGEX = /id="shreddit-forbidden-title"[^>]*>\s*This account has been (?:suspended|banned)/i
+export const isGoneAccountPage = (html: string): boolean => GONE_ACCOUNT_REGEX.test(html)
 const CHALLENGE_REGEX = /js_challenge/
 // The captcha interstitial is a 200 titled "Reddit - Prove your humanity".
 // The page's first <title> must be exactly that, so neither a post titled
@@ -161,6 +167,8 @@ interface ParsedPage {
     emptyState: boolean
     // The tab is hidden from logged-out visitors (HIDDEN_STATE_REGEX)
     hidden: boolean
+    // The account is gone (isGoneAccountPage)
+    gone: boolean
     hasItems: boolean
 }
 
@@ -219,6 +227,7 @@ export const parseProfileHtml = (html: string, typePrefix: string, owner?: strin
         cursor: pageCursor(html),
         emptyState: EMPTY_STATE_REGEX.test(html),
         hidden: HIDDEN_STATE_REGEX.test(html),
+        gone: isGoneAccountPage(html),
         hasItems: ids.length > 0,
     }
 }
@@ -1100,6 +1109,7 @@ interface TabResult {
     // Hidden from logged-out visitors: none of its items is listed, so every
     // one is covered (floor 0) and checked on its own page
     hidden?: boolean
+    gone?: boolean
     floor: number
     // Where its next page starts, null once it was read to its end
     cursor: string | null
@@ -1140,7 +1150,7 @@ const fetchFirstPage = async (username: string, tab: TabName, fetchHtml: FetchHt
     const unread = { items: new Map<string, PublicItem>(), emptyState: false, floor: Infinity, cursor: null }
     const invalid = (error: string): TabResult => ({ ...unread, valid: false, error })
 
-    const recognized = (p: ParsedPage) => p.hasItems || p.emptyState || p.hidden
+    const recognized = (p: ParsedPage) => p.hasItems || p.emptyState || p.hidden || p.gone
     const isProfilePage = (h: string) => recognized(parseProfileHtml(h, typePrefix, username))
     const url = buildTabUrl(username, tab)
     let html = await fetchHtml(url, isProfilePage)
@@ -1156,6 +1166,9 @@ const fetchFirstPage = async (username: string, tab: TabName, fetchHtml: FetchHt
         if (!recognized(page)) {
             return invalid(`${tab} page unrecognized after challenge solve: ${describePageForDiag(html)}`)
         }
+    }
+    if (page.gone) {
+        return { ...invalid(`${tab} page says the account is gone`), gone: true }
     }
     if (page.hidden && !page.hasItems) {
         return { ...unread, valid: true, hidden: true, floor: 0 }
@@ -1243,19 +1256,21 @@ export const getPublicProfileItems = async (
             fetchFirstPage(username, 'comments', fetchHtml),
             fetchFirstPage(username, 'posts', fetchHtml),
         ])
+        const tabs = [commentsResult, postsResult]
+        const why = (r: PromiseSettledResult<TabResult>) =>
+            r.status === 'rejected' ? String(r.reason?.message || r.reason) : r.value.error || ''
+        const isGone = (r: PromiseSettledResult<TabResult>) =>
+            r.status === 'rejected' ? /request failed: 404\b/.test(why(r)) : !!r.value.gone
+        // A missing profile is gone on both tabs, the shadowban signature
+        if (tabs.every(isGone)) {
+            return { ...failed(why(commentsResult)), missing: true }
+        }
         if (commentsResult.status === 'rejected' || postsResult.status === 'rejected') {
-            const why = (r: PromiseSettledResult<TabResult>) =>
-                r.status === 'rejected' ? String(r.reason?.message || r.reason) : ''
-            const is404 = (r: PromiseSettledResult<TabResult>) => /request failed: 404\b/.test(why(r))
-            // A missing profile 404s on both tabs, the shadowban signature
-            if (is404(commentsResult) && is404(postsResult)) {
-                return { ...failed(why(commentsResult)), missing: true }
-            }
             // Else one tab's message, as callers and the diagnostic log read
             // it: a 429 from either tab, so it reaches the backoff, then a
             // login page, else the first failing tab's. One tab's 404 says
             // something about that tab.
-            const rejected = [commentsResult, postsResult].filter(r => r.status === 'rejected')
+            const rejected = tabs.filter(r => r.status === 'rejected')
             const loginWall = rejected.find(r => isLoginWallMessage(why(r)))
             const error = why(rejected.find(r => isRateLimitError(why(r))) || loginWall || rejected[0])
             return {

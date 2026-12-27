@@ -10,7 +10,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import {
-    getHiddenSince,
+    getHiddenAccount,
     HIDDEN_ACCOUNT_NOTICE,
     isPublicProfileUnavailable,
     notePublicProfileAvailable,
@@ -21,6 +21,8 @@ import { PRODUCT_NAME } from '../../src/src/common'
 import { lookupItemsByID_fromPublicProfile } from '../../src/src/requests'
 import { USER, emptyStatePage, GONE, FEED_OK, meta, installFetch, defaultRoutes } from '../mocks/public-profile.js'
 import { res } from '../mocks/responses.js'
+
+const getHiddenSince = async user => (await getHiddenAccount(user))?.hiddenSince
 
 const MINUTE = 60 * 1000
 const START = Date.UTC(2026, 11, 23, 9)

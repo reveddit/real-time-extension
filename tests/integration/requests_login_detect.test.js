@@ -77,6 +77,16 @@ describe('getLoggedinUserDetailed', () => {
         expect(result).toEqual({ user: 'alice', indeterminate: false })
     })
 
+    // As an account of the owner's had it on 2026-11-05, for good, and with an end
+    it.each([
+        ['for good', { is_suspended: true, suspension_expiration_utc: null }, { until: null }],
+        ['until a time', { is_suspended: true, suspension_expiration_utc: 1798700000 }, { until: 1798700000000 }],
+        ['no more', { is_suspended: false, suspension_expiration_utc: null }, undefined],
+    ])('says when Reddit suspended the account: %s', async (_, fields, suspension) => {
+        fetchMock.mockResolvedValue(json(200, { kind: 't2', data: { name: 'alice', ...fields } }))
+        expect(await getLoggedinUserDetailed()).toEqual({ user: 'alice', indeterminate: false, suspension })
+    })
+
     it('classifies clean JSON without a name as definite logged-out', async () => {
         fetchMock.mockResolvedValue(res(200, '{}'))
         const result = await getLoggedinUserDetailed()

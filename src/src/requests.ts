@@ -14,6 +14,7 @@ import {
     recordWwwDetectOutcome,
     recordUnreadableTabOutcome,
     reportPublicProfileShadowban,
+    isSuspended,
     publiclyInvisibleReason,
     notePublicProfileAvailable,
     recordPaginationOutcome,
@@ -199,13 +200,14 @@ export const lookupItemsByID_fromPublicProfile = async (
         const reason = profile.error || 'unrecognized response'
         // Both profile tabs are a 404 while the logged-in view lists items:
         // logged out, the account doesn't exist, which is how a site-wide
-        // shadowban (or a suspension) looks. Same status as an empty profile,
+        // shadowban looks. Same status as an empty profile,
         // where the popup says more (popup-notices.tsx HIDDEN_ACCOUNT), once a
-        // profile known to exist still loads.
+        // profile known to exist still loads. A suspension looks the same, and
+        // there Reddit has told the login check.
         if (ids.length && profile.missing) {
             if (await controlProfileLoads(fetchHtml)) {
                 await recordWwwDetectOutcome(true)
-                return reportPublicProfileShadowban(username, 'missing (404)', true)
+                return reportPublicProfileShadowban(username, 'missing (404)', true, await isSuspended(username))
             }
             dlog('feed', `[reveddit] public profile for ${username} is a 404, but so is the control; not a shadowban`)
         }

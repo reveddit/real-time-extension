@@ -82,6 +82,11 @@ describe.each([
         const since = Date.now() - 50 * HOUR
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', t: Date.now(), since }
         expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since })
+        // And that it's because Reddit suspended it (0.0.6.8)
+        const hidden = { t: Date.now(), since }
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { alice: { ...hidden, suspended: true }, other: hidden }
+        expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since, suspended: true })
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', ...hidden }
         // Nothing of it on anyone else's page
         expect(await send(ask('bob'))).toEqual({ ok: true, own: 'no' })
         // No check has found it so for a day

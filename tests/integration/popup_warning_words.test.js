@@ -98,6 +98,19 @@ describe("the popup's warnings", () => {
         expect(words(undefined)).not.toContain('—')
     })
 
+    // The owner's pick (12-27)
+    it('for one Reddit suspended says that, and nothing of a shadowban', () => {
+        const words = since =>
+            shown('profile_publicly_empty', { isHidden: true, isSuspended: true, hiddenSince: since })
+                .replace(/\s+/g, ' ')
+                .trim()
+        expect(words(new Date(new Date().getFullYear(), 11, 27, 9).getTime())).toBe(
+            'Reddit suspended your account Others can&#x27;t see your profile, posts and comments while ' +
+                'it&#x27;s suspended. Reddit sends a message that says why. Appeal to Reddit Noticed on ' +
+                'December 27. Removal alerts are paused until it ends.',
+        )
+    })
+
     // Moderators' removals can empty a profile that anyone can still open
     it('for a profile with nothing on it says only that', () => {
         const words = shown('profile_publicly_empty', {}).replace(/\s+/g, ' ').trim()

@@ -555,6 +555,15 @@ const HIDDEN_ACCOUNT: Warning = {
   fallback: ['What does this mean?', () => chrome.tabs.create({ url: SHADOWBAN_INFO_URL, active: true })],
   note: since => `${since ? `Noticed on ${dayOf(since)}. ` : ''}Removal alerts are paused until it ends.`,
 }
+// The same, where Reddit suspended the account (the owner, 12-27)
+const SUSPENDED_ACCOUNT: Warning = {
+  ...HIDDEN_ACCOUNT,
+  title: 'Reddit suspended your account',
+  text:
+    "Others can't see your profile, posts and comments while it's suspended. " +
+    'Reddit sends a message that says why.',
+  fallback: undefined,
+}
 const WarningTitle = styled.strong`
   display: block;
   margin-bottom: 2px;
@@ -577,6 +586,7 @@ export function ErrorNotice({
   wwwTabOpen,
   wwwTabFailures,
   isHidden = false,
+  isSuspended = false,
   hiddenSince,
   reconnectSuccess,
   reconnecting,
@@ -589,8 +599,10 @@ export function ErrorNotice({
   wwwTabOpen: boolean
   // The public view's lookups in a row that failed with a tab open (lookup-status.ts)
   wwwTabFailures: number
-  // Others see no profile at all, and since when (ms), if known
+  // Others see no profile at all, whether that's because Reddit suspended the
+  // account, and since when (ms), if known
   isHidden?: boolean
+  isSuspended?: boolean
   hiddenSince?: number
   reconnectSuccess: boolean | null
   reconnecting: boolean
@@ -607,7 +619,9 @@ export function ErrorNotice({
   const warning = asViewer
     ? SIGNED_IN_AS_VIEWER
     : isHidden && errorStatus === 'profile_publicly_empty'
-      ? HIDDEN_ACCOUNT
+      ? isSuspended
+        ? SUSPENDED_ACCOUNT
+        : HIDDEN_ACCOUNT
       : WARNINGS[errorStatus]
   if (!warning) {
     return (

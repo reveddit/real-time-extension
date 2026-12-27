@@ -31,7 +31,9 @@ import { CAPABILITY_REST_KEY, NEWS_CACHE_KEY } from '../../src/src/news'
 import { OWN_JSON_FIRST_REST_MS } from '../../src/src/request-gates'
 import { getUserInit, OWN_ITEMS_CHECK_KEY } from '../../src/src/storage'
 import {
+    getHiddenAccount,
     lookupWarningToKeep,
+    noteSuspension,
     VIEWER_PAGINATION_KEY,
     VIEWER_PAGINATION_UNAVAILABLE,
     VIEWER_SIGNED_OUT,
@@ -278,6 +280,33 @@ describe('its JSON refused', () => {
             expect(await logLines('second account: Reddit refused its JSON')).toHaveLength(1)
         },
     )
+
+    // Its listings are a 403 to another account, as those of one its owner is only
+    // asked to verify are. What that account's pages say of either isn't known, so
+    // the logged-out view tells, as it does whenever the second account is refused.
+    it('an account Reddit suspended is found by the logged-out view, not by what the second account is refused', async () => {
+        await noteSuspension(USER, { until: null })
+        await refuse(['t1_live', 't3_p1'])
+        const gone = () => page('<html><h1 id="shreddit-forbidden-title">This account has been banned</h1></html>')
+        for (const kind of ['page:comments', 'page:submitted', 'out:comments', 'out:submitted']) reddit[kind] = gone
+        // The profile known to exist, signed out
+        reddit['out:item'] = () => page('<shreddit-feed>doesn’t have any posts yet</shreddit-feed>')
+        const seen = []
+        for (let i = 0; i < 3; i++) {
+            seen.push((await failing(['t1_live', 't3_p1'])).error)
+            later()
+        }
+        expect(seen.at(-1)).toBe('profile_publicly_empty')
+        expect(await getHiddenAccount(USER)).toMatchObject({ suspended: true })
+    })
+
+    it('a 404 to the second account is a suspension where Reddit says so, by JSON too', async () => {
+        reddit['json:comments'] = reddit['json:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+        reddit['json:control'] = () => listing([])
+        await noteSuspension(USER, { until: now + 60 * MIN })
+        expect((await failing(['t1_live', 't3_p1'])).error).toBe('profile_publicly_empty')
+        expect(await getHiddenAccount(USER)).toMatchObject({ suspended: true })
+    })
 
     it('both listings missing while the control profile is missing too rests its JSON; with the control there, the shadowban warning', async () => {
         reddit['json:comments'] = () => json(404, { message: 'Not Found', error: 404 })

@@ -30,6 +30,7 @@ import {
     VIEWER_SIGNED_OUT,
     PROFILE_CONTROL_USER,
     reportPublicProfileShadowban,
+    isSuspended,
     recordAbsentVerifyOutcome,
     recordPaginationOutcome,
     recordWwwDetectOutcome,
@@ -758,7 +759,8 @@ const readJsonListings = async (
         if (control.ok) {
             await noteCapabilityWorked('viewer_json')
             await recordViewerOutcome(true)
-            return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
+            const what = 'missing (404) to the second account'
+            return reportPublicProfileShadowban(username, what, true, await isSuspended(username))
         }
         // Missing too: Reddit refuses the second account's JSON, whatever
         // the profile is
@@ -915,7 +917,8 @@ const readPageListings = async (
         }
         if (who === 'same') {
             await recordViewerOutcome(true)
-            return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
+            const what = 'missing (404) to the second account'
+            return reportPublicProfileShadowban(username, what, true, await isSuspended(username))
         }
         controlMissing = refusedOutright = control.status === 404
     }

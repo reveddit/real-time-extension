@@ -19,6 +19,7 @@ import {
 import {
     recordCheckOutcome,
     noteItemsCheck,
+    noteSuspension,
     lookupWarningToKeep,
     publicViewUncheckedReason,
     authMarksRemoved,
@@ -514,6 +515,7 @@ const checkForChanges_loggedInUser = async (
             if (!usedGrace && !standIn) {
                 await recordLoginDetectOutcome(false)
                 await noteLoginSeen(true)
+                await noteSuspension(loggedInUser, detect.suspension)
             }
             if (!standIn) await noteLoginAsked(loggedInUser, !usedGrace)
             // Remember the last detected logged-in user for popup display without
