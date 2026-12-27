@@ -434,6 +434,21 @@ describe('a new comment collapsed for others', () => {
         expect(kept().found).toEqual({})
     })
 
+    // reveddit.com says how long ago it was checked (bridge.ts reveddit_collapsed_utc)
+    it('is kept with when it was found, not when it was told of', async () => {
+        start()
+        await checks(1)
+        add('folded', 0, { folded: true })
+        let found
+        for (let i = 0; i < 5 && !found; i++) {
+            await checks(1)
+            found = kept().found.t1_folded
+        }
+        for (let i = 0; i < 9 && !told().length; i++) await checks(1)
+        expect(Date.now() - found).toBeGreaterThan(60 * 1000)
+        expect(__getSyncStorage()[keys.changes]).toMatchObject([{ i: 't1_folded', g: 7, o: Math.floor(found / 1000) }])
+    })
+
     it('is read once it has been up a minute', async () => {
         start()
         await checks(1)
