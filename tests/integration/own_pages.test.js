@@ -1346,6 +1346,24 @@ describe('who reads the pages', () => {
         expect(asked.slice(0, 2)).toEqual(['/user/bob/comments/', '/user/bob/submitted/'])
     })
 
+    // The first Reddit page after a switch of accounts says who it is
+    // (background.ts notePageLogin), so the pages needn't show it first
+    it('read as another account whose name is stored already: that account’s own pages at once, and the person’s left as they were', async () => {
+        local().items_u_alice = { t1_a: record('t1_a', { r: 9 }) }
+        local().last_logged_in_user = 'bob'
+        reddit.ownItem = () => page(ownPage([], { reader: 't2_bob1', name: 'bob' }))
+        reddit.publicItem = () => res(200, emptyStatePage('comments'))
+        await checkAt(T0)
+        const asked = globalThis.fetch.mock.calls.map(([url]) => new URL(url).pathname)
+        expect(asked.slice(0, 2)).toEqual(['/user/bob/comments/', '/user/bob/submitted/'])
+        expect(asked.join()).not.toContain('alice')
+        expect(local()[OWN_ITEMS_CHECK_KEY]).toEqual({ user: 'bob', ok: around(T0) })
+        expect(state().user).toBe('bob')
+        expect(remembered()).toEqual({ id: ID, items: [kept('t1_a')] })
+        expect(local().items_u_alice.t1_a.r).toBe(9)
+        expect(__getSyncStorage()).toMatchObject({ removed_u_alice: {}, removed_u_bob: {} })
+    })
+
     it('read signed in as the person: the archive’s checks read with the login, as a login check finding them would say', async () => {
         await checkAt(T0)
         expect(local().reddit_login_seen).toMatchObject({ signedIn: true })

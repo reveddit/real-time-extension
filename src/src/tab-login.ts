@@ -97,8 +97,9 @@ type LoginName = { name?: string; status: number }
 type Known = { login: string; t: number; ttl: number; answer: Promise<LoginName> }
 const names = new Map<string, Known>()
 
-// FNV-1a over the store's login cookies: enough to tell they changed
-const loginFingerprint = async (storeId: string): Promise<string> => {
+// FNV-1a over a store's login cookies, the browser's own store where none is
+// named: enough to tell they changed
+export const loginFingerprint = async (storeId?: string): Promise<string> => {
     const loginNames = await getRemoteLoginCookies()
     let hash = 0x811c9dc5
     for (const c of await redditCookies(storeId)) {

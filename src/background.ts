@@ -6,6 +6,7 @@ import {
     createTab,
     isOtherIdentity,
     BELLS_CHANGED,
+    PAGE_LOGIN,
     feedbackFormLink,
 } from './src/common'
 import { checkForChanges, setCurrentStateForIdHere } from './src/monitoring'
@@ -41,7 +42,8 @@ import { dropRetiredRests } from './src/request-gates'
 import { setupContextualMenu } from './src/contextMenus'
 import browser from 'webextension-polyfill'
 import { answerOwnPage, answerOwnWords, handleBridgeFetch } from './src/bridge'
-import { tabLoginOf } from './src/tab-login'
+import { loginFingerprint, tabLoginOf } from './src/tab-login'
+import { oneAtATime } from './src/one-at-a-time'
 import {
     applyRemoteConfig,
     fetchNews,
@@ -59,6 +61,7 @@ import {
     recoverViewerConnect,
     disconnectViewer,
     installViewerHeaderRule,
+    inIncognitoContext,
     isViewerConnecting,
     isLoginTab,
     VIEWER_SETTLE_MS,
@@ -156,13 +159,53 @@ async function recoverIfDegraded() {
     // A miss goes to the console: the next check logs the same one
     getLoggedinUser(consoleOnly)
         .then(user => {
-            if (user) clearWarningALoginSettles()
+            if (!user) return
+            // Reddit has just said who it is, so the name needn't wait for the
+            // next check. Chrome's incognito copy asks with a login of its own.
+            if (!inIncognitoContext()) chrome.storage.local.set({ last_logged_in_user: user })
+            clearWarningALoginSettles()
         })
         .finally(() => {
             recoveringMe = false
             lastMeRecoverTs = Date.now()
         })
 }
+
+// Whose login the browser holds now, by the first Reddit page made for it after it
+// changed (content-reddit.ts tellPageLogin), which costs no request. A check stores
+// the name too, but only the next one would learn of a switch of accounts. Until
+// then reveddit.com went by the account before, and took the new one's own page
+// for someone else's (0.0.6.7 and earlier).
+//
+// page_login is the login a page last spoke for, by its fingerprint, and whether
+// that's settled. Once it is, no page is heard until the login changes again: an
+// update runs the script anew in tabs open since before a switch, and their pages
+// still name the account before. So does a page that was loading as the login
+// changed. One page therefore settles a new name, while the name already stored
+// needs a second page to say it too. The very first page heard only starts the
+// record. A private window's or a container's pages have a login of their own, and
+// while a second account signs in (viewer.ts) the browser holds that one's, so
+// none of those count.
+const PAGE_LOGIN_KEY = 'page_login'
+const notePageLogin = async (user: unknown, tab?: chrome.tabs.Tab) => {
+    if (!isRedditName(user) || inIncognitoContext() || isOtherIdentity(tab) || (await isViewerConnecting())) return
+    const login = await loginFingerprint()
+    await oneAtATime(PAGE_LOGIN_KEY, async () => {
+        const { [PAGE_LOGIN_KEY]: last, last_logged_in_user: known } = (await browser.storage.local.get({
+            [PAGE_LOGIN_KEY]: null,
+            last_logged_in_user: '',
+        })) as any
+        const isSameLogin = last?.login === login
+        if (isSameLogin && last.settled) return
+        const isNewName = !!last && !!known && user.toLowerCase() !== String(known).toLowerCase()
+        await browser.storage.local.set({
+            [PAGE_LOGIN_KEY]: { login, settled: !last || isSameLogin || isNewName },
+            ...(isNewName && { last_logged_in_user: user }),
+        })
+        if (isNewName) dlog('auth', "[reveddit] the browser's Reddit login changed, and a Reddit page says whose it is")
+    })
+}
+
 // Keep stored Reddit cookies up-to-date automatically. If signed out or the
 // login check failed, try to recover by fetching the logged-in user (throttled).
 const storeCookiesThenRecover = () =>
@@ -366,6 +409,10 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return true
     } else if (isArchiveAction(request.action)) {
         handleArchiveMessage(request, sender).then(sendResponse, () => sendResponse({ ok: false, error: 'failed' }))
+        return true
+    } else if (request.action === PAGE_LOGIN) {
+        const done = () => sendResponse({ ok: true })
+        notePageLogin(request.user, sender?.tab).then(done, done)
         return true
     } else if (request.action === PAGE_WRITE) {
         // A Firefox private window's page marks nothing seen: nothing a private

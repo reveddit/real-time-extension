@@ -173,7 +173,8 @@ export const validateBridgeUrl = (raw: any): string | null => {
     return www_reddit + u.pathname + u.search
 }
 
-// The account the bridge's cookies belong to, as monitoring last saw it
+// The account the bridge's cookies belong to, as the last check found it, or the
+// first Reddit page since a switch of accounts (background.ts notePageLogin)
 const getLoggedInUser = async (): Promise<string> => {
     try {
         const local = (await browser.storage.local.get({ last_logged_in_user: '' })) as any

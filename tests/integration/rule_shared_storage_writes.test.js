@@ -75,6 +75,7 @@ import {
     recoverViewerConnect,
 } from '../../src/src/viewer'
 import { storeRedditCookies } from '../../src/src/reddit-cookies'
+import { PAGE_LOGIN } from '../../src/src/common'
 import {
     getWwwHtmlFetcher,
     WWW_ROUTE_STATE_KEY,
@@ -672,6 +673,19 @@ const overlaps = [
                 ],
                 marks: true,
             }),
+    },
+
+    // Which login a Reddit page last spoke for (background.ts notePageLogin):
+    // two pages at once as the browser's login changes, one of them made for the
+    // account before
+    {
+        name: 'a page made for the account before heard as the first of the new account settles whose login it is',
+        local: { last_logged_in_user: USER, page_login: { login: 'the one before', settled: true } },
+        keys: 'page_login',
+        first: () => background.send({ action: PAGE_LOGIN, user: USER }),
+        second: () => background.send({ action: PAGE_LOGIN, user: 'bob' }),
+        expect: () =>
+            expect(__getLocalStorage()).toMatchObject({ last_logged_in_user: 'bob', page_login: { settled: true } }),
     },
 
     // The own list again: a check on the profile pages keeps it up to date

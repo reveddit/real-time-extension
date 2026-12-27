@@ -1,4 +1,4 @@
-import { getFullIDsFromPath, REMOVED_BY_MODERATOR_TEXT, detectIsNewReddit, BELLS_CHANGED } from './common'
+import { getFullIDsFromPath, REMOVED_BY_MODERATOR_TEXT, detectIsNewReddit, BELLS_CHANGED, PAGE_LOGIN } from './common'
 import {
     setTextAndFunction_subscribe,
     setTextAndFunction_unsubscribe,
@@ -22,12 +22,37 @@ const MOD_REMOVED = 'rev-mod-removed'
 const NEW_REDDIT_POST = 'shreddit-post'
 const NEW_REDDIT_NOTE = 'rev-new-reddit-message-wrap'
 
+// The account old reddit's header names, in the link to its own profile. A
+// signed-out reader's has links to the login page there.
+const nameInHeader = () => document.querySelector('#header .user a[href*="/user/"]')?.textContent
+
+// Tells the background whose login Reddit made this page for (background.ts
+// notePageLogin), as Reddit's own frame names it, never by words someone could
+// have written. New reddit's page comes with the name in a <template>, which no
+// selector reaches, and Reddit's script puts it on the app, before this runs or
+// after (the saves of 12-19). A page made for no login names no one.
+const NAME_ON_APP = 'logged-in-username'
+const tellPageLogin = () => {
+    const app = document.querySelector('shreddit-app')
+    const tell = () => {
+        const user = app ? app.getAttribute(NAME_ON_APP) : nameInHeader()
+        if (user && !orphaned()) browser.runtime.sendMessage({ action: PAGE_LOGIN, user }).catch(() => {})
+        return !!user
+    }
+    if (tell() || !app) return
+    const observer = new MutationObserver(() => {
+        if (tell()) observer.disconnect()
+    })
+    observer.observe(app, { attributeFilter: [NAME_ON_APP] })
+}
+
 export const redditModifications = async (
     other_subscriptions: Record<string, any>,
     hide_subscribe: boolean,
     subscribed_users_lowercase: string[],
     unsubscribed_users_lowercase: string[],
 ) => {
+    tellPageLogin()
     // Everything below reads reddit's markup by the names in here
     await applyRemoteConfig().catch(() => {})
     const isNewReddit = detectIsNewReddit()
@@ -61,10 +86,8 @@ export const redditModifications = async (
         }
     }
     if (!isNewReddit) {
-        const username = document.querySelector('#header .user a')?.textContent
-        if (username && !username.match(/ /) && username.trim().toLowerCase() !== 'login') {
-            subscribeIfNotUnsubscribed(username)
-        }
+        const username = nameInHeader()
+        if (username) subscribeIfNotUnsubscribed(username)
         if (!hide_subscribe) {
             const selector = '.thing.link, .thing.comment'
             addSubscribeLinks_oldReddit(

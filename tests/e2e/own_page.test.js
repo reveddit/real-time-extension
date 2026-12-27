@@ -4,6 +4,7 @@
 // build runs. Prerequisites: run `yarn build-chrome-dev` first.
 
 import { test, expect } from './fixtures.js'
+import { newPageFor, oldPageFor } from '../reddit-markup.js'
 
 const SITE = 'https://www.reveddit.com/y/sample_reader/'
 
@@ -120,4 +121,101 @@ test("the visitor's own page on reveddit.com clears the icon's count of the remo
     expect(
         await worker.evaluate(() => chrome.storage.sync.get(null).then(sync => sync.approved_u_Sample_Reader)),
     ).toEqual({})
+})
+
+// The name stored as signed in is the last check's, and no check gets an answer
+// here. So only the Reddit page that loads after the switch can say who it is
+// (background.ts notePageLogin).
+test('after a switch of Reddit accounts, the first Reddit page says whose page on reveddit.com is one’s own now', async ({
+    context,
+    worker,
+    extensionId,
+    installed,
+}) => {
+    await installed()
+    // Secure, as Reddit's is: Chrome lists no other to an extension that may
+    // read https pages alone
+    const signIn = value =>
+        worker.evaluate(
+            value =>
+                chrome.cookies.set({ url: 'https://www.reddit.com/', name: 'reddit_session', value, secure: true }),
+            value,
+        )
+    // Reddit makes its pages for the login the browser holds, here its own cookie's value
+    const madeFor = pageFor => async route => {
+        const login = await worker.evaluate(() =>
+            chrome.cookies.get({ url: 'https://www.reddit.com/', name: 'reddit_session' }),
+        )
+        await route.fulfill({ contentType: 'text/html', body: pageFor(login.value) })
+    }
+    await context.route('https://www.reddit.com/', madeFor(newPageFor))
+    await context.route('https://old.reddit.com/', madeFor(oldPageFor))
+    await context.route('https://www.reveddit.com/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }),
+    )
+    const record = who => ({ t: `${who}'s words`, o: 1, c: 1, n: 0, r: 2, p: 't3_abc123', s: 'pics' })
+    await worker.evaluate(
+        ([alices, bobs]) =>
+            chrome.storage.local.set({
+                last_logged_in_user: 'Alice',
+                items_u_Alice: { t1_a: alices },
+                items_u_Bob: { t1_b: bobs },
+            }),
+        [record('Alice'), record('Bob')],
+    )
+    const stored = key => worker.evaluate(key => chrome.storage.local.get(key).then(local => local[key]), key)
+    const openReddit = async (url = 'https://www.reddit.com/') => {
+        const page = await context.newPage()
+        await page.goto(url)
+        return page
+    }
+    const site = await context.newPage()
+    await site.goto('https://www.reveddit.com/v/pics/comments/abc123/a_title/')
+    const ask = message =>
+        site.evaluate(
+            ([extensionId, message]) =>
+                new Promise(resolve => chrome.runtime.sendMessage(extensionId, message, resolve)),
+            [extensionId, message],
+        )
+    const whosePages = async () =>
+        Object.fromEntries(
+            await Promise.all(
+                ['Alice', 'Bob'].map(async user => [user, (await ask({ action: 'own-page', user })).own]),
+            ),
+        )
+    const threadWords = async () => (await ask({ action: 'own-words', ids: ['t1_a', 't1_b'] })).words
+
+    await signIn('Alice')
+    const alicesTab = await openReddit()
+    await expect.poll(() => stored('page_login')).toMatchObject({ settled: true })
+    expect(await whosePages()).toEqual({ Alice: 'yes', Bob: 'no' })
+    expect(await threadWords()).toEqual({ t1_a: { body: "Alice's words" } })
+
+    await signIn('Bob')
+    expect(await stored('last_logged_in_user')).toBe('Alice')
+    const bobsTab = await openReddit()
+    await expect.poll(() => stored('last_logged_in_user')).toBe('Bob')
+    expect(await whosePages()).toEqual({ Alice: 'no', Bob: 'yes' })
+    expect(await threadWords()).toEqual({ t1_b: { body: "Bob's words" } })
+
+    // An update puts the script into the tabs open by then, Alice's too, where
+    // Reddit's page still names her
+    expect(await alicesTab.locator('shreddit-app').getAttribute('logged-in-username')).toBe('Alice')
+    const runs = await worker.evaluate(async () => {
+        const tabs = await chrome.tabs.query({ url: 'https://www.reddit.com/*' })
+        for (const { id: tabId } of tabs) {
+            await chrome.scripting.executeScript({ target: { tabId }, func: () => delete window.__reveddit_cs_loaded })
+            await chrome.scripting.executeScript({ target: { tabId }, files: ['src/content.js'] })
+        }
+        return tabs.length
+    })
+    expect(runs).toBe(2)
+    await bobsTab.waitForTimeout(700)
+    expect(await stored('last_logged_in_user')).toBe('Bob')
+
+    // And back, on old reddit
+    await signIn('Alice')
+    await openReddit('https://old.reddit.com/')
+    await expect.poll(() => stored('last_logged_in_user')).toBe('Alice')
+    expect(await whosePages()).toEqual({ Alice: 'yes', Bob: 'no' })
 })

@@ -638,3 +638,32 @@ export const profileBatch = (cards, { observed = 0, after } = {}) =>
 // and posts without their text (oldPost), and the server's render line where
 // rendered is given (in ms)
 export const oldProfilePage = (things, options) => oldPostsPage(things, options)
+
+// A page as Reddit makes it for a login, or with no name for a signed-out
+// reader: its frame alone, which names the account (the saves of 12-19 and
+// 12-21). New reddit's has the name in a <template>, which no selector reaches,
+// until Reddit's script puts it on the app (nameOnApp), here a moment after the
+// page loads. Old reddit's has it in the header, in a link to the account's own
+// profile, where a signed-out reader gets links to the login page.
+export const nameOnApp = document => {
+    const attrs = document.querySelector('shreddit-page-meta template')?.content.firstElementChild
+    const name = attrs?.getAttribute('logged-in-username')
+    if (name) document.querySelector('shreddit-app').setAttribute('logged-in-username', name)
+}
+export const newPageFor = (name, main = '') =>
+    `<!doctype html><html device="desktop"><body>` +
+    `<shreddit-app${name ? ' user-logged-in="true" logged-in-user-id="t2_abc123"' : ''}>` +
+    (name
+        ? `<shreddit-page-meta><template><shreddit-app-attrs logged-in-username="${name}"></shreddit-app-attrs></template>` +
+          `</shreddit-page-meta>`
+        : '') +
+    `<div><main id="main-content">${main}</main></div></shreddit-app>` +
+    `<script>setTimeout(() => (${nameOnApp})(document), 300)</script></body></html>`
+export const oldPageFor = (name, main = '') =>
+    `<!doctype html><html><head><script>r.setup({"logged": ${name ? `"${name}"` : false}})</script></head>` +
+    `<body${name ? ' class="loggedin"' : ''}><div id="header" role="banner"><div id="header-bottom-right"><span class="user">` +
+    (name
+        ? `<a href="https://old.reddit.com/user/${name}/">${name}</a>&nbsp;(<span class="userkarma" title="post karma">1</span>)`
+        : `Want to join?&#32;<a href="https://www.reddit.com/login" class="login-required login-link">Log in</a>&#32;or&#32;` +
+          `<a href="https://www.reddit.com/login" class="login-required">sign up</a>&#32;in seconds.`) +
+    `</span></div></div><div class="content" role="main">${main}</div></body></html>`

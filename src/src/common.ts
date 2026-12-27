@@ -24,6 +24,8 @@ export interface RedditItem {
 export const ALARM_NAME = 'notifyme'
 // The background telling Reddit tabs what's followed now, or who's signed in
 export const BELLS_CHANGED = 'bells-changed'
+// A Reddit page telling the background whose login it was made for
+export const PAGE_LOGIN = 'page-login'
 export const REMOVED_BY_MODERATOR_TEXT = 'comment removed by moderator'
 
 // The survey the browser opens after an uninstall. It asks why, and answers with
