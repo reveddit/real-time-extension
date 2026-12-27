@@ -343,7 +343,7 @@ export const _wwwRouteTiming = { switchDelayMs: 500 }
 // A route's last outcome for a kind of page: t is when it happened, until (set
 // only by a refusal) is when the route stops resting, and blocks is how many
 // 403s it has got since a page of that kind last loaded. due is set only by an
-// early try's 403, which leaves the half hour of the one before it running.
+// early try refused, which leaves the half hour of the 403 before it running.
 interface RouteRecord {
     t: number
     until?: number
@@ -351,8 +351,9 @@ interface RouteRecord {
     due?: number
 }
 
-// A rest a 403 began: only a 403 rests WWW_HARD_REFUSAL_MS from its refusal
-// (readRouteState keeps every rest within that, and drops future times)
+// A rest a 403 began: only a 403, or an early try refused in its rest, rests
+// WWW_HARD_REFUSAL_MS from its refusal (readRouteState keeps every rest within
+// that, and drops future times)
 const restsAfter403 = (record: RouteRecord | undefined): boolean =>
     !!record?.until && record.until - record.t >= WWW_HARD_REFUSAL_MS
 
@@ -751,9 +752,9 @@ export const getWwwHtmlFetcher = async ({ kind: ownKind }: { kind?: WwwPageKind 
         const is403 = err.status === 403
         own[route] = {
             t: now,
-            until: now + (is403 ? WWW_HARD_REFUSAL_MS : WWW_SOFT_REFUSAL_MS),
+            until: now + (is403 || early ? WWW_HARD_REFUSAL_MS : WWW_SOFT_REFUSAL_MS),
             blocks: (own[route]?.blocks || 0) + (is403 ? 1 : 0),
-            ...(is403 && early && { due: dueAt(own[route]!) }),
+            ...(early && { due: dueAt(own[route]!) }),
         }
         dirty = true
     }

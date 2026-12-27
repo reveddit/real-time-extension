@@ -339,19 +339,19 @@ describe('getWwwHtmlFetcher routes', () => {
 
         // A check some minutes after START, by a new fetcher with only what
         // storage holds: which routes it asked, and how its last page ended
-        const checkAt = async (minute, urls = [FEED, POSTS]) => {
+        const checkAt = async (minute, urls = [FEED, POSTS], accept) => {
             vi.setSystemTime(START + minute * MINUTE)
             globalThis.fetch.mockClear()
             const fetcher = await getWwwHtmlFetcher()
             let ended
-            for (const url of urls) ended = await fetcher.fetchHtml(url).catch(err => err.message)
+            for (const url of urls) ended = await fetcher.fetchHtml(url, accept).catch(err => err.message)
             return { asked: cachesTried(), ended }
         }
         // A check a minute: what each that asked anything asked
-        const checks = async (from, to, urls) => {
+        const checks = async (from, to, urls, accept) => {
             const asked = {}
             for (let minute = from; minute < to; minute++) {
-                const check = await checkAt(minute, urls)
+                const check = await checkAt(minute, urls, accept)
                 if (check.asked.length) asked[minute] = check.asked
             }
             return asked
@@ -657,6 +657,27 @@ describe('getWwwHtmlFetcher routes', () => {
                 // the 20th
                 expect(cachesTried()).toEqual(counts ? ['no-store'] : ['no-store', 'no-cache'])
                 expect(tries()).toHaveLength(20)
+            })
+
+            // Else every check would ask that route until its half hour is up, and
+            // none of those requests would count as early
+            const HALF_HOUR = { 15: ['no-store'], 30: ['no-cache'], 31: ['reload'], 32: ['no-store'] }
+            it.each([
+                ['a captcha', CAPTCHA, HALF_HOUR],
+                ['a page the caller can’t read', 'ODD', HALF_HOUR],
+                // Not one of the 20, so the next route's is. It's asked at every
+                // check once its half hour is up, as any route that doesn't answer
+                [
+                    'no answer',
+                    new TypeError('Failed to fetch'),
+                    { 15: ['no-store', 'no-cache'], 30: ['reload'], 31: ['no-store'], 32: ['no-store', 'no-cache'] },
+                ],
+            ])('that get %s leave their route its half hour', async (_, answer, asked) => {
+                given(inARow(19))
+                answersByCache(BLOCKED)
+                await checkAt(0)
+                answersByCache({ 'no-store': answer, 'no-cache': 403, reload: 403 })
+                expect(await checks(1, 33, [FEED], html => html === 'PAGE')).toEqual(asked)
             })
 
             it.each([
