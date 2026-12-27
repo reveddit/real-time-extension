@@ -1,22 +1,19 @@
-// While the personal archive is off, as it is until a person turns it on, a
-// thread showing a moderator's removal offers it in a note above its comments,
-// where the archive's own note goes (archive-missing.ts), so nothing of
-// Reddit's opens or moves (the user, 12-03). It offers it until it's turned
-// on, or until the note is closed by its ×, for good. The background says
-// whether to offer it (archive-background.ts threadInvites), and only to this
-// browser's own windows. The note renders in a closed shadow root, as the
-// archive's do, and opens with the extension's name, its question set apart
-// from the details.
-import { getFullIDsFromPath } from './common'
-import { attributeOf, commentSelector, isOldRedditRemoval, newRedditTombstone } from './comment-dom'
-import { getMarkupConfig } from './markup-config'
+// While the personal archive is off, as it is until a person turns it on,
+// every thread offers it in a note above its comments, where the archive's own
+// note goes (archive-missing.ts), so nothing of Reddit's opens or moves (the
+// user, 12-03; every thread, not only one showing a moderator's removal,
+// 12-27). It offers it until it's turned on, or until the note is closed by its
+// ×, for good. The background says whether to offer it (archive-background.ts
+// threadInvites), and only to this browser's own windows. The note renders in a
+// closed shadow root, as the archive's do, and opens with the extension's name,
+// its question set apart from the details.
+import { threadCommentsSelector } from './comment-dom'
 import { element, observe } from './dom-helpers'
 import { fromLine, FROM_STYLES } from './archive-fill'
 import { ARCHIVE_INVITE } from './archive-messages'
-import { message } from './archive-missing'
+import { message, OLD_REDDIT_THREAD_NOTE } from './archive-missing'
 
 export const INVITE = 'rev-archive-invite'
-const OLD_REDDIT_COMMENT = '.commentarea .thing.comment'
 
 const STYLES = `
 :host { display: block; margin: 8px 0; }
@@ -29,10 +26,10 @@ const STYLES = `
     font-size: 13px;
     line-height: 1.45;
 }
-.note p { margin: 0; }
+p { margin: 0; }
 ${FROM_STYLES}
 .status { font-size: 14px; font-weight: 700; }
-.actions { margin-top: 6px; }
+.actions { margin-top: 8px; }
 .turn-on {
     font: inherit;
     font-size: 13px;
@@ -93,43 +90,18 @@ export class ThreadInvite {
     private root?: ShadowRoot
     private watch: MutationObserver
 
-    constructor(
-        private isNewReddit: boolean,
-        private post: string,
-    ) {
-        this.watch = observe(document, isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT, el => {
-            // Reddit drew the thread anew without it, or the first removal came
-            if (!this.stopped && !this.host?.isConnected && (this.host || this.isRemoval(el))) this.place()
-        })
-        this.recount()
+    constructor(private isNewReddit: boolean) {
+        // The thread's comments came, or Reddit drew them anew without the note
+        this.watch = observe(document, threadCommentsSelector(isNewReddit), () => this.place())
+        this.place()
     }
 
-    // The thread's page arrived again, as when Reddit draws its comments anew
-    recount() {
-        if (this.stopped || this.host?.isConnected) return
-        const comments = document.querySelectorAll(this.isNewReddit ? commentSelector() : OLD_REDDIT_COMMENT)
-        if (Array.from(comments).some(el => this.isRemoval(el))) this.place()
-    }
-
-    // A moderator's removal in this thread, by its tombstone (comment-dom.ts)
-    private isRemoval(el: Element) {
-        if (this.isNewReddit) {
-            return (
-                newRedditTombstone(el) === 'removed' &&
-                attributeOf(el, getMarkupConfig().commentPostAttributes) === this.post
-            )
-        }
-        const [post] = getFullIDsFromPath(el.getAttribute('data-permalink') || '')
-        return isOldRedditRemoval(el) && (post || this.post) === this.post
-    }
-
-    // Only on its own thread's page: Reddit moves to the next page's address
-    // before its comments arrive
-    private place() {
-        if (window.location.pathname !== this.path) return
-        const at = this.isNewReddit
-            ? document.querySelector('shreddit-comment-tree')
-            : document.querySelector('.commentarea > .sitetable')
+    // Also as the thread's page arrives again (archive-page.ts). Only on its
+    // own thread's page: Reddit moves to the next page's address before its
+    // comments arrive.
+    place() {
+        if (this.stopped || this.host?.isConnected || window.location.pathname !== this.path) return
+        const at = document.querySelector(threadCommentsSelector(this.isNewReddit))
         if (!at) return
         if (!this.host) {
             this.host = element('div', INVITE)
@@ -142,7 +114,7 @@ export class ThreadInvite {
     private render() {
         if (!this.root) return
         const style = document.createElement('style')
-        style.textContent = STYLES
+        style.textContent = STYLES + (this.isNewReddit ? '' : OLD_REDDIT_THREAD_NOTE)
         const close = element('button', 'close', '×')
         close.setAttribute('aria-label', 'Close')
         close.title = this.turnedOnHere ? 'Close' : "Close, and don't offer this again"

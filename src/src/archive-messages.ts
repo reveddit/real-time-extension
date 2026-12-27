@@ -24,7 +24,7 @@ export const ARCHIVE_DROP = 'archive-drop'
 export const ARCHIVE_KEPT = 'archive-kept'
 export const ARCHIVE_CHECK = 'archive-check'
 // While the archive is off: a person's answer to the note that offers it on a
-// thread showing a moderator's removal (archive-invite.ts), 'on' or 'no'
+// thread (archive-invite.ts), 'on' or 'no'
 export const ARCHIVE_INVITE = 'archive-invite'
 // The note's link to the removals page, for the thread's community: the page
 // isn't web-accessible, so the background opens it
@@ -136,8 +136,9 @@ export const ARCHIVE_ACTIONS = [
     ARCHIVE_REMOVALS_CHECK,
     ARCHIVE_THREAD,
 ]
-// To Reddit tabs, when the switch changes or the copies are cleared, and when
-// copies are dropped, so no page goes on showing one
+// To Reddit tabs, when the switch changes, the copies are cleared or a
+// thread's offer is closed, and when copies are dropped, so no page goes on
+// showing one
 export const ARCHIVE_CHANGED = 'archive-changed'
 export const ARCHIVE_DROPPED = 'archive-dropped'
 // And when copies are forgotten on the removals page: they come down as

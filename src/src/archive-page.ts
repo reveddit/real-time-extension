@@ -702,10 +702,10 @@ export async function startArchive(isNewReddit: boolean, arrived = true) {
     ])
     if (start !== starts || window.location.pathname !== path) return
     if (!state?.ok) {
-        // Off: a thread showing a moderator's removal offers it, if the background says to
+        // Off: a thread offers it, if the background says to
         if (!state?.invite || !post) dropInvite()
-        else if (invite) invite.recount()
-        else invite = new ThreadInvite(isNewReddit, post)
+        else if (invite) invite.place()
+        else invite = new ThreadInvite(isNewReddit)
         return
     }
     // On: an offer still asking goes, and one its person answered here stays, saying it's on
@@ -793,7 +793,7 @@ function listen(isNewReddit: boolean) {
             // come off the page and out of what Back puts back. Cleared while
             // on, saving starts again at the next page, and a profile page is
             // witnessed afresh, its cards as shown now. Turned off is an
-            // answer to an offer too.
+            // answer to an offer too, and so is one closed in another tab.
             stopArchive(false)
             removeKeptCopies()
             dropInvite()

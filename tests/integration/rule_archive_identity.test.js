@@ -1448,9 +1448,9 @@ describe("a tab's comments go under its own threads", () => {
     })
 })
 
-// While it's off, as it starts, a thread showing a moderator's removal offers
-// it (archive-invite.ts): the state's answer says so until it was turned off
-// or cleared, which is an answer too, or a person closed the offer
+// While it's off, as it starts, a thread offers it (archive-invite.ts): the
+// state's answer says so until it was turned off or cleared, which is an
+// answer too, or a person closed the offer
 describe('the offer of the archive on a thread', () => {
     const sender = tabSender(WWW + THREAD)
     const state = () => background.send(MESSAGES['archive-state'], sender)
@@ -1476,6 +1476,35 @@ describe('the offer of the archive on a thread', () => {
         expect(await background.send({ action: 'archive-invite', answer: 'no' }, sender)).toEqual({ ok: true })
         expect(await state()).toEqual({ ok: false, error: 'off' })
         expect(__getLocalStorage()[ARCHIVE_SETTINGS_KEY]).toMatchObject({ on: false })
+    })
+
+    // Every thread open shows the offer. A tab told on: false stops saving
+    // too, so a late × tells none once it's on.
+    it('closes the offer in every Reddit tab open, and tells none once it’s on', async () => {
+        const told = []
+        const query = vi.spyOn(browserMock.tabs, 'query').mockResolvedValue([{ id: 7 }, { id: 8 }])
+        const send = vi.spyOn(browserMock.tabs, 'sendMessage').mockImplementation(async (id, message) => {
+            told.push([id, message])
+        })
+        const no = () => background.send({ action: 'archive-invite', answer: 'no' }, sender)
+        try {
+            from({ on: false, resetAt: 0 })
+            expect(await no()).toEqual({ ok: true })
+            const closed = { action: 'archive-changed', on: false }
+            await vi.waitFor(() =>
+                expect(told).toEqual([
+                    [7, closed],
+                    [8, closed],
+                ]),
+            )
+            from({ on: true, resetAt: 0 })
+            expect(await no()).toEqual({ ok: true })
+            await new Promise(resolve => setTimeout(resolve))
+            expect(told).toHaveLength(2)
+        } finally {
+            query.mockRestore()
+            send.mockRestore()
+        }
     })
 
     it('takes no other answer', async () => {

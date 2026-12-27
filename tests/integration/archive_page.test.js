@@ -18,6 +18,7 @@ import {
     CREATED_MS,
     comment,
     commentTree,
+    postElement,
     slottedComment,
     slottedTombstone,
     thread,
@@ -3177,9 +3178,9 @@ describe('copies of what a thread leaves out, and their checks (Phase 2)', () =>
     })
 })
 
-// While the archive is off, a thread showing a moderator's removal offers it
-// in a note above its comments (archive-invite.ts), when the background says
-// to, until a person turns it on or closes the note (the user, 12-03)
+// While the archive is off, every thread offers it in a note above its
+// comments (archive-invite.ts), when the background says to, until a person
+// turns it on or closes the note (the user, 12-03 and 12-27)
 describe('the offer of the archive on a thread while it’s off', () => {
     let roots, realAttach, proto
     beforeEach(() => {
@@ -3205,11 +3206,11 @@ describe('the offer of the archive on a thread while it’s off', () => {
         Object.defineProperty(event, 'isTrusted', { value: trusted })
         button.dispatchEvent(event)
     }
-    const removedThread = (...more) => thread([comment('t1_a'), comment('t1_r', { kind: 'removed' }), ...more])
+    const plainThread = () => thread([comment('t1_a')])
     const change = change => tabListeners.forEach(listener => listener({ action: ARCHIVE_CHANGED, ...change }))
 
-    it('offers it above the comments of a new reddit thread showing a moderator’s removal, saving nothing', async () => {
-        await open(THREAD, removedThread())
+    it('offers it above the comments of a new reddit thread, saving nothing', async () => {
+        await open(THREAD, plainThread())
         expect(offer().nextElementSibling.tagName.toLowerCase()).toBe('shreddit-comment-tree')
         expect(part('.from').textContent).toBe('Reveddit Real-Time note')
         expect(part('.status').textContent).toBe('Keep a copy of the posts and comments you read?')
@@ -3219,34 +3220,53 @@ describe('the offer of the archive on a thread while it’s off', () => {
         expect(sentOf('archive-save')).toEqual([])
     })
 
-    it('offers it above an old reddit thread’s comments for its "[removed]"', async () => {
-        await open(THREAD, oldThread([oldComment('t1_a'), oldComment('t1_r', { kind: 'removed' })]), {
-            newReddit: false,
-        })
+    it('offers it above an old reddit thread’s comments', async () => {
+        await open(THREAD, oldThread([oldComment('t1_a')]), { newReddit: false })
         expect(offer().nextElementSibling.matches('.commentarea > .sitetable')).toBe(true)
     })
 
-    it('waits for a removal: none on a thread without one, until one comes', async () => {
-        await open(THREAD, thread([comment('t1_a')]))
-        expect(offer()).toBeNull()
-        addToTree(comment('t1_r', { kind: 'removed' }))
-        await vi.advanceTimersByTimeAsync(0)
-        expect(offer()).toBeTruthy()
+    it('offers it whatever a thread shows: a removal, an author’s deletion, or no comment yet', async () => {
+        for (const kind of ['removed', 'deleted', undefined]) {
+            for (const newReddit of [true, false]) {
+                _resetArchivePage()
+                const make = newReddit ? comment : oldComment
+                const comments = kind ? [make('t1_a'), make('t1_x', { kind })] : []
+                await open(THREAD, newReddit ? thread(comments) : oldThread(comments), { newReddit })
+                expect(offer(), `${kind}, new reddit: ${newReddit}`).toBeTruthy()
+            }
+        }
     })
 
-    it('offers nothing for an author’s deletion, or when the background says not to', async () => {
-        await open(THREAD, thread([comment('t1_a'), comment('t1_d', { kind: 'deleted' })]))
+    it('offers it as soon as a thread’s comments come, where they come after its post', async () => {
+        await open(THREAD, postElement(POST))
         expect(offer()).toBeNull()
+        const late = document.createElement('div')
+        late.innerHTML = commentTree([comment('t1_a')])
+        document.querySelector('main').append(late.firstElementChild)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(offer().nextElementSibling.tagName.toLowerCase()).toBe('shreddit-comment-tree')
+    })
+
+    it('offers nothing when the background says not to', async () => {
         for (const answer of [{ ok: false, error: 'off' }, { ok: false, error: 'forbidden' }, undefined]) {
             answers['archive-state'] = answer
             _resetArchivePage()
-            await open(THREAD, removedThread())
+            await open(THREAD, plainThread())
+            expect(offer()).toBeNull()
+        }
+    })
+
+    it('offers nothing on a post on someone’s profile, whose comments aren’t kept', async () => {
+        for (const newReddit of [true, false]) {
+            _resetArchivePage()
+            const shown = newReddit ? plainThread() : oldThread([oldComment('t1_a')])
+            await open('/user/someone/comments/abc123/a_title/', shown, { newReddit })
             expect(offer()).toBeNull()
         }
     })
 
     it('is one note however often the page arrives, and comes back when Reddit draws the thread anew', async () => {
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         await startArchive(true)
         await startArchive(true)
         expect(document.querySelectorAll('.rev-archive-invite').length).toBe(1)
@@ -3258,10 +3278,12 @@ describe('the offer of the archive on a thread while it’s off', () => {
     })
 
     it('stays off the next page, whose address comes before its comments', async () => {
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         offer().remove()
         window.location.pathname = OTHER_THREAD
-        addToTree(comment('t1_next', { kind: 'removed', post: OTHER_POST }))
+        const next = document.createElement('div')
+        next.innerHTML = commentTree([comment('t1_next', { post: OTHER_POST })], { post: OTHER_POST })
+        document.querySelector('shreddit-comment-tree').replaceWith(next.firstElementChild)
         await vi.advanceTimersByTimeAsync(0)
         expect(offer()).toBeNull()
     })
@@ -3269,7 +3291,7 @@ describe('the offer of the archive on a thread while it’s off', () => {
     it('turns it on by a person’s click, keeping the note through the start that follows, which says it’s on', async () => {
         let answer
         answers['archive-invite'] = () => new Promise(resolve => (answer = resolve))
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         press(part('.turn-on'))
         expect(sentOf('archive-invite')).toEqual([{ action: 'archive-invite', answer: 'on' }])
         expect(part('.turn-on').disabled).toBe(true)
@@ -3287,7 +3309,7 @@ describe('the offer of the archive on a thread while it’s off', () => {
 
     it('says so when it didn’t turn on, and offers it again', async () => {
         answers['archive-invite'] = { ok: false, error: 'failed' }
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         press(part('.turn-on'))
         await vi.advanceTimersByTimeAsync(0)
         expect(part('.failed').textContent).toContain("It didn't turn on")
@@ -3295,28 +3317,25 @@ describe('the offer of the archive on a thread while it’s off', () => {
     })
 
     it('closes for good by its ×, which the background keeps', async () => {
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         press(part('.close'))
         expect(sentOf('archive-invite')).toEqual([{ action: 'archive-invite', answer: 'no' }])
         expect(offer()).toBeNull()
     })
 
     it('takes no click a page’s own script makes', async () => {
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         press(part('.turn-on'), false)
         press(part('.close'), false)
         expect(sentOf('archive-invite')).toEqual([])
         expect(offer()).toBeTruthy()
     })
 
-    it('goes when it’s turned on elsewhere or turned off, and when the page moves on', async () => {
-        for (const changed of [
-            { on: true, reset: false },
-            { on: false, reset: true },
-        ]) {
+    it('goes when it’s turned on elsewhere or turned off, when closed in another tab, and when the page moves on', async () => {
+        for (const changed of [{ on: true, reset: false }, { on: false, reset: true }, { on: false }]) {
             _resetArchivePage()
             answers['archive-state'] = { ok: false, error: 'off', invite: true }
-            await open(THREAD, removedThread())
+            await open(THREAD, plainThread())
             expect(offer()).toBeTruthy()
             if (changed.on) answers['archive-state'] = { ok: true, on: true }
             change(changed)
@@ -3325,7 +3344,7 @@ describe('the offer of the archive on a thread while it’s off', () => {
         }
         _resetArchivePage()
         answers['archive-state'] = { ok: false, error: 'off', invite: true }
-        await open(THREAD, removedThread())
+        await open(THREAD, plainThread())
         window.location.pathname = '/user/someone/'
         await startArchive(true)
         expect(offer()).toBeNull()

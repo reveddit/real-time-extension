@@ -659,19 +659,22 @@ const giveBackListingChecks = (unread: number, at: number) => {
     if (given) keepListingReads()
 }
 
-// Whether a thread showing a moderator's removal offers the archive
-// (archive-invite.ts): while it's off as it starts, never turned off or
-// cleared, which is an answer too, and until a person closes the offer
+// Whether a thread offers the archive (archive-invite.ts): while it's off as
+// it starts, never turned off or cleared, which is an answer too, and until a
+// person closes the offer
 const threadInvites = async (settings: ArchiveSettings) => {
     if (settings.on || settings.resetAt) return false
     const stored = await browser.storage.local.get({ [THREAD_INVITE_CLOSED]: false }).catch(() => undefined)
     return stored?.[THREAD_INVITE_CLOSED] === false
 }
 // A person's answer to it, by a click on the note: 'on' turns the archive on,
-// as the popup's invite does, and 'no' closes the offer for good
+// as the popup's invite does, and 'no' closes the offer for good, in the other
+// threads open too, each of which shows it
 const answerInvite = async (answer: unknown) => {
     if (answer === 'no') {
         await browser.storage.local.set({ [THREAD_INVITE_CLOSED]: true })
+        // This stops a tab's saving too, so never once it's on
+        if (!(await currentSettings()).on) messageRedditTabs({ action: ARCHIVE_CHANGED, on: false })
         return { ok: true }
     }
     if (answer !== 'on') return FORBIDDEN

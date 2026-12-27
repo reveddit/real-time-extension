@@ -33,6 +33,7 @@ import {
     oldRedditCommentId,
     oldRedditMark,
     ownPart,
+    threadCommentsSelector,
 } from './comment-dom'
 import { getFullIDsFromPath } from './common'
 import { element, setRedditHTML, SPOILER_CLASS } from './dom-helpers'
@@ -308,6 +309,15 @@ ${FROM_STYLES}
 .told { margin-top: 4px; }
 .more a { color: #0079d3; text-decoration: none; }
 .more a:hover { text-decoration: underline; }
+`
+
+// A note above a thread's comments on old reddit, this one and the archive's
+// offer (archive-invite.ts): it starts where they do, 10px in, and ends where
+// their words do, 60em of 14px past their arrows' 22px (the user, 12-27). The
+// margins are the note's, as reddit's own div { margin: 0 } outranks :host, and
+// as a flow-root it stops at the sidebar instead of running under it.
+export const OLD_REDDIT_THREAD_NOTE = `
+.note { display: flow-root; box-sizing: border-box; max-width: 862px; margin: 8px 0 8px 10px; }
 `
 
 export const comments = (n: number) => `${n} ${n === 1 ? 'comment' : 'comments'}`
@@ -858,16 +868,14 @@ export class MissingComments {
             return
         }
         if (!this.root || !this.host?.isConnected) {
-            const at = this.isNewReddit
-                ? document.querySelector('shreddit-comment-tree')
-                : document.querySelector('.commentarea > .sitetable')
+            const at = document.querySelector(threadCommentsSelector(this.isNewReddit))
             if (!at) return
             this.host ??= element('div', NOTE)
             this.root ??= this.host.attachShadow({ mode: 'closed' })
             at.before(this.host)
         }
         const style = document.createElement('style')
-        style.textContent = NOTE_STYLES
+        style.textContent = NOTE_STYLES + (this.isNewReddit ? '' : OLD_REDDIT_THREAD_NOTE)
         const inThread = entries.filter(entry => !entry.inNote)
         const inNote = entries.filter(entry => entry.inNote)
         // Not "here" when one was read only on a community's comment page or

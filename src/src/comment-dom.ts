@@ -33,6 +33,11 @@ export const commentSelector = (id?: string): string =>
 
 export const newRedditCommentEl = (id: string) => document.querySelector(commentSelector(id)) as HTMLElement | null
 
+// What holds a thread's comments, which a note above them goes before. A
+// thread with no comments yet has it too.
+export const threadCommentsSelector = (isNewReddit: boolean) =>
+    isNewReddit ? 'shreddit-comment-tree' : '.commentarea > .sitetable'
+
 // The "view on Reveddit" link content-reddit.ts puts beside a removal notice
 export const REVEDDIT_LINK = 'RevedditLink'
 

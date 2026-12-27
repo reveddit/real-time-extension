@@ -542,24 +542,21 @@ test.describe('the personal archive', () => {
         expect(await kept(worker)).toEqual({})
     })
 
-    // While it's off, a thread showing a moderator's removal offers it in a
-    // note above its comments (archive-invite.ts), and only a person's own
-    // click, a trusted one, answers it
-    test('offers itself on a thread with a moderator’s removal while it’s off, and a person’s click turns it on', async ({
-        context,
-        worker,
-    }) => {
-        const page = await openNewReddit(
-            context,
-            THREAD,
-            thread([comment(A, { text: WORDS }), comment(B, { kind: 'removed' })]),
-        )
+    // While it's off, a thread offers it in a note above its comments
+    // (archive-invite.ts), and only a person's own click, a trusted one,
+    // answers it
+    test('offers itself on a thread while it’s off, and a person’s click turns it on', async ({ context, worker }) => {
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { text: WORDS })]))
         await expect(page.locator(INVITE)).toBeVisible()
         expect(await inviteText(page)).toContain('Reveddit Real-Time note')
         expect(await inviteText(page)).toContain('Keep a copy of the posts and comments you read?')
         expect(await page.evaluate(sel => document.querySelector(sel).nextElementSibling.tagName, INVITE)).toBe(
             'SHREDDIT-COMMENT-TREE',
         )
+        // Its button stands clear of the words above it
+        const words = await onInvite(page, 'detail', rectOfThis)
+        const button = await onInvite(page, 'turn-on', rectOfThis)
+        expect(button.y - (words.y + words.height)).toBeCloseTo(8, 0)
         // A click a script makes does nothing
         await onInvite(page, 'turn-on', press)
         await page.waitForTimeout(500)
@@ -571,16 +568,63 @@ test.describe('the personal archive', () => {
         await expect.poll(() => kept(worker), SAVED).toEqual({ [A]: POST })
     })
 
-    test('closes its offer for good by a person’s click on its ×', async ({ context, worker }) => {
-        const removed = thread([comment(A), comment(B, { kind: 'removed' })])
-        const page = await openNewReddit(context, THREAD, removed)
+    test('closes its offer for good by a person’s click on its ×, in the other threads open too', async ({
+        context,
+        worker,
+    }) => {
+        const other = await openNewReddit(
+            context,
+            OTHER_THREAD,
+            thread([comment(B, { post: OTHER_POST })], { post: OTHER_POST }),
+        )
+        await expect(other.locator(INVITE)).toBeVisible()
+        const page = await openNewReddit(context, THREAD, thread([comment(A)]))
         await expect(page.locator(INVITE)).toBeVisible()
         await clickInvite(page, 'close')
         await expect(page.locator(INVITE)).toHaveCount(0)
-        const again = await openNewReddit(context, THREAD, removed)
+        await expect(other.locator(INVITE)).toHaveCount(0)
+        const again = await openNewReddit(context, THREAD, thread([comment(A)]))
         await again.waitForTimeout(2000)
         await expect(again.locator(INVITE)).toHaveCount(0)
         expect(await archiveOn(worker)).toBe(false)
+    })
+
+    // Its box starts where old reddit's comments do and ends where their words
+    // do, whatever reddit's reset does to margins, and stops at a sidebar as
+    // long as the page, which reddit floats beside it, so its × is never on it
+    test("lines its offer up with old reddit's comments, no wider than their words, and beside the sidebar", async ({
+        context,
+    }) => {
+        const layout =
+            OLD_REDDIT_LAYOUT +
+            '<style>body, div, p { margin: 0; padding: 0 } .content { margin: 7px 5px 0 }' +
+            ' .side { float: right; width: 300px; height: 3000px; margin: 0 5px }' +
+            ' .md { max-width: 840px }</style><div class="side"></div>'
+        const words = 'Words enough to fill a line of the widest that old reddit draws a comment. '.repeat(4)
+        const page = await open(
+            context,
+            `https://old.reddit.com${THREAD}`,
+            `<!doctype html><html><body>${layout}${oldThread([oldComment(A, { text: words })])}</body></html>`,
+        )
+        await expect(page.locator(INVITE)).toBeVisible()
+        const boxOf = selector =>
+            page.locator(selector).evaluate(el => {
+                const { left, right, top } = el.getBoundingClientRect()
+                return { left, right, top }
+            })
+        for (const width of [1600, 900]) {
+            await page.setViewportSize({ width, height: 800 })
+            const note = await onInvite(page, 'note', rectOfThis)
+            const first = await boxOf('.thing.comment')
+            const text = await boxOf('.thing.comment .md')
+            const side = await boxOf('.side')
+            expect(note.x).toBeCloseTo(first.left, 0)
+            // 5px of margin on the sidebar's side
+            expect(note.x + note.width).toBeCloseTo(Math.min(text.right, side.left - 5), 0)
+            expect(first.top - (note.y + note.height)).toBeCloseTo(8, 0)
+            // Wide enough for the words' whole width at the first, and not at the second
+            expect(text.right < side.left).toBe(width === 1600)
+        }
     })
 
     test('keeps each thread’s comments under it through moves within the page and back, and fills only its own', async ({
@@ -1126,6 +1170,8 @@ test.describe('the personal archive', () => {
             await beside.locator(':scope > .entry').evaluate(leftOf),
             0,
         )
+        // And the note above them starts where they do
+        expect(await onNote(page, 'note', leftOf)).toBeCloseTo(await beside.evaluate(leftOf), 0)
     })
 
     test("draws a removed copy's words as your own removed comment's are, the same line and tint down the same column, unsure ones too", async ({
