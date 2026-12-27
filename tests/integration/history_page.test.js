@@ -4,7 +4,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { APPROVED, LOCKED, REMOVED, UNLOCKED } from '../../src/src/common'
+import { APPROVED, COLLAPSED, LOCKED, PARENT_REMOVED, REMOVED, UNLOCKED } from '../../src/src/common'
 import { lastEffects, openHistory } from '../mocks/extension-page.js'
 
 afterEach(lastEffects)
@@ -112,6 +112,30 @@ describe('the history page', () => {
         )
         expect(badge).toBeTruthy()
         expect(document.body.textContent).not.toMatch(/mod removed|moderator/i)
+    })
+
+    // Its own comment is still up, so it's no removal and isn't red
+    it('says a comment’s parent was removed, apart from removals, and what that does', async () => {
+        const { document } = await openHistory({
+            sync: {
+                user_subscriptions: { alice: true },
+                changes_u_alice: [
+                    { i: 't1_reply', o: 7200, g: PARENT_REMOVED, n: 0 },
+                    { i: 't1_folded', o: 3600, g: COLLAPSED, n: 0 },
+                ],
+            },
+            local: { items_u_alice: { t1_reply: { t: 'my reply', c: 3600, p: 't3_post' } } },
+        })
+        await vi.waitFor(() => expect(bodies(document)[0]).toBe('my reply'))
+        expect(named(kinds(document))).toEqual(['All 2', 'Collapsed 1', 'Parent removed 1'])
+        const text = document.body.textContent
+        expect(text).toContain('parent first seen removed 1 hour after creation')
+        expect(text).toContain(
+            "The comment this one replies to was removed. Others can still read yours, but it's harder to see in the thread.",
+        )
+        const badge = words =>
+            Array.from(document.querySelectorAll('span')).find(element => element.textContent === words).className
+        expect(badge('parent removed')).toBe(badge('collapsed for others'))
     })
 
     // Nothing kept says who wrote one, and u/other is somebody's account

@@ -13,6 +13,7 @@ const KINDS: Record<FilterOption, string> = {
   locked: 'Locked',
   unlocked: 'Unlocked',
   collapsed: 'Collapsed',
+  orphaned: 'Parent removed',
   approved: 'Approved',
 }
 

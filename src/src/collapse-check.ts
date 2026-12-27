@@ -1,7 +1,9 @@
 // Whether others see the person's own new comments collapsed (folded) in their
 // threads, as Crowd Control and filters like it do. Reddit shows the author
 // nothing of it, and no listing says it: only the thread does, or the page
-// opened at the comment replied to (parse_html/new.ts readCollapses).
+// opened at the comment replied to (parse_html/new.ts readCollapses). That page
+// also shows whether the comment replied to was removed, which makes a reply
+// harder to see (0.0.6.8, the owner's idea of 2026-12-25).
 //
 // A check sends no more requests for this. Once a comment is due, the check
 // leaves out its login check (/api/me.json), which the person's own listing
@@ -14,7 +16,7 @@ import { isComment, RedditItem } from './common'
 import { dlog } from './diaglog'
 import { oneAtATime } from './one-at-a-time'
 import { isRateLimitError } from './parse_html/common'
-import { buildNewestPartialUrl, CollapseRead, FetchHtml, readCollapses } from './parse_html/new'
+import { buildNewestPartialUrl, CollapseRead, FetchHtml, isParentRemoved, readCollapses } from './parse_html/new'
 import { isCollapseCheckOff as isOff } from './remote-pauses'
 import { extraReadsWait, failedStatus, readLocal } from './request-gates'
 import { getCollapseStatus } from './storage'
@@ -56,6 +58,9 @@ interface CommentRead {
     tries: number
     // refusals since it last said, each after another thread's page loaded
     refusals?: number
+    // The comment it replies to was found removed, so a later read has no news of
+    // that, though what was told is gone from full sync storage (fitStatusLists)
+    parentGone?: true
 }
 
 export interface CollapseChecks {
@@ -67,6 +72,8 @@ export interface CollapseChecks {
     reads: Record<string, CommentRead>
     // Found collapsed and not told yet, with when
     found: Record<string, number>
+    // Their parent found removed and not told yet, with when
+    orphaned: Record<string, number>
     // Requests in a row that got no thread page
     misses: number
     // No page is read before then
@@ -81,6 +88,7 @@ const noChecks = (user: string): CollapseChecks => ({
     asked: false,
     reads: {},
     found: {},
+    orphaned: {},
     misses: 0,
     restsUntil: 0,
     loaded: 0,
@@ -194,9 +202,13 @@ export const readDueThread = async (
     // Reddit refused the request, failed it (a server error), or it got lost,
     // which says nothing of the page by itself. One that's gone (a 404) does.
     let refused = false
+    // A parent of the person's own is told of itself
+    let parentRemoved = false
     try {
         const html = await fetchHtml(url)
-        said = readCollapses(html, { postId: String(due[0].link_id), at, author: user, ids })
+        const postId = String(due[0].link_id)
+        said = readCollapses(html, { postId, at, author: user, ids })
+        parentRemoved = !!at && !(at in listing) && isParentRemoved(html, postId, at)
     } catch (err: any) {
         // A 429 says nothing of the page, so the comments stay due. It rests
         // these reads alone, as the checks go on as they would without them.
@@ -212,7 +224,8 @@ export const readDueThread = async (
         said = Object.fromEntries(ids.map(id => [id, 'unreadable' as const]))
     }
     const list = ids.map(id => `${id} ${said[id]}`).join(', ')
-    dlog('feed', `[reveddit] collapse check, ${at ? `opened at ${at}` : 'whole thread'}: ${list}${why}`)
+    const page = at ? `opened at ${at}${parentRemoved ? ' (removed)' : ''}` : 'whole thread'
+    dlog('feed', `[reveddit] collapse check, ${page}: ${list}${why}`)
     await updateChecks(user, checks => {
         const missed = ids.every(id => said[id] === 'unreadable')
         checks.misses = missed ? checks.misses + 1 : 0
@@ -223,8 +236,10 @@ export const readDueThread = async (
             const counted = refused && !!before && checks.loaded > before.t
             const tries = isSaid ? 0 : (before?.tries || 0) + (refused ? 0 : 1)
             const refusals = isSaid ? 0 : (before?.refusals || 0) + (counted ? 1 : 0)
-            checks.reads[id] = { t: now, r: said[id], tries, ...(refusals && { refusals }) }
+            const parentGone = (parentRemoved || !!before?.parentGone) && { parentGone: true as const }
+            checks.reads[id] = { t: now, r: said[id], tries, ...(refusals && { refusals }), ...parentGone }
             if (said[id] === 'collapsed') checks.found[id] ||= now
+            if (parentRemoved && !before?.parentGone) checks.orphaned[id] ||= now
         }
         if (!missed) checks.loaded = now
     })
@@ -238,52 +253,58 @@ export const findsWait = (intervalMinutes: number): boolean => intervalMinutes *
 interface Telling {
     // Seen live by others in this check, and not locked
     live: ReadonlySet<string>
-    // Removed, locked or told of already
-    isSettled: (id: string) => boolean
     // This check tells of something else
     otherNews: boolean
     // A removal or a lock still being confirmed may soon be told
     confirming: boolean
+    // Another comment is due a read, which may find more
+    more: boolean
     intervalMinutes: number
 }
-// Which finds to tell of now: all of them, or none. They wait while the next
-// check comes within 5 minutes of the first, give or take half a minute.
+// A kind of find: collapsed, or the parent removed
+interface FindKind {
+    found: Record<string, number>
+    // Removed, locked or told of already
+    isSettled: (id: string) => boolean
+}
+// Which finds to tell of now, for each kind: all of them, or none. They wait while
+// the next check comes within 5 minutes of the first, give or take half a minute.
 export const findsToTell = (
-    { found, more }: Finds,
-    { live, isSettled, otherNews, confirming, intervalMinutes }: Telling,
-): string[] => {
+    kinds: FindKind[],
+    { live, otherNews, confirming, more, intervalMinutes }: Telling,
+): string[][] => {
     const next = Date.now() + intervalMinutes * MINUTE_MS
-    const ids = Object.keys(found).filter(id => live.has(id) && !isSettled(id))
+    const ids = kinds.map(({ found, isSettled }) => Object.keys(found).filter(id => live.has(id) && !isSettled(id)))
+    const isRecent = ({ found }: FindKind, i: number) => ids[i].every(id => next - found[id] < GROUP_MS + MINUTE_MS / 2)
     const waits = findsWait(intervalMinutes) && !otherNews && (confirming || more)
-    return waits && ids.every(id => next - found[id] < GROUP_MS + MINUTE_MS / 2) ? [] : ids
+    return waits && kinds.every(isRecent) ? kinds.map(() => []) : ids
 }
 
 // The finds not told of yet, with when each was made, and whether another
-// comment is due a read, which may find more. None while the check is
-// switched off.
-interface Finds {
-    found: Record<string, number>
-    more: boolean
-}
-export const getFinds = async (user: string): Promise<Finds> => {
-    const { found, next } = await readChecks(user)
-    const none = !Object.keys(found).length || (await isOff())
-    return { found: none ? {} : found, more: next !== null && next <= Date.now() }
+// comment is due a read. None while the check is switched off.
+export const getFinds = async (
+    user: string,
+): Promise<Pick<CollapseChecks, 'found' | 'orphaned'> & { more: boolean }> => {
+    const { found, orphaned, next } = await readChecks(user)
+    const none = !Object.keys({ ...found, ...orphaned }).length || (await isOff())
+    return { ...(none ? { found: {}, orphaned: {} } : { found, orphaned }), more: next !== null && next <= Date.now() }
 }
 
 // After each check: forgets comments that are gone, old or settled, and works
-// out when one is next due
+// out when one is next due. A parent's removal is settled apart: once it's told,
+// its reply's second read still comes.
 export const settleChecks = (
     user: string,
     listing: Record<string, RedditItem>,
     live: ReadonlySet<string>,
     isSettled: (id: string) => boolean,
+    isParentSettled: (id: string) => boolean,
 ): Promise<unknown> =>
     updateChecks(user, checks => {
         const now = Date.now()
-        const keep = (id: string) =>
-            id in listing && now - listing[id].created_utc * 1000 < MOST_AGE_MS && !isSettled(id)
-        for (const id of Object.keys(checks.found)) if (!keep(id)) delete checks.found[id]
+        const isNew = (id: string) => id in listing && now - listing[id].created_utc * 1000 < MOST_AGE_MS
+        for (const id of Object.keys(checks.found)) if (!isNew(id) || isSettled(id)) delete checks.found[id]
+        for (const id of Object.keys(checks.orphaned)) if (!isNew(id) || isParentSettled(id)) delete checks.orphaned[id]
         for (const id of Object.keys(checks.reads)) if (!(id in listing)) delete checks.reads[id]
         const dues = Object.values(listing)
             .filter(item => isAskable(item, live, now) && !isSettled(item.name))

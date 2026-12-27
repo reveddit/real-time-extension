@@ -183,7 +183,7 @@ export const CardActions = styled.div`
     border-top: 1px solid var(--border);
 `
 
-type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'default'
+type BadgeVariant = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'orphaned' | 'default'
 
 export const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     removed: ['var(--removed-bg)', 'var(--removed-border)', 'var(--removed-text)'],
@@ -192,6 +192,8 @@ export const BADGE_COLORS: Record<BadgeVariant, [string, string, string]> = {
     locked: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
     unlocked: ['var(--approved-bg)', 'var(--approved-border)', 'var(--text-primary)'],
     collapsed: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
+    // Not red: the person's own comment is still up
+    orphaned: ['var(--locked-bg)', 'var(--locked-border)', 'var(--text-primary)'],
     default: ['var(--bg-surface-hover)', 'var(--border)', 'var(--text-secondary)'],
 }
 

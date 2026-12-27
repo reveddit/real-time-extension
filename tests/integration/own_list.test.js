@@ -565,6 +565,7 @@ describe('an empty list under the name the login check gave', () => {
         asked: true,
         reads: { t1_old: { t: 0, r: 'open', tries: 0 } },
         found: { t1_old: 0 },
+        orphaned: {},
         misses: 0,
         restsUntil: 0,
         loaded: 0,

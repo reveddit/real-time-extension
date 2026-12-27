@@ -98,7 +98,7 @@ export const fitDicts_toSyncTotal = (
 }
 
 // A save of status lists, each trimmed to fit one sync item, with the entries
-// of alongside added as they are. Approved, unlocked and collapsed get only the
+// of alongside added as they are. Approved, unlocked, collapsed and orphaned get only the
 // room left under the total: losing their oldest entries announces nothing,
 // while a known removal dropped from removed would be announced again.
 export const fitStatusLists = (
@@ -112,7 +112,8 @@ export const fitStatusLists = (
         toSave[key] = trimDict_toFitSyncItem(list, MAX_SYNC_STORAGE_ITEMS_PER_OBJECT, 'c', key)
     }
     Object.assign(toSave, alongside)
-    return fitDicts_toSyncTotal(toSave, storage, [keys['approved'], keys['unlocked'], keys['collapsed']], 'c')
+    const last = ['approved', 'unlocked', 'collapsed', 'orphaned'].map(type => keys[type])
+    return fitDicts_toSyncTotal(toSave, storage, last, 'c')
 }
 
 // For the diagnostic log's header: how full sync storage is, and its largest
@@ -146,9 +147,10 @@ const trackTypes: Record<string, any[] | Record<string, any>> = {
 
 const getObjectName = (type: string, thing: string, isUser: boolean): string => type + (isUser ? '_u_' : '_') + thing
 
-// An account's lists hold its comments found collapsed for everyone else too
-// (collapse-check.ts). Nobody else's comments are checked for that.
-const userTrackTypes: typeof trackTypes = { ...trackTypes, collapsed: {} }
+// An account's lists hold its comments found collapsed for everyone else too, and
+// those whose parent was removed (collapse-check.ts). Nobody else's comments are
+// checked for that.
+const userTrackTypes: typeof trackTypes = { ...trackTypes, collapsed: {}, orphaned: {} }
 const trackTypesFor = (isUser: boolean) => (isUser ? userTrackTypes : trackTypes)
 
 const addTrackTypes = (object: Record<string, any>, thing: string, isUser = true) => {
@@ -691,7 +693,7 @@ export const getIDs_thing = (thing: string, isUser: boolean, storage: Record<str
     const keys = getObjectNamesForThing(thing, isUser)
     if (track_removal) types.push(keys['removed'], keys['approved'])
     if (track_lock) types.push(keys['locked'], keys['unlocked'])
-    if (isUser && getCollapseStatus(options).track) types.push(keys['collapsed'])
+    if (isUser && getCollapseStatus(options).track) types.push(keys['collapsed'], keys['orphaned'])
 
     types.forEach(type => {
         const storageType = storage[type] || {}
@@ -804,7 +806,8 @@ export const getAllChanges = (callback: (changesByUser: Record<string, any[]>) =
     })
 }
 
-// What's chosen for the person's own comments collapsed for others. With
+// What's chosen for the person's own comments collapsed for others, and for those
+// whose parent was removed. With
 // nothing stored, as after the update that brought the choice, it goes by the
 // one for removed content, so no one who turned notifications off gets these.
 export const getCollapseStatus = (options: Record<string, any>): { track: boolean; notify: boolean } => {

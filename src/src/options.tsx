@@ -222,7 +222,7 @@ const KINDS: { key: StatusKey; id: string; label: string; hint?: string }[] = [
     key: 'collapse_status',
     id: 'collapsed',
     label: 'Collapsed for others',
-    hint: 'Your comments Reddit folds for everyone else while you see them open. New comments are checked once or twice, so one in a busy thread can be missed.',
+    hint: 'Your comments Reddit folds for everyone else while you see them open. Also when the comment you replied to is removed. New comments are checked once or twice, so one in a busy thread can be missed.',
   },
 ]
 // What each kind shows: collapsed follows removed until it's saved itself

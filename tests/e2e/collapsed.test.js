@@ -1,11 +1,12 @@
 // Whole checks by the built extension against a stand-in for Reddit, in which
 // others see one of the person's new comments folded: it's found on its
 // thread's page, told of once, and shown on the History page
-// (collapse-check.ts). What the checks send and when is
+// (collapse-check.ts). So is another's parent that was removed, with it. What the checks send and when is
 // rule_collapse_reads.test.js's.
 
 import { test, expect } from './fixtures.js'
 import { openOthers, threadComment, threadPage } from '../mocks/collapse.js'
+import { comment } from '../reddit-markup.js'
 
 const ME = 'alice'
 const TOKEN = 'ab'.repeat(16)
@@ -44,10 +45,10 @@ const listing = items => ({
 // sends signed out and answers an open Reddit tab, as it did on 2026-12-16.
 const READERS = [
     { reader: 'a signed-out reader' },
-    { reader: 'the second account', secondAccount: true },
+    { reader: 'the second account', secondAccount: true, parentRemoved: true },
     { reader: 'a signed-out reader, through an open tab,', throughTab: true },
 ]
-for (const { reader, secondAccount, throughTab } of READERS) {
+for (const { reader, secondAccount, throughTab, parentRemoved } of READERS) {
     test(`tells of a comment ${reader} sees folded in its thread, once, and lists it on the History page`, async ({
         context,
         worker,
@@ -107,12 +108,11 @@ for (const { reader, secondAccount, throughTab } of READERS) {
                                 threadComment('t1_open', ME),
                         ),
                     )
-                case '/svc/shreddit/comments/r/test/abc123/theirs':
-                    return html(
-                        threadPage(openOthers() + threadComment('t1_reply', ME, { parent: 't1_theirs' }), {
-                            at: 't1_theirs',
-                        }),
-                    )
+                case '/svc/shreddit/comments/r/test/abc123/theirs': {
+                    const replies = openOthers() + threadComment('t1_reply', ME, { parent: 't1_theirs' })
+                    const removed = comment('t1_theirs', { kind: 'removed', post: 't3_abc123', score: 1, replies })
+                    return html(threadPage(parentRemoved ? removed : replies, { at: 't1_theirs' }))
+                }
             }
             return route.fulfill({ status: 404, body: '' })
         })
@@ -180,8 +180,12 @@ for (const { reader, secondAccount, throughTab } of READERS) {
             [`/svc/shreddit/comments/r/test/abc123/theirs ${how}`],
             [],
         ])
+        const ofParent = ' The comment you replied to in r/test was removed, so yours is harder to see.'
         expect(await notices()).toEqual([
-            { title: 'reveddit real-time', message: 'Your comment in r/test is collapsed for others.' },
+            {
+                title: 'reveddit real-time',
+                message: `Your comment in r/test is collapsed for others.${parentRemoved ? ofParent : ''}`,
+            },
         ])
         const synced = await worker.evaluate(me => chrome.storage.sync.get(`collapsed_u_${me}`), ME)
         expect(Object.keys(synced[`collapsed_u_${ME}`])).toEqual(['t1_folded'])
@@ -191,5 +195,10 @@ for (const { reader, secondAccount, throughTab } of READERS) {
         await expect(page.getByText('Words of t1_folded')).toBeVisible()
         await expect(page.getByText(/^first seen collapsed .* after creation$/)).toBeVisible()
         await expect(page.getByText(/^Others see this comment folded in its thread/)).toBeVisible()
+        await expect(page.getByText('parent removed', { exact: true })).toHaveCount(parentRemoved ? 1 : 0)
+        if (parentRemoved) {
+            await expect(page.getByText('Words of t1_reply')).toBeVisible()
+            await expect(page.getByText(/^The comment this one replies to was removed\./)).toBeVisible()
+        }
     })
 }

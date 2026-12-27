@@ -89,6 +89,7 @@ import {
     LOCKED,
     UNLOCKED,
     COLLAPSED,
+    PARENT_REMOVED,
     createNotification,
     isUserDeletedItem,
     isRemovedItem,
@@ -999,7 +1000,28 @@ const noticeOf = (told: Told[], itemLookup: Record<string, any>, isUser: boolean
         // How others see it now, not a change done once
         if (types.has(COLLAPSED)) add(DONE[COLLAPSED], id)
     }
-    return [...idsBy].map(([done, ids]) => sentenceOf(done, ids, itemLookup, isUser)).join(' ')
+    const replies = [...typesOf].filter(([, types]) => types.has(PARENT_REMOVED)).map(([id]) => id)
+    return [
+        ...[...idsBy].map(([done, ids]) => sentenceOf(done, ids, itemLookup, isUser)),
+        ...(replies.length ? [parentSentenceOf(replies, itemLookup)] : []),
+    ].join(' ')
+}
+
+// " in r/pics", " in 3 communities", only when every item's community is known
+const placeOf = (ids: string[], itemLookup: Record<string, any>) => {
+    const communities = ids.map(id => itemLookup[id]?.subreddit)
+    const named = [...new Set(communities)]
+    if (!communities.every(Boolean)) return ''
+    return named.length > 2 ? ` in ${named.length} communities` : ` in ${andList(named.map(communityLabel))}`
+}
+
+// "The comment you replied to in r/pics was removed, so yours is harder to see."
+const parentSentenceOf = (replies: string[], itemLookup: Record<string, any>) => {
+    const parents = new Set(replies.map(id => itemLookup[id]?.parent_id)).size
+    const what = parents === 1 ? 'The comment' : `${parents} comments`
+    const yours = replies.length === 1 ? 'yours is' : 'yours are'
+    const were = parents === 1 ? 'was' : 'were'
+    return `${what} you replied to${placeOf(replies, itemLookup)} ${were} removed, so ${yours} harder to see.`
 }
 
 // "Your post in r/pics was locked.", "3 comments you follow in r/news were
@@ -1016,16 +1038,8 @@ const sentenceOf = (done: string, ids: string[], itemLookup: Record<string, any>
         : one
           ? `A ${what} you follow`
           : `${ids.length} ${what} you follow`
-    // Only when every item's community is known
-    const communities = ids.map(id => itemLookup[id]?.subreddit)
-    const named = [...new Set(communities)]
-    const where = !communities.every(Boolean)
-        ? ''
-        : named.length > 2
-          ? ` in ${named.length} communities`
-          : ` in ${andList(named.map(communityLabel))}`
     const verb = done === DONE[COLLAPSED] ? (one ? 'is' : 'are') : one ? 'was' : 'were'
-    return `${subject}${where} ${verb} ${done}.`
+    return `${subject}${placeOf(ids, itemLookup)} ${verb} ${done}.`
 }
 
 // Shows a notification of changes, keeps it as pending until it shows, and logs it either way
@@ -1194,8 +1208,10 @@ const checkForChanges_thing_byId = async (
         ])) as [any, any, Awaited<ReturnType<typeof getFinds>> | null]
         const existingLocalStorageItems = { ...storedItems }
         for (const name of justRecorded) delete existingLocalStorageItems[name]
-        // Not one to ask about any more: told of, or removed or locked since
+        // Not one to ask about any more: told of, or removed or locked since. The
+        // same of a parent's removal.
         let isSettled = (_id: string) => false
+        let isParentSettled = isSettled
         const newLocalStorageItems: Record<string, any> = {}
         // The user, a reveddit page or another check may have saved while the
         // lookup ran. So what this check compares and saves is read again, into
@@ -1219,6 +1235,7 @@ const checkForChanges_thing_byId = async (
             const known_locked = storage[keys['locked']] || {}
             const known_unlocked = storage[keys['unlocked']] || {}
             const known_collapsed = (isUser && storage[keys['collapsed']]) || {}
+            const known_orphaned = (isUser && storage[keys['orphaned']]) || {}
             const changes = storage[keys['changes']] || []
             if (!isUser) {
                 itemLookup = {}
@@ -1317,33 +1334,46 @@ const checkForChanges_thing_byId = async (
             }
             if (finds) {
                 isSettled = id => [known_removed, known_locked, known_collapsed].some(known => id in known)
+                isParentSettled = id => [known_removed, known_locked, known_orphaned].some(known => id in known)
                 // Seen removed or locked in this check, and not told of yet
                 const isConfirming = (ids: string[], known: Record<string, any>) =>
                     ids.some(id => !(id in known) && !isTooOld(itemLookup[id]?.created_utc, oldestDateThreshold))
-                const ids = findsToTell(finds, {
+                const kinds = [
+                    { type: COLLAPSED, found: finds.found, known: known_collapsed, isSettled },
+                    {
+                        type: PARENT_REMOVED,
+                        found: finds.orphaned,
+                        known: known_orphaned,
+                        isSettled: isParentSettled,
+                    },
+                ]
+                const toTell = findsToTell(kinds, {
                     live: liveForOthers,
-                    isSettled,
                     otherNews: told.length > 0,
                     confirming:
                         (removal_status.track && isConfirming(removed, known_removed)) ||
                         (lock_status.track && !onPages && isConfirming(locked, known_locked)),
+                    more: finds.more,
                     intervalMinutes,
                 })
-                for (const id of ids) {
-                    const item = itemLookup[id]
-                    const observed_utc = Math.floor(finds.found[id] / 1000)
-                    known_collapsed[id] = new ItemForStorage(item.created_utc, true, item.link_id)
-                    changes.push(new ChangeForStorage({ id, observed_utc, change_type: COLLAPSED }))
-                    // Its words, for the history page, where neither removals
-                    // nor locks are tracked, which keep them
-                    if (!existingLocalStorageItems[id]) {
-                        newLocalStorageItems[id] ||= new LocalStorageItem({ item, observed_utc })
+                toTell.forEach((ids, i) => {
+                    const { type, found, known } = kinds[i]
+                    for (const id of ids) {
+                        const item = itemLookup[id]
+                        const observed_utc = Math.floor(found[id] / 1000)
+                        known[id] = new ItemForStorage(item.created_utc, true, item.link_id)
+                        changes.push(new ChangeForStorage({ id, observed_utc, change_type: type }))
+                        // Its words, for the history page, where neither removals
+                        // nor locks are tracked, which keep them
+                        if (!existingLocalStorageItems[id]) {
+                            newLocalStorageItems[id] ||= new LocalStorageItem({ item, observed_utc })
+                        }
                     }
-                }
-                mergeResult({
-                    num_changes: ids.length,
-                    told: collapse_status.notify ? ids.map(id => ({ id, type: COLLAPSED })) : [],
-                    backlog: [],
+                    mergeResult({
+                        num_changes: ids.length,
+                        told: collapse_status.notify ? ids.map(id => ({ id, type })) : [],
+                        backlog: [],
+                    })
                 })
             }
             if (isUser && !onPages) {
@@ -1426,7 +1456,7 @@ const checkForChanges_thing_byId = async (
                     [keys['approved']]: known_approved,
                     [keys['locked']]: known_locked,
                     [keys['unlocked']]: known_unlocked,
-                    ...(isUser && { [keys['collapsed']]: known_collapsed }),
+                    ...(isUser && { [keys['collapsed']]: known_collapsed, [keys['orphaned']]: known_orphaned }),
                 },
                 storage,
                 keys,
@@ -1456,7 +1486,7 @@ const checkForChanges_thing_byId = async (
         })
         if (checksCollapse) {
             threadPageDone = Promise.resolve(threadRead)
-                .then(() => settleChecks(thing, itemLookup, liveForOthers, isSettled))
+                .then(() => settleChecks(thing, itemLookup, liveForOthers, isSettled, isParentSettled))
                 .catch(() => {})
         }
         return addLocalStorageItems(newLocalStorageItems, thing, isUser)

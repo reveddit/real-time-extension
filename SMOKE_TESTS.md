@@ -85,6 +85,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Post a comment in an ordinary thread → within a few checks the diagnostic log has `collapse check, whole thread: t1_… open` (a reply's says `opened at t1_…`), and that check has no login check of its own
 - [ ] The same for a reply to an older comment in a thread others are posting in: `open`, not `unknown`
 - [ ] A comment others see folded in its thread (open the thread in a private window, newest first) → one notification, "Your comment in r/NAME is collapsed for others.", and a "collapsed for others" card on the history page
+- [ ] A reply of yours, under two days old, whose parent moderators removed in its first day → one notification, "The comment you replied to in r/NAME was removed, so yours is harder to see.", and a "parent removed" card on the history page, not red, with its own button above the list. Nothing for a parent its author deleted, or one of your own
 
 ---
 

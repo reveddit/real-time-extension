@@ -9,6 +9,8 @@
 // is given up.
 // A collapse is told once, with the check's other news where there is some, and
 // never for a low score or a comment that's removed or locked.
+// The page read for a reply shows its parent too, so a parent's removal is told
+// the same way, for no request more (0.0.6.8).
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -19,6 +21,7 @@ import { cookie, cookiesApi, fill } from '../mocks/cookies.js'
 import { json, res } from '../mocks/responses.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { openOthers, threadComment, threadPage } from '../mocks/collapse.js'
+import { comment } from '../reddit-markup.js'
 import { commentsPage, emptyStatePage, thingIdEl } from '../mocks/public-profile.js'
 import { clearDiagLog } from '../../src/src/diaglog'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
@@ -83,11 +86,14 @@ const listing = () =>
     }))
 const threadAt = at => {
     const shown = newest().filter(c => c.parent === (at || post.id) && !c.removed && !c.offPage)
-    return threadPage(
+    const replies =
         openOthers() +
-            shown.map(c => threadComment(c.id, ME, { score: c.hidden ? 1 : c.score, folded: c.folded })).join(''),
-        { post: post.id, at },
-    )
+        shown.map(c => threadComment(c.id, ME, { score: c.hidden ? 1 : c.score, folded: c.folded })).join('')
+    const parent = reddit.parents[at]
+    return threadPage(parent ? comment(at, { kind: parent, post: post.id, score: 1, replies }) : replies, {
+        post: post.id,
+        at,
+    })
 }
 const answer = url => {
     if (url.includes('/api/me.json')) {
@@ -190,7 +196,7 @@ const start = ({ collapse = 'on', options = {}, interval = 1, secondAccount = fa
     )
     _resetLoggedInFetchState()
     clearDiagLog()
-    reddit = { login: ME, comments: [], on: {}, refuses: () => false, threadWays: [] }
+    reddit = { login: ME, comments: [], parents: {}, on: {}, refuses: () => false, threadWays: [] }
     openTab(undefined)
     add('oldest', 60 * 24 * 30)
 }
@@ -631,6 +637,196 @@ describe('a new comment collapsed for others', () => {
         await checks(5)
         expect(listOf('collapsed')).toEqual(['t1_folded'])
         expect(told()).toEqual([])
+    })
+})
+
+describe('a comment whose parent was removed', () => {
+    const THEIRS = 't1_theirs'
+    const NOTICE = 'The comment you replied to in r/test was removed, so yours is harder to see.'
+    const ONCE = [{ message: NOTICE, itemIds: ['t1_reply'] }]
+    // One reply to someone's comment, which is now as given
+    const replied = (kind, extra = {}) => {
+        add('reply', 2, { parent: THEIRS, ...extra })
+        reddit.parents[THEIRS] = kind
+    }
+    const changesOf = () => __getSyncStorage()[keys.changes].map(({ i, g }) => [i, g])
+
+    it.each([
+        ['moderators removed', 'removed'],
+        ['Reddit removed', 'reddit'],
+    ])('is told of within a few checks, once, over its second read too: one %s', async (_, kind) => {
+        start()
+        replied(kind)
+        expect(threadReads(await checks(8))).toHaveLength(1)
+        expect(told()).toEqual(ONCE)
+        expect(changesOf()).toEqual([['t1_reply', 8]])
+        expect(listOf('orphaned')).toEqual(['t1_reply'])
+        expect(listOf('collapsed')).toEqual([])
+        expect(getUnseenIDs_thing(ME, true, __getSyncStorage())).toEqual(['t1_reply'])
+        // A day after it was posted, for whether it's collapsed by then
+        wait(24 * 60)
+        expect(threadReads(await checks(8))).toHaveLength(1)
+        expect(told()).toEqual(ONCE)
+        expect(kept().orphaned).toEqual({})
+    })
+
+    // The page can't tell a deletion by its author from anything else unless
+    // it says so, and the person's rule is that no one is told of those
+    it.each([
+        ['is still up', 'live'],
+        ['was deleted by its author', 'deleted'],
+        ['isn’t on the page', undefined],
+    ])('isn’t told of where the parent %s', async (_, kind) => {
+        start()
+        replied(kind)
+        expect(threadReads(await checks(8))).toHaveLength(1)
+        expect(told()).toEqual([])
+        expect(changesOf()).toEqual([])
+    })
+
+    it('is told of when the parent goes after the first read, by the one a day later', async () => {
+        start()
+        replied('live')
+        await checks(5)
+        reddit.parents[THEIRS] = 'removed'
+        await checks(5)
+        expect(told()).toEqual([])
+        wait(24 * 60)
+        await checks(5)
+        expect(told()).toEqual(ONCE)
+    })
+
+    it('is told of along with its being collapsed, in one notification', async () => {
+        start()
+        replied('removed', { folded: true })
+        await checks(8)
+        expect(told()).toEqual([
+            { message: `Your comment in r/test is collapsed for others. ${NOTICE}`, itemIds: ['t1_reply'] },
+        ])
+        expect(changesOf()).toEqual([
+            ['t1_reply', 7],
+            ['t1_reply', 8],
+        ])
+    })
+
+    // Finds wait up to 5 minutes for others still to be read, both kinds as one
+    it('goes out with a collapsed comment found before it, 5 minutes at most after that', async () => {
+        start()
+        add('folded', 2, { folded: true })
+        replied('removed', { created: Date.now() / 1000 - 3 * 60 })
+        for (let i = 0; i < 9; i++) add(`more${i}`, 4 + i, { parent: `t1_p${i}` })
+        let found
+        for (let i = 0; i < 20 && !told().length; i++) {
+            found ??= kept()?.found.t1_folded
+            await checks(1)
+        }
+        expect(told()).toEqual([
+            {
+                message: `Your comment in r/test is collapsed for others. ${NOTICE}`,
+                itemIds: ['t1_folded', 't1_reply'],
+            },
+        ])
+        expect(Date.now() - found).toBeLessThanOrEqual(6.5 * MINUTE)
+    })
+
+    it('is told of once for each parent, however many replies it has', async () => {
+        start()
+        replied('removed')
+        add('reply2', 3, { parent: THEIRS })
+        await checks(8)
+        expect(told()).toEqual([
+            {
+                message: 'The comment you replied to in r/test was removed, so yours are harder to see.',
+                itemIds: ['t1_reply', 't1_reply2'],
+            },
+        ])
+        start()
+        replied('removed')
+        add('reply2', 3, { parent: 't1_other' })
+        reddit.parents.t1_other = 'removed'
+        await checks(8)
+        expect(told()).toEqual([
+            {
+                message: '2 comments you replied to in r/test were removed, so yours are harder to see.',
+                itemIds: ['t1_reply', 't1_reply2'],
+            },
+        ])
+    })
+
+    // The list of what was told is one of the first to go when sync storage is full
+    it('is told of once though the list of those told is lost before its second read', async () => {
+        start()
+        replied('removed')
+        await checks(8)
+        expect(told()).toEqual(ONCE)
+        __getSyncStorage()[keys.orphaned] = {}
+        wait(24 * 60)
+        expect(threadReads(await checks(8))).toHaveLength(1)
+        expect(told()).toEqual(ONCE)
+        expect(changesOf()).toEqual([['t1_reply', 8]])
+    })
+
+    // Its removal is told of itself
+    it('isn’t told of where the parent is the person’s own', async () => {
+        start()
+        add('mine', 60)
+        await checks(1)
+        replied('live', { parent: 't1_mine' })
+        reddit.parents.t1_mine = 'removed'
+        removeForGood('mine')
+        await checks(8)
+        expect(told()).toEqual([{ message: 'Your comment in r/test was removed.', itemIds: ['t1_mine'] }])
+        expect(listOf('orphaned')).toEqual([])
+    })
+
+    it.each([
+        ['removed', { removed: true }],
+        ['locked', { locked: true }],
+    ])('isn’t told of once the reply is %s itself', async (type, extra) => {
+        start()
+        replied('removed')
+        // Found, and to be told by the next check
+        for (let i = 0; i < 5 && !kept()?.orphaned.t1_reply; i++) await checks(1)
+        expect(kept().orphaned).toHaveProperty('t1_reply')
+        expect(told()).toEqual([])
+        change('reply', extra)
+        await checks(12)
+        expect(told()).toEqual([{ message: `Your comment in r/test was ${type}.`, itemIds: ['t1_reply'] }])
+        expect(kept().orphaned).toEqual({})
+    })
+
+    it('goes by the choice for collapsed comments', async () => {
+        start({ options: { collapse_status: { track: true, notify: false } } })
+        replied('removed')
+        await checks(5)
+        expect(told()).toEqual([])
+        expect(getUnseenIDs_thing(ME, true, __getSyncStorage())).toEqual(['t1_reply'])
+
+        start({ options: { collapse_status: { track: false, notify: false } } })
+        replied('removed')
+        expect(threadReads(await checks(5))).toEqual([])
+        expect(listOf('orphaned')).toEqual([])
+    })
+
+    it('isn’t told of while the news feed switches the check off', async () => {
+        start()
+        replied('removed')
+        await checks(1)
+        __getLocalStorage().news_cache.feed.options.mechanisms.collapseCheck = 'off'
+        await checks(8)
+        expect(told()).toEqual([])
+        expect(listOf('orphaned')).toEqual([])
+    })
+
+    // What 0.0.6.7 and earlier kept has no word of parents
+    it('is found by a check that goes on from an earlier version', async () => {
+        start()
+        add('old', 3)
+        await checks(3)
+        delete kept().orphaned
+        replied('removed')
+        await checks(8)
+        expect(told()).toEqual(ONCE)
     })
 })
 

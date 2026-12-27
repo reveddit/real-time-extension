@@ -507,6 +507,14 @@ const FOLDS_ALL_MIN = 3
 
 // What a page from buildNewestPartialUrl says of the author's comments in ids,
 // all of them on the post postId and, with at, replies to it
+// The tree names its post, and the comment it was opened at if there's one.
+// By their values, so that renaming either attribute changes nothing.
+const isTreeOf = (html: string, postId: string, at: string): boolean =>
+    [...html.matchAll(COMMENT_TREE_TAG_REGEX)].some(m => {
+        const values = Object.values(parseAttrs(m[1]))
+        return values.includes(postId) && (values.find(value => /^t1_[a-z0-9]+$/.test(value)) || '') === at
+    })
+
 export const readCollapses = (
     html: string,
     { postId, at = '', author, ids }: { postId: string; at?: string; author: string; ids: string[] },
@@ -514,12 +522,7 @@ export const readCollapses = (
     const { commentIdAttributes, collapsedAttributes, contestModeAttributes } = getMarkupConfig()
     const name = author.toLowerCase()
     const reads: Record<string, CollapseRead> = {}
-    // The tree names its post, and the comment it was opened at if there's one.
-    // By their values, so that renaming either attribute changes nothing.
-    const isAskedFor = [...html.matchAll(COMMENT_TREE_TAG_REGEX)].some(m => {
-        const values = Object.values(parseAttrs(m[1]))
-        return values.includes(postId) && (values.find(value => /^t1_[a-z0-9]+$/.test(value)) || '') === at
-    })
+    const isAskedFor = isTreeOf(html, postId, at)
     const comments = [...html.matchAll(COMMENT_TAG_REGEX)].map(m => {
         const attrs = lowercaseAttrs(m[1])
         return {
@@ -788,6 +791,13 @@ export const isTakenDownPage = (html: string, commentId: string): boolean => {
     const box = tag && readCommentTag(tag).verdict === 'reddit' ? noticeBox(tag.own) : undefined
     return !!tag && !!box && REDDITS_NOTICE_REGEX.test(elementInner(tag.own, (box.index || 0) + box[0].length, 'div'))
 }
+
+// Whether the page opened at a comment, which readCollapses reads for a reply to
+// it, shows the comment removed, by moderators or by Reddit (the short page saved
+// 2026-12-27). Never its author's deletion, nor one that can't be told from it.
+export const isParentRemoved = (html: string, postId: string, parentId: string): boolean =>
+    isTreeOf(html, postId, parentId) &&
+    (ownCommentVerdict(html, parentId) === 'removed' || isTakenDownPage(html, parentId))
 
 // A post's own page, for the personal archive's check of a post a community's
 // new posts no longer list (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md), in

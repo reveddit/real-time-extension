@@ -44,6 +44,8 @@ export const UNLOCKED = 4
 // 5 was for edits, which no version ever recorded
 export const DELETED = 6
 export const COLLAPSED = 7
+// A comment of the person's, whose parent was removed
+export const PARENT_REMOVED = 8
 export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [REMOVED]: 'removed',
     [DELETED]: 'user deleted',
@@ -51,6 +53,7 @@ export const CHANGE_TYPE_TEXT: Record<number, string> = {
     [LOCKED]: 'locked',
     [UNLOCKED]: 'unlocked',
     [COLLAPSED]: 'collapsed for others',
+    [PARENT_REMOVED]: 'parent removed',
 }
 
 // The title of the extension's notifications

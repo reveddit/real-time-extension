@@ -4,6 +4,7 @@ import { getItemFromLocalStorage, FOLLOWED_NOTIFICATION } from './storage'
 import {
   CHANGE_TYPE_TEXT,
   COLLAPSED,
+  PARENT_REMOVED,
   ChangeForStorage,
   LocalStorageItem,
   getPrettyDate,
@@ -53,7 +54,7 @@ export interface ChangeRow {
   seenCount: number | null
 }
 
-export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed'
+export type FilterOption = 'removed' | 'deleted' | 'approved' | 'locked' | 'unlocked' | 'collapsed' | 'orphaned'
 export type FilterValue = FilterOption[]
 export type SortValue = 'observed' | 'delta' | 'created'
 
@@ -64,6 +65,7 @@ const variantFromAction = (action: string): ChangeRow['actionVariant'] => {
   if (action === 'locked') return 'locked'
   if (action === 'unlocked') return 'unlocked'
   if (action === CHANGE_TYPE_TEXT[COLLAPSED]) return 'collapsed'
+  if (action === CHANGE_TYPE_TEXT[PARENT_REMOVED]) return 'orphaned'
   return 'default'
 }
 
@@ -95,6 +97,7 @@ export function ChangeCard({
 
   const showPostTitle = row.contentType === 'post' && row.text
   const isCollapsed = row.actionVariant === 'collapsed'
+  const isOrphaned = row.actionVariant === 'orphaned'
   const bodyIsEmpty = !rendered || rendered.trim() === '' || rendered.trim() === '<p></p>'
 
   return (
@@ -122,8 +125,9 @@ export function ChangeCard({
         <span title={row.formattedObservedFull}>observed {row.formattedObserved}</span>
         {row.timeLength !== 'n/a' && (
           <span title={row.formattedCreated}>
-            {/* When Reddit folded it isn't known, only when it was first seen so */}
-            {isCollapsed ? 'first seen collapsed' : row.action} {row.timeLength} after creation
+            {/* When Reddit folded it, or the parent went, isn't known, only when it was first seen so */}
+            {isCollapsed ? 'first seen collapsed' : isOrphaned ? 'parent first seen removed' : row.action}{' '}
+            {row.timeLength} after creation
           </span>
         )}
         {row.seenCount ? <span>seen {row.seenCount}×</span> : null}
@@ -143,6 +147,12 @@ export function ChangeCard({
         <CardNote>
           Others see this comment folded in its thread and have to click to read it. You see it open, and so does anyone
           who follows a direct link to it.
+        </CardNote>
+      )}
+      {isOrphaned && (
+        <CardNote>
+          The comment this one replies to was removed. Others can still read yours, but it's harder to see in the
+          thread.
         </CardNote>
       )}
 
