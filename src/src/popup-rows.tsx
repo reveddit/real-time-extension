@@ -188,7 +188,11 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
     const unseenIDs = await markThingSeen(thing, isUser).catch((): string[] => [])
     // First, as the popup's page ends once the tab opens
     await updateBadgeUnseenCount()
-    chrome.tabs.create({ url: isUser ? historyUrlFor(thing, unseenIDs) : url })
+    // At the latest unseen change, as their notification's click does (background.ts).
+    // Followed items' own link goes by the order they're stored in.
+    chrome.tabs.create({
+      url: isUser ? historyUrlFor(thing, unseenIDs) : unseenIDs.length ? historyUrlFor(null, unseenIDs) : url,
+    })
     window.close()
   }
   // Followed items are kept under the thing "other", the code's word: their row

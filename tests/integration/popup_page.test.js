@@ -4,6 +4,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { LOCKED, REMOVED } from '../../src/src/common'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
 import { releaseUrl } from '../../src/src/report'
 import { WHATS_NEW_RELEASE } from '../../src/src/news'
@@ -423,6 +424,12 @@ describe('an account named other', () => {
     })
 })
 
+// A click on a row can't read what's unseen, or mark it
+const unreadable = async () => {
+    const { default: browser } = await import('../mocks/webextension-polyfill.js')
+    vi.spyOn(browser.storage.sync, 'get').mockRejectedValue(new Error('no storage'))
+}
+
 // It opened History at its top, so an account whose changes were old, below
 // another's newer ones, seemed to have none (the user, 12-24)
 describe("a click on an account's row", () => {
@@ -440,10 +447,6 @@ describe("a click on an account's row", () => {
         })),
     }
     const seen = { ...sync, removed_u_alice: Object.fromEntries(LISTS.map(id => [id, { c: 1, u: false }])) }
-    const unreadable = async () => {
-        const { default: browser } = await import('../mocks/webextension-polyfill.js')
-        vi.spyOn(browser.storage.sync, 'get').mockRejectedValue(new Error('no storage'))
-    }
     it.each([
         ['at the first of its changes not seen yet, as History lists them', sync, undefined, '?u=alice&at=t1_first'],
         ['at the top with all of them seen', seen, undefined, ''],
@@ -476,6 +479,50 @@ describe("a click on an account's row", () => {
         row().click()
         await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
         expect(before).toEqual([''])
+    })
+})
+
+// Its link goes by the order they're stored in, by id in Chrome and Edge, and a
+// click went by it too: History opened at an older change, with the latest, a row
+// above, marked seen as well
+describe("a click on followed items' row", () => {
+    const unseen = (...ids) => Object.fromEntries(ids.map(id => [id, { c: 1, u: true }]))
+    const change = (i, o, g = REMOVED) => ({ i, o, g, n: 0 })
+    const removed = { removed_other: unseen('t1_a', 't1_b') }
+    const latestStoredLast = { ...removed, changes_other: [change('t1_a', 10), change('t1_b', 20)] }
+    it.each([
+        ['History at the latest change, stored last', latestStoredLast, 'history.html?at=t1_b'],
+        [
+            'History at the latest change, stored first',
+            { ...removed, changes_other: [change('t1_b', 10), change('t1_a', 20)] },
+            'history.html?at=t1_a',
+        ],
+        [
+            'History at a lock later than a removal',
+            {
+                removed_other: unseen('t1_a'),
+                locked_other: unseen('t1_b'),
+                changes_other: [change('t1_a', 10), change('t1_b', 20, LOCKED)],
+            },
+            'history.html?at=t1_b',
+        ],
+        [
+            'the list of them with nothing unseen',
+            { removed_other: { t1_a: { c: 1, u: false } }, changes_other: [change('t1_a', 10)] },
+            'other.html',
+        ],
+        ["where its link goes when it can't read or mark them", latestStoredLast, 'history.html?at=t1_a', unreadable],
+    ])('opens %s, and the popup closes', async (_, stored, page, fakes) => {
+        const { document, window } = await openPopup({
+            sync: { other_subscriptions: { t1_a: { t: 1 }, t1_b: { t: 1 } }, ...stored },
+            fakes,
+        })
+        const row = () =>
+            Array.from(document.querySelectorAll('a')).find(a => a.firstElementChild?.textContent === 'followed')
+        await vi.waitFor(() => expect(row()).toBeTruthy())
+        row().click()
+        await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
+        expect(chrome.tabs.create.mock.calls).toEqual([[{ url: chrome.runtime.getURL(`src/${page}`) }]])
     })
 })
 

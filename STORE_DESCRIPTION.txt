@@ -38,7 +38,7 @@ VERSION HISTORY:
 - tells you of removals sooner when Reddit has been refusing the extension's checks
 
 2026/12/27 - 0.0.6.7
-- links from History to reveddit.com work again, and your page there clears the icon's count; keeps the line breaks in what your removed comments said
+- History's links to reveddit.com work again; your page there clears removals from the icon's count
 
 2026/12/26 - 0.0.6.6
 - tells you when only you can see your account; on reveddit.com, shows what your removed comments said; small fixes to History, notices of older finds and problem reports
