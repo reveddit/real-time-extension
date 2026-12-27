@@ -24,6 +24,7 @@ import {
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch.ts'
 import { RECENT_RATE_LIMIT_WINDOW_MS } from '../../src/src/request-gates.ts'
 import { PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status.ts'
+import { COLLAPSED, LOCKED } from '../../src/src/common.ts'
 
 describe('validateBridgeUrl', () => {
     it('accepts the endpoints the website uses', () => {
@@ -417,6 +418,32 @@ describe('handleBridgeFetch', () => {
             expect(Object.values(items).filter((i: any) => i.reveddit_collapsed)).toHaveLength(1)
             const off = await read({ own: true }, { options: { collapse_status: { track: false } } })
             expect(JSON.stringify(off)).not.toMatch(/reveddit_collapsed/)
+        })
+
+        // The one time it was looked at and found so: it isn't read again
+        it('says when each was found, by its own change alone', async () => {
+            const FOUND = 1798000000
+            const at = async (changes: Record<string, any>[] | undefined) => {
+                const { t1_folded } = await read({ own: true }, changes && { changes_u_alice: changes })
+                expect(t1_folded.reveddit_collapsed).toBe(true)
+                return t1_folded.reveddit_collapsed_utc
+            }
+            const found = { i: 't1_folded', o: FOUND, g: COLLAPSED, n: 1 }
+            const others = [
+                { i: 't1_folded', o: FOUND + 500, g: LOCKED, n: 1 },
+                { i: 't1_up', o: FOUND + 900, g: COLLAPSED, n: 1 },
+            ]
+            expect(await at([found])).toBe(FOUND)
+            expect(await at([others[0], found, ...others])).toBe(FOUND)
+            // Told again, as after its account was forgotten and added back
+            expect(await at([found, { ...found, o: FOUND + 60 }])).toBe(FOUND + 60)
+            // Past the newest changes, which are all that's kept, nothing says when
+            expect(await at(others)).toBeUndefined()
+            expect(await at(undefined)).toBeUndefined()
+            // A comment on the list of changes alone isn't one that's collapsed now
+            expect((await read({ own: true }, { changes_u_alice: others })).t1_up).not.toHaveProperty(
+                'reveddit_collapsed',
+            )
         })
 
         // The remote switch is for when it says what isn't so

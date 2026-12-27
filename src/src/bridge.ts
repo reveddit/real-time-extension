@@ -56,7 +56,8 @@
 //   own: true (0.0.6.6) for the items they alone can see.
 // The same own: true gets two things more, on the user's own lists alone: the
 // words of what was removed (reveddit_own_body, reveddit_own_selftext), beside
-// [removed], and reveddit_collapsed on comments found collapsed for others.
+// [removed], and reveddit_collapsed on comments found collapsed for others, with
+// when that was (reveddit_collapsed_utc, 0.0.6.7).
 // They are fields of their own, so a page that doesn't know them shows what it
 // always did. They go to the page in this browser and to no server. A thread
 // there gets the words of the user's own removed comments too, by a question of
@@ -83,6 +84,8 @@ import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } fr
 import { getHiddenSince, isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
 import {
+    ChangeForStorage,
+    COLLAPSED,
     getFullIDsFromPath,
     isPlaceholderText,
     isRemovedInModView,
@@ -191,8 +194,9 @@ interface PublicViewContext {
     // The user's items monitoring's last pass saw in the logged-out view
     verifiedLive: Set<string>
     // On a list of the user's own that asked for more (own: true): their
-    // comments found collapsed for others. Missing on any other.
-    ownCollapsed?: Set<string>
+    // comments found collapsed for others, each with when, in seconds, or 0 where
+    // the changes kept no longer say. Missing on any other.
+    ownCollapsed?: Map<string, number>
 }
 
 // current: me is the browser's logged-in account, whose lists monitoring keeps
@@ -203,7 +207,7 @@ const getPublicViewContext = async (me: string, current = true, ownList = false)
         knownRemoved: new Set(),
         me: me.toLowerCase(),
         verifiedLive: new Set(),
-        ...(ownList && { ownCollapsed: new Set<string>() }),
+        ...(ownList && { ownCollapsed: new Map<string, number>() }),
     }
     try {
         // The logged-in account's removed hash is the one monitoring keeps
@@ -218,14 +222,20 @@ const getPublicViewContext = async (me: string, current = true, ownList = false)
         const withCollapsed = me && current && context.ownCollapsed
         const stored = (await browser.storage.sync.get([
             ...keys,
-            ...(withCollapsed ? [own.collapsed, 'options'] : []),
+            ...(withCollapsed ? [own.collapsed, own.changes, 'options'] : []),
         ])) as Record<string, any>
         keys.forEach(key => Object.keys(stored[key] || {}).forEach(id => context.knownRemoved.add(id)))
         // Each was seen collapsed once, in its first two days, and isn't read
         // again. None is passed on while the check is off, by the person's choice
         // or by the remote switch, which is for when it finds what isn't so.
         if (withCollapsed && getCollapseStatus(stored.options).track && !(await isCollapseCheckOff())) {
-            Object.keys(stored[own.collapsed] || {}).forEach(id => withCollapsed.add(id))
+            Object.keys(stored[own.collapsed] || {}).forEach(id => withCollapsed.set(id, 0))
+            const changes: ChangeForStorage[] = stored[own.changes] || []
+            for (const { i: id, o: observed_utc, g: change_type } of changes) {
+                if (id && observed_utc && change_type === COLLAPSED && withCollapsed.has(id)) {
+                    withCollapsed.set(id, observed_utc)
+                }
+            }
         }
         if (me) {
             const liveKey = getPublicLiveKey(me)
@@ -284,13 +294,15 @@ const markPubliclyRemoved = (kind: string, item: any) => {
 // The user's own item on their own list, with what only they see of it (see the
 // top). Before markPubliclyRemoved, which writes over the words. What Reddit
 // itself removed has none: its author reads "[ Removed by Reddit ]" too.
-const addOwnView = (kind: string, item: any, isRemoved: boolean, collapsed: Set<string>) => {
+const addOwnView = (kind: string, item: any, isRemoved: boolean, collapsed: Map<string, number>) => {
     const [field, words] = kind === 't1' ? ['body', item.body] : ['selftext', item.selftext]
     if (isRemoved && typeof words === 'string' && words && !isPlaceholderText(words)) {
         item['reveddit_own_' + field] = words
     }
-    if (collapsed.has(item.name)) {
+    const seenCollapsed = collapsed.get(item.name)
+    if (seenCollapsed !== undefined) {
         item.reveddit_collapsed = true
+        if (seenCollapsed) item.reveddit_collapsed_utc = seenCollapsed
     }
 }
 
