@@ -778,6 +778,23 @@ describe('back to the JSON', () => {
         expect(local()[OWN_LIST_REFUSALS_KEY].n).toBe(20)
     })
 
+    // Half an hour apart it's due at every check: what waits for its turn would
+    // get none (rule_backup_reads_take_turns.test.js)
+    it('but not at two checks in a row while a page can be read', async () => {
+        __getSyncStorage().options.interval = 30
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        const triedFrom = async (from, to) => {
+            const tried = []
+            for (let m = from; m <= to; m += 30) if ((await checkAt(T0 + m * MIN)).includes('json')) tried.push(m)
+            return tried
+        }
+        expect(await triedFrom(30, 210)).toEqual([30, 90, 150, 210])
+        reddit.ownComments = blockPage
+        reddit.ownPosts = blockPage
+        expect(await triedFrom(240, 390)).toEqual([270, 300, 330, 360, 390])
+    })
+
     it('after five checks in a row whose pages failed, tries it early, at most every half hour', async () => {
         onPagesSince(T0, 5)
         await checkAt(T0)

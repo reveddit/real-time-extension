@@ -320,6 +320,8 @@ const SWITCH_TEST_EVERY_MS = 30 * MINUTE_MS
 // own_json: 15 minutes, then twice as long each time), in place of a page, or
 // early, at most every half hour, once the pages have failed five checks in a
 // row. A try that says nothing either way is tried again after half an hour.
+// Not at two checks in a row while the pages can be read: at checks half an hour
+// or more apart each would take the read of what waits (WAITING, review 10).
 const EARLY_TRY_AFTER = 5
 const EARLY_TRY_EVERY_MS = 30 * MINUTE_MS
 export const UNCLEAR_TRY_AGAIN_MS = 30 * MINUTE_MS
@@ -367,7 +369,7 @@ export const ownListRoute = async (options: Record<string, any> = {}): Promise<O
         if (mode === 'off' || !user) route = json
         else if (mode === 'on') route = { pages: user }
         else if (rest) {
-            if (!isRestActive(rest, now)) route = { pages: user, tryJson: 'due' }
+            if (!isRestActive(rest, now) && !state.triedJson) route = { pages: user, tryJson: 'due' }
             else if (state.failed >= EARLY_TRY_AFTER && !isFresh(Number(state.earlyAt) || 0, EARLY_TRY_EVERY_MS, now)) {
                 route = { pages: user, tryJson: 'early' }
             } else route = { pages: user }
@@ -394,8 +396,8 @@ export const OWN_PAGES_KEY = 'own_pages'
 type Tab = 'comments' | 'submitted'
 const TABS: Tab[] = ['comments', 'submitted']
 // A batch to read next: the walk's own from, the id's value its items lie
-// below, and the oldest item above it (created_utc); while it fails for
-// itself, when it last did and how many times in a row (review 3's F3).
+// below, and the oldest item above it (created_utc); while it fails, when it
+// last did and how many times in a row (review 3's F3).
 // instead: read only in place of its tab's first page, every other time that's
 // due, so it costs no request (readOwnPages)
 type MoreFrom = WalkFrom & { below: number; oldest?: number; failedAt?: number; fails?: number; instead?: true }
@@ -450,12 +452,14 @@ interface OwnPagesState {
     // When its pages were last asked if all was deleted and didn't say so (deletedEverything)
     emptyAt?: number
     // For the browser, whichever account: checks in a row whose page reads
-    // failed and why the last did, when the JSON was last tried early, and
-    // when the switch's test last read a page
+    // failed and why the last did, when the JSON was last tried early, when the
+    // switch's test last read a page, and whether the last check tried the JSON
+    // and read a page too
     failed: number
     why: string
     earlyAt: number
     testAt: number
+    triedJson?: boolean
     // What the accounts signed in to before left, the last one first
     others?: Left[]
 }
@@ -503,6 +507,7 @@ const readState = async (user: string): Promise<OwnPagesState> => {
         why: String(stored?.why || ''),
         earlyAt: Number(stored?.earlyAt) || 0,
         testAt: Number(stored?.testAt) || 0,
+        triedJson: !!stored?.triedJson,
     }
     const name = user.toLowerCase()
     if (!stored?.user || stored.user === name) return { ...accountState(user), ...stored, ...browserWide }
@@ -1400,6 +1405,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             if (post.marked) s.markedLast = post.name
             else s.postLast = post.name
         }
+        s.triedJson = ctx.reads > 0 && readOne
         if (readOne) s.failed = 0
         else if (failedNow) s.failed = (s.failed || 0) + 1
         if (failedNow || readOne) s.why = failedNow ? why : ''
