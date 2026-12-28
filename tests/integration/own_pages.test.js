@@ -357,8 +357,7 @@ describe('the switch to the pages', () => {
         }
         globalThis.fetch.mockClear()
         await checkForChanges()
-        await vi.waitFor(() => expect(requests()).toEqual(['own:comments']))
-        await new Promise(resolve => setTimeout(resolve, 50))
+        await vi.waitFor(async () => expect(await logLines('checkForChanges: stopped, ')).toHaveLength(1), 5000)
         expect(requests()).toEqual(['own:comments'])
     })
 })

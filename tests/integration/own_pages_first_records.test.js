@@ -118,8 +118,9 @@ describe.each([
     ['with a second account', true],
 ])('an older comment whose card is read once, %s', (_, viewer) => {
     it('its page saying nothing at first: its record is its card’s, every check asks about it, and its removal is told once its page is read again', async () => {
-        // Two loads that say nothing leave its page unread for 6 hours, so its
-        // removal at minute 60 shows only after them
+        // Two loads that say nothing, at minutes 1 and 31, leave its page
+        // unread for 6 hours, so its removal at minute 60 shows only after
+        // them, and is told once 3 to 5 checks have found it
         await setUp({ viewer, ...scenario(m => (m < 60 ? 'notree' : 'removed')) })
         await run(0, 0)
         expect(recordOf(OLD)).toBeUndefined()
@@ -131,7 +132,7 @@ describe.each([
         const { askedAt, toldAt } = await run(2, 420)
         expect(askedAt).toEqual(minutes(2, 420))
         expect(toldAt).toBeGreaterThan(60)
-        expect(toldAt).toBeLessThanOrEqual(60 + 6 * 60 + 10)
+        expect(toldAt).toBeLessThanOrEqual(31 + 6 * 60 + 5)
         expect(changes()).toEqual([[OLD, REMOVED]])
         expect(notices()).toEqual(['Your comment in r/nsfwx was removed.'])
     }, 60000)
