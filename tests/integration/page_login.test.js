@@ -644,6 +644,12 @@ describe('who Reddit names while, or after, a second account signs in', () => {
     const asks = {
         'as a Reddit page loads': () => void background.pageLoaded(5, 'https://www.reddit.com/r/pics/'),
         'by the popup’s button': () => void background.send({ action: 'try-reconnect' }),
+        'by a check': () => background.alarm(ALARM_NAME),
+    }
+    const isOnlyAlice = () => {
+        expect(stored()).toBe('Alice')
+        expect(Object.keys(__getSyncStorage().user_subscriptions)).toEqual(['Alice'])
+        expect(JSON.stringify(__getSyncStorage())).not.toMatch(/carol/i)
     }
     const started = async ask => {
         ask()
@@ -659,8 +665,7 @@ describe('who Reddit names while, or after, a second account signs in', () => {
         await finishViewerConnect(async () => 'Carol')
         await settle()
         expect(signedIn()).toBe('Alice')
-        expect(stored()).toBe('Alice')
-        expect(Object.keys(__getSyncStorage().user_subscriptions)).toEqual(['Alice'])
+        isOnlyAlice()
     })
 
     it.each(Object.entries(asks))('nor once the sign-in is over by the answer, asked %s', async (_, ask) => {
@@ -681,7 +686,6 @@ describe('who Reddit names while, or after, a second account signs in', () => {
         expect(signedIn()).toBe('Alice')
         last()
         await settle(60)
-        expect(stored()).toBe('Alice')
-        expect(Object.keys(__getSyncStorage().user_subscriptions)).toEqual(['Alice'])
+        isOnlyAlice()
     })
 })

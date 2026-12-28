@@ -31,7 +31,7 @@ import { isRateLimitedNow, flagIfRateLimited, noteCycleDone } from './request-ga
 import { FOLLOWED_POST_IDS_KEY } from './followed-lookup'
 import { withTimeout, canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { dlog } from './diaglog'
-import { isViewerConnecting, recoverViewerConnect, hasRedditLoginCookie } from './viewer'
+import { hasViewerConnectedSince, isViewerConnecting, recoverViewerConnect, hasRedditLoginCookie } from './viewer'
 import {
     addLocalStorageItems,
     getLocalStorageItems,
@@ -469,12 +469,14 @@ const checkForChanges_loggedInUser = async (
         if (!('json' in route)) return checkOwnListOnPages(storage, route)
     }
     const standIn = asUser || (listingRead ? '' : await getStandInUser(storage.options))
+    const askedAt = Date.now()
     // First get the current logged-in user — with failure class, so a broken
     // detection channel isn't mistaken for "logged out" and silently skipped.
     return (standIn ? Promise.resolve({ user: standIn, indeterminate: false }) : getLoggedinUserDetailed())
         .then(async (detect: LoginDetectResult) => {
-            // A sign-in that began meanwhile: the listing waits for the next check
-            if (await isViewerConnecting()) return
+            // A sign-in that began meanwhile, over by now or not: the name may be the
+            // second account's, so the listing waits for the next check
+            if (await hasViewerConnectedSince(askedAt)) return
             let loggedInUser: any = detect.user
             let usedGrace = false
             if (!loggedInUser && detect.indeterminate) {
