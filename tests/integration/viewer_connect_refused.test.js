@@ -475,6 +475,83 @@ describe('a sign-in nothing more is heard of', () => {
     })
 })
 
+// Reddit's answer is of the login that asked, and the cookies saved are the
+// browser's once it's in
+describe('a login that changes before Reddit has answered', () => {
+    const CAROLS = [cookie('reddit_session', 'C-SESSION'), cookie('token_v2', 'C-TOKEN')]
+    const RENEWED = [cookie('reddit_session', 'B-SESSION-2'), cookie('token_v2', 'B-TOKEN')]
+    const HOLDERS = { 'A-SESSION-2': 'alice', 'B-SESSION': 'bob', 'B-SESSION-2': 'bob', 'C-SESSION': 'carol' }
+    const holds = cookies => find('reddit_session')?.value === cookies[0].value
+    // Reddit names whoever asked, the change made by the time it does
+    const as = (change, answer) => () => {
+        const name = HOLDERS[find('reddit_session')?.value]
+        change()
+        return answer(name)
+    }
+    const SAYS = [
+        ['the page', change => (page = as(change, name => html(tabOf({ name, id: 't2_x1' })))), pagesRead],
+        [
+            'the login check',
+            change => (loginCheck = as(change, name => json(200, { data: { name } }))),
+            () => requests('/api/me.json'),
+        ],
+    ]
+
+    it.each(SAYS)('to another account: %s is asked once more, and that account connects', async (_, says, asks) => {
+        says(() => fill(CAROLS))
+        for (const first of [SECOND_COOKIES, [cookie('reddit_session', 'A-SESSION-2')]]) {
+            await signIn({ as: first })
+            await settle(pageLoaded())
+            expect(result()).toMatchObject({ ok: true })
+            expect(account()).toBe('carol')
+            expect(values(__getLocalStorage()[VIEWER_KEY].cookies)).toEqual(values(CAROLS))
+            expect(jarHolds()).toEqual(values(MAIN_COOKIES))
+            expect(asks()).toHaveLength(2)
+            await after(PAGE_EVERY)
+            delete __getLocalStorage()[VIEWER_KEY]
+        }
+    })
+
+    it.each(SAYS)('by its cookie alone, at every answer: %s is asked once more', async (_, says, asks) => {
+        says(() => fill(holds(SECOND_COOKIES) ? RENEWED : SECOND_COOKIES))
+        await signIn()
+        await settle(pageLoaded())
+        connected()
+        expect(asks()).toHaveLength(2)
+    })
+
+    it('with Reddit not saying the second time: the first name stands, and nothing more is asked', async () => {
+        page = as(
+            () => (page = () => res(429, '')),
+            name => (fill(RENEWED), html(tabOf({ name }))),
+        )
+        await signIn()
+        await settle(pageLoaded())
+        expect(result()).toMatchObject({ ok: true })
+        expect(account()).toBe('bob')
+        expect(values(__getLocalStorage()[VIEWER_KEY].cookies)).toEqual(values(RENEWED))
+        expect(pagesRead()).toHaveLength(2)
+    })
+
+    it.each(SAYS)("to none: %s isn't asked again, as nobody is signed in", async (_, says, asks) => {
+        says(() => fill([]))
+        await signIn()
+        await settle(pageLoaded())
+        expect(await isViewerConnecting()).toBe(true)
+        await settle(tabClosed())
+        undone('not_signed_in')
+        expect(asks()).toHaveLength(1)
+    })
+
+    it('with no name in the answer: nothing more is asked than for any sign-in', async () => {
+        page = () => (fill(CAROLS), res(429, ''))
+        await signIn()
+        await settle(pageLoaded())
+        expect(stored().unsure).toBe(true)
+        expect(pagesRead()).toHaveLength(1)
+    })
+})
+
 describe('a second account connected before', () => {
     const BEFORE = { name: 'carol', token: 'ab'.repeat(16), cookies: [], connectedAt: 1 }
     it.each([

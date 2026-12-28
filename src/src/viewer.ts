@@ -409,6 +409,34 @@ const nameOnPage = async (mainUser: string, signal: AbortSignal): Promise<string
     if (!walk.signedIn || !REDDIT_NAME.test(walk.readerName || '')) throw new Error('its page names no one')
     return walk.readerName!
 }
+
+// The browser's reddit cookies, and the login among them (hasRedditLoginCookie)
+const cookiesAndLogin = async () => {
+    const names = await getRemoteLoginCookies()
+    const cookies = (await redditCookies()).map(toStoredCookie)
+    const logins = cookies.filter(c => names.includes(c.name)).map(c => c.value)
+    return { cookies, login: logins.sort().join() }
+}
+
+// Who reddit says is signed in, with the cookies to save. Someone can sign in as
+// another account before it answers, and its answer is of the first. So where the
+// login changed meanwhile it's asked once more, unless nobody is signed in now.
+// Where it doesn't say this time the first name stands: reddit may only have
+// renewed the cookie.
+const askWithCookies = async (whoAmI: () => Promise<string | null>, mainUser: string) => {
+    const before = await cookiesAndLogin()
+    let said = await askWhoAmI(whoAmI, mainUser)
+    let now = await cookiesAndLogin()
+    if (said.name && before.login && now.login !== before.login) {
+        if (!now.login) return { name: null, unsure: '', cookies: now.cookies }
+        await new Promise(resolve => setTimeout(resolve, VIEWER_SETTLE_MS))
+        const again = await askWhoAmI(whoAmI, mainUser)
+        if (!again.unsure) said = again
+        now = await cookiesAndLogin()
+    }
+    return { ...said, cookies: now.cookies }
+}
+
 export const finishViewerConnect = (
     whoAmI: () => Promise<string | null>,
     orCancel: string | false = false,
@@ -431,7 +459,7 @@ export const finishViewerConnect = (
             await endConnect(orCancel === 'timed_out' ? 'timed_out' : 'not_signed_in')
             return
         }
-        const { name, unsure } = await askWhoAmI(whoAmI, pending.mainUser)
+        const { name, unsure, cookies } = await askWithCookies(whoAmI, pending.mainUser)
         if (!name) {
             if (orCancel) {
                 const why = orCancel === 'timed_out' ? 'timed_out' : unsure ? 'unconfirmed' : 'not_signed_in'
@@ -449,12 +477,7 @@ export const finishViewerConnect = (
             await endConnect('same_account')
             return
         }
-        const account: ViewerAccount = {
-            name,
-            token: newMarkerToken(),
-            cookies: (await redditCookies()).map(toStoredCookie),
-            connectedAt: Date.now(),
-        }
+        const account: ViewerAccount = { name, token: newMarkerToken(), cookies, connectedAt: Date.now() }
         await browser.storage.local.set({ [VIEWER_KEY]: account })
         await forgetViewerWarnings(true)
         await forgetLoggedOutCounts()
