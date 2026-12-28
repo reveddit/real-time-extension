@@ -211,13 +211,14 @@ function History() {
     return sorted
   }, [changes, filter, sort])
 
-  // When each item was last removed: what a card says of how others see a comment
-  // ends there
+  // When each item was last removed, unless it was put back since: what a card says
+  // of how others see a comment ends there
   const removedAt = useMemo(() => {
     const last = new Map<string, number>()
-    for (const { user, id, actionVariant, observedUTC } of changes) {
-      const key = `${user} ${id}`
-      if (actionVariant === 'removed') last.set(key, Math.max(observedUTC, last.get(key) || 0))
+    const inTurn = [...changes].sort((a, b) => a.observedUTC - b.observedUTC)
+    for (const { user, id, actionVariant, observedUTC } of inTurn) {
+      if (actionVariant === 'removed') last.set(`${user} ${id}`, observedUTC)
+      else if (actionVariant === 'approved') last.delete(`${user} ${id}`)
     }
     return last
   }, [changes])
