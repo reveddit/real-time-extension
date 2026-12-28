@@ -1,7 +1,7 @@
 import styled from '@emotion/styled'
 import { Card, BlueLink, Button } from './ui/components'
 import { tokens } from './ui/tokens'
-import { setArchiveSettings } from './storage'
+import { TurnItOn } from './ui/turn-it-on'
 import { useArchiveOn } from './archive-on'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 import { inIncognitoContext } from './viewer'
@@ -49,9 +49,7 @@ function ArchiveInvite() {
           <strong>It&apos;s on.</strong>
         </p>
       ) : (
-        <Button variant="primary" onClick={() => setArchiveSettings({ on: true })}>
-          Turn it on
-        </Button>
+        <TurnItOn />
       )}
     </ArchivePart>
   )

@@ -41,6 +41,7 @@ import {
 } from './ui/components'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
+import { TurnItOn } from './ui/turn-it-on'
 import { DELETED_AUTHOR, getPrettyDate } from './common'
 import { setRedditHTML, SPOILER_CLASS } from './dom-helpers'
 import {
@@ -50,7 +51,6 @@ import {
   getArchiveSettings,
   setArchiveSettings,
 } from './storage'
-import { inIncognitoContext } from './viewer'
 import { ConfirmDialog } from './options-shared'
 import {
   ARCHIVE_FORGET,
@@ -593,16 +593,6 @@ const NotifyBox = styled.label`
   margin: 0 0 ${tokens.space.sm} 0;
   cursor: pointer;
 `
-
-// Copies turned on where they're the subject, as the popup's card, History,
-// the what's-new page, the thread note and Options do (12-19). The page reads
-// again once they're on (useReadingAgain). Private windows keep none.
-const TurnItOn = () =>
-  inIncognitoContext() ? null : (
-    <Button variant="primary" onClick={() => setArchiveSettings({ on: true }).catch(() => {})}>
-      Turn it on
-    </Button>
-  )
 
 // Watched people's notifications: the same stored value as Options' "Notify
 // me of their removed posts and comments" (12-19), following a change there.
