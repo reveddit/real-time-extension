@@ -196,10 +196,11 @@ const isArchivePage = (url: string | undefined): boolean => {
 }
 
 // A www, old or sh reddit page in a tab's top frame, in this browser's own
-// identity, judged by the page's own address: in Chrome a page being left, or
-// put in the back/forward cache, sends its last batch with another frameId,
-// while its tab may show the next site already. A prerendered page waits until
-// it's shown (archive-page.ts). Or one of the extension's own pages, with or
+// identity, judged by the page's own address: in Chrome a page left by a link, or
+// put in the back/forward cache, sends its last batch with another frameId, while
+// its tab shows the next site already. Only its documentLifecycle tells it from a
+// frame inside a page, or a prerendered one, which waits until it's shown
+// (archive-page.ts). Or one of the extension's own pages, with or
 // without a tab (Firefox's inline options page comes with the add-ons tab,
 // Android's with its own), its tab kept for the messages that need one. Not
 // Chrome's incognito copy, whose database is its own and empty, nor a Firefox
@@ -210,8 +211,9 @@ const senderOf = (sender: chrome.runtime.MessageSender | undefined): Sender | un
     const url = String(sender?.url || '')
     if (url.startsWith(chrome.runtime.getURL(''))) return { extensionPage: true, tab: sender?.tab }
     const tab = sender?.tab
-    const { frameType, documentLifecycle } = (sender || {}) as { frameType?: string; documentLifecycle?: string }
-    const pageFrame = sender?.frameId === 0 || (frameType === 'outermost_frame' && documentLifecycle !== 'prerender')
+    const { documentLifecycle } = (sender || {}) as { documentLifecycle?: string }
+    const pageFrame =
+        sender?.frameId === 0 || documentLifecycle === 'pending_deletion' || documentLifecycle === 'cached'
     if (tab?.id === undefined || !pageFrame || !isArchivePage(url) || isOtherIdentity(tab)) return undefined
     return { tab: tab as chrome.tabs.Tab & { id: number }, url }
 }

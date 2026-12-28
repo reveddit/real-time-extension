@@ -415,11 +415,11 @@ describe('who may reach the personal archive', () => {
     )
 
     // Chrome's own frame for a page being left or put in the back/forward
-    // cache: another frameId, and a tab that may show the next site already
+    // cache: another frameId, and a tab that shows the next site already. No
+    // more than that comes with it (tests/e2e/archive.test.js has a real one).
     const leaving = (documentLifecycle, url = WWW + THREAD) => ({
         tab: { id: 5, url: 'https://example.com/', incognito: false, cookieStoreId: 'firefox-default' },
         frameId: 2,
-        frameType: 'outermost_frame',
         documentLifecycle,
         url,
     })
@@ -434,7 +434,7 @@ describe('who may reach the personal archive', () => {
     it('refuses a page Chrome is prerendering, a frame inside a page, and another site being left', async () => {
         const senders = [
             leaving('prerender'),
-            { ...tabSender(WWW + THREAD, {}, 3), frameType: 'sub_frame', documentLifecycle: 'active' },
+            { ...tabSender(WWW + THREAD, {}, 3), documentLifecycle: 'active' },
             leaving('pending_deletion', 'https://example.com' + THREAD),
         ]
         for (const sender of senders) {

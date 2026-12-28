@@ -533,6 +533,31 @@ test.describe('the personal archive', () => {
         expect(await keptCopies(page)).toEqual([])
     })
 
+    // Batches go every 3 seconds, and the last one as the page goes. By a link, its
+    // tab shows the next page by then
+    test('keeps what was read just before its page was left, by a link, a reload or closing its tab', async ({
+        context,
+        worker,
+    }) => {
+        await turnOn(worker)
+        await context.route('https://example.com/**', route =>
+            route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>Elsewhere</p>' }),
+        )
+        const leave = {
+            t1_link: page => page.goto('https://example.com/'),
+            t1_reload: page => page.reload(),
+            t1_close: page => page.close(),
+        }
+        for (const [id, by] of Object.entries(leave)) {
+            const page = await openNewReddit(context, THREAD, thread([comment(id, { text: WORDS })]))
+            await settle(page)
+            expect(await kept(worker)).not.toHaveProperty(id)
+            await by(page)
+            // Sooner than the reloaded page sends a batch of its own
+            await expect.poll(() => kept(worker), { timeout: 2000 }).toHaveProperty(id)
+        }
+    })
+
     test('keeps nothing while it is off', async ({ context, worker }) => {
         const page = await openNewReddit(context, THREAD, thread([comment(A)]))
         await page.waitForTimeout(4000)
