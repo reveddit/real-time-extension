@@ -433,8 +433,9 @@ it("the listing's video is a link both stores take, with the version it goes in 
 it("Firefox's summary is one line that AMO takes", () => {
     const problemsOf = firefoxSummary =>
         settingsProblems({ stores: ['firefox'], showsReleaseNotes: true, versionLine: 'version', githubRelease: 'owner/name', notBuildInputs: [], firefoxSummary })
-    for (const right of ['Tells you.', 'x'.repeat(250)]) expect(problemsOf(right)).toEqual([])
-    for (const wrong of [null, '', ' ', 'Two\nlines.', 'Ends in a space. ', 'x'.repeat(251), ['Tells you.'], { 'en-US': 'Tells you.' }]) {
+    for (const right of ['Tells you.', 'Works with example.com.', 'x'.repeat(250)]) expect(problemsOf(right)).toEqual([])
+    const links = ['See https://example.com/ for more.', 'See HTTP://example.com']
+    for (const wrong of [null, '', ' ', 'Two\nlines.', 'Ends in a space. ', 'x'.repeat(251), ['Tells you.'], { 'en-US': 'Tells you.' }, ...links]) {
         expect(problemsOf(wrong), JSON.stringify(wrong)).toEqual([expect.stringMatching(/^firefoxSummary must be/)])
     }
 })

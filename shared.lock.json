@@ -7,7 +7,7 @@
     "publish": {
       "INSTALL.md": "f07ea5dfb362817f9ded51d5908213a1119a004ea1a7b28e6b2c59efa375e6a3",
       "scripts/lib/env.mjs": "90209d4390712182fda7c61f34fc6421f5b8fb95e5f6708260c9e07ae8548d64",
-      "scripts/publishing/__tests__/publish-forms.test.mjs": "6fcf69513c9d15f56759937fb0f3f9b563501bbb6753c33569be75d4737b1873",
+      "scripts/publishing/__tests__/publish-forms.test.mjs": "6be5ae861eb3673bda275de25cf3574d2cbff425f64513642993615d927df48e",
       "scripts/publishing/__tests__/publish-harness.mjs": "9ca5290c755597920ce010fc25de03e7721537fd2d898bd75dfb0787e4c4e76b",
       "scripts/publishing/__tests__/publish-pictures.test.mjs": "c015108e0c1024636433a8a0fbc5a212a4af4397385c650ac063e7cbfdfd3b3a",
       "scripts/publishing/__tests__/publish-release.test.mjs": "2931d0922fe6b79b715b779afaf79daec07d04c9edf5204f0b91cb5f421825e8",
@@ -27,7 +27,7 @@
       "scripts/publishing/publishing-chrome.mjs": "1aea2c204c3fefa28f55d8b06068f4e09d421421ad3111023aab31a206bc22c1",
       "scripts/publishing/refresh-chrome-token.mjs": "049aa5cb4627487c728ac01b8d76e2464363df96f0c6bc672a361ad5a8215cff",
       "scripts/publishing/reviews.mjs": "314e9b106a5ded8c4f3603356ad0b2581f81e9313ab3f1825b65e775c72499aa",
-      "scripts/publishing/settings.mjs": "a0bf7dac2414f67005b3ef3276e1e0516ed7cc0cf6fcabe9f9f7e42ff310fbc9",
+      "scripts/publishing/settings.mjs": "b007f82963403372923fa5f7485c88e53d79c235de3c9f60f9d9715627cc1466",
       "scripts/publishing/store-forms.mjs": "bff74244e720d4d336d71fb5f724d0de5ace1c1dbda5dae40446b0d3f27c73de"
     },
     "reddit-ids": {

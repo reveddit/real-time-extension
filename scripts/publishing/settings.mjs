@@ -74,6 +74,7 @@ export const PICTURES = {
 }
 const MOST_SCREENSHOTS = 5 // Chrome's limit, the lowest
 const MOST_SUMMARY = 250 // AMO's limit
+const LINK = /https?:\/\/\S/i // as AMO spots one (addons-server's URL_RE)
 
 // The one way to write a video's address that Chrome's and Edge's listings both take
 const VIDEO_LINK = /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/
@@ -116,11 +117,12 @@ const RULES = {
             ? ''
             : 'listingVideo must be { version, url }, with the version it goes in with and a link like https://www.youtube.com/watch?v=1234567890A',
     // The short text under the add-on's name at Firefox's store, which AMO keeps apart from
-    // the manifest's description (Chrome and Edge show that one)
+    // the manifest's description (Chrome and Edge show that one). AMO refuses one with a
+    // link, and the description sent with it.
     firefoxSummary: v =>
-        isText(v) && v.trim() === v && !v.includes('\n') && v.length <= MOST_SUMMARY
+        isText(v) && v.trim() === v && !v.includes('\n') && v.length <= MOST_SUMMARY && !LINK.test(v)
             ? ''
-            : `firefoxSummary must be one line of 1 to ${MOST_SUMMARY} characters`,
+            : `firefoxSummary must be one line of 1 to ${MOST_SUMMARY} characters with no link in it, which AMO refuses`,
     // The yarn script that makes each store's production build
     build: v =>
         v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([s, script]) => STORES.includes(s) && isText(script))
