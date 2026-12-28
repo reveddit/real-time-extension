@@ -376,6 +376,28 @@ describe('the account an old reddit page subscribes', () => {
         await load(oldPageFor('').replace('Log in', 'Anmelden'))
         expect(subscribed()).toEqual(['Alice'])
     })
+
+    // Synced storage would take the name to the person's other computers
+    it.each([
+        ['in a Firefox private window', { incognito: true, cookieStoreId: 'firefox-private' }],
+        ['in a Firefox container', { cookieStoreId: 'firefox-container-2' }],
+        ['in Chrome’s incognito copy', { incognito: true }, () => (chrome.extension.inIncognitoContext = true)],
+        [
+            'as a second account signs in',
+            {},
+            () => (__getLocalStorage()[VIEWER_CONNECT_KEY] = { started: Date.now(), mainUser: 'Alice', main: [] }),
+        ],
+    ])('is none for a page made for another login: %s', async (_, tab, before = () => {}) => {
+        before()
+        // As a web page's script runs, whose writes the background makes
+        vi.stubGlobal('location', { protocol: 'https:', hostname: 'old.reddit.com', pathname: '/' })
+        const wrote = vi.spyOn(background, 'send')
+        await load(oldPageFor('Carol'), { tab: { ...TAB, ...tab } })
+        await settle()
+        expect(wrote.mock.calls.map(([{ write }]) => write)).toContain('subscribeUser')
+        expect(subscribed()).toEqual(['Alice'])
+        expect(__getSyncStorage()).not.toHaveProperty('removed_u_Carol')
+    })
 })
 
 describe('while a second account signs in', () => {

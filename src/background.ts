@@ -202,8 +202,10 @@ async function recoverIfDegraded() {
 // while a second account signs in (viewer.ts) the browser holds that one's, so
 // none of those count.
 const PAGE_LOGIN_KEY = 'page_login'
+const isOfMainLogin = async (tab?: chrome.tabs.Tab): Promise<boolean> =>
+    !inIncognitoContext() && !isOtherIdentity(tab) && !(await isViewerConnecting())
 const notePageLogin = async (user: unknown, tab?: chrome.tabs.Tab) => {
-    if (!isRedditName(user) || inIncognitoContext() || isOtherIdentity(tab) || (await isViewerConnecting())) return
+    if (!isRedditName(user) || !(await isOfMainLogin(tab))) return
     const login = await loginFingerprint()
     await oneAtATime(PAGE_LOGIN_KEY, async () => {
         const { [PAGE_LOGIN_KEY]: last, last_logged_in_user: known } = (await browser.storage.local.get({
@@ -381,10 +383,15 @@ const isSeenIds = (ids: unknown): ids is Record<string, any> =>
     !Array.isArray(ids) &&
     Object.keys(ids).length <= 1000 &&
     Object.entries(ids).every(([id, t]) => isItemId(id) && (t == null || ['string', 'number'].includes(typeof t)))
-const PAGE_WRITES = new Map<string, (args: any[]) => Promise<unknown> | false>([
+const PAGE_WRITES = new Map<string, (args: any[], tab?: chrome.tabs.Tab) => Promise<unknown> | false>([
     ['subscribeId', ([id]) => isItemId(id) && subscribeIdHere(id)],
     ['unsubscribeId', ([id]) => isItemId(id) && unsubscribeIdHere(id)],
-    ['subscribeUser', ([user]) => isName(user) && subscribeUserHere(user)],
+    // Old Reddit's page names its reader. In a private window, a container, or as a
+    // second account signs in, that's another account, whose name isn't kept.
+    [
+        'subscribeUser',
+        ([user], tab) => isName(user) && isOfMainLogin(tab).then(async is => is && subscribeUserHere(user)),
+    ],
     ['keepPageText', ([id, text]) => isItemId(id) && isPageText(text) && keepPageTextHere(id, text)],
     [
         'setCurrentStateForId',
@@ -450,7 +457,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             sendResponse({ ok: true, answer: false })
             return true
         }
-        const run = Array.isArray(request.args) && PAGE_WRITES.get(String(request.write))?.(request.args)
+        const run = Array.isArray(request.args) && PAGE_WRITES.get(String(request.write))?.(request.args, sender?.tab)
         if (!run) {
             sendResponse({ ok: false, error: 'forbidden' })
             return true
