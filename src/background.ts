@@ -231,7 +231,10 @@ const noteNewAccount = async (user: string) => {
         browser.storage.local.set({ [PAGE_LOGIN_KEY]: { login: await loginFingerprint(), settled: true } }),
     )
     const { error_status } = (await browser.storage.local.get({ error_status: '' })) as any
-    if (error_status !== PROFILE_PUBLICLY_EMPTY || (await isPublicProfileUnavailable(user))) return
+    const isHidden = await isPublicProfileUnavailable(user)
+    // Back to one known to be hidden: its warning went with the name before
+    if (isHidden && !error_status) await setWarningBadge(PROFILE_PUBLICLY_EMPTY)
+    if (isHidden || error_status !== PROFILE_PUBLICLY_EMPTY) return
     await browser.storage.local.remove('error_status')
     updateBadgeUnseenCount()
 }

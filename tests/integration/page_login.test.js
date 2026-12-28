@@ -560,6 +560,33 @@ describe('once another account’s name is stored', () => {
         expect(asked).toEqual([])
     })
 
+    it('it says so again as that one signs in again, with no check between', async () => {
+        hideAlice()
+        await switchToBob()
+        await load(newPageFor('Bob'))
+        expect(local()).not.toHaveProperty('error_status')
+        signOut()
+        await settle()
+        signIn('alices')
+        await load(newPageFor('Alice'))
+        expect(stored()).toBe('Alice')
+        expect(local().error_status).toBe('profile_publicly_empty')
+        expect(badge).toHaveBeenLastCalledWith(expect.objectContaining({ text: '!' }))
+    })
+
+    it('nor does a check of the one before that ends only then', async () => {
+        await switchToBob()
+        await load(newPageFor('Bob'))
+        await expect(reportPublicProfileShadowban('Alice', 'missing (404)', true)).rejects.toThrow()
+        await settle()
+        expect(local()).not.toHaveProperty('error_status')
+        expect(local().public_profile_unavailable).toHaveProperty('alice')
+        // As one of the account signed in does
+        await expect(reportPublicProfileShadowban('bob', 'missing (404)', true)).rejects.toThrow()
+        await settle()
+        expect(local().error_status).toBe('profile_publicly_empty')
+    })
+
     it('that stays where an earlier check found the same of it', async () => {
         hideAlice()
         local().public_profile_unavailable.bob = seenHidden

@@ -604,7 +604,9 @@ export const reportPublicProfileShadowban = async (
     } catch {
         /* ignored */
     }
-    setWarningBadge(PROFILE_PUBLICLY_EMPTY)
+    // Not for an account signed out of since the check began (background.ts noteNewAccount)
+    const signedIn = String(await readLocal('last_logged_in_user', username))
+    if (signedIn.toLowerCase() === username.toLowerCase()) setWarningBadge(PROFILE_PUBLICLY_EMPTY)
     throw new Error(PROFILE_PUBLICLY_EMPTY)
 }
 
