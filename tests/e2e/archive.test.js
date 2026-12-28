@@ -786,6 +786,19 @@ test.describe('the personal archive', () => {
         })
         const page = await openNewReddit(context, THREAD, thread(many))
         await page.waitForLoadState('load')
+        // A long task for the watch to see: Chromium 161 parses even this page in short
+        // ones, and can miss one while a page loads. In a timer, as the watch never
+        // counts what evaluate itself runs
+        await page.evaluate(
+            () =>
+                new Promise(done =>
+                    setTimeout(() => {
+                        const end = performance.now() + 100
+                        while (performance.now() < end);
+                        done()
+                    }),
+                ),
+        )
         const loadedAt = await page.evaluate(() => performance.now())
         for (let i = 0; i < 20; i++) {
             await page.mouse.wheel(0, 1500)
@@ -799,7 +812,7 @@ test.describe('the personal archive', () => {
             ],
             loadedAt + 500,
         )
-        // The page's own parse is one, so the watch on long tasks works
+        // The one made above, so the watch on long tasks works
         expect(before).toBeGreaterThan(0)
         expect(late).toEqual([])
         expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
