@@ -588,11 +588,12 @@ const ITEM_NAME = /^t[13]_[a-z0-9]{1,13}$/
 // the reveddit.com thread that shows them as [removed] (0.0.6.6). From what
 // monitoring stored, with no request to reddit, whichever way the page read the
 // thread. Of the names asked about, only the user's own, only while monitoring
-// has them as removed, and only in the thread at the page's address (url), so a
-// page can't try names from anywhere on Reddit. The answer names the account
-// only along with its words, as the page shows who wrote them. What Reddit's own
-// staff took down is among them where its record kept the words (monitoring.ts
-// keepTakenWords), as in History. A record of their notice alone gives none.
+// has them as removed, and only in the thread at the page's address (url). That's no
+// wall against a script on the site, which could change the address first, or ask
+// answerOwnPage about any name. The answer names the account only along with its
+// words, as the page shows who wrote them. What Reddit's own staff took down is
+// among them where its record kept the words (monitoring.ts keepTakenWords), as in
+// History. A record of their notice alone gives none.
 export const answerOwnWords = async (ids: any, { url, otherIdentity }: { url: string; otherIdentity: boolean }) => {
     if (
         !Array.isArray(ids) ||
