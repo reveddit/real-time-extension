@@ -349,7 +349,7 @@ describe('the welcome banner', () => {
         await vi.waitFor(() => expect(told()).toBeTruthy())
         expect(told().textContent.replace(/\s+/g, ' ').trim()).toBe(
             "reveddit real-time is now watching your Reddit comments and posts. You'll be notified whenever content " +
-                'is removed, reapproved, locked, unlocked, or collapsed for others.',
+                'is removed, reapproved, locked, unlocked, or collapsed for others, or a comment you replied to is removed.',
         )
     })
 

@@ -105,9 +105,9 @@ describe("the popup's warnings", () => {
                 .replace(/\s+/g, ' ')
                 .trim()
         expect(words(new Date(new Date().getFullYear(), 11, 27, 9).getTime())).toBe(
-            'Reddit suspended your account Others can&#x27;t see your profile, posts and comments while ' +
-                'it&#x27;s suspended. Reddit sends a message that says why. Appeal to Reddit Noticed on ' +
-                'December 27. Removal alerts are paused until it ends.',
+            'Reddit suspended your account Others can&#x27;t see your profile while it&#x27;s suspended, and ' +
+                'your posts and comments may be hidden too. Reddit sends a message that says why. ' +
+                'Appeal to Reddit Noticed on December 27. Removal alerts are paused until it ends.',
         )
     })
 

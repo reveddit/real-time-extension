@@ -564,7 +564,7 @@ const SUSPENDED_ACCOUNT: Warning = {
   ...HIDDEN_ACCOUNT,
   title: 'Reddit suspended your account',
   text:
-    "Others can't see your profile, posts and comments while it's suspended. " +
+    "Others can't see your profile while it's suspended, and your posts and comments may be hidden too. " +
     'Reddit sends a message that says why.',
   fallback: undefined,
 }
