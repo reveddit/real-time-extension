@@ -29,6 +29,7 @@ const WARNINGS = {
     login_required: 'either',
     second_account_new: 'part',
     viewer_unavailable: 'part',
+    viewer_verify_unavailable: 'part',
     viewer_pagination_unavailable: 'part',
     own_comments_tab_failing: 'part',
     own_posts_tab_failing: 'part',
@@ -188,12 +189,15 @@ describe('a warning, and what the screens say of the checks under it', () => {
         'checks %s: the choice about new ones says what it does, not that they are picked up',
         async (_, interval, on, says) => {
             const sync = { ...SYNC, options: { interval } }
-            for (const [status, picksUp] of [
+            // The last: with nothing up, while a remote option stops the reads
+            for (const [status, picksUp, paused] of [
                 ['needs_user', false],
                 ['own_posts_tab_failing', false],
                 ['', true],
+                ['', false, { dev_own_list_pages: 'off' }],
             ]) {
-                const { choice } = await openOptions({ ...stored(status, READ_THEM), own_pages_every_check: on }, sync)
+                const local = { ...stored(status, READ_THEM), own_pages_every_check: on, ...paused }
+                const { choice } = await openOptions(local, sync)
                 expect(choice()).toContain(says)
                 expect(GOES_ON.test(choice())).toBe(picksUp)
             }
@@ -239,12 +243,16 @@ describe('while a second account signs in', () => {
     // Someone has signed in by then: with no login in the browser, Reddit isn't asked
     it('both say so where Reddit was asked who that is, and hasn’t said', async () => {
         const UNSURE = "Reddit hasn't said yet who's signed in. The extension keeps asking"
-        const local = { ...stored('', READ_THEM), viewer_connect: { ...SIGNING_IN, unsure: true } }
+        const main = [{ name: 'reddit_session' }]
+        const local = { ...stored('', READ_THEM), viewer_connect: { ...SIGNING_IN, main, unsure: true } }
         const popup = await openPopup(local)
         expect(popup.warning()).toBe(`⚠ Your posts and comments aren't being checked right now. ${UNSURE}.`)
         const { section } = await openOptions(local)
         expect(section()).toContain(`${UNSURE}, then puts your own login back.`)
         expect(section()).not.toContain(WAITING)
+        // Someone who had no login of their own has none to put back
+        const without = await openOptions({ ...local, viewer_connect: { ...local.viewer_connect, main: [] } })
+        expect(without.section()).toContain(`${UNSURE}.`)
         // An open popup follows it, both ways
         const now = unsure => popup.storageChanged({ viewer_connect: { newValue: { ...SIGNING_IN, unsure } } }, 'local')
         now(false)
@@ -342,6 +350,10 @@ describe('while the screens are open', () => {
         expect(section()).toContain(THROUGH_IT)
         storageChanged({ viewer_lookup_consecutive_failures: { newValue: 1 } }, 'local')
         await vi.waitFor(() => expect(chips()[1]).toBe('Not answered right now'))
+        expect(section()).not.toContain(THROUGH_IT)
+        // The checks stop for another reason: it's asked nothing then
+        storageChanged({ error_status: { newValue: 'needs_user' } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(['Not being checked right now', 'Connected']))
         expect(section()).not.toContain(THROUGH_IT)
     })
 

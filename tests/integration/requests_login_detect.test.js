@@ -713,6 +713,7 @@ describe('recordLoginDetectOutcome', () => {
             'login_required',
             'viewer_signed_out',
             'viewer_unavailable',
+            'viewer_verify_unavailable',
             'public_view_unavailable',
             'public_view_unreadable',
             'profile_posts_unreadable',

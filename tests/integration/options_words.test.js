@@ -36,6 +36,19 @@ const withLogin = async () => {
     const { default: browser } = await import('../mocks/webextension-polyfill.js')
     browser.cookies = { get: async ({ name }) => (name === 'reddit_session' ? { name } : null) }
 }
+// linkedom draws no layout and has no modal dialogs
+const withDialogs = () => {
+    answering(ANSWERS)()
+    Object.assign(globalThis.window.HTMLElement.prototype, {
+        getBoundingClientRect: () => ({ top: 0, height: 0 }),
+        showModal() {
+            this.open = true
+        },
+        close() {
+            this.open = false
+        },
+    })
+}
 const ANSWERS = {
     'get-diag-status': { lastCheck: Math.floor((NOW - 2 * MINUTE) / 1000), nextCheck: NOW + 3 * MINUTE },
     'archive-usage': { ok: true, comments: 12345, posts: 1, bytes: 9.4 * 1024 * 1024 },
@@ -230,6 +243,28 @@ describe("a sign-in that's over", () => {
     })
 })
 
+// Nor is one there to sign out of, and back in to, as a sign-in starts
+it('before a second account signs in, it says what becomes of the login the browser holds then', async () => {
+    const WITH =
+        "You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in"
+    const WITHOUT =
+        "You'll sign in to it on Reddit's own page. When you finish, you'll be signed out of Reddit again, as you are now."
+    const { document, button } = await open({ load: withDialogs })
+    const asked = () => Array.from(document.querySelectorAll('dialog')).find(dialog => dialog.open)?.textContent
+    button('Connect a second account').click()
+    await vi.waitFor(() => expect(asked()).toContain(WITHOUT))
+    Array.from(document.querySelectorAll('dialog'))
+        .find(dialog => dialog.open)
+        .querySelector('button')
+        .click()
+    await vi.waitFor(() => expect(asked()).toBeUndefined())
+    // They sign in to Reddit with this page open, and ask again
+    await withLogin()
+    button('Connect a second account').click()
+    await vi.waitFor(() => expect(asked()).toContain(WITH))
+    expect(asked()).not.toContain(WITHOUT)
+})
+
 describe("the options page's words", () => {
     it.each(STATES)('are plain with %s', async (_, state, words) => {
         const { document, shows } = await open(state)
@@ -240,19 +275,7 @@ describe("the options page's words", () => {
     it('are plain after each thing the page can be asked to do', async () => {
         const { document, shows, button, type, pressEnter } = await open({
             local: { ...COPIES_ON, ...WATCHING },
-            load: () => {
-                answering(ANSWERS)()
-                // linkedom draws no layout and has no modal dialogs
-                Object.assign(globalThis.window.HTMLElement.prototype, {
-                    getBoundingClientRect: () => ({ top: 0, height: 0 }),
-                    showModal() {
-                        this.open = true
-                    },
-                    close() {
-                        this.open = false
-                    },
-                })
-            },
+            load: withDialogs,
         })
         globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
         const interval = document.getElementById('interval')

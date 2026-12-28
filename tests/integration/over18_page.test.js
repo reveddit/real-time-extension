@@ -172,7 +172,7 @@ const VIEWS = [
             reads: 'viewer:item',
             verdicts: 'viewer_page_verdicts',
             streak: () => local().viewer_thread_consecutive_failures?.failures,
-            warning: 'viewer_unavailable',
+            warning: 'viewer_verify_unavailable',
         },
     ],
 ]

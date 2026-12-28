@@ -863,6 +863,10 @@ export const VIEWER_SIGNED_OUT = 'viewer_signed_out'
 
 export const VIEWER_UNAVAILABLE = 'viewer_unavailable'
 
+// It reads the person's profile, but the threads of what's missing there say
+// nothing to it: as ABSENT_VERIFY_UNAVAILABLE, for the second account
+export const VIEWER_VERIFY_UNAVAILABLE = 'viewer_verify_unavailable'
+
 // Consecutive failed lookups through the second account, warned about after a
 // streak like the public view's (recordWwwDetectOutcome)
 export const recordViewerOutcome = (ok: boolean, reason = '') =>
@@ -879,13 +883,14 @@ export const recordViewerOutcome = (ok: boolean, reason = '') =>
 // warning, once its lookups' or its thread reads' failures say so, stays up in
 // place of any the logged-out view raises meanwhile, as it did when resting
 // checks read nothing.
-const viewerWarningDue = async (viewer: ViewerAccount): Promise<boolean> =>
-    (await isStreakLong(VIEWER_FAILURES_KEY)) || (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT
+const viewerWarningDue = async (viewer: ViewerAccount): Promise<string | null> => {
+    if (await isStreakLong(VIEWER_FAILURES_KEY)) return VIEWER_UNAVAILABLE
+    return (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT ? VIEWER_VERIFY_UNAVAILABLE : null
+}
 
 export const keepViewerWarning = async (viewer: ViewerAccount) => {
-    if (await viewerWarningDue(viewer)) {
-        setWarningBadge(VIEWER_UNAVAILABLE)
-    }
+    const warning = await viewerWarningDue(viewer)
+    if (warning) setWarningBadge(warning)
 }
 
 // Consecutive cycles whose thread reads as the second account all came back
@@ -926,7 +931,7 @@ export const recordViewerThreadOutcome = async (
             `[reveddit] second-account thread reads resolved nothing — consecutive cycles: ${failures}`,
         )
         if (failures >= STREAK_WARN_AT) {
-            setWarningBadge(VIEWER_UNAVAILABLE)
+            setWarningBadge(VIEWER_VERIFY_UNAVAILABLE)
         }
     } catch {
         /* ignored */
@@ -987,6 +992,7 @@ export const viewerRestingFor = new Set<string>()
 const PARTIAL_WARNINGS = new Set<string>([
     SECOND_ACCOUNT_NEW,
     VIEWER_UNAVAILABLE,
+    VIEWER_VERIFY_UNAVAILABLE,
     VIEWER_PAGINATION_UNAVAILABLE,
     ABSENT_VERIFY_UNAVAILABLE,
     PROFILE_PAGINATION_UNAVAILABLE,
@@ -1034,11 +1040,13 @@ const viewWarningToKeep = async (username: string): Promise<string | null> => {
     const viewer = await getViewer()
     const viaViewer = viewerCheckedLast.get(username.toLowerCase()) ?? !isSignedInViewer(viewer?.name || '', username)
     if (viewer && viaViewer) {
-        if ((await viewerThreadFailures(viewer)) >= STREAK_WARN_AT) return VIEWER_UNAVAILABLE
+        if ((await viewerThreadFailures(viewer)) >= STREAK_WARN_AT) return VIEWER_VERIFY_UNAVAILABLE
         return (await viewerPaginationShortfalls(viewer)) >= STREAK_WARN_AT ? VIEWER_PAGINATION_UNAVAILABLE : null
     }
-    if (viewer && viewerRestingFor.has(username.toLowerCase()) && (await viewerWarningDue(viewer))) {
-        return VIEWER_UNAVAILABLE
+    const resting = viewer && viewerRestingFor.has(username.toLowerCase())
+    const restingWarning = resting ? await viewerWarningDue(viewer) : null
+    if (restingWarning) {
+        return restingWarning
     }
     const tabWarning = await unreadableTabWarning()
     if (tabWarning) {

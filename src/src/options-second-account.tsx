@@ -9,7 +9,7 @@ import {
   isSignedInViewer,
   isViewerSignedOut,
   inIncognitoContext,
-  hasRedditLoginCookie,
+  hasOwnLogin,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
 import { Actions, Card, ConfirmDialog, Group, Note, sendMessageAny, runtimeAny } from './options-shared'
@@ -43,7 +43,8 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
   // Reddit was asked who's signed in, and hasn't said (viewer.ts)
   const [unsure, setUnsure] = useState(false)
   const [result, setResult] = useState<ViewerConnectResult | null>(null)
-  const [loginBack, setLoginBack] = useState(false)
+  // Whether the words may speak of the person's own login
+  const [ownLogin, setOwnLogin] = useState(false)
   const [busy, setBusy] = useState(false)
   // The button that opened the confirm dialog, while it's open
   const [confirmFrom, setConfirmFrom] = useState<HTMLElement | null>(null)
@@ -61,7 +62,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
         const r = res?.[VIEWER_CONNECT_RESULT_KEY]
         setResult(r && Date.now() - Number(r.t) < SIGN_IN_RESULT_SHOWN_MS ? r : null)
         // The person's own cookies are back in the browser by the time there's a result
-        void hasRedditLoginCookie().then(setLoginBack)
+        void hasOwnLogin().then(setOwnLogin)
       })
     }
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
@@ -72,6 +73,10 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
     return () => chrome.storage.onChanged.removeListener(onStorageChanged)
   }, [])
 
+  const askFirst = async (button: HTMLElement) => {
+    setOwnLogin(await hasOwnLogin())
+    setConfirmFrom(button)
+  }
   const send = (action: string) => {
     setBusy(true)
     sendMessageAny({ action }, () => {
@@ -97,7 +102,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
           <>
             <Note>
               {unsure
-                ? "Reddit hasn't said yet who's signed in. The extension keeps asking, then puts your own login back."
+                ? `Reddit hasn't said yet who's signed in. The extension keeps asking${ownLogin ? ', then puts your own login back' : ''}.`
                 : "Waiting for you to sign in on Reddit's page. Your other Reddit tabs are signed out until then."}
             </Note>
             <Actions>
@@ -115,7 +120,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
             </Note>
             <Actions>
               {again && (
-                <Button variant="primary" onClick={e => setConfirmFrom(e.currentTarget)} disabled={busy}>
+                <Button variant="primary" onClick={e => void askFirst(e.currentTarget)} disabled={busy}>
                   Connect it again
                 </Button>
               )}
@@ -145,7 +150,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
               )}
             </Note>
             <Actions>
-              <Button variant="primary" onClick={e => setConfirmFrom(e.currentTarget)} disabled={busy}>
+              <Button variant="primary" onClick={e => void askFirst(e.currentTarget)} disabled={busy}>
                 {!viewer
                   ? 'Connect a second account'
                   : isSignedInViewer(viewer.name, signedIn)
@@ -164,18 +169,22 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
           </>
         )}
         {result?.ok && viewer && (
-          <MessageBanner variant="success">✓ Connected{loginBack && ', and your own login is back'}.</MessageBanner>
+          <MessageBanner variant="success">✓ Connected{ownLogin && ', and your own login is back'}.</MessageBanner>
         )}
         {result && !result.ok && result.error && SIGN_IN_ENDED[result.error] && (
           <MessageBanner variant="warning">
-            {loginBack ? SIGN_IN_ENDED[result.error] : SIGN_IN_ENDED[result.error].replace(LOGIN_BACK, '')}
+            {ownLogin ? SIGN_IN_ENDED[result.error] : SIGN_IN_ENDED[result.error].replace(LOGIN_BACK, '')}
           </MessageBanner>
         )}
       </Card>
       <ConfirmDialog
         anchor={confirmFrom}
         title="Connect a second account"
-        text="You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in automatically when you finish."
+        text={
+          ownLogin
+            ? "You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in automatically when you finish."
+            : "You'll sign in to it on Reddit's own page. When you finish, you'll be signed out of Reddit again, as you are now."
+        }
         cancelLabel="Cancel"
         confirmLabel="Continue"
         onConfirm={() => {

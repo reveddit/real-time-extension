@@ -66,7 +66,7 @@ const VIEWS = [
             verdicts: 'viewer_page_verdicts',
             mark: { listedBy: 'bob' },
             streak: () => local().viewer_thread_consecutive_failures?.failures,
-            warning: 'viewer_unavailable',
+            warning: 'viewer_verify_unavailable',
         },
     ],
 ]

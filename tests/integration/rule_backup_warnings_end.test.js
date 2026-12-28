@@ -50,7 +50,8 @@ const aboutOf = viewer => ({
     login_required: [...tabsOf(false), 'public:item'],
     absent_verify_unavailable: ['public:item'],
     profile_pagination_unavailable: ['public:batch'],
-    viewer_unavailable: ['viewer:comments', 'viewer:submitted', 'viewer:item'],
+    viewer_unavailable: ['viewer:comments', 'viewer:submitted'],
+    viewer_verify_unavailable: ['viewer:item'],
     viewer_pagination_unavailable: ['viewer:batch'],
 })
 const isItem = kind => kind.endsWith(':item')
@@ -174,7 +175,7 @@ describe.each(CONTEXTS)('%s', (_, context) => {
         it("Reddit refusing items' own pages from minute 1 to 150: its warning came, and goes with the first read after that tells something", async () => {
             const { warned } = await run({ context, scenario, outage: "items' own pages" })
             // The warning about items' own pages, in the view checking
-            const expected = context.viewer ? 'viewer_unavailable' : 'absent_verify_unavailable'
+            const expected = context.viewer ? 'viewer_verify_unavailable' : 'absent_verify_unavailable'
             expect(warned.filter(([m]) => m < END).map(([, w]) => w)).toContain(expected)
         }, 30000)
     })

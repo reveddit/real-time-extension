@@ -46,12 +46,17 @@ import {
 const comments = T0 => [commentOf('t1_c0b2', T0 - DAY), commentOf('t1_c0a1', T0 - 2 * DAY)]
 const older = T0 => [4, 5, 6].map(days => commentOf(`t1_b${10 - days}zz`, T0 - days * DAY))
 const recordOf = c => ({ t: 'words', o: 1, c: Math.floor(c.created / 1000), n: 0, r: 0, p: c.post, s: c.subreddit })
-const WITH_OLDER = {
-    older,
-    local: T0 => ({
-        [`items_u_${USER}`]: Object.fromEntries([...comments(T0), ...older(T0)].map(c => [c.id, recordOf(c)])),
-    }),
-}
+const stored = theirs => T0 => ({
+    [`items_u_${USER}`]: Object.fromEntries(theirs(T0).map(c => [c.id, recordOf(c)])),
+})
+const WITH_OLDER = { older, local: stored(T0 => [...comments(T0), ...older(T0)]) }
+// Five of them go from the profile a minute apart, and their own pages say nothing
+const going = T0 => [
+    commentOf('t1_c0b2', T0 - DAY),
+    ...[2, 3, 4, 5, 6].map(n =>
+        commentOf(`t1_c0a${9 - n}`, T0 - n * DAY, { shown: t => t < T0 + n * MIN, own: 'notree' }),
+    ),
+]
 
 // Reddit's pages, as saved in December: a tab of alice's as a login reads it,
 // which names that login, and the pages that come in place of one
@@ -116,6 +121,7 @@ const STATES = {
     },
     viewer_signed_out: { viewer: true, answers: kind => /^viewer:/.test(kind) && isTab(kind) && html(SIGNED_OUT_TAB) },
     viewer_unavailable: { viewer: true, answers: kind => /^viewer:/.test(kind) && blockPage() },
+    viewer_verify_unavailable: { viewer: true, comments: going, local: stored(going), answers: () => undefined },
     viewer_pagination_unavailable: {
         ...WITH_OLDER,
         viewer: true,

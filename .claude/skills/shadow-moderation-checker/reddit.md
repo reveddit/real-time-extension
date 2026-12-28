@@ -126,7 +126,7 @@ Also worth copying: a closed list of allowed paths, not a URL proxy; requests wa
 - `www tab fetch refused` and `background www fetch refused`: a handoff between paths.
 - `via=tab` or `via=background` at the end of each `www lookup` line: the path that led when the lookup finished.
 - `page unreadable after challenge solve` or `page unreadable (no solvable challenge)`, with the page's shape: `bytes`, `challenge`, `scaffold`, `title`, `canonical`, `wall=captcha`.
-- `absent verify: N fetched, N paced (recent unknown), N resolved this cycle`.
+- `absent verify: N fetched, N paced (recent unknown), N gated (their pages can't say), N resolved this cycle`. (0.0.6.9: before it, gated ones weren't named)
 - `www public-view lookup failed — consecutive failures: N`.
 - 2026-11-05: `www tab fetch refused`, `background www fetch refused` and `via=` are gone. `www route for <kind> pages is now <route>` records a change of route, and `routes=` on each `www lookup` line names the route that last served each kind of page.
 

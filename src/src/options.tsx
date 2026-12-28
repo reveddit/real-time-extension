@@ -503,14 +503,15 @@ function OptionsPage() {
   // The second account's says why it isn't read through, in its section's
   // words, and that section says its reads go on only where the chip does.
   const stopped = signingIn || haveChecksStopped(warning, itemsCheck)
-  // Nor does that choice say new ones are picked up while one of the two tabs keeps failing
-  const noPace = stopped || OWN_TAB_WARNINGS.has(warning)
+  // Nor does that choice say new ones are picked up while one of the two tabs keeps
+  // failing, or while reading the person's own pages is paused
+  const noPace = stopped || pauses.ownPages || OWN_TAB_WARNINGS.has(warning)
   const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
   const viewerNotRead = !viewerToken
     ? 'Not connected'
     : viewerSignedOut
       ? 'Signed out of Reddit'
-      : warning === VIEWER_UNAVAILABLE || viewerFailing
+      : warning === VIEWER_UNAVAILABLE || (viewerFailing && !stopped)
         ? 'Not answered right now'
         : (stopped || warning === SECOND_ACCOUNT_NEW) && 'Connected'
 

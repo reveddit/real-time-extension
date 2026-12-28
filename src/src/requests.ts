@@ -6,7 +6,7 @@ import { clearRateLimitBackoff, getMsSinceLastRateLimitHit } from './storage'
 import { RateCount, rateCountSince } from './rate-headers'
 import { OLDER_PAGES_MS, olderPagesDue, ownPagePace } from './read-pace'
 import { isRemovedItem, RedditItem } from './common'
-import { fetchHtmlAsViewer, getViewer, isSignedInViewer } from './viewer'
+import { fetchHtmlAsViewer, getViewer, isSignedInViewer, VIEWER_FAILURES_KEY } from './viewer'
 import { isBlockPageByWords } from './logged-in-fetch'
 import {
     PROFILE_CONTROL_USER,
@@ -538,15 +538,16 @@ export const lookupItemsByID = (
     if (!idsArray.length) {
         if (username) {
             // None of the user's items left to check: nothing to ask reddit,
-            // and a second account's thread reads and older pages have
-            // nothing left to warn about (recordViewerThreadOutcome,
-            // recordViewerPaginationOutcome; review 3's F2). No view checked,
+            // and a second account's lookups, thread reads and older pages have
+            // nothing left to warn about (recordViewerOutcome,
+            // recordViewerThreadOutcome, recordViewerPaginationOutcome; review
+            // 3's F2). No view checked,
             // so the pass keeps warnings by the usual rule
             // (lookupWarningToKeep).
             viewerCheckedLast.delete(username.toLowerCase())
             viewerRestingFor.delete(username.toLowerCase())
             return browser.storage.local
-                .remove([VIEWER_THREAD_FAILURES_KEY, VIEWER_PAGINATION_KEY])
+                .remove([VIEWER_FAILURES_KEY, VIEWER_THREAD_FAILURES_KEY, VIEWER_PAGINATION_KEY])
                 .catch(() => null)
                 .then(() => [])
         }
@@ -577,6 +578,8 @@ export const lookupItemsByID = (
         if (viewer && signedInAs.some(name => isSignedInViewer(viewer!.name, name))) {
             dlog('feed', '[reveddit] the second account is the one signed in, so the logged-out view checks its items')
             viewer = null
+            // It's asked nothing, so none of its lookups fails
+            await recordViewerOutcome(true)
         }
         // Resting after Reddit refused it (viewer-lookup.ts restViewer): the
         // logged-out view checks in its place until the rest ends. Each such check is still one the

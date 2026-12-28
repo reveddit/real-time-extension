@@ -40,6 +40,7 @@ import {
     VIEWER_SIGNED_OUT,
     VIEWER_THREAD_FAILURES_KEY,
     VIEWER_UNAVAILABLE,
+    VIEWER_VERIFY_UNAVAILABLE,
     viewerCheckedLast,
 } from '../../src/src/lookup-status'
 import { OLDER_TOO_KEY } from '../../src/src/own-pages-pace'
@@ -1075,7 +1076,7 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
                 reads.push(m)
                 streak.push(failures())
             }
-            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+            if ((await lookupWarningToKeep(USER)) === VIEWER_VERIFY_UNAVAILABLE) warned.push(m)
         }
         return { reads, streak, warned }
     }
@@ -1253,7 +1254,7 @@ describe("review 5's findings on the second account's pages", () => {
                 reads.push(m)
             }
             streak[m] = failures()
-            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+            if ((await lookupWarningToKeep(USER)) === VIEWER_VERIFY_UNAVAILABLE) warned.push(m)
         }
         return { reads, streak, warned }
     }
@@ -1375,7 +1376,10 @@ describe("review 5's findings on the second account's pages", () => {
         const P = 't3_qpst'
         const known = {}
         const modPost = id =>
-            postCard(id).replace('</shreddit-post>', '<shreddit-post-mod-menu mod-mode></shreddit-post-mod-menu></shreddit-post>')
+            postCard(id).replace(
+                '</shreddit-post>',
+                '<shreddit-post-mod-menu mod-mode></shreddit-post-mod-menu></shreddit-post>',
+            )
         const modPostPage = id =>
             page(
                 `<html><body><shreddit-app>${profilePost(id, { author: USER, created: iso(CREATED) })}` +
@@ -1396,18 +1400,26 @@ describe("review 5's findings on the second account's pages", () => {
         // then every 6 hours
         it.each([
             ['known to its JSON', {}, known],
-            ['first seen while Reddit refused its JSON, listed by the logged-out view before', { listedOut: true }, extra],
+            [
+                'first seen while Reddit refused its JSON, listed by the logged-out view before',
+                { listedOut: true },
+                extra,
+            ],
             ['first seen since, listed by no other view', {}, extra],
-        ])('a comment %s: read as often as a live one, and never a failed lookup', async (_, marks, more) => {
-            remember([C, marks])
-            show(() => [moderated(C)])
-            const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C, 1, more)
-            expect(reads).toEqual(AS_LIVE)
-            expect(reads.map(m => streak[m])).toEqual(AS_LIVE.map(() => undefined))
-            expect(warned).toEqual([])
-            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', m: 1, l: 1 })
-            expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
-        }, 30000)
+        ])(
+            'a comment %s: read as often as a live one, and never a failed lookup',
+            async (_, marks, more) => {
+                remember([C, marks])
+                show(() => [moderated(C)])
+                const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C, 1, more)
+                expect(reads).toEqual(AS_LIVE)
+                expect(reads.map(m => streak[m])).toEqual(AS_LIVE.map(() => undefined))
+                expect(warned).toEqual([])
+                expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', m: 1, l: 1 })
+                expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
+            },
+            30000,
+        )
 
         it('a post: the same', async () => {
             reddit['page:submitted'] = () => page(tabPage([modPost(P)], { route: 'profile_posts' }))
@@ -1418,7 +1430,7 @@ describe("review 5's findings on the second account's pages", () => {
             expect(warned).toEqual([])
         }, 30000)
 
-        it("with the remote option absentUnverifiedIsUnknown on, which is about a page without the comment: the same", async () => {
+        it('with the remote option absentUnverifiedIsUnknown on, which is about a page without the comment: the same', async () => {
             local()[NEWS_CACHE_KEY] = {
                 feed: { messages: [], options: { mechanisms: { absentUnverifiedIsUnknown: 'on' } } },
                 lastFetched: Date.now(),
@@ -1434,15 +1446,19 @@ describe("review 5's findings on the second account's pages", () => {
             ['its card is gone', () => [], 52],
             ['its card is marked removed', () => [moderated(C, 'MOD_REMOVED')], 52],
             ['its card stays as it was, till its page is due', () => [moderated(C)], 64],
-        ])('removed at minute 52, %s: its page is read then, and says so', async (_, after, read) => {
-            show(
-                () => (from(52) ? after() : [moderated(C)]),
-                () => modPage(C, from(52) ? 'MOD_REMOVED' : ''),
-            )
-            const { reads } = await run(() => ['t1_live', C], read, C, 1, known)
-            expect(reads).toEqual([...AS_LIVE.filter(m => m < 52), read])
-            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'removed' })
-        }, 30000)
+        ])(
+            'removed at minute 52, %s: its page is read then, and says so',
+            async (_, after, read) => {
+                show(
+                    () => (from(52) ? after() : [moderated(C)]),
+                    () => modPage(C, from(52) ? 'MOD_REMOVED' : ''),
+                )
+                const { reads } = await run(() => ['t1_live', C], read, C, 1, known)
+                expect(reads).toEqual([...AS_LIVE.filter(m => m < 52), read])
+                expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'removed' })
+            },
+            30000,
+        )
 
         it("a card marked removed alone, its page not: no verdict, as only the page's mark decides", async () => {
             show(() => [moderated(C, 'MOD_REMOVED')])
@@ -1490,7 +1506,8 @@ describe("review 5's findings on the second account's pages", () => {
             const created = T0 - 30 * 60 * MIN
             reddit['page:comments'] = () => page(tabPage([card('t1_new')], { after: 't1_new' }))
             reddit['page:batch'] = () => batch([moderated(OLD, from(11) ? 'MOD_REMOVED' : '', { created })])
-            reddit['page:item'] = url => (isOf(url, OLD) ? modPage(OLD, from(11) ? 'MOD_REMOVED' : '') : itemLive('t1_x'))
+            reddit['page:item'] = url =>
+                isOf(url, OLD) ? modPage(OLD, from(11) ? 'MOD_REMOVED' : '') : itemLive('t1_x')
             const more = { [OLD]: { created_utc: Math.floor(created / 1000) } }
             const lookAt = async (m, marks) => {
                 at(T0 + m * MIN)
