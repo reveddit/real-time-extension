@@ -789,20 +789,21 @@ const keepTakenWords = (record: LocalStorageItem, { t, b }: LocalStorageItem, it
     } else if (b && isNotice(record.b)) record.b = b
 }
 // So a record follows its author's edits, as the JSON gives them, till History
-// has a change of its item: the words kept are then as they last were, and none
-// the author has since erased. On their profile pages an item's words are its
-// record's (own-pages.ts jsonItem), so there's no edit to follow.
+// has it removed: the words kept are then as they last were, and none the author
+// has since erased. One locked, collapsed, or whose parent was removed, is still
+// up. On their profile pages an item's words are its record's (own-pages.ts
+// jsonItem), so there's no edit to follow.
 const followEdits = (
     items: any[],
     changes: any[],
     kept: Record<string, any>,
     newLocalStorageItems: Record<string, any>,
 ) => {
-    const inHistory = new Set(changes.map(({ i }) => i))
+    const wasRemoved = new Set(changes.filter(({ g }) => g === REMOVED || g === APPROVED).map(({ i }) => i))
     for (const item of items) {
         const { name } = item
         const had = newLocalStorageItems[name] || kept[name]
-        if (!had || inHistory.has(name)) continue
+        if (!had || wasRemoved.has(name)) continue
         const record = new LocalStorageItem({ item })
         keepTakenWords(record, had, item)
         const { t, b } = record
@@ -1336,7 +1337,16 @@ const checkForChanges_thing_byId = async (
             }
             if (finds) {
                 isSettled = id => [known_removed, known_locked, known_collapsed].some(known => id in known)
-                isParentSettled = id => [known_removed, known_locked, known_orphaned].some(known => id in known)
+                // One removed parent is told of once: not again for another reply to
+                // it, nor on another computer. By History's changes, as the lists are
+                // cut before them when sync storage is full.
+                const parentOf = (id: string) => itemLookup[id]?.parent_id
+                const parentsTold = new Set(
+                    (changes as any[]).filter(({ g }) => g === PARENT_REMOVED).map(({ i }) => parentOf(i)),
+                )
+                isParentSettled = id =>
+                    [known_removed, known_locked, known_orphaned].some(known => id in known) ||
+                    (!!parentOf(id) && parentsTold.has(parentOf(id)))
                 // Seen removed or locked in this check, and not told of yet
                 const isConfirming = (ids: string[], known: Record<string, any>) =>
                     ids.some(id => !(id in known) && !isTooOld(itemLookup[id]?.created_utc, oldestDateThreshold))

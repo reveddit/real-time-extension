@@ -68,7 +68,7 @@ const listing = () =>
         data: {
             name: c.id,
             author: c.author || reddit.login,
-            body: `words of ${c.id}`,
+            body: c.body || `words of ${c.id}`,
             created_utc: c.created,
             link_id: post.id,
             parent_id: c.parent,
@@ -751,6 +751,90 @@ describe('a comment whose parent was removed', () => {
                 itemIds: ['t1_reply', 't1_reply2'],
             },
         ])
+    })
+
+    it('is told of once where another reply to it is read later', async () => {
+        start()
+        replied('live')
+        await checks(40)
+        add('reply2', 0, { parent: THEIRS })
+        await checks(5)
+        reddit.parents[THEIRS] = 'removed'
+        // Each reply is read again a day after it was posted, so 40 minutes apart
+        wait(23 * 60)
+        expect(threadReads(await checks(60, 2))).toHaveLength(2)
+        expect(told()).toEqual(ONCE)
+        expect(changesOf()).toEqual([['t1_reply', 8]])
+        expect(kept().orphaned).toEqual({})
+    })
+
+    it('isn’t told of again for a reply that comes after the news, and another one is', async () => {
+        start()
+        replied('removed')
+        await checks(8)
+        add('reply2', 0, { parent: THEIRS })
+        expect(threadReads(await checks(8))).toHaveLength(1)
+        expect(told()).toEqual(ONCE)
+        add('reply3', 0, { parent: 't1_other' })
+        reddit.parents.t1_other = 'removed'
+        await checks(8)
+        expect(told()).toEqual([...ONCE, { message: NOTICE, itemIds: ['t1_reply3'] }])
+    })
+
+    // Read from the profile pages, no comment has its parent's id (own-pages.ts)
+    it('is told of though the check that tells it knows no parent, after another was', async () => {
+        start()
+        replied('removed')
+        await checks(8)
+        // Found, and waiting for others still to be read
+        add('reply2', 2, { parent: 't1_other' })
+        reddit.parents.t1_other = 'removed'
+        for (const id of ['b1', 'b2', 'b3', 'b4']) add(id, 3, { parent: `t1_of${id}` })
+        for (let i = 0; i < 4 && !kept().orphaned.t1_reply2; i++) await checks(1)
+        expect(kept().orphaned).toHaveProperty('t1_reply2')
+        expect(told()).toEqual(ONCE)
+        for (const one of reddit.comments) one.parent = undefined
+        await checks(8)
+        expect(told()).toEqual([...ONCE, { message: NOTICE, itemIds: ['t1_reply2'] }])
+    })
+
+    // The synced lists reach it, and of those the ones of what was told may be cut
+    it.each([[false], [true]])('isn’t told of by another computer too, those lists cut: %s', async cut => {
+        start()
+        replied('removed')
+        await checks(8)
+        expect(told()).toEqual(ONCE)
+        const local = __getLocalStorage()
+        const { last_logged_in_user, news_cache } = local
+        for (const key of Object.keys(local)) delete local[key]
+        Object.assign(local, { last_logged_in_user, news_cache })
+        if (cut) __getSyncStorage()[keys.orphaned] = {}
+        add('reply2', 0, { parent: THEIRS })
+        expect(threadReads(await checks(8)).length).toBeGreaterThan(0)
+        expect(told()).toEqual([])
+        expect(changesOf()).toEqual([['t1_reply', 8]])
+    })
+
+    // Both are still up, and History shows the words as they are
+    it.each([
+        ['whose parent was removed', () => replied('removed')],
+        ['collapsed for others', () => add('reply', 2, { folded: true })],
+        ['locked', () => add('reply', 2, { locked: true })],
+    ])('one %s goes on having its author’s edits followed, till it’s removed', async (_, happens) => {
+        const words = () => __getLocalStorage()[`items_u_${ME}`].t1_reply.t
+        start()
+        happens()
+        await checks(8)
+        expect(changesOf()).toHaveLength(1)
+        change('reply', { body: 'edited' })
+        await checks(1)
+        expect(words()).toBe('edited')
+        removeForGood('reply')
+        await checks(1)
+        expect(changesOf().map(([, type]) => type)).toContain(1)
+        change('reply', { body: 'edited once more' })
+        await checks(1)
+        expect(words()).toBe('edited')
     })
 
     // The list of what was told is one of the first to go when sync storage is full
