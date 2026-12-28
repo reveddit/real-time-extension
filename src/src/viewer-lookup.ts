@@ -682,8 +682,7 @@ const noteView = async (viewer: ViewerAccount, view: 'json' | 'pages'): Promise<
 // Its pages through the page fetcher the person's own pages use (own-pages.ts
 // pageFetcher), as it, with its marker and cookies: reads counts the pages
 // asked for. A redirect that lands without its marker was answered with no
-// cookies, so as nobody: it's no read of the account's ('redirect'). A lookup
-// has one, for its listings and the items it reads after them.
+// cookies, so as nobody: it's no read of the account's ('redirect').
 const viewerPageFetcher = (viewer: ViewerAccount) => {
     let reads = 0
     const fetcher = pageFetcher(async url => {
@@ -701,12 +700,6 @@ const viewerPageFetcher = (viewer: ViewerAccount) => {
     })
     return { ...fetcher, reads: () => reads }
 }
-type PageFetcher = ReturnType<typeof viewerPageFetcher>
-// The most pages a lookup asks for: three of each tab and ten of items' own. One
-// item can take three: a comment's shorter page, its page, and that once more
-// past Reddit's puzzle.
-const VIEWER_PAGES_PER_LOOKUP = 16
-const PAGES_PER_ITEM = 3
 
 // A page read's refusal of the account's pages, as isRefusal's of its JSON:
 // the block page, a page in place of the profile (a login page, a challenge,
@@ -729,11 +722,10 @@ const PAGE_REFUSALS = new Set([
 // removed, live is live. A refusal that would refuse every read stops them
 // (ITEM_STOPS); a page gone, or gated as a community's 403, says nothing of
 // the item. The reads count by the pages asked for, a comment's partial and
-// its page each, up to its JSON's ten, and end where one more could take the
-// lookup past VIEWER_PAGES_PER_LOOKUP.
+// its page each, so none reads more than its JSON's ten.
 const ITEM_STOPS = new Set(['block page', 'login wall', 'challenge page', 'not HTML'])
-const pageItems = async ({ fetchHtml, refusal, reads }: PageFetcher): Promise<ItemReads> => {
-    const before = reads()
+const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
+    const { fetchHtml, refusal, reads } = viewerPageFetcher(viewer)
     const scaffold = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     return {
         key: VIEWER_PAGE_VERDICTS_KEY,
@@ -758,8 +750,7 @@ const pageItems = async ({ fetchHtml, refusal, reads }: PageFetcher): Promise<It
                 return ITEM_STOPS.has(why) ? { v: 'unknown', stop: `a ${why}` } : { v: 'unknown' }
             }
         },
-        spent: () =>
-            reads() + PAGES_PER_ITEM > VIEWER_PAGES_PER_LOOKUP ? VIEWER_THREAD_READS_PER_CYCLE : reads() - before,
+        spent: () => reads(),
     }
 }
 
@@ -906,7 +897,6 @@ const readPageListings = async (
     ids: string[],
     tried: boolean,
     login: LoginCheck,
-    { fetchHtml, refusal }: PageFetcher,
 ): Promise<Reading> => {
     // Its login cookie expired: signed out, with nothing asked, as before
     if (!(await hasViewerLoginCookie(viewer))) {
@@ -927,6 +917,7 @@ const readPageListings = async (
     const olderDue = !tried && (again || !isFresh(state.olderTried || 0, OLDER_PAGES_MS, now))
     const olderToo = checksOlderToo(await readLocal(OLDER_TOO_KEY, false))
     const deeper = olderToo && state.deeper?.user === user ? state.deeper : undefined
+    const { fetchHtml, refusal } = viewerPageFetcher(viewer)
     let askedOlder = false
     const refusals: Partial<Record<Tab, string>> = {}
     // Per tab: an item asked about lies below its first page; its turn
@@ -1177,8 +1168,7 @@ export const lookupItemsByID_fromViewer = async (
     await installViewerHeaderRule()
     const { route, off } = await viewerRoute()
     const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off, login)
-    const pages = viewerPageFetcher(viewer)
-    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', login, pages))
+    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', login))
     const onPages = !json
     await recordViewerOutcome(true)
     await noteProfileRead(viewer, username)
@@ -1258,7 +1248,7 @@ export const lookupItemsByID_fromViewer = async (
         withMarks,
         listed,
         Math.max(restBegan, since),
-        onPages ? await pageItems(pages) : jsonItems(viewer),
+        onPages ? await pageItems(viewer) : jsonItems(viewer),
         moderated,
     )
     await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
