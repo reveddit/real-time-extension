@@ -65,7 +65,8 @@ export const globalTokens = css`
         /* Borders & surfaces */
         --border: #373a40;
         --border-light: #4a4e54;
-        --note-bg: #264d73;
+        /* A shade darker than the site's, so links and grays read on it too */
+        --note-bg: #214263;
         --code-bg: rgba(42, 51, 64, 1);
         --code-border: rgba(88, 105, 123, 1);
 
