@@ -795,6 +795,29 @@ describe('back to the JSON', () => {
         expect(await triedFrom(240, 390)).toEqual([270, 300, 330, 360, 390])
     })
 
+    // The challenge a page's reader answers with a second request
+    const CHALLENGE =
+        '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
+        '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
+    const solved = url => page(url.includes('js_challenge') ? ownPage([ownComment('t1_a')]) : CHALLENGE)
+    // Blocked at every other request: each read's first
+    let blocked = false
+    const blockedFirst = () => ((blocked = !blocked) ? blockPage() : page(ownPage([ownComment('t1_a')])))
+    it.each([
+        ['none more for one Reddit blocks', { ownPosts: blockPage }, ['own:comments', 'own:submitted']],
+        ['nor to answer a challenge', { ownPosts: () => page(CHALLENGE) }, ['own:comments', 'own:submitted']],
+        ['no page where the first one took two', { ownComments: solved }, ['own:comments', 'own:comments']],
+        ['nor where Reddit blocked it first', { ownComments: blockedFirst }, ['own:comments', 'own:comments']],
+    ])('the page read in place of a try takes one request, as that does: %s', async (_name, answers, made) => {
+        __getSyncStorage().options.interval = 30
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        Object.assign(reddit, answers)
+        expect(await checkAt(T0 + 30 * MIN)).toContain('json')
+        const next = await nextCheck(30)
+        expect(next.filter(kind => !kind.startsWith('public:'))).toEqual(made)
+    })
+
     it('after five checks in a row whose pages failed, tries it early, at most every half hour', async () => {
         onPagesSince(T0, 5)
         await checkAt(T0)

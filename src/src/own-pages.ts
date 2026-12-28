@@ -579,15 +579,20 @@ export const pageFetcher = (get: (url: string) => Promise<PageAnswer>) => {
 }
 
 // The person's own pages, with their login, never from the browser's cache
-// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline; one
-// Reddit blocks is asked for again in the other mode, unless told not to be
-const ownPageFetcher = (canRetry = true) =>
-    pageFetcher(url =>
-        withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
+// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline. A page
+// may take a second request, to answer a challenge, or in the other mode where
+// Reddit blocks it, but not while once says so. And how many were made.
+const ownPageFetcher = (once = () => false) => {
+    let requests = 0
+    const pages = pageFetcher(async url => {
+        if (once() && isSolvedChallengeUrl(url)) return { blocked: false, status: 0, refused: 'challenge page' }
+        requests++
+        return withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
             const { response, blockPage } = await fetchLoggedIn(url, {
                 signal,
                 modes: UNCACHED_MODES,
-                canRetry: () => canRetry,
+                canRetry: () => !once(),
+                onRetry: () => void requests++,
                 isBlock: isBlockPageByWords,
             })
             if (blockPage) return { blocked: true, status: response.status }
@@ -598,8 +603,10 @@ const ownPageFetcher = (canRetry = true) =>
                 type: response.headers?.get?.('content-type') || '',
                 ...(response.ok && { html: await response.text() }),
             }
-        }),
-    )
+        })
+    })
+    return { ...pages, requests: () => requests }
+}
 
 // Why a read gave nothing to go by: a 429, a refusal (the fetcher's, or a page
 // that came and can't be read), or an answer that says nothing (an outage, no
@@ -988,7 +995,11 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const state = ctx.test ? { ...stored, ...accountState(user) } : stored
     const before = await readRememberedList(user)
     const known = new Map((before?.items || []).map(item => [item.name, item]))
-    const { fetchHtml, refusal } = ownPageFetcher()
+    // After a check that tried the JSON, a second read may be in place of another
+    // try (ownListRoute), which takes one request: so does that read, and there's
+    // none where the first one took two
+    const afterTry = !!state.triedJson
+    const { fetchHtml, refusal, requests } = ownPageFetcher(() => afterTry && !slots)
     const everyMs = refreshEveryMs(refreshesEveryCheck(await readLocal(EVERY_CHECK_KEY, false)))
     let slots = OWN_PAGES_READS - ctx.reads
     const changes: ListChanges = { shown: [], gone: new Set(), removals: new Map() }
@@ -1007,7 +1018,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let triedMore: Tab | undefined
     let post: { name: string; at: number; marked: boolean } | undefined
     const result: OwnPagesCheck = { user }
-    const go = async () => slots > 0 && !failure && (await ctx.stillGo())
+    const go = async () => slots > 0 && !failure && !(afterTry && requests() > 1) && (await ctx.stillGo())
     // What waits besides the first pages
     const tried = state.tried || {}
     const confirming = [...ctx.counting].filter(
@@ -1098,7 +1109,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const readBatch = async (tab: Tab, from: MoreFrom, instead = false): Promise<boolean> => {
         slots--
         triedMore = tab
-        const pages = instead ? ownPageFetcher(false) : { fetchHtml, refusal }
+        const pages = instead ? ownPageFetcher(() => true) : { fetchHtml, refusal }
         const walk = await walkProfilePages(pages.fetchHtml, user, tab, () => false, 1, from)
         const refused = pages.refusal()
         const failed = failureOf(walk, refused, true)
