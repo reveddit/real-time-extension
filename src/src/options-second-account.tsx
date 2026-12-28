@@ -103,7 +103,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
             <Note>
               {unsure
                 ? `Reddit hasn't said yet who's signed in. The extension keeps asking${ownLogin ? ', then puts your own login back' : ''}.`
-                : "Waiting for you to sign in on Reddit's page. Your other Reddit tabs are signed out until then."}
+                : `Waiting for you to sign in on Reddit's page.${ownLogin ? ' Your other Reddit tabs are signed out until then.' : ''}`}
             </Note>
             <Actions>
               <Button variant="secondary" onClick={() => send('viewer-connect-cancel')} disabled={busy}>

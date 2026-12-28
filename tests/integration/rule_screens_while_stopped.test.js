@@ -241,6 +241,16 @@ describe('while a second account signs in', () => {
         },
     )
 
+    it('Options says the other Reddit tabs are signed out only to someone who was signed in', async () => {
+        const local = { ...stored('', READ_THEM), viewer_connect: SIGNING_IN }
+        const { section } = await openOptions(local)
+        expect(section()).toContain(WAITING)
+        expect(section()).not.toContain('Your other Reddit tabs')
+        const main = [{ name: 'reddit_session' }]
+        const before = await openOptions({ ...local, viewer_connect: { ...SIGNING_IN, main } })
+        expect(before.section()).toContain(`${WAITING} Your other Reddit tabs are signed out until then.`)
+    })
+
     // Someone has signed in by then: with no login in the browser, Reddit isn't asked
     it('both say so where Reddit was asked who that is, and hasn’t said', async () => {
         const UNSURE = "Reddit hasn't said yet who's signed in. The extension keeps asking"
