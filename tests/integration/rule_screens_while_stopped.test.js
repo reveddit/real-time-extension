@@ -329,6 +329,22 @@ describe('while the screens are open', () => {
         await vi.waitFor(() => expect(chips()).toEqual(expectedChips('viewer_unavailable', true)))
     })
 
+    // Its warning comes at the fifth in a row. Meanwhile, as while it rests, the logged-out view checks.
+    it("the second account's chip and section say its lookups fail from the first on, until one gets through", async () => {
+        const { chips, section, storageChanged } = await openOptions({
+            ...stored('', READ_THEM),
+            viewer_lookup_consecutive_failures: 1,
+        })
+        expect(chips()).toEqual([expect.stringMatching(ON_PAGES[0]), 'Not answered right now'])
+        expect(section()).not.toContain(THROUGH_IT)
+        storageChanged({ viewer_lookup_consecutive_failures: { oldValue: 1 } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(expectedChips('', false)))
+        expect(section()).toContain(THROUGH_IT)
+        storageChanged({ viewer_lookup_consecutive_failures: { newValue: 1 } }, 'local')
+        await vi.waitFor(() => expect(chips()[1]).toBe('Not answered right now'))
+        expect(section()).not.toContain(THROUGH_IT)
+    })
+
     it("the second account's chip says it's signed out as its section does, whatever warning is up", async () => {
         const signedOut = { token: TOKEN, result: 'signed_out', t: NOW }
         for (const status of ['', 'needs_user', 'viewer_signed_out']) {
