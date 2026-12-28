@@ -13,9 +13,9 @@
 // extension's own pages read the usage line and clear, and the
 // removals page, in a tab of this browser's own identity, reads the removals
 // and forgets copies. From reveddit.com only two asks reach here, which name
-// comments and get back only known removals with words of the thread, person
-// or community the page shows (siteCopiesMessage, 0.0.6.2): the bridge's own
-// messages never touch the archive.
+// comments and posts and get back only known removals of the thread, person or
+// community the page shows (siteCopiesMessage, 0.0.6.2, posts since 0.0.6.9):
+// the bridge's own messages never touch the archive.
 import browser from 'webextension-polyfill'
 import { getFullIDsFromPath, getFullIDsFromURL, isOtherIdentity, isTitleStandIn } from './common'
 import { messageRedditTabs } from './www-fetcher'
@@ -2093,12 +2093,13 @@ export const checkWatched = async (
 }
 
 // What a www.reveddit.com page may ask of the archive (3b of
-// PLAN-0.0.6.2-2026-12.md): which of the removed comments it shows have a copy
-// kept here as a known removal (SITE_COPIES), and one such copy (SITE_COPY),
-// which the site asks for only at a person's click on its button. The user
-// lifted the 11-23 rule on 12-07 for copies found removed: the copy goes only
-// to a page in this browser, nothing is stored on any reveddit server, and the
-// site says it's a local copy. So only known removals with words
+// PLAN-0.0.6.2-2026-12.md): which of the removed comments and posts it shows
+// have a copy kept here as a known removal (SITE_COPIES), and one such copy
+// (SITE_COPY), which the site asks for only at a person's click on its button.
+// The user lifted the 11-23 rule on 12-07 for copies found removed, and had
+// posts join the comments on 12-28 (0.0.6.9): the copy goes only to a page in
+// this browser, nothing is stored on any reveddit server, and the site says
+// it's a local copy. So only known removals with something to show
 // (removedCopiesOf), never an ordinary copy, a missing one not known removed or
 // a bare record; only of the thread, person or community the page shows, so a
 // script on reveddit.com can't name ids from anywhere on Reddit and learn which
@@ -2110,11 +2111,11 @@ export const checkWatched = async (
 // (review of 3b's website half): only the sender and the ask itself are
 // refused by name. The switch is read before the store is, so a profile never
 // switched on gets no store, and the store by id alone.
-const SITE_ID = /^t1_[a-z0-9]{1,13}$/
+const SITE_ID = /^t[13]_[a-z0-9]{1,13}$/
 const isSiteId = (id: unknown): id is string => typeof id === 'string' && SITE_ID.test(id)
 const BAD_REQUEST = { ok: false, error: 'bad_request' }
-// The comments an ask names, each once in the order asked, or none for an ask
-// that isn't one of the two
+// The comments and posts an ask names, each once in the order asked, or none for
+// an ask that isn't one of the two
 const askedIds = (request: any): string[] | undefined => {
     if (request?.action === SITE_COPIES) {
         const { ids } = request
@@ -2145,13 +2146,17 @@ const sitePageOf = (url: string): SitePage | undefined => {
     return community ? { community } : undefined
 }
 // A copy kept only while watching its author, which the person never read,
-// shows only on its author's page, as on the removals page (keptRemovals)
-const onSitePage = (page: SitePage, kept: KeptComment) =>
+// shows only on its author's page, as on the removals page (keptRemovals). A
+// post is its own thread.
+const onSitePage = (page: SitePage, kept: KeptComment | KeptPost) =>
     'author' in page
         ? kept.authorKey === page.author
         : kept.profileOnly !== 'watch' &&
-          ('post' in page ? kept.post.toLowerCase() === page.post : kept.community === page.community)
-// The one test both asks pass: known removals with words, of the page shown
+          ('post' in page
+              ? ('post' in kept ? kept.post : kept.id).toLowerCase() === page.post
+              : kept.community === page.community)
+// The one test both asks pass: known removals with something to show, of the
+// page shown
 const siteCopiesOf = async (ids: string[], page: SitePage | undefined) =>
     page ? (await removedCopiesOf(ids)).filter(kept => onSitePage(page, kept)) : []
 export const siteCopiesMessage = async (
@@ -2169,23 +2174,32 @@ export const siteCopiesMessage = async (
             : sitePageOf(url)
     const kept = await siteCopiesOf(asked, page)
     if (request.action === SITE_COPIES) {
-        const found = new Set(kept.map(copy => copy.id))
-        return { ok: true, ids: asked.filter(id => found.has(id)) }
+        const found = new Map(kept.map(copy => [copy.id, asSiteCopy(copy)]))
+        const ids = asked.filter(id => found.has(id))
+        const textless = ids.filter(id => !found.get(id)!.html?.trim())
+        const linkOnly = textless.filter(id => found.get(id)!.link)
+        const titleOnly = textless.filter(id => !found.get(id)!.link)
+        return { ok: true, ids, ...(linkOnly.length && { linkOnly }), ...(titleOnly.length && { titleOnly }) }
     }
     return kept.length ? { ok: true, copy: asSiteCopy(kept[0]) } : { ok: false, error: 'not_found' }
 }
 // Not asShown, which tells a Reddit tab where a copy was read: one kept only
-// while watching would tell the site whom the person watches
-const asSiteCopy = ({ id, author, html, created, score, readAt, removedAt, byReddit }: KeptComment): SiteCopy => ({
-    id,
-    author,
-    html,
-    ...(created && { created }),
-    ...(score !== undefined && { score }),
-    readAt,
-    removedAt: removedAt!,
-    ...(byReddit && { byReddit }),
-})
+// while watching would tell the site whom the person watches. Of a post, with
+// its title and its link, and html is '' where no text was kept.
+const asSiteCopy = (kept: KeptComment | KeptPost): SiteCopy => {
+    const { id, author, html, created, score, readAt, removedAt, byReddit } = kept
+    return {
+        id,
+        author,
+        html,
+        ...(created && { created }),
+        ...(score !== undefined && { score }),
+        readAt,
+        removedAt: removedAt!,
+        ...(byReddit && { byReddit }),
+        ...(!('post' in kept) && { title: kept.title, ...(kept.link && { link: kept.link }) }),
+    }
+}
 
 // The removals page (removals.tsx), only in a tab of this browser's own
 // identity: a Firefox private window's or container's gets the private
