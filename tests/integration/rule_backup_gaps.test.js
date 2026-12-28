@@ -394,6 +394,25 @@ describe('signing in to another account with gaps open, and back', () => {
         expect(kept.own).toBeLessThanOrEqual(afresh.own)
     })
 
+    // Asked for once each time, so in one cache mode: every sixth time the other
+    it.each(signedOut.filter(([, pace]) => PACES[pace][0] <= 15))(
+        '%s, %s: a batch that Reddit gives in the other cache mode alone is read too',
+        async (kind, pace) => {
+            await openGaps(kind, 2, pace)
+            signInAs(OTHER)
+            await run(3)
+            signInAs(USER)
+            let usual
+            answering((read, _, init) => {
+                if (read !== 'own:batch') return undefined
+                usual ??= init.cache
+                return init.cache === usual ? blockPage() : undefined
+            })
+            await run((9 * 60) / interval)
+            expect(listed()).toEqual(newest())
+        },
+    )
+
     it('gaps on both tabs are read, one batch a check', async () => {
         await openGaps('comments', 2, 'default settings')
         theirs.posts.unshift(...burst('posts', 1, Date.now()))

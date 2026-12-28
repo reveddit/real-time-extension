@@ -936,6 +936,7 @@ const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
 // not in both (logged-in-fetch.ts), so it costs no more than if it worked: the
 // usual one, and every sixth time the other, as only that may work for it
 const OTHER_MODE_EVERY = 6
+const oneMode = (fails?: number): 'usual' | 'other' => ((fails || 1) % OTHER_MODE_EVERY ? 'usual' : 'other')
 // An item's own page that read nothing is read again only after this, so one
 // Reddit won't let through costs a read every 10 minutes, not every check. An
 // older batch that fails is asked again as seldom (review 3's F3), and after
@@ -1138,7 +1139,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const readBatch = async (tab: Tab, from: MoreFrom, instead = false): Promise<boolean> => {
         slots--
         triedMore = tab
-        const pages = instead ? asking({ isSingle: () => true }) : { fetchHtml, refusal }
+        const pages = instead ? asking({ isSingle: () => true, once: oneMode(from.fails) }) : { fetchHtml, refusal }
         const walk = await walkProfilePages(pages.fetchHtml, user, tab, () => false, 1, from)
         const refused = pages.refusal()
         const failed = failureOf(walk, refused, true)
@@ -1194,9 +1195,10 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             continue
         }
         slots--
-        const once = (tabs[tab].fails || 1) % OTHER_MODE_EVERY ? 'usual' : 'other'
         const inOneMode = tab === failing && (everyMs || behind)
-        const asked = inOneMode ? asking({ isSingle: isInItsPlace, once }) : { fetchHtml, refusal }
+        const asked = inOneMode
+            ? asking({ isSingle: isInItsPlace, once: oneMode(tabs[tab].fails) })
+            : { fetchHtml, refusal }
         const walk = await walkProfilePages(asked.fetchHtml, user, tab, () => false, 1)
         const failed = failureOf(walk, asked.refusal(), false)
         const who = failed ? undefined : readerOf(walk, user, before?.id || '')
