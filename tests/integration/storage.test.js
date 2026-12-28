@@ -442,6 +442,17 @@ describe('addLocalStorageItems, where the browser has no room for the whole', ()
         expect(set).toHaveBeenCalledTimes(3)
     })
 
+    // A lone half would come back from the browser as another character, and so pass for an edit
+    it('cuts no emoji in two', async () => {
+        const whole = 'x'.repeat(CUT - 1) + '😀'.repeat(15000)
+        Object.values(__getLocalStorage().items_u_alice).forEach(item => (item.b &&= whole))
+        limitLocalStorage(localBytes())
+        await addLocalStorageItems({ t3_6: post(6) }, 'alice', true)
+        const cut = Object.values(__getLocalStorage().items_u_alice).filter(({ x }) => x)
+        expect(cut.length).toBeGreaterThan(0)
+        for (const { b } of cut) expect(b).toBe('x'.repeat(CUT - 1))
+    })
+
     it('goes on with half of the rest until it fits', async () => {
         limitLocalStorage(110000)
         await addLocalStorageItems({ t1_new: { t: 'Another', o: 6 } }, 'alice', true)

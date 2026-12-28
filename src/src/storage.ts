@@ -734,7 +734,9 @@ const saveItems = (key: string, items: Record<string, any>): Promise<void> =>
         )
         if (!long.length || !/quota/i.test(String(error?.message))) throw error
         for (const [id, item] of long.slice(long.length / 2)) {
-            items[id] = { ...item, b: item.b.slice(0, TEXT_KEPT_WITHOUT_ROOM), x: 1 }
+            // Never half an emoji, which Chrome stores as another character
+            const b = item.b.slice(0, TEXT_KEPT_WITHOUT_ROOM).replace(/[\ud800-\udbff]$/, '')
+            items[id] = { ...item, b, x: 1 }
         }
         return saveItems(key, items)
     })
