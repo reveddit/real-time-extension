@@ -70,6 +70,7 @@ import {
 } from './request-gates'
 import {
     ABSENT_VERDICT_GATED_TTL_MS,
+    countSilence,
     endGates,
     fetchAndClassifyItemPage,
     gatedAgain,
@@ -77,11 +78,13 @@ import {
     inTurn,
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
+    isGone,
     isLiveFromBeforeRemoval,
     isPastNotice,
     isSilent,
     keptVerdict,
     PageVisit,
+    Silence,
     takedownTtl,
 } from './page-verify'
 
@@ -256,7 +259,7 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
 // tells of a removal.
 // by: whose read it was, by name in lower case, on one that says nothing: another
 // second account may be let in where the last was kept out, so it reads anew.
-interface ViewerEntry extends GateEnd {
+interface ViewerEntry extends GateEnd, Silence {
     v: ViewerVerdict
     q?: number
     m?: 1
@@ -405,10 +408,11 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 
 // Each item through its own thread, as the second account: cached verdicts
 // first, then at most VIEWER_THREAD_READS_PER_CYCLE reads, in turn (inTurn).
-// read, resolved (fresh verdicts) and pending (items still without one, a
-// gated one aside) are for recordViewerThreadOutcome: a blank load of a
-// comment no view has listed is neither read nor pending, nor is a page Reddit
-// puts in place of any item's. shown: the items this check's own reads found
+// read, resolved (fresh verdicts), pending (items still without one, a gated one
+// aside) and silent (one of them has said nothing at five reads in a row, isSilent)
+// are for recordViewerThreadOutcome: a blank load of a comment no view has listed
+// is neither read nor pending, nor is a page Reddit puts in place of any item's,
+// nor one that's gone (isGone). shown: the items this check's own reads found
 // live. A 'live' lasts as long as the logged-out view's does for a missing item
 // (absentLiveTtl: sooner for young items, when removals happen), and ends when
 // an item read live while listed drops out of the listing, which is how a
@@ -431,6 +435,7 @@ const readViewerThreads = async (
     read: number
     resolved: number
     pending: number
+    silent: boolean
     shown: Set<string>
 }> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
@@ -444,8 +449,10 @@ const readViewerThreads = async (
     const unclassed = (id: string) => !!authItemsMeta[id]?.class_unknown
     // A comment of unknown class no outside view has listed (review 5's N1)
     const unlisted = (id: string) => unclassed(id) && !authItemsMeta[id]?.was_listed
-    const gated = (id: string, entry: ViewerEntry) => entry.h === 2 || (!!entry.h && unlisted(id))
     const me = viewer.name.toLowerCase()
+    // The last read of it that was this account's, or that said something
+    const lastOf = (id: string) => (cache[id]?.by && cache[id].by !== me ? undefined : cache[id])
+    const gated = (id: string, entry: ViewerEntry) => entry.h === 2 || (!!entry.h && unlisted(id)) || isGone(entry)
     const ttl = (id: string, entry: ViewerEntry) =>
         entry.over || (entry.by && entry.by !== me)
             ? 0
@@ -478,16 +485,15 @@ const readViewerThreads = async (
     })
     let read = 0
     let resolved = 0
-    let answeredBefore = 0
     let note = ''
     // What each read said, for the log
     const said: ViewerVerdict[] = []
     // Reads of a page that loaded and said nothing of such a comment, gated or
-    // not, of one Reddit puts in an item's place, or of a moderator's view: none
-    // is a failed read, from the first (review 5's N2)
+    // not, of one Reddit puts in an item's place, of a moderator's view, or of one
+    // that's gone: none is a failed read, from the first (review 5's N2)
     const blankIds = new Set<string>()
     const shown = new Set<string>()
-    for (const id of inTurn(due, cache, authItemsMeta, ttl, now)) {
+    for (const id of inTurn(due, cache, authItemsMeta, ttl, now, id => listed.has(id))) {
         if (how.spent(read) >= VIEWER_THREAD_READS_PER_CYCLE) {
             break
         }
@@ -508,7 +514,7 @@ const readViewerThreads = async (
         }
         const { v, stop, blank, visit } = answer
         said.push(v === 'reddit' ? 'removed' : v)
-        const last = cache[id]?.by && cache[id].by !== me ? undefined : cache[id]
+        const last = lastOf(id)
         const blanks = last?.q || 0
         const gate = v === 'unknown' && !!visit?.gate
         const m = v === 'unknown' && !gate && !!visit?.moderated
@@ -527,10 +533,14 @@ const readViewerThreads = async (
             ...(m && { m: 1 as const }),
             ...(v === 'unknown' && { by: me }),
         }
+        Object.assign(cache[id], countSilence(cache[id], last, unlisted(id), cache))
+        if (isGone(cache[id])) {
+            gatedIds.add(id)
+            blankIds.add(id)
+        }
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
-            if (!isSilent(last, unlisted(id))) answeredBefore++
         }
         if (v === 'live') shown.add(id)
         if (stop) {
@@ -554,12 +564,13 @@ const readViewerThreads = async (
             `)${note}`,
     )
     const pending = ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id))
-    const aside = pending.some(id => isSilent(cache[id], unlisted(id))) ? answeredBefore : 0
     return {
         verdicts,
-        read: read - blankIds.size - aside,
-        resolved: resolved - aside,
+        read: read - blankIds.size,
+        resolved,
         pending: pending.length,
+        // One whose removal was told has nothing left to miss
+        silent: pending.some(id => !authItemsMeta[id]?.known_removed && isSilent(lastOf(id))),
         shown,
     }
 }
@@ -1251,7 +1262,7 @@ export const lookupItemsByID_fromViewer = async (
         onPages ? await pageItems(viewer) : jsonItems(viewer),
         moderated,
     )
-    await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
+    await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending, threads.silent)
     const verdicts = threads.verdicts
     // One its own page shows is seen by others too, though no view lists what
     // the person hides from their profile: marked as listed, for when that

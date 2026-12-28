@@ -695,25 +695,32 @@ describe('checking the user’s items through the second account', () => {
         expect(__getLocalStorage().error_status).toBe('rate_limited')
     })
 
-    // One that's up but hidden on the profile answers all along
+    // One that's up but hidden on the profile answers all along, so an answer says
+    // nothing of another whose thread never does (silent_pages.test.js)
     it.each([
-        ["another's says nothing, and this one answered before too: it goes on", 'live', { v: 'unknown' }, 4],
-        ["another's says nothing, and this one said nothing before either: it ends", 'unknown', { v: 'unknown' }],
-        ["another's community keeps the account out: it ends", 'live', { v: 'unknown', h: 2 }],
-    ])('an answer to a count of failed thread reads, while %s', async (_, before, other, failures) => {
+        ["another's has said nothing at four reads in a row: it ends", { f: 4 }],
+        ["another's has said nothing at five: the warning comes at once", { f: 5 }, 5],
+        ["another's has at five, for the account connected before: it ends", { f: 5, by: 'carol' }],
+        ["another's has at five, and its removal was told: it ends", { f: 5 }, undefined, true],
+        ["another's has for a day: it ends", { f: 9, sAgo: 24 }],
+        ["another's community keeps the account out: it ends", { h: 2 }],
+    ])('an answer to a count of failed thread reads, while %s', async (_, { sAgo = 3, ...other }, failures, told) => {
         connect()
+        const now = Date.now()
         const HOURS = 3600 * 1000
-        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
-        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 4 }
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: now }
+        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 1 }
         __getLocalStorage().viewer_item_verdicts = {
-            t1_up: { v: before, t: Date.now() - 7 * HOURS, by: 'bob' },
-            t1_other: { ...other, t: Date.now(), by: 'bob' },
+            t1_up: { v: 'live', t: now - 7 * HOURS },
+            t1_other: { v: 'unknown', t: now, by: 'bob', ...other, ...(other.f && { s: now - sAgo * HOURS }) },
         }
         answer([
             ['/user/alice/comments.json', listing([])],
             ['/_/up.json', thread(comment('t1_up'))],
         ])
-        const results = await lookup(['t1_up', 't1_other'], meta(['t1_up', 't1_other']))
+        const ids = ['t1_up', 't1_other']
+        const items = { ...meta(ids), ...(told && { t1_other: { ...meta(ids).t1_other, known_removed: true } }) }
+        const results = await lookup(ids, items)
         expect(results.map(r => r.data.name)).toEqual(['t1_up'])
         expect(__getLocalStorage().viewer_thread_consecutive_failures?.failures).toBe(failures)
     })

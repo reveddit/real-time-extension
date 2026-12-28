@@ -29,6 +29,7 @@ import {
     AuthItemMeta,
     absentLiveTtl,
     recordAbsentVerifyOutcome,
+    STREAK_WARN_AT,
 } from './lookup-status'
 import {
     failedStatus,
@@ -367,6 +368,9 @@ interface AbsentVerdictEntry {
     // (GateEnd)
     over?: 1
     again?: 1
+    // Silence
+    f?: number
+    s?: number
 }
 
 // Remote gate for the whole feed-absent verification path. Default: enabled
@@ -554,14 +558,38 @@ export const noteListedAgain = async (listed: string[]): Promise<void> => {
     await browser.storage.local.set({ [ABSENT_VERDICT_CACHE_KEY]: cache }).catch(() => {})
 }
 
-// Whether an item's last read failed, or said nothing its removal couldn't be
-// behind: not a page Reddit puts in its place (h), a moderator's view of it (m),
-// nor a blank load (q) of a comment no outside view has seen. While an item is so,
-// only one that was too, and answers, shows that Reddit does again. One that's up
-// but hidden on the profile answers all along, so its answers end no count of
-// failed reads.
-export const isSilent = (entry: { v: string; h?: 1 | 2; q?: number; m?: 1 } | undefined, isUnseen: boolean): boolean =>
-    entry?.v === 'unknown' && !entry.m && entry.h !== 2 && !(isUnseen && (entry.h || entry.q))
+// An item's reads in a row that failed, or said nothing its removal couldn't be
+// behind (f), and since when they have while others' pages answered (s). Not a
+// page Reddit puts in its place (h), a moderator's view of it (m), nor a blank
+// load (q) of a comment no outside view has seen.
+export interface Silence {
+    f?: number
+    s?: number
+}
+// An answer counts for up to 6 hours (lookup-status.ts absentLiveTtl), so where
+// pages answer at all, some has within this
+const SOME_ANSWER_MS = 7 * 3600 * 1000
+export const countSilence = (
+    entry: { v: string; t: number; h?: 1 | 2; q?: number; m?: 1 },
+    last: ({ t: number } & Silence) | undefined,
+    isUnseen: boolean,
+    cache: Record<string, { v: string; t: number }>,
+): Silence => {
+    if (entry.v !== 'unknown' || entry.m || entry.h === 2 || (isUnseen && (entry.h || entry.q))) return {}
+    if (!last?.f) return { f: 1, s: entry.t }
+    const othersAnswer = Object.values(cache).some(({ v, t }) => v !== 'unknown' && t > last.t - SOME_ANSWER_MS)
+    return { f: last.f + 1, s: othersAnswer ? last.s : entry.t }
+}
+// One such read is noise, and with many items some page fails at most checks. So
+// an item is silent from the fifth in a row, and then warned about whatever the
+// others' pages answer: those of items that are up answer all along.
+export const isSilent = (entry: Silence | undefined): boolean => (entry?.f || 0) >= STREAK_WARN_AT
+// After a day of it, while others' pages answered, its page is gone for a reason
+// of its own, such as its community's ban, and not refused. It's read every 6
+// hours then, like one Reddit puts in its place, and nothing warns of it.
+const GONE_AFTER_MS = 24 * 3600 * 1000
+export const isGone = (entry: { t: number } & Silence): boolean =>
+    isSilent(entry) && entry.t - Number(entry.s) >= GONE_AFTER_MS
 
 // profileEmpty: the profile reads empty to others this check. A removal being
 // counted then keeps its cached verdict, as the shadowban answer it gives
@@ -583,8 +611,8 @@ export const verifyFeedAbsentItems = async (
     // Items whose verdict is gated (h), kept or read this cycle, the blank loads
     // read this cycle of comments no outside view has listed, and past notices
     let gatedItems = 0
-    const isGated = ({ h }: AbsentVerdictEntry, meta: AuthItemMeta | undefined) =>
-        h === 2 || (!!h && !!meta?.class_unknown && !wasSeen(meta))
+    const isGated = (entry: AbsentVerdictEntry, meta: AuthItemMeta | undefined) =>
+        entry.h === 2 || (!!entry.h && !!meta?.class_unknown && !wasSeen(meta)) || isGone(entry)
     const keptFor = (id: string, entry: AbsentVerdictEntry): number => {
         const meta = authItemsMeta[id]
         if (entry.over || isStalePostVerdict(id, entry) || isLiveFromBeforeRemoval(entry, meta, restBegan)) return 0
@@ -623,7 +651,6 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
-    let answeredBefore = 0
     const isUnseen = (id: string) => !!authItemsMeta[id]?.class_unknown && !wasSeen(authItemsMeta[id])
     // Reads that say how the channel does: not a page Reddit puts in the
     // item's place, nor one that loaded and said nothing of a comment that may
@@ -638,8 +665,8 @@ export const verifyFeedAbsentItems = async (
             await new Promise(r => setTimeout(r, budget.delayMs))
         }
         fetched++
-        const blanks = cache[id]?.q || 0
-        const wasSilent = isSilent(cache[id], isUnseen(id))
+        const last = cache[id]
+        const blanks = last?.q || 0
         try {
             const visit: PageVisit = {}
             const verdict = await fetchAndClassifyItemPage(
@@ -666,22 +693,24 @@ export const verifyFeedAbsentItems = async (
                 v: verdict,
                 t: nowMs,
                 ...classifierMark(id),
-                ...(gated && { h: gate ? (2 as const) : (1 as const), ...gatedAgain(cache[id], nowMs) }),
+                ...(gated && { h: gate ? (2 as const) : (1 as const), ...gatedAgain(last, nowMs) }),
                 ...(q > 0 && { q }),
             }
-            if (gated || (blank && !listed)) gatedItems++
+            Object.assign(cache[id], countSilence(cache[id], last, isUnseen(id), cache))
+            if (gated || (blank && !listed) || isGone(cache[id])) gatedItems++
             else counted++
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
                 freshDefinitive++
-                if (!wasSilent) answeredBefore++
             }
         } catch (err: any) {
-            counted++
             dlog('verify', `[reveddit] absent item verification failed ${id}:`, String(err?.message || err))
             // Paced like an unreadable page. A wall on every route (the
             // captcha, the block page) must not be retried every cycle.
             cache[id] = { v: 'unknown', t: nowMs, ...classifierMark(id), ...(blanks > 0 && { q: blanks }) }
+            Object.assign(cache[id], countSilence(cache[id], last, isUnseen(id), cache))
+            if (isGone(cache[id])) gatedItems++
+            else counted++
             // One hit an item: a 429 on its partial has already started the
             // backoff, and two would double the wait
             if (!(await isRateLimitedNow())) {
@@ -702,9 +731,10 @@ export const verifyFeedAbsentItems = async (
                 `${gatedItems} gated (their pages can't say), ${freshDefinitive} resolved this cycle`,
         )
     }
-    const aside = ids.some(id => isSilent(cache[id], isUnseen(id))) ? answeredBefore : 0
-    if (counted > aside) {
-        await recordAbsentVerifyOutcome(freshDefinitive > aside)
+    // One whose removal was told has nothing left to miss
+    const silent = ids.some(id => !authItemsMeta[id]?.known_removed && isSilent(cache[id]) && !isGone(cache[id]))
+    if (counted > 0) {
+        await recordAbsentVerifyOutcome(freshDefinitive > 0 && !silent, silent)
     } else if (gatedItems > 0 && gatedItems + Object.keys(verdicts).length === ids.length) {
         // Every item decided or gated: as with nothing absent (requests.ts),
         // nothing is left to warn about, so a streak of failed reads ends once

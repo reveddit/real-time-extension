@@ -290,12 +290,16 @@ const ABSENT_VERIFY_FAILURES_KEY = 'absent_verify_consecutive_failures'
 // only a cycle that resolves a verdict clears it (recordAbsentVerifyOutcome).
 const isAbsentVerifyUnavailable = () => isStreakLong(ABSENT_VERIFY_FAILURES_KEY)
 
-export const recordAbsentVerifyOutcome = (ok: boolean) =>
+// silent: some item's page has said nothing that often by itself, whatever the
+// others' did (page-verify.ts isSilent), so the warning comes at once.
+export const recordAbsentVerifyOutcome = (ok: boolean, silent = false) =>
     recordStreak(
         ABSENT_VERIFY_FAILURES_KEY,
         ok,
         n => dlogSummary('verify', `[reveddit] absent verification resolved nothing — consecutive cycles: ${n}`),
         async () => setWarningBadge(await absentVerifyWarning()),
+        false,
+        silent ? STREAK_WARN_AT : 1,
     )
 
 // When the pages it checks (the comment partial, then the page) ask for a
@@ -315,6 +319,7 @@ export const isStreakLong = async (key: string): Promise<boolean> => {
 // warn raises the warning. listRead: a failure of this kind comes once the
 // person's list was read, so Reddit answers, and where the failed checks'
 // warning (CHECKS_FAILING) is still up, warn takes its place at the first one.
+// atLeast: how long a failure makes the streak, where it says more than one.
 // A storage failure anywhere in this stops it there, unreported.
 export const recordStreak = async (
     key: string,
@@ -322,6 +327,7 @@ export const recordStreak = async (
     say?: (failures: number) => void,
     warn?: () => void | Promise<void>,
     listRead = false,
+    atLeast = 1,
 ) => {
     try {
         if (ok) {
@@ -329,7 +335,7 @@ export const recordStreak = async (
             return
         }
         const stored = (await browser.storage.local.get({ [key]: 0 })) as any
-        const failures = Number(stored[key] || 0) + 1
+        const failures = Math.max(Number(stored[key] || 0) + 1, atLeast)
         await browser.storage.local.set({ [key]: failures })
         say?.(failures)
         if (failures >= STREAK_WARN_AT || (listRead && (await readLocal('error_status', '')) === CHECKS_FAILING)) {
@@ -947,7 +953,8 @@ export const keepViewerWarning = async (viewer: ViewerAccount) => {
 // logged-out view's page checks (recordAbsentVerifyOutcome): a removed comment
 // drops out of the listings, so it goes unseen without its thread read. A
 // fresh verdict ends the streak, and so does nothing being left without one;
-// a cycle that reads no thread while items wait leaves it as it is. Kept per
+// a cycle that reads no thread while items wait leaves it as it is. silent: as
+// there, one item's thread has said nothing that often by itself. Kept per
 // connected account (its token), so another starts afresh.
 export const VIEWER_THREAD_FAILURES_KEY = 'viewer_thread_consecutive_failures'
 
@@ -961,19 +968,20 @@ export const recordViewerThreadOutcome = async (
     read: number,
     resolved: number,
     pending: number,
+    silent = false,
 ) => {
     if (!read && pending) {
         return
     }
     try {
         const before = await viewerThreadFailures(viewer)
-        if (resolved || !pending) {
+        if ((resolved && !silent) || !pending) {
             if (before) {
                 await browser.storage.local.remove(VIEWER_THREAD_FAILURES_KEY)
             }
             return
         }
-        const failures = before + 1
+        const failures = Math.max(before + 1, silent ? STREAK_WARN_AT : 1)
         await browser.storage.local.set({ [VIEWER_THREAD_FAILURES_KEY]: { token: viewer.token, failures } })
         dlogSummary(
             'verify',

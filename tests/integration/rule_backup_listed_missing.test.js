@@ -4,7 +4,8 @@
 // second account's "isn't answering"), whatever its own page shows: its thread
 // without it, Reddit's front page in its place (issue #14), or a page with no
 // comment tree at all (the owner's rule). The warning then stays until that
-// page answers, and what it says is told as it is. Posts are held to the same,
+// page answers, or for a day while others' pages do (silent_pages.test.js), and
+// what it says is told as it is. Posts are held to the same,
 // and one that's up, whose own page answers, hides none of it, whether it's a
 // post on the profile or a comment in a community hidden there: the count of
 // silent pages once ended with each. Review 5's N1 found

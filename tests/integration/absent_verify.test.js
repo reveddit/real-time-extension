@@ -8,7 +8,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
-import { isSilent, verifyFeedAbsentItems } from '../../src/src/page-verify'
+import { countSilence, isGone, verifyFeedAbsentItems } from '../../src/src/page-verify'
 import { ABSENT_VERIFY_UNAVAILABLE } from '../../src/src/lookup-status'
 import { SHELL_HTML, livePage, useFetcherHooks } from '../mocks/www-fetch-hooks.js'
 import { commentsPage, commentEl } from '../mocks/public-profile.js'
@@ -330,29 +330,35 @@ describe('absent_verify_unavailable badge (F4)', () => {
         expect(__getLocalStorage().error_status).toBeUndefined()
     })
 
-    // One that's up but hidden on the profile answers all along
-    const MIN = 60 * 1000
+    // One that's up but hidden on the profile answers all along, so an answer says
+    // nothing of another whose page never does (silent_pages.test.js)
+    const HOUR = 3600 * 1000
     it.each([
-        ["another's page says nothing, and this one answered before too: it goes on", 'live', { v: 'unknown' }, 4],
-        ["another's page says nothing, and this one said nothing before either: it ends", 'unknown', { v: 'unknown' }],
-        ["Reddit puts a page in another's place: it ends", 'live', { v: 'unknown', h: 2 }],
-        ['another answered: it ends', 'live', { v: 'live' }],
-    ])('an answer, while %s', async (_, before, other, failures) => {
-        __getLocalStorage()[FAILURES_KEY] = 4
+        ["another's page has said nothing at four reads in a row: it ends", { v: 'unknown', f: 4 }],
+        ["another's page has said nothing at five: the warning comes at once", { v: 'unknown', f: 5 }, 5],
+        ["another's has at five, and its removal was told: it ends", { v: 'unknown', f: 5 }, undefined, true],
+        ["another's has for a day: it ends", { v: 'unknown', f: 9, sAgo: 24 }],
+        ["Reddit puts a page in another's place: it ends", { v: 'unknown', h: 2 }],
+        ['another answered: it ends', { v: 'live' }],
+    ])('an answer, while %s', async (_, { sAgo = 3, ...other }, failures, told) => {
+        const now = Date.now()
+        __getLocalStorage()[FAILURES_KEY] = 1
         __getLocalStorage()[CACHE_KEY] = {
-            t1_up: { v: before, t: Date.now() - 7 * 60 * MIN },
-            t1_other: { ...other, t: Date.now() },
+            t1_up: { v: 'live', t: now - 7 * HOUR },
+            t1_other: { ...other, t: now, ...(other.f && { s: now - sAgo * HOUR }) },
         }
         const ids = ['t1_up', 't1_other']
-        expect(await verifyFeedAbsentItems(ids, meta(ids), async () => livePage('t1_up'))).toMatchObject({
-            t1_up: 'live',
-        })
+        const items = {
+            ...meta(ids),
+            ...(told && { t1_other: { ...meta(['t1_other']).t1_other, known_removed: true } }),
+        }
+        expect(await verifyFeedAbsentItems(ids, items, async () => livePage('t1_up'))).toMatchObject({ t1_up: 'live' })
         expect(__getLocalStorage()[FAILURES_KEY]).toBe(failures)
+        expect(__getLocalStorage().error_status).toBe(failures && ABSENT_VERIFY_UNAVAILABLE)
     })
 
     it.each([
-        ['never read', undefined, false, false],
-        ['read up', { v: 'live' }, false, false],
+        ['one that answered', { v: 'live' }, false, false],
         ['one whose read failed, or said nothing', { v: 'unknown' }, false, true],
         ['the same, of a comment no outside view has seen', { v: 'unknown' }, true, true],
         ['a page Reddit puts in its place', { v: 'unknown', h: 2 }, false, false],
@@ -360,8 +366,33 @@ describe('absent_verify_unavailable badge (F4)', () => {
         ['the second one of it', { v: 'unknown', q: 2, h: 1 }, true, false],
         ['a blank load of one a view has seen', { v: 'unknown', q: 1 }, false, true],
         ["a moderator's view", { v: 'unknown', m: 1 }, false, false],
-    ])('what counts as silent: %s', (_, entry, unseen, silent) => {
-        expect(isSilent(entry, unseen)).toBe(silent)
+    ])('which reads count as silent: %s', (_, entry, unseen, silent) => {
+        const last = { v: 'unknown', t: 5 * HOUR, f: 2, s: 4 * HOUR }
+        const answered = { t1_up: { v: 'live', t: 5 * HOUR } }
+        expect(countSilence({ ...entry, t: 6 * HOUR }, last, unseen, answered)).toEqual(
+            silent ? { f: 3, s: 4 * HOUR } : {},
+        )
+    })
+
+    // Reddit refusing them all for a day isn't one page being gone
+    it('the day a page is silent counts from when the others last answered', () => {
+        let entry = { v: 'live', t: 0 }
+        const read = (t, answeredAt) => {
+            const now = { v: 'unknown', t: t * HOUR }
+            const cache = { t1_a: now, t1_up: { v: 'live', t: answeredAt * HOUR } }
+            entry = { ...now, ...countSilence(now, entry, false, cache) }
+            return [entry.f, entry.s / HOUR, isGone(entry)]
+        }
+        expect(read(1, 0)).toEqual([1, 1, false])
+        expect(read(2, 0)).toEqual([2, 1, false])
+        expect(read(8, 0)).toEqual([3, 1, false])
+        // None has for 7 hours before its last read
+        expect(read(9, 0)).toEqual([4, 9, false])
+        expect(read(34, 0)).toEqual([5, 34, false])
+        // One has since
+        expect(read(35, 35)).toEqual([6, 34, false])
+        expect(read(57, 54)).toEqual([7, 34, false])
+        expect(read(58, 54)).toEqual([8, 34, true])
     })
 
     it('cycles that fetch nothing are neutral', async () => {
