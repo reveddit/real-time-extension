@@ -151,7 +151,9 @@ const run = async ({ context, scenario, outage, until = 240 }) => {
         if (m > 0 && m < END) made.forEach(kind => refused.add(kind))
         if (m >= END) made.forEach(kind => (answered[kind] = (answered[kind] || 0) + 1))
         const warning = __getLocalStorage().error_status
-        if (!about[warning]) continue
+        if (!warning) continue
+        // Every one that comes has its reads in the table above
+        expect(about, `a warning at minute ${m}`).toHaveProperty(warning)
         warned.push([m, warning])
         if (m < END) continue
         const kinds = about[warning].filter(kind => refused.has(kind))
@@ -163,7 +165,7 @@ const run = async ({ context, scenario, outage, until = 240 }) => {
     }
     // Some warning came in the outage, and none is up at the end
     expect(warned.filter(([m]) => m < END).length).toBeGreaterThan(0)
-    expect(about[__getLocalStorage().error_status]).toBeUndefined()
+    expect(__getLocalStorage().error_status).toBeUndefined()
     return { warned, answered }
 }
 
@@ -257,14 +259,13 @@ describe.each(CONTEXTS)('%s, every read answered', (_, context) => {
                     ]),
                 }),
             })
-            const about = aboutOf(context.viewer)
             const warned = []
             const counted = []
             const until = minutes[context.interval === 15 ? 1 : 0]
             for (let m = 0; m <= until; m += context.interval) {
                 await checkAt(m)
                 const warning = __getLocalStorage().error_status
-                if (about[warning]) warned.push([m, warning])
+                if (warning) warned.push([m, warning])
                 if (__getLocalStorage()[streakOf(context.viewer)]) counted.push(m)
             }
             expect(warned).toEqual([])
