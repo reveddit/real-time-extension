@@ -33,6 +33,7 @@ const WARNINGS = {
     viewer_pagination_unavailable: 'part',
     own_comments_tab_failing: 'part',
     own_posts_tab_failing: 'part',
+    own_item_pages_failing: 'part',
     profile_comments_unreadable: 'part',
     profile_posts_unreadable: 'part',
     absent_verify_unavailable: 'part',
@@ -40,7 +41,7 @@ const WARNINGS = {
 }
 const SAYS_STOPPED = /aren't being checked|\bpaused\b|will resume/
 // What one about part of the checks may say of the rest, only while they go on
-const REST_CHECKED = /are still checked/
+const REST_CHECKED = /(is|are) still checked/
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { lastEffects, openPage } from '../mocks/extension-page.js'

@@ -315,13 +315,13 @@ export const tearDown = () => {
 // it's told otherwise
 export const refuse = refused => (refusing = refused)
 
-// Reddit giving another answer to the reads answer(kind, url) has one for,
-// from now on, refused or not
+// Reddit giving another answer to the reads answer(kind, url, init) has one
+// for, from now on, refused or not
 export const answering = answer => {
     const reddit = globalThis.fetch
     vi.stubGlobal(
         'fetch',
-        vi.fn(async (url, init) => answer(kindOf(String(url), init), String(url)) ?? reddit(url, init)),
+        vi.fn(async (url, init) => answer(kindOf(String(url), init), String(url), init) ?? reddit(url, init)),
     )
 }
 

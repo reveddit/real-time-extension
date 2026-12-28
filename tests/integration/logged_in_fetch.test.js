@@ -94,6 +94,28 @@ describe('the mode a request got past the edge in', () => {
     })
 })
 
+// The person's own profile tab that fails while the other works (own-pages.ts)
+describe('one request alone (once)', () => {
+    const tab = 'https://www.reddit.com/user/alice/comments/'
+    it('goes in the mode a read starts in, or in the other, and has no retry', async () => {
+        vi.stubGlobal('fetch', vi.fn(refusing()))
+        for (const once of ['usual', 'other']) {
+            expect(await fetchLoggedIn(tab, { modes: UNCACHED_MODES, once })).toMatchObject({
+                blockPage: true,
+                retried: false,
+            })
+        }
+        expect(modesSent()).toEqual(['no-store', 'no-cache'])
+    })
+
+    it('has the reads after it start in the other mode where that got through', async () => {
+        vi.stubGlobal('fetch', vi.fn(refusing('no-store')))
+        await fetchLoggedIn(tab, { modes: UNCACHED_MODES, once: 'other' })
+        await fetchLoggedIn(tab, { modes: UNCACHED_MODES })
+        expect(modesSent()).toEqual(['no-cache', 'no-cache'])
+    })
+})
+
 describe('both modes refused', () => {
     it("skips the retry of that kind of request for a while, and not another kind's", async () => {
         const me = 'https://www.reddit.com/api/me.json'

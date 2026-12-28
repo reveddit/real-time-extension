@@ -37,6 +37,7 @@ import {
     setWarningBadge,
 } from '../../src/src/storage.ts'
 import {
+    recordOwnItemPagesOutcome,
     recordOwnTabOutcome,
     recordViewerOutcome,
     recordViewerPaginationOutcome,
@@ -654,12 +655,14 @@ describe('updateBadgeUnseenCount', () => {
 
         // The backup's warnings (PLAN-IF-JSON-CLOSES-2026-12.md) stand like
         // any other, raised by their own counts at the fifth failure in a row:
-        // one of the person's own profile tabs, the second account's older
-        // pages, the second account itself, and its reads of what's missing
+        // one of the person's own profile tabs, their items' own pages, the
+        // second account's older pages, the second account itself, and its reads
+        // of what's missing
         const SECOND = { name: 'Second', token: 'ab'.repeat(16), cookies: [], connectedAt: 1 }
         it.each([
             ['own_comments_tab_failing', () => recordOwnTabOutcome('comments', false, 'block page')],
             ['own_posts_tab_failing', () => recordOwnTabOutcome('submitted', false, 'block page')],
+            ['own_item_pages_failing', () => recordOwnItemPagesOutcome(false, 'block page')],
             ['viewer_pagination_unavailable', () => recordViewerPaginationOutcome(SECOND, true)],
             ['viewer_unavailable', () => recordViewerOutcome(false, 'refused')],
             ['viewer_verify_unavailable', () => recordViewerThreadOutcome(SECOND, 1, 0, 1)],

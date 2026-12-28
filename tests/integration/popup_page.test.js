@@ -341,6 +341,19 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
         await vi.waitFor(async () => expect((await warningIn(asViewer)).text).toContain(`new ${what} aren't`))
     })
 
+    // Or it refuses the pages of single ones alone, which older ones' removals
+    // wait for (the owner, 12-28): new ones are checked as before
+    it('own_item_pages_failing: says older removals may be told late, plainly, and offers nothing', async () => {
+        const document = await warning('own_item_pages_failing', { tabs: [WWW_TAB] })
+        await vi.waitFor(async () =>
+            expect((await warningIn(document)).text).toBe(
+                "⚠ Reddit isn't showing the extension some of your older posts and comments right now, so if one is " +
+                    'removed, you may be told late. The rest is still checked. If it keeps up, use “report a problem” below.',
+            ),
+        )
+        expect((await warningIn(document)).buttons).toEqual([])
+    })
+
     // Reddit signed in to the second account itself has that account's items
     // checked logged out, so connecting a second account would lead nowhere
     it.each([
@@ -1040,6 +1053,7 @@ describe('a warning about checks', () => {
     it.each([
         'own_comments_tab_failing',
         'own_posts_tab_failing',
+        'own_item_pages_failing',
         'viewer_pagination_unavailable',
         'viewer_unavailable',
         'viewer_verify_unavailable',
@@ -1478,6 +1492,12 @@ describe('the line while your posts and comments are checked through your profil
             await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.'))
         },
     )
+
+    it("says how often new ones are picked up while only older ones' own pages fail", async () => {
+        const { document } = await open({}, { ...ON_PAGES, error_status: 'own_item_pages_failing' })
+        await vi.waitFor(async () => expect((await warningIn(document)).text).toContain('The rest is still checked.'))
+        expect(line(document).textContent).toBe(`${LINE} New ones are picked up about every 5 minutes. ⓘ`)
+    })
 
     it('shows no line while the list comes as before, and follows a switch while open', async () => {
         const { document, storageChanged } = await openPopup({

@@ -524,14 +524,16 @@ describe('a warning about checks', () => {
     // While Reddit refuses its usual answers (PLAN-IF-JSON-CLOSES-2026-12.md):
     // the backup's warnings point to the icon like any other, and its quiet
     // line about the profile pages, which isn't a warning, doesn't
-    it.each(['own_comments_tab_failing', 'own_posts_tab_failing', 'viewer_pagination_unavailable'])(
-        '%s points to the icon, as every warning does',
-        async error_status => {
-            const { document } = await openWith({ last_logged_in_user: 'alice', error_status })
-            await vi.waitFor(() => expect(heading(document)).toBe('Monitoring u/alice'))
-            expect(document.body.textContent).toContain(WARNING_LINE)
-        },
-    )
+    it.each([
+        'own_comments_tab_failing',
+        'own_posts_tab_failing',
+        'own_item_pages_failing',
+        'viewer_pagination_unavailable',
+    ])('%s points to the icon, as every warning does', async error_status => {
+        const { document } = await openWith({ last_logged_in_user: 'alice', error_status })
+        await vi.waitFor(() => expect(heading(document)).toBe('Monitoring u/alice'))
+        expect(document.body.textContent).toContain(WARNING_LINE)
+    })
 
     it('checks through the profile pages, with no warning, say nothing of the icon, and monitoring is active', async () => {
         const { document } = await openWith({ last_logged_in_user: 'alice', own_list_on_pages: { since: 1 } })
