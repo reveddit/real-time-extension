@@ -302,6 +302,10 @@ browser.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && (WATCHED_KEY in changes || ARCHIVE_SETTINGS_KEY in changes)) {
         syncWatchAlarm().catch(() => {})
     }
+    // The time between checks, changed here or on another computer
+    if (area === 'sync' && 'options' in changes && !chrome.extension.inIncognitoContext) {
+        restoreCheckAlarm().catch(() => {})
+    }
     // Whether the icon warns that nobody is signed in goes by that switch too (storage.ts marksIcon)
     if (area === 'local' && ARCHIVE_SETTINGS_KEY in changes) updateBadgeUnseenCount()
     const changed = (key: string) =>

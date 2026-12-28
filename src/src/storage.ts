@@ -849,14 +849,17 @@ export const getOptions = (callback: (options: Record<string, any>) => any) => {
         })
 }
 
+// The minutes between checks the user chose on the options page, if they're stored
+const chosenInterval = (options: Record<string, any> | undefined): number | undefined => {
+    const interval = Number(options?.interval)
+    return Number.isInteger(interval) && interval > 0 ? interval : undefined
+}
+
 // The monitoring alarm at the interval the user chose on the options page,
 // never the compiled default, so that making it again never undoes a raised
 // interval
 export const setAlarmFromOptions = (): Promise<void> =>
-    getOptions(options => {
-        const interval = Number(options?.interval)
-        setAlarm(Number.isInteger(interval) && interval > 0 ? interval : INTERVAL_DEFAULT)
-    })
+    getOptions(options => setAlarm(chosenInterval(options) ?? INTERVAL_DEFAULT))
 
 // Chrome clears an extension's alarms when it updates it, a reload of a loaded
 // build included, and only the install and the options page make the
@@ -864,10 +867,16 @@ export const setAlarmFromOptions = (): Promise<void> =>
 // needs the worker awake for 65 s: none ran for 16 minutes after Chrome updated
 // the store copy to 0.0.5.28 (2026-10-26), nor in the minutes after a loaded
 // build was reloaded (2026-12-14). So each start of the background makes a
-// missing alarm again. One already set keeps its time.
+// missing alarm again, and one at another interval than the chosen one, which
+// another computer may have changed: the browser syncs the number, not the
+// alarm. One already right keeps its time, as does any while no number is read.
 export const restoreCheckAlarm = async (): Promise<void> => {
-    const alarm = await new Promise(resolve => chrome.alarms.get(ALARM_NAME, resolve))
-    if (!alarm) await setAlarmFromOptions()
+    const alarm: any = await new Promise(resolve => chrome.alarms.get(ALARM_NAME, resolve))
+    if (!alarm) return setAlarmFromOptions()
+    await getOptions(options => {
+        const interval = chosenInterval(options)
+        if (interval && interval !== alarm.periodInMinutes) setAlarm(interval)
+    })
 }
 
 // The options under their stored names, the ones the defaults leave unset too
