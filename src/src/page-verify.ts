@@ -347,6 +347,7 @@ export interface PageVisit {
     gate?: string
     moderated?: true
 }
+const CLOSED_GATE = "a closed community's page"
 
 // An item's own logged-out page, classified: for feed-absent items of either
 // kind, and for young feed-present posts (verifyFeedPresentPosts). scaffoldAbsence
@@ -403,7 +404,7 @@ export const fetchAndClassifyItemPage = async (
     // page, as the fetcher gives back only the last where none decides.
     const readable = (html: string) => {
         if (id.startsWith('t1_') && isOver18Page(html, meta.link_id || '')) visit.gate = 'the over-18 page'
-        else if (isClosedCommunityPage(html)) visit.gate = "a closed community's page"
+        else if (isClosedCommunityPage(html)) visit.gate = CLOSED_GATE
         return (
             (id.startsWith('t3_') ? classifyPostPage(html, id).status : classifyCommentPage(html, id, 'removed')) !==
             'unknown'
@@ -439,6 +440,9 @@ export const fetchAndClassifyItemPage = async (
                     String(err?.message || err),
                 )
             }
+            // A community keeps its reader out of all its pages alike, so the
+            // full one isn't asked for. The over-18 page may let a reader in there.
+            if (visit.gate === CLOSED_GATE) return 'unknown'
         }
     }
     let html = await fetchHtml(url, readable)

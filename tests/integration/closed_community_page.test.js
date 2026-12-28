@@ -33,7 +33,7 @@ import {
 } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 import { commentEl, commentsPage, FRONT_PAGE } from '../mocks/public-profile.js'
-import { json, res } from '../mocks/responses.js'
+import { blockPage, json, res } from '../mocks/responses.js'
 import { postElement } from '../reddit-markup.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { ownListKey } from '../../src/src/own-pages'
@@ -296,19 +296,27 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
     })
 })
 
+// The shorter page is read before the full one. Its notice says what the full
+// one would, so that's not asked for, and Reddit refusing it is no failed read.
 it.each(VIEWS)(
-    "a comment's own page read by %s, the notice on the shorter page read before it alone: live, and read again as a live one's is",
+    "a comment's own page read by %s, the notice on the shorter page: the full page isn't asked for, and none is a failed read",
     async (_, view) => {
         const kind = KINDS[1][1]
-        await begin(kind, { viewer: view.viewer, own: () => 'live' })
-        answering((what, url) =>
-            what === view.reads && url.includes('/svc/') ? res(200, closedCommunityPage('closed')) : undefined,
-        )
-        const { warned, counted } = await run(view, 20)
+        await begin(kind, { viewer: view.viewer, own: () => 'closed' })
+        const full = []
+        answering((what, url) => {
+            if (what !== view.reads) return undefined
+            if (url.includes('/svc/')) return res(200, closedCommunityPage('closed'))
+            full.push(url)
+            return blockPage()
+        })
+        const { reads, warned, counted } = await run(view, 200)
+        expect(full).toEqual([])
+        expect(reads).toEqual([0])
         expect([warned, counted]).toEqual([[], []])
-        expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'live' })
-        expect(local()[view.verdicts][kind.id]).not.toHaveProperty('h')
+        expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'unknown', h: 2 })
     },
+    30000,
 )
 
 // Signed out a page is asked for in several ways, until one gives a page that

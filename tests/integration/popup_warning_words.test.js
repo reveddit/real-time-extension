@@ -111,12 +111,14 @@ describe("the popup's warnings", () => {
         )
     })
 
-    // Moderators' removals can empty a profile that anyone can still open
-    it('for a profile with nothing on it says only that', () => {
+    // Moderators' removals can empty a profile that anyone can still open, and
+    // so can its subreddits being private
+    it('for a profile with nothing on it says only that, and each reason it can have', () => {
         const words = shown('profile_publicly_empty', {}).replace(/\s+/g, ' ').trim()
         expect(words).toBe(
-            '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. ' +
-                'You can appeal at reddit.com/appeals.',
+            '⚠ Your profile appears empty to logged-out users. That can mean a shadowban, or that everything on it ' +
+                'was removed or is in private subreddits. Removal alerts are paused. You can appeal a shadowban at ' +
+                'reddit.com/appeals.',
         )
     })
 
