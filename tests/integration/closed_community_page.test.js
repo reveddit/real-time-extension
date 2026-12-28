@@ -423,6 +423,24 @@ describe.each(VIEWS)("a comment's own page read by %s, the notice on the shorter
         expect(told()).toEqual([])
     }, 30000)
 
+    // Until 0.0.6.9's review this was a failed read each half hour, under a
+    // warning that never ended
+    it("and the full one Reddit's puzzle, whose solution is refused: the same", async () => {
+        await beginWith(() => res(200, CHALLENGE))
+        const { reads, warned, counted } = await run(view, 385)
+        expect(since(reads, 20)).toEqual([20, 380])
+        expect([warned, counted]).toEqual([[], []])
+        expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'unknown', h: 2 })
+    }, 30000)
+
+    it('and on the full one: that is asked for one way only', async () => {
+        const full = vi.fn(() => res(200, closedCommunityPage('closed')))
+        await beginWith(full)
+        const { reads } = await run(view, 300)
+        expect(since(reads, 20)).toEqual([20])
+        expect(full).toHaveBeenCalledTimes(1)
+    }, 30000)
+
     it('and the full one its thread without it: its removal is told', async () => {
         await beginWith(() => undefined)
         await run(view, 45)

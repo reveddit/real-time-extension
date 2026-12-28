@@ -484,21 +484,22 @@ export const fetchAndClassifyItemPage = async (
             }
         }
     }
-    let html: string
-    try {
-        html = await fetchHtml(url, readable)
-    } catch (err) {
-        // The full page refused, the notice on the shorter one is the answer: a
-        // community that keeps its reader out. Not at a 429, which ends the check.
-        if (visit.gate !== CLOSED_GATE || failedStatus(err) === 429) throw err
-        return 'unknown'
-    }
+    // Where the shorter page was one Reddit puts in the item's place, that's the
+    // answer if the full one is refused, or its puzzle's solution is, but for a
+    // 429, which ends the check. A community's notice on both needs no other route.
+    const noticed = visit.gate === CLOSED_GATE
+    const readFull = (address: string): Promise<string> =>
+        fetchHtml(address, page => readable(page) || (noticed && isClosedCommunityPage(page))).catch(err => {
+            if (!visit.gate || failedStatus(err) === 429) throw err
+            return ''
+        })
+    let html = await readFull(url)
     let verdict = classify(html)
     if (verdict === 'unknown') {
         const firstPage = describePageForDiag(html)
         const solutionUrl = solveChallenge(html, url)
         if (solutionUrl) {
-            html = await fetchHtml(solutionUrl, readable)
+            html = await readFull(solutionUrl)
             verdict = classify(html)
             if (verdict === 'unknown') {
                 dlog(
