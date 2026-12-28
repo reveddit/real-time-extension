@@ -35,7 +35,7 @@ https://www.reveddit.com/about/donate
 VERSION HISTORY:
 
 2026/12/27 - 0.0.6.8
-- tells you of removals sooner when Reddit has been refusing the extension's checks
+- tells you when the comment you replied to was removed
 
 2026/12/27 - 0.0.6.7
 - History's links to reveddit.com work again; your page there clears removals from the icon's count
