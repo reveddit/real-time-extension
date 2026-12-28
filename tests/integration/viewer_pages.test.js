@@ -1525,6 +1525,24 @@ describe("review 5's findings on the second account's pages", () => {
             expect(await lookAt(11)).toEqual([1, 1, 'removed'])
             for (const m of [12, 13]) expect(await lookAt(m, { confirming: true })).toEqual([0, 1, 'removed'])
         })
+
+        // A check reads 10 pages at most, and the older ones are read every 10 minutes
+        it('fifteen of them removed at once, further down: each is known by the next check', async () => {
+            const OLDER = Array.from({ length: 15 }, (_, i) => `t1_m${i.toString(36)}a`)
+            const created = T0 - 30 * 60 * MIN
+            const verdict = () => (from(11) ? 'MOD_REMOVED' : '')
+            reddit['page:comments'] = () => page(tabPage([card('t1_new')], { after: 't1_new' }))
+            reddit['page:batch'] = () => batch(OLDER.map(id => moderated(id, verdict(), { created })).reverse())
+            reddit['page:item'] = url => modPage(OLDER.find(id => isOf(url, id)) || 't1_new', verdict())
+            const more = Object.fromEntries(OLDER.map(id => [id, { created_utc: Math.floor(created / 1000) }]))
+            const removedAt = async m => {
+                at(T0 + m * MIN)
+                const { results } = await lookup(['t1_new', ...OLDER], more)
+                return results.filter(r => r.data.body === '[removed]').length
+            }
+            for (let m = 1; m < 11; m++) expect(await removedAt(m)).toBe(0)
+            expect([await removedAt(11), await removedAt(12)]).toEqual([10, 15])
+        })
     })
 
     describe('loads saying nothing of a comment no view has listed, beside reads refused (N2)', () => {

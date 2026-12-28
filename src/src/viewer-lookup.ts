@@ -519,7 +519,7 @@ const readViewerThreads = async (
         const last = cache[id]?.by && cache[id].by !== me ? undefined : cache[id]
         const blanks = last?.q || 0
         const gate = v === 'unknown' && !!visit?.gate
-        const m = v === 'unknown' && !stop && !gate && !!visit?.moderated
+        const m = v === 'unknown' && !gate && !!visit?.moderated
         // A listed comment's blank load is a failed read: it leaves the count
         const quiet = v === 'unknown' && !!blank && !m && unlisted(id)
         const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
@@ -1067,7 +1067,10 @@ const readPageListings = async (
                     ),
                     ...TABS.flatMap(tab => [...(bandOf(tab)?.walk.items || [])]),
                 ]
-                const moderated = cards.filter(([, card]) => card.moderated).map(([name]) => name)
+                const namesOf = (mark: 'moderated' | 'marked') =>
+                    cards.filter(([, card]) => card[mark]).map(([name]) => name)
+                const moderated = namesOf('moderated')
+                const marked = namesOf('marked')
                 s.older = {
                     user,
                     t: now,
@@ -1075,6 +1078,7 @@ const readPageListings = async (
                     coverage: { t1: comments.floor, t3: posts.floor },
                     ...(Object.keys(reach).length && { bands: reach }),
                     ...(moderated.length && { moderated }),
+                    ...(marked.length && { marked }),
                 }
             }
             // The popup's line: items asked about below the first three pages

@@ -133,7 +133,8 @@ export const isCovered = (id: string, coverage: { t1: number; t3: number }): boo
 // the person's choice), the values of the ids it covered, from where it got
 // down to up to where it began, the ids being only its own. moderated: those in
 // a community the second account moderates, whose cards don't say that others
-// see them (parse_html/profile-cards.ts).
+// see them (parse_html/profile-cards.ts), and marked: of those, the ones marked
+// removed.
 export type Bands = { t1?: [number, number]; t3?: [number, number] }
 export interface OlderRead {
     t: number
@@ -141,6 +142,7 @@ export interface OlderRead {
     coverage: { t1: number; t3: number }
     bands?: Bands
     moderated?: string[]
+    marked?: string[]
 }
 
 // Whether a read further down a tab covers an item (OlderRead's bands)
@@ -195,7 +197,12 @@ export const withOlderPages = <P extends Listed>(profile: P, older: OlderRead, a
         }
         for (const id of kept) {
             if (fullnameValue(id) >= floor) continue
-            items.set(id, { name: id, author, ...(older.moderated?.includes(id) && { moderated: true }) })
+            items.set(id, {
+                name: id,
+                author,
+                ...(older.moderated?.includes(id) && { moderated: true }),
+                ...(older.marked?.includes(id) && { marked: true }),
+            })
             keptOnly.add(id)
         }
     }
