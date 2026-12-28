@@ -611,7 +611,8 @@ describe('a second account connecting or going', () => {
             const found = results.find(r => r.data.name === C)?.data
             return [made.filter(kind => kind === 'page:item').length, found?.body]
         }
-        expect(await read(1)).toEqual([1, undefined])
+        // Its shorter page, then the full one
+        expect(await read(1)).toEqual([2, undefined])
         expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', h: 2, by: VIEWER })
         expect(await read(2)).toEqual([0, undefined])
         // Reads as it with its own marker, which this fake Reddit knows by TOKEN

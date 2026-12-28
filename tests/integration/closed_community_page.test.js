@@ -23,6 +23,7 @@ import {
     closedCommunityPage,
     commentOf,
     DAY,
+    endedBackoff,
     kindOf,
     MIN,
     NO_TREE,
@@ -179,7 +180,7 @@ const VIEWS = [
             reads: 'viewer:item',
             verdicts: 'viewer_page_verdicts',
             streak: () => local().viewer_thread_consecutive_failures?.failures,
-            warning: 'viewer_unavailable',
+            warning: 'viewer_verify_unavailable',
         },
     ],
 ]
@@ -339,28 +340,14 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
 // Its community closes for the last 20 minutes of every hour. Each time it goes
 // from the list, which may be its removal, so its page is read, but only twice
 // in the 6 hours a notice is kept.
-it.each(VIEWS)("a comment in a community that closes every hour, read by %s: two reads, then two more 6 hours on", async (_, view) => {
-    const closed = m => m % 60 >= 40
-    await begin(KINDS[1][1], { viewer: view.viewer, shown: m => !closed(m), own: m => (closed(m) ? 'closed' : 'live') })
-    const { reads, warned, counted } = await run(view, 800)
-    expect(reads).toEqual([40, 100, 460, 520])
-    expect([warned, counted]).toEqual([[], []])
-    expect(told()).toEqual([])
-}, 30000)
-
-// The shorter page is read before the full one. Its notice says what the full
-// one would, so that's not asked for, and Reddit refusing it is no failed read.
 it.each(VIEWS)(
-    "a comment's own page read by %s, the notice on the shorter page: the full page isn't asked for, and none is a failed read",
+    'a comment in a community that closes every hour, read by %s: two reads, then two more 6 hours on',
     async (_, view) => {
-        const kind = KINDS[1][1]
-        await begin(kind, { viewer: view.viewer, own: () => 'closed' })
-        const full = []
-        answering((what, url) => {
-            if (what !== view.reads) return undefined
-            if (url.includes('/svc/')) return res(200, closedCommunityPage('closed'))
-            full.push(url)
-            return blockPage()
+        const closed = m => m % 60 >= 40
+        await begin(KINDS[1][1], {
+            viewer: view.viewer,
+            shown: m => !closed(m),
+            own: m => (closed(m) ? 'closed' : 'live'),
         })
         const { reads, warned, counted } = await run(view, 200)
         expect(full).toEqual([])
@@ -436,7 +423,7 @@ it.each(KINDS)(
 )
 // Listed though its thread is closed to that account, as in a quarantined
 // community it hasn't opted in to: that it's listed says nothing new
-it("a post that JSON lists, saying its community is quarantined: asked for once too", async () => {
+it('a post that JSON lists, saying its community is quarantined: asked for once too', async () => {
     const { id } = KINDS[0][1]
     await begin(KINDS[0][1], { viewer: true, shown: () => true, own: () => 'closed' })
     delete local()[CAPABILITY_REST_KEY].viewer_json

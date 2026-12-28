@@ -31,6 +31,7 @@ import {
     recordAbsentVerifyOutcome,
 } from './lookup-status'
 import {
+    failedStatus,
     noteRateLimited,
     isRateLimitedNow,
     RECENT_RATE_LIMIT_WINDOW_MS,
@@ -445,12 +446,17 @@ export const fetchAndClassifyItemPage = async (
                     String(err?.message || err),
                 )
             }
-            // A community keeps its reader out of all its pages alike, so the
-            // full one isn't asked for. The over-18 page may let a reader in there.
-            if (visit.gate === CLOSED_GATE) return 'unknown'
         }
     }
-    let html = await fetchHtml(url, readable)
+    let html: string
+    try {
+        html = await fetchHtml(url, readable)
+    } catch (err) {
+        // The full page refused, the notice on the shorter one is the answer: a
+        // community that keeps its reader out. Not at a 429, which ends the check.
+        if (visit.gate !== CLOSED_GATE || failedStatus(err) === 429) throw err
+        return 'unknown'
+    }
     let verdict = classify(html)
     if (verdict === 'unknown') {
         const firstPage = describePageForDiag(html)
