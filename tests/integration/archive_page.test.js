@@ -3349,4 +3349,24 @@ describe('the offer of the archive on a thread while it’s off', () => {
         await startArchive(true)
         expect(offer()).toBeNull()
     })
+
+    // Old Reddit's pages can be put away for Back, as they were
+    it('asks no more on a page Back brings out again, once closed or turned on elsewhere', async () => {
+        const shows = async persisted => {
+            window.dispatchEvent(Object.assign(new window.Event('pageshow'), { persisted }))
+            await settle()
+        }
+        for (const state of [{ ok: false, error: 'off' }, { ok: true, on: true }]) {
+            _resetArchivePage()
+            answers['archive-state'] = { ok: false, error: 'off', invite: true }
+            await open(THREAD, oldThread([oldComment('t1_a')]), { newReddit: false })
+            await shows(true)
+            expect(document.querySelectorAll('.rev-archive-invite')).toHaveLength(1)
+            answers['archive-state'] = state
+            await shows(false)
+            expect(offer()).toBeTruthy()
+            await shows(true)
+            expect(offer()).toBeNull()
+        }
+    })
 })

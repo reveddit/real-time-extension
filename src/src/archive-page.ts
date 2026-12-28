@@ -746,6 +746,11 @@ let listening = false
 function listen(isNewReddit: boolean) {
     if (listening) return
     listening = true
+    // A page the browser put away for Back hears nothing meanwhile, so an offer it
+    // shows may have been answered on the next page
+    window.addEventListener('pageshow', event => {
+        if (event.persisted && invite) startArchive(isNewReddit)
+    })
     // No storage listener here: the background tells Reddit tabs
     browser.runtime.onMessage.addListener((request: any) => {
         // Copies dropped, in this tab or another: no page goes on showing one
