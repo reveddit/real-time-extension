@@ -7,7 +7,7 @@ Moderators can remove your Reddit comments without telling you. They still look 
 - It also tells you when only you can see your account.
 
 ★ SEE OTHER PEOPLE'S REMOVED COMMENTS (optional)
-- Turn on private copies, and it saves the posts and comments you read, only in your browser.
+- Turn on private copies, and it saves the posts and comments you read, only in your browser. No login needed.
 - If moderators or Reddit remove one later, you still see it in its thread, with who wrote it.
 - One list has all of them, newest first or by subreddit.
 - You can also watch people you choose, and be told when their posts or comments are removed.
