@@ -1326,8 +1326,9 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const read = [...walk.items.values()].filter(card => !card.stickied)
         const oldest = Math.min(...read.map(card => card.created_utc))
         const kept = placesOf(tabs[tab]).filter(place => place !== from)
-        // One read in place of a first page may start below others, and leaves those
-        const top = from?.instead ? from.below : Infinity
+        // How far up it read. A batch may start below others: one in place of a
+        // first page, or after a pinned post, once that's back among its neighbors
+        const top = from ? Math.max(from.below, ...read.map(({ name }) => fullnameValue(name))) : Infinity
         const passed = [from, ...kept].filter(
             place => place && place.below > walk.floor && place.below <= top,
         ) as MoreFrom[]
@@ -1346,9 +1347,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const on = !done &&
             walk.next &&
             reader && { url: walk.next, reader, below, oldest, ...(instead && { instead: true as const }) }
-        const next = kept.filter(
-            place => (place.oldest ?? Infinity) > cutoff && !((done || on) && passed.includes(place)),
-        )
+        const next = kept.flatMap(place => {
+            if ((place.oldest ?? Infinity) <= cutoff) return []
+            if (!(done || on) || place.below <= walk.floor) return place
+            if (place.below <= top) return []
+            // Above where it began, so still to be read
+            return from!.instead ? place : { ...place, instead: true as const }
+        })
         if (on && !next.some(({ url }) => url === on.url)) next.unshift(on)
         tabs[tab] = withPlaces(tabs[tab], next)
     }

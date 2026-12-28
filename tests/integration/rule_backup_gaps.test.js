@@ -280,6 +280,17 @@ describe('signing in to another account with gaps open, and back', () => {
         },
     )
 
+    it.each(['comments', 'posts'])('%s: nor does the newest wait for an older one’s', async kind => {
+        await openGaps(kind, 2, 'default settings')
+        await away(kind)
+        let failed = 0
+        answering(read => (read === 'own:batch' && !failed++ ? res(503, '') : undefined))
+        // It fails at the second check, and is read again 10 minutes on
+        await run(12)
+        const last = theirs[kind].slice(0, SIZE[kind]).map(item => item.id)
+        expect(listed()).toEqual(expect.arrayContaining(last))
+    })
+
     // Each batch is read in place of a first page, every other time. With five
     // new ones between two of those, the next first page may show none it knows.
     it.each([
@@ -369,11 +380,11 @@ describe('signing in to another account with gaps open, and back', () => {
 // says nothing of the ones after them. The max review of 0.0.6.4 found every
 // newer post taken off the list then, and none found again.
 describe('three or four posts pinned to the profile', () => {
-    // Twelve known posts, the newest, the oldest and ones between them pinned
-    const pinSome = async (pins, every, viewer = false) => {
+    // Twelve known posts, the newest, the oldest and ones between them pinned,
+    // or those told
+    const pinSome = async (pins, every, viewer = false, pinned = [0, 5, 11, 8].slice(0, pins)) => {
         interval = every
         check = 0
-        const pinned = [0, 5, 11, 8].slice(0, pins)
         const known = T0 => Array.from({ length: 12 }, (_, i) => postOf(`t3_b${20 - i}`, T0 - (i + 1) * 5 * HOUR))
         setUpTabs({
             interval,
@@ -434,6 +445,61 @@ describe('three or four posts pinned to the profile', () => {
             expect(await ownReads(3)).toBeLessThanOrEqual(none)
         },
     )
+
+    // Posts that come at once, more than two batches hold. What the first batch
+    // leaves, the gap below it, fails once.
+    const openGap = () => {
+        const at = Date.now()
+        const many = Array.from({ length: 60 }, (_, i) => postOf(`t3_e${160 - i}`, at - i * 100, { posted: at }))
+        theirs.posts.unshift(...many)
+        let older = 0
+        const reads = []
+        answering(read => {
+            if (read.startsWith('own:')) reads.push(read)
+            return read === 'own:batch' && ++older === 2 ? res(503, '') : undefined
+        })
+        return reads
+    }
+
+    // Unpinned, the last of them is back among its neighbors, and so is where the
+    // batch after it starts. The max review of 0.0.6.4 found the gap above it
+    // taken for read.
+    it.each([
+        [1, 14],
+        [5, 2],
+        [15, 3],
+        [60, 6],
+    ])(
+        'checks %i minutes apart: one unpinned %i checks after many new ones costs none of them, nor any more reads with their login',
+        async (every, checks) => {
+            const ownReads = async dropped => {
+                await pinSome(3, every, false, [0, 2, 5])
+                await run(8)
+                const reads = openGap()
+                await run(checks)
+                theirs.posts.find(({ id }) => id === 't3_b15').pinned = false
+                if (dropped) delete tabOf('posts').resume
+                await run(60)
+                return reads.length
+            }
+            const dropped = await ownReads(true)
+            expect(listed().sort()).not.toEqual(newest().sort())
+            tearDown()
+            expect(await ownReads(false)).toBeLessThanOrEqual(dropped)
+            expect(listed().sort()).toEqual(newest().sort())
+        },
+    )
+
+    // Newer ones deleted, the batch after them reads past where the gap starts
+    it('a gap it has read into goes on from there', async () => {
+        await pinSome(3, 1)
+        await run(8)
+        openGap()
+        await run(14)
+        theirs.posts.splice(0, 10)
+        await run(10)
+        expect(listed().sort()).toEqual(newest().sort())
+    })
 
     it('one posted while signed in to another account joins the list as soon as they’re back', async () => {
         await pinSome(3, 1)
