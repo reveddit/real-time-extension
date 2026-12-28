@@ -458,6 +458,7 @@ const readViewerThreads = async (
     })
     let read = 0
     let resolved = 0
+    let listedResolved = 0
     let note = ''
     // What each read said, for the log
     const said: ViewerVerdict[] = []
@@ -508,6 +509,7 @@ const readViewerThreads = async (
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
+            if (listed.has(id)) listedResolved++
         }
         if (v === 'live') shown.add(id)
         if (stop) {
@@ -534,11 +536,15 @@ const readViewerThreads = async (
             (['live', 'removed', 'unknown'] as const).map(v => `${said.filter(s => s === v).length} ${v}`).join(', ') +
             `)${note}`,
     )
+    const pending = ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id))
+    // A listed post's page that answers says nothing of a missing item's: it
+    // isn't counted while one waits, and never is in the logged-out view
+    const aside = pending.some(id => !listed.has(id)) ? listedResolved : 0
     return {
         verdicts,
-        read: read - blankIds.size,
-        resolved,
-        pending: ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id)).length,
+        read: read - blankIds.size - aside,
+        resolved: resolved - aside,
+        pending: pending.length,
         shown,
     }
 }

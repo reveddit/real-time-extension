@@ -4,13 +4,15 @@
 // second account's "isn't answering"), whatever its own page shows: its thread
 // without it, Reddit's front page in its place (issue #14), or a page with no
 // comment tree at all (the owner's rule). The warning then stays until that
-// page answers, and what it says is told as it is. Posts are held to the same.
-// Review 5's N1 found round 5 left such a comment quiet: two loads of a page
-// that said nothing gated it for 6 hours, and nothing said so. Checked on whole
-// checks of the backup (own-pages.ts), where every comment read from the
-// person's pages is of unknown class, with the logged-out view and with a
-// second account on its pages, at default settings, with "pick up new ones at
-// every check" on, and at checks 15 minutes apart, for one item and for four.
+// page answers, and what it says is told as it is. Posts are held to the same,
+// and one that's up, whose own page answers, hides none of it: the second
+// account's count of silent pages once ended with each. Review 5's N1 found
+// round 5 left such a comment quiet: two loads of a page that said nothing
+// gated it for 6 hours, and nothing said so. Checked on whole checks of the
+// backup (own-pages.ts), where every comment read from the person's pages is of
+// unknown class, with the logged-out view and with a second account on its
+// pages, at default settings, with "pick up new ones at every check" on, and at
+// checks 15 minutes apart, for one item and for four.
 //
 // Others could see it where a view listed it, and where only its own page
 // showed it: a person can hide a community on their profile, and no view lists
@@ -41,10 +43,13 @@ const WITHIN = 150
 // everyone, signed out and to the second account, until its removal, from then
 // missing, as a removal shows, or in no view's listing at all, hidden on the
 // profile; its own page shows it until then, and after it what the row says.
+// PUB stays up, and in some rows a post an hour old.
 const PUB = 't1_pub1'
+const UP = 't3_up1'
 const isPost = id => id.startsWith('t3_')
 const record = (created, p, s) => ({ t: 'words', o: 1, c: Math.floor(created / 1000), n: 0, r: 0, p, s })
-const removedAt = (removals, own) => T0 => [
+const removedAt = (removals, own, postUp) => T0 => [
+    ...(postUp ? [postOf(UP, T0 - 60 * MIN)] : []),
     ...removals.map(([id, at, hidden]) =>
         (isPost(id) ? postOf : commentOf)(id, T0 - 2 * 60 * MIN + at * MIN, {
             shown: t => !hidden && t < T0 + at * MIN,
@@ -84,7 +89,16 @@ const ROWS = [
         { removals: HIDDEN, own },
     ]),
     ['two comments, one hidden on the profile, a page with no comment tree', { removals: BOTH, own: () => 'notree' }],
+    ...Object.entries(PAGES)
+        .slice(0, 3)
+        .map(([page, own]) => [
+            `one comment, a post of theirs up beside it, ${page}`,
+            { removals: ONE, own, postUp: true },
+        ]),
     ...Object.entries(PAGES).map(([page, own]) => [`one post, ${page}`, { removals: asPosts(ONE), own }]),
+    ...Object.entries(PAGES)
+        .slice(0, 3)
+        .map(([page, own]) => [`four posts, ${page}`, { removals: asPosts(FOUR), own }]),
     [
         'two posts, one hidden on the profile, a page with no comment tree',
         { removals: asPosts(BOTH), own: () => 'notree' },
@@ -117,10 +131,10 @@ const isCounted = id => __getLocalStorage().items_u_alice[id].r > 0
 describe.each(CONTEXTS)('%s', (_, context) => {
     it.each(ROWS)(
         '%s: told, or the warning up, within 2 h 30 m of going missing, and from then on',
-        async (__, { removals, own }) => {
+        async (__, { removals, own, postUp }) => {
             // Past the rule's bound every page answers, its thread without it
             const until = Math.max(...removals.map(([, at]) => at)) + WITHIN + context.interval
-            const theirs = removedAt(removals, m => (m < until ? own(m) : 'removed'))
+            const theirs = removedAt(removals, m => (m < until ? own(m) : 'removed'), postUp)
             await setUpTabs({
                 ...context,
                 comments: T0 => theirs(T0).filter(item => !isPost(item.id)),
