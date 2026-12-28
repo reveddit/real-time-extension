@@ -48,15 +48,15 @@ const open = async (href = REVEDDIT, answer = async () => ({ ok: true, ids: [] }
     return { window, listeners, posted, sent, post }
 }
 
-const ASK = { action: 'local-copies', ids: ['t1_a', 't1_b'] }
+const ASK = { action: 'local-copies', ids: ['t1_a', 't3_b'] }
 
 describe("the content script's relay for the site's asks of the archive", () => {
     it('sends each ask on, and posts its answer back to the page’s own origin under its id', async () => {
         const answers = { 'local-copies': { ok: true, ids: ['t1_a'] }, 'local-copy': { ok: false, error: 'not_found' } }
         const page = await open(REVEDDIT, async message => answers[message.action])
         await page.post({ type: 'reveddit-copies-request', id: 1, message: ASK })
-        await page.post({ type: 'reveddit-copies-request', id: 2, message: { action: 'local-copy', id: 't1_b' } })
-        expect(page.sent).toEqual([ASK, { action: 'local-copy', id: 't1_b' }])
+        await page.post({ type: 'reveddit-copies-request', id: 2, message: { action: 'local-copy', id: 't3_b' } })
+        expect(page.sent).toEqual([ASK, { action: 'local-copy', id: 't3_b' }])
         expect(page.posted).toEqual([
             {
                 data: { type: 'reveddit-copies-response', id: 1, reply: { ok: true, ids: ['t1_a'] } },

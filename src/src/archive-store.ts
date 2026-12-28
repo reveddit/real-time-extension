@@ -1693,17 +1693,23 @@ export const knownRemovalsOf = (authors: string[]): Promise<{ comments: KeptComm
               }
           })
 
-// Of these comments, by id, the known removals that keep their words: all a
-// reveddit.com page may learn of or be shown (3b, archive-background.ts
-// siteCopiesMessage). Never an ordinary copy, a missing one not known removed
-// (the removals page's grey "Removed or deleted"), a bare record or a copy
-// kept with no words.
-export const removedCopiesOf = (ids: string[]): Promise<KeptComment[]> =>
-    inTransaction('readonly', async store =>
-        (
-            (await Promise.all([...new Set(ids)].map(id => request(store.get(id))))) as (KeptComment | undefined)[]
-        ).filter((kept): kept is KeptComment => !!kept?.removedAt && !kept.deletedAt && !!kept.html?.trim()),
-    )
+// Of these comments and posts, by id, the known removals that keep something
+// to show: all a reveddit.com page may learn of or be shown (3b,
+// archive-background.ts siteCopiesMessage). Never an ordinary copy, a missing
+// one not known removed (the removals page's grey "Removed or deleted"), a post
+// under Reddit's banner alone, a bare record or a comment kept with no words. A
+// post always keeps its title, which Reddit writes over whoever removed it
+// (common.ts isTitleStandIn).
+export const removedCopiesOf = (ids: string[]): Promise<(KeptComment | KeptPost)[]> =>
+    inTransaction('readonly', async (comments, _threads, _stretches, posts) => {
+        const kept: (KeptComment | KeptPost | undefined)[] = await Promise.all(
+            [...new Set(ids)].map(id => request((id.startsWith('t3_') ? posts : comments).get(id))),
+        )
+        return kept.filter(
+            (one): one is KeptComment | KeptPost =>
+                !!one?.removedAt && (!('post' in one) || (!one.deletedAt && !!one.html?.trim())),
+        )
+    })
 
 // Forgets copies outright, at their person's ask on the removals page: no bare
 // record stays, unlike an author's deletion (dropCopies), so no page draws a

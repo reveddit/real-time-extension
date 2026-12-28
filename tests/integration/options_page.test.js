@@ -522,7 +522,7 @@ describe('copies of what you read', () => {
     it('says reveddit.com pages can ask about copies, and that a watched removal is checked only for the days', async () => {
         const { text } = await open({ local: { personal_archive: { on: true } } })
         expect(text()).toContain(
-            'A reveddit.com page open in this browser can ask whether you have a copy of each removed comment it shows, and show that copy when you click its button.',
+            'A reveddit.com page open in this browser can ask whether you have a copy of each removed post or comment it shows, and show that copy when you click its button.',
         )
         expect(text()).toContain(
             "A watched person's removed post or comment is checked weekly, but only for the days chosen above, so one they delete after that may still show.",

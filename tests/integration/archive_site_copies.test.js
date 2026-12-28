@@ -1,11 +1,11 @@
 // What a www.reveddit.com page may ask of the personal archive (3b of
 // PLAN-0.0.6.2-2026-12.md, archive-background.ts siteCopiesMessage): which of
-// the removed comments it shows have a copy kept as a known removal, and one
-// such copy, at a person's click, each only of the thread, person or
+// the removed comments and posts it shows have a copy kept as a known removal,
+// and one such copy, at a person's click, each only of the thread, person or
 // community the page's address shows. The same answers in Chrome and Edge, through
 // externally_connectable, and through the content script's relay, which every
-// build runs. Only known removals with words, in ms, with only the fields the
-// site was promised; nothing before the switch is read; the answer of a page
+// build runs. Only known removals with something to show, in ms, with only the
+// fields the site was promised; nothing before the switch is read; the answer of a page
 // with nothing kept while keeping copies is off, and in Chrome's incognito
 // copy or tabs, or a Firefox private window or container; and a refusal to
 // another site or another extension.
@@ -20,7 +20,17 @@ import { loadBackground, loadedAhead } from '../mocks/background.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { MAX_SITE_IDS } from '../../src/src/archive-messages'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
-import { keepComments, showCopies, dropCopies, clearArchive, closeArchiveStore } from '../../src/src/archive-store'
+import {
+    keepComments,
+    showCopies,
+    dropCopies,
+    keepPosts,
+    showPost,
+    showRedditPost,
+    dropPost,
+    clearArchive,
+    closeArchiveStore,
+} from '../../src/src/archive-store'
 
 const DAY = 24 * 60 * 60 * 1000
 const NOW = Date.UTC(2026, 11, 11, 12)
@@ -115,8 +125,10 @@ describe('which removed comments have copies', () => {
             't1_mods',
             [],
             [...many, 't1_mods', 't1_mods'],
-            ['t1_mods', 't3_abc123'],
+            ['t1_mods', 't5_abc123'],
             ['t1_mods', 'T1_MODS'],
+            ['t3_'],
+            ['t3_abcdefghijklmn'],
             ['t1_Mods'],
             ['t1_'],
             ['t1_abcdefghijklmn'],
@@ -166,11 +178,141 @@ describe('one copy, at a click', () => {
         for (const id of NOT_REMOVALS) {
             expect(await send({ action: 'local-copy', id }), id).toEqual({ ok: false, error: 'not_found' })
         }
-        for (const id of [undefined, 't3_abc123', ['t1_mods'], 'T1_MODS', 't1_abcdefghijklmn']) {
+        for (const id of [undefined, 't5_abc123', ['t1_mods'], 'T1_MODS', 't1_abcdefghijklmn', 'T3_ABC123']) {
             expect(await send({ action: 'local-copy', id }), JSON.stringify(id)).toEqual({
                 ok: false,
                 error: 'bad_request',
             })
+        }
+    })
+})
+
+// Posts since 0.0.6.9, on the same terms. This thread's own can only be one, so
+// its community's page shows the rest.
+describe('of posts', () => {
+    const POST = 't3_abc123'
+    const COMMUNITY = 'https://www.reveddit.com/v/pics/'
+    const PATHS_AT = [
+        ['in Chrome', (message, url) => inChrome(message, { url, tab: { ...TAB, url }, frameId: 0 })],
+        ["through the content script's relay", (message, url) => throughRelay(message, { ...TAB, url })],
+    ]
+    const post = (id, changes = {}) => ({
+        id,
+        subreddit: 'pics',
+        author: 'someone',
+        created: NOW - 2 * DAY,
+        title: `Title of ${id}`,
+        html: '<p>Post words</p>',
+        score: 7,
+        seen: NOW - DAY,
+        ...changes,
+    })
+    const LINK = 'https://example.com/story'
+    // A moderator's removal with its text, and with only a title and a link;
+    // Reddit's own of a link post, and of one whose text went by the edit rule;
+    // an ordinary copy; one under Reddit's banner alone; and one its author
+    // deleted, whose copy went
+    beforeEach(async () => {
+        await keepPosts(
+            [
+                post(POST),
+                post('t3_link', { html: '', link: LINK }),
+                post('t3_redditlink', { html: '', link: LINK, score: undefined }),
+                post('t3_edited'),
+                post('t3_plain'),
+                post('t3_banner'),
+                post('t3_deleted'),
+            ],
+            'thread',
+        )
+        for (const id of [POST, 't3_link']) await showPost(id, true, NOW)
+        await showPost('t3_banner', false, NOW)
+        await showRedditPost('t3_redditlink', { edited: 0, title: true }, NOW, 'check')
+        await showRedditPost('t3_edited', { edited: NOW - 1000, title: true }, NOW, 'thread')
+        await dropPost('t3_deleted')
+    })
+    const NEVER = ['t3_plain', 't3_banner', 't3_deleted', 't3_nothing']
+
+    // Reddit writes over a removed post's title, whoever removed it, so its
+    // title and link alone are worth offering, and the site is told which it is
+    it.each(PATHS_AT)('lists the known removals, and which keep no text, %s', async (_, send) => {
+        const ids = ['t3_edited', ...NEVER, 't1_mods', POST, 't3_link', 't3_redditlink', POST]
+        expect(await send({ action: 'local-copies', ids }, COMMUNITY)).toEqual({
+            ok: true,
+            ids: ['t3_edited', 't1_mods', POST, 't3_link', 't3_redditlink'],
+            linkOnly: ['t3_link', 't3_redditlink'],
+            titleOnly: ['t3_edited'],
+        })
+        // A thread's page shows only its own
+        expect(await send({ action: 'local-copies', ids }, SITE)).toEqual({ ok: true, ids: ['t1_mods', POST] })
+        expect(await send({ action: 'local-copies', ids: NEVER }, COMMUNITY)).toEqual({ ok: true, ids: [] })
+        for (const id of NEVER) {
+            expect(await send({ action: 'local-copy', id }, COMMUNITY), id).toEqual({ ok: false, error: 'not_found' })
+        }
+    })
+
+    it.each(PATHS_AT)('gives one’s title, text and link, %s, and nothing of where it was read', async (_, send) => {
+        expect(await send({ action: 'local-copy', id: POST }, SITE)).toEqual({
+            ok: true,
+            copy: {
+                id: POST,
+                author: 'someone',
+                title: `Title of ${POST}`,
+                html: '<p>Post words</p>',
+                created: NOW - 2 * DAY,
+                score: 7,
+                readAt: NOW - DAY,
+                removedAt: NOW,
+            },
+        })
+        expect(await send({ action: 'local-copy', id: 't3_link' }, COMMUNITY)).toEqual({
+            ok: true,
+            copy: {
+                id: 't3_link',
+                author: 'someone',
+                title: 'Title of t3_link',
+                html: '',
+                link: LINK,
+                created: NOW - 2 * DAY,
+                score: 7,
+                readAt: NOW - DAY,
+                removedAt: NOW,
+            },
+        })
+        expect(await send({ action: 'local-copy', id: 't3_redditlink' }, COMMUNITY)).toEqual({
+            ok: true,
+            copy: {
+                id: 't3_redditlink',
+                author: 'someone',
+                title: 'Title of t3_redditlink',
+                html: '',
+                link: LINK,
+                created: NOW - 2 * DAY,
+                readAt: NOW - DAY,
+                removedAt: NOW,
+                byReddit: true,
+            },
+        })
+        // Its text is gone from the copy too, so only its title is handed over
+        expect(await send({ action: 'local-copy', id: 't3_edited' }, COMMUNITY)).toMatchObject({
+            ok: true,
+            copy: { title: 'Title of t3_edited', html: '', byReddit: true },
+        })
+    })
+
+    it.each(PATHS_AT)('goes by the address the page has at each ask, in any case, %s', async (_, send) => {
+        const at = path => send({ action: 'local-copies', ids: [POST] }, `https://www.reveddit.com${path}`)
+        for (const path of [
+            '/v/Pics/comments/ABC123/a_title/',
+            '/r/pics/comments/abc123/a_title/xyz/',
+            '/y/SOMEONE/',
+            '/user/someone/submitted/',
+            '/v/PICS/?sort=new',
+        ]) {
+            expect(await at(path), path).toEqual({ ok: true, ids: [POST] })
+        }
+        for (const path of ['/v/pics/comments/zzz999/a_title/', '/y/another/', '/v/funny/', '/v/pics+funny/', '/']) {
+            expect(await at(path), path).toEqual({ ok: true, ids: [] })
         }
     })
 })

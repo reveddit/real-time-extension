@@ -96,8 +96,8 @@ import { isRedditName, WATCH_NOTICE, WATCHED_KEY, SITE_ACTIONS, SITE_COPIES, SIT
 // The background context is the diagnostic log's single writer — see diaglog.ts.
 initDiagPersistence()
 
-// Pages that may use the bridge, and ask for the archive's copies of removed
-// comments: www.reveddit.com, where the site's other names redirect, and the
+// Pages that may use the bridge, and ask for the archive's copies of what was
+// removed: www.reveddit.com, where the site's other names redirect, and the
 // local website in dev and staging builds. A page on any other reveddit.com
 // name is an old deploy or someone else's, and the bridge fetches with the
 // user's login. Dev actions take the local website only.
@@ -516,8 +516,8 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         answerOwnWords(request.ids, { url, otherIdentity: isOtherIdentity(sender?.tab) }).then(sendResponse)
         return true
     } else if (SITE_ACTIONS.includes(request.action)) {
-        // reveddit.com's asks for the archive's copies of removed comments
-        // (archive-background.ts siteCopiesMessage), relayed by its content
+        // reveddit.com's asks for the archive's copies of removed comments and
+        // posts (archive-background.ts siteCopiesMessage), relayed by its content
         // script as the bridge's fetch is: only from a reveddit.com tab, and
         // only of what its address shows now
         const url = addressOf(sender)
@@ -697,8 +697,8 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
             break
         case SITE_COPIES:
         case SITE_COPY:
-            // And ask which removed comments have copies kept here, and for one
-            // at a click, of what the page's address shows now
+            // And ask which removed comments and posts have copies kept here, and
+            // for one at a click, of what the page's address shows now
             // (archive-background.ts siteCopiesMessage). That's the tab's:
             // sender.url stays the address the page loaded at, though the site
             // moves between its pages with pushState (measured in Chromium

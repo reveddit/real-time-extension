@@ -6,16 +6,18 @@
 // stored on any reveddit server, the extension only hands its local copy to a
 // page in this browser, and the site makes clear it's a local copy. So a page
 // may ask two things (SITE_ACTIONS), and only those touch the store, by id
-// alone (removedCopiesOf): which of the comments it names are known removals
-// with words, and one such copy, each only of the thread, person or community
-// the page's address shows (plan review, finding 2), and none on any other
-// page. An ordinary copy, a missing one not known removed ("Removed or
-// deleted") and a bare record of an author's deletion are never listed or
-// given. A Firefox private window or container, Chrome's incognito tabs and
+// alone (removedCopiesOf): which of the comments and posts it names are known
+// removals with something to show, and one such copy, each only of the thread,
+// person or community the page's address shows (plan review, finding 2), and
+// none on any other page. Posts joined the comments on 2026-12-28 for 0.0.6.9
+// (the user: "we should do this.. seems easy"), on the same conditions. An
+// ordinary copy, a missing one not known removed ("Removed or deleted"), a post
+// under Reddit's banner alone and a bare record of an author's deletion are
+// never listed or given. A Firefox private window or container, Chrome's incognito tabs and
 // copy, and keeping copies switched off get the answer of a page with nothing
 // kept, so the site learns neither (review of 3b's website half, 2026-12-11),
 // and nothing is read for them. Any sender but a www.reveddit.com page, and
-// an ask that isn't for comments, is refused, reading nothing.
+// an ask that isn't for comments or posts, is refused, reading nothing.
 // A reveddit.com page reaches the extension two ways: externally_connectable in
 // Chrome and Edge, and the content script's relay, which every build runs. Each
 // row is one message such a page can send, and none but those two may read the
@@ -244,9 +246,9 @@ describe('what reveddit.com can ask the extension', () => {
 })
 
 // The site's two asks (3b): the store read by id alone, and only known removals
-// with words of the page shown handed over, only to a www.reveddit.com page in
-// this browser's own identity while copies are kept
-describe("the site's asks for copies of removed comments", () => {
+// with something to show, of the page shown, handed over, only to a
+// www.reveddit.com page in this browser's own identity while copies are kept
+describe("the site's asks for copies of removed comments and posts", () => {
     const NOW = Date.now()
     const record = (id, changes = {}) => ({
         id,
@@ -259,10 +261,22 @@ describe("the site's asks for copies of removed comments", () => {
         seen: NOW - 1000,
         ...changes,
     })
+    const postRecord = (id, changes = {}) => ({
+        id,
+        subreddit: 'pics',
+        author: 'someone',
+        created: NOW - 60000,
+        title: `Title of ${id}`,
+        html: '<p>Post words</p>',
+        seen: NOW - 1000,
+        ...changes,
+    })
     // What's never handed over: an ordinary copy, one missing and not known
     // removed, a bare record of its author's deletion (held up by a reply's
-    // copy) and a removal kept with no words
-    const NEVER = ['t1_plain', 't1_gone', 't1_bare', 't1_blank']
+    // copy) and a removal kept with no words, whoever made it. Of posts, an
+    // ordinary copy, and one under Reddit's banner alone, which it shows while
+    // holding a post for review too.
+    const NEVER = ['t1_plain', 't1_gone', 't1_bare', 't1_blank', 't1_wiped', 't3_plain', 't3_banner']
     beforeEach(async () => {
         await store.clearArchive()
         await store.keepComments([
@@ -272,8 +286,10 @@ describe("the site's asks for copies of removed comments", () => {
             record('t1_bare'),
             record('t1_under', { parent: 't1_bare', html: '<p>A reply</p>' }),
             record('t1_blank', { html: '' }),
+            record('t1_wiped', { html: '' }),
         ])
         await store.showCopies(POST, ['t1_removed', 't1_blank'], NOW, 'thread')
+        await store.showCopies(POST, ['t1_wiped'], NOW, 'thread', new Map([['t1_wiped', true]]))
         await store.showCopies(POST, ['t1_gone'], NOW)
         await store.dropCopies(POST, ['t1_bare'], NOW)
         // Removals of the same person in another community's thread, of one
@@ -287,6 +303,25 @@ describe("the site's asks for copies of removed comments", () => {
         await store.showCopies('t3_other', ['t1_elsewhere'], NOW, 'thread')
         await store.showCopies(POST, ['t1_watched'], NOW, 'check')
         await store.showCopies('t3_ghost', ['t1_ghost'], NOW, 'thread')
+        // And of posts: this thread's own, one more in this community, kept with
+        // its title alone, one in another that Reddit removed, with its title
+        // and link, and one kept only while its author was watched
+        await store.keepPosts(
+            [
+                postRecord(POST),
+                postRecord('t3_plain'),
+                postRecord('t3_banner'),
+                postRecord('t3_titled', { html: '' }),
+                postRecord('t3_reddits', { subreddit: 'funny', html: '', link: 'https://example.com/story' }),
+            ],
+            'thread',
+        )
+        await store.keepPosts([postRecord('t3_watched', { author: 'Watched' })], 'watch')
+        await store.showPost(POST, true, NOW)
+        await store.showPost('t3_titled', true, NOW)
+        await store.showPost('t3_watched', true, NOW, 'check')
+        await store.showPost('t3_banner', false, NOW)
+        await store.showRedditPost('t3_reddits', { edited: 0, title: true }, NOW, 'thread')
         for (const value of Object.values(store)) if (vi.isMockFunction(value)) value.mockClear()
     })
     afterEach(() => {
@@ -302,10 +337,10 @@ describe("the site's asks for copies of removed comments", () => {
         ['in Chrome', message => fromSiteInChrome(message)],
         ['through the relay', message => fromSiteInFirefox(message)],
     ]
-    it.each(paths)('list only the known removals with words, %s, reading the store by id alone', async (_, send) => {
-        expect(await send({ action: 'local-copies', ids: ['t1_removed', ...NEVER, 't1_under'] })).toEqual({
+    it.each(paths)('list only the known removals, %s, reading the store by id alone', async (_, send) => {
+        expect(await send({ action: 'local-copies', ids: ['t1_removed', ...NEVER, POST, 't1_under'] })).toEqual({
             ok: true,
-            ids: ['t1_removed'],
+            ids: ['t1_removed', POST],
         })
         expect(storeCalls()).toEqual(['removedCopiesOf'])
     })
@@ -315,21 +350,35 @@ describe("the site's asks for copies of removed comments", () => {
             ok: true,
             copy: { id: 't1_removed', author: 'someone', html: '<p>Words</p>' },
         })
-        for (const id of [...NEVER, 't1_under', 't1_elsewhere', 't1_watched']) {
+        expect(await send({ action: 'local-copy', id: POST })).toMatchObject({
+            ok: true,
+            copy: { id: POST, author: 'someone', title: `Title of ${POST}`, html: '<p>Post words</p>' },
+        })
+        const others = ['t1_under', 't1_elsewhere', 't1_watched', 't3_titled', 't3_reddits', 't3_watched']
+        for (const id of [...NEVER, ...others]) {
             expect(await send({ action: 'local-copy', id }), id).toEqual({ ok: false, error: 'not_found' })
         }
         expect(storeCalls()).toEqual(['removedCopiesOf'])
     })
 
-    // Each page names only what it shows: a thread its own removals, a person's
-    // page theirs from any thread, a community's its own. A copy kept only
-    // while watching shows only on its author's page, as on the removals page.
-    const ALL = ['t1_removed', 't1_elsewhere', 't1_watched', 't1_ghost', ...NEVER]
+    // Each page names only what it shows: a thread its own removals, with its
+    // own post, a person's page theirs from any thread, a community's its own. A
+    // copy kept only while watching shows only on its author's page, as on the
+    // removals page: not in its thread, nor its community's.
+    const TEXTLESS = { linkOnly: ['t3_reddits'], titleOnly: ['t3_titled'] }
+    const OTHERS = ['t1_watched', 't1_ghost', 't3_titled', 't3_reddits', 't3_watched']
+    const ALL = ['t1_removed', 't1_elsewhere', POST, ...OTHERS, ...NEVER]
     const pages = [
-        ['a thread', SITE, ['t1_removed']],
-        ["a person's page", 'https://www.reveddit.com/y/SomeOne/', ['t1_removed', 't1_elsewhere']],
-        ["a watched person's page", 'https://www.reveddit.com/y/watched/comments/', ['t1_watched']],
-        ["a community's page", 'https://www.reveddit.com/v/Funny/comments/', ['t1_elsewhere']],
+        ['a thread', SITE, ['t1_removed', POST]],
+        [
+            "a person's page",
+            'https://www.reveddit.com/y/SomeOne/',
+            ['t1_removed', 't1_elsewhere', POST, 't3_titled', 't3_reddits'],
+        ],
+        ["a watched person's page", 'https://www.reveddit.com/y/watched/comments/', ['t1_watched', 't3_watched']],
+        ["a watched person's thread", 'https://www.reveddit.com/v/pics/comments/watched/a_title/', []],
+        ["a community's page", 'https://www.reveddit.com/v/Funny/comments/', ['t1_elsewhere', 't3_reddits']],
+        ["a watched person's community", 'https://www.reveddit.com/v/pics/', ['t1_removed', POST, 't3_titled']],
     ]
     const at = [
         ['in Chrome', (message, url) => fromSiteInChrome(message, { url, tab: { ...SITE_TAB, url }, frameId: 0 })],
@@ -337,7 +386,12 @@ describe("the site's asks for copies of removed comments", () => {
     ]
     describe.each(at)('%s', (_, send) => {
         it.each(pages)('give %s only its own', async (_, url, own) => {
-            expect(await send({ action: 'local-copies', ids: ALL }, url)).toEqual({ ok: true, ids: own })
+            const textless = Object.entries(TEXTLESS).filter(([, [id]]) => own.includes(id))
+            expect(await send({ action: 'local-copies', ids: ALL }, url)).toEqual({
+                ok: true,
+                ids: own,
+                ...Object.fromEntries(textless),
+            })
             for (const id of ALL) {
                 const answer = await send({ action: 'local-copy', id }, url)
                 if (own.includes(id)) expect(answer, id).toMatchObject({ ok: true, copy: { id } })
@@ -363,12 +417,16 @@ describe("the site's asks for copies of removed comments", () => {
             expect(storeCalls()).toEqual([])
         })
 
-        it('refuse an ask for anything but comments, reading nothing', async () => {
-            expect(await send({ action: 'local-copies', ids: [POST] }, SITE)).toEqual({
-                ok: false,
-                error: 'bad_request',
-            })
-            expect(await send({ action: 'local-copy', id: POST }, SITE)).toEqual({ ok: false, error: 'bad_request' })
+        // A subreddit's id, a person's and a message's, alone or beside a
+        // comment's that would be answered
+        it('refuse an ask for anything but comments and posts, reading nothing', async () => {
+            for (const id of ['t5_2qh0u', 't2_abc', 't4_abc']) {
+                expect(await send({ action: 'local-copies', ids: ['t1_removed', id] }, SITE), id).toEqual({
+                    ok: false,
+                    error: 'bad_request',
+                })
+                expect(await send({ action: 'local-copy', id }, SITE), id).toEqual({ ok: false, error: 'bad_request' })
+            }
             expect(storeCalls()).toEqual([])
         })
     })
@@ -382,6 +440,12 @@ describe("the site's asks for copies of removed comments", () => {
         expect(await fromSiteInChrome(ask, { url: SITE, tab: { ...SITE_TAB, url: away }, frameId: 0 })).toEqual({
             ok: true,
             ids: ['t1_elsewhere'],
+        })
+        const post = 'https://www.reveddit.com/v/funny/comments/reddits/a_title/'
+        expect(await fromSiteInChrome(ask, { url: SITE, tab: { ...SITE_TAB, url: post }, frameId: 0 })).toEqual({
+            ok: true,
+            ids: ['t3_reddits'],
+            linkOnly: ['t3_reddits'],
         })
         store.removedCopiesOf.mockClear()
         expect(await fromSiteInChrome(ask, { url: SITE, tab: SITE_TAB, frameId: 2 })).toEqual({ ok: true, ids: [] })
@@ -426,13 +490,14 @@ describe("the site's asks for copies of removed comments", () => {
             },
         ],
     ]
-    // Asks that find a copy on this page, asks that don't, and one that isn't
-    // for a comment
+    // Asks that find a copy on this page, asks that don't, and one that's for
+    // neither a comment nor a post
     const ASKS = [
         { action: 'local-copies', ids: ALL },
         { action: 'local-copy', id: 't1_removed' },
-        { action: 'local-copy', id: 't1_plain' },
         { action: 'local-copy', id: POST },
+        { action: 'local-copy', id: 't1_plain' },
+        { action: 'local-copy', id: 't5_2qh0u' },
     ]
     it.each(silent)('answer %s as a page with nothing kept, reading nothing', async (_, send) => {
         const answers = []
@@ -449,9 +514,12 @@ describe("the site's asks for copies of removed comments", () => {
             for (const message of ASKS) expected.push(await path(message, NOTHING_KEPT))
             expect(answers).toEqual(expected)
         }
-        expect(answers.slice(0, 2)).toEqual([
+        expect(answers).toEqual([
             { ok: true, ids: [] },
             { ok: false, error: 'not_found' },
+            { ok: false, error: 'not_found' },
+            { ok: false, error: 'not_found' },
+            { ok: false, error: 'bad_request' },
         ])
     })
 

@@ -165,7 +165,7 @@ import browser from 'webextension-polyfill'
                 })
         }
         window.addEventListener('message', onBridgeRequest)
-        // The site's asks for the archive's copies of removed comments
+        // The site's asks for the archive's copies of removed comments and posts
         // (archive-messages.ts SITE_ACTIONS), relayed the same way for Firefox
         // and for builds whose id the site doesn't know. What goes on is built
         // here from plain values, as a page's objects reach a Firefox content

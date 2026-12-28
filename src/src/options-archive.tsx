@@ -190,8 +190,8 @@ export function PersonalArchive({
             </p>
             <p>
               Copies never leave this browser, and private windows keep none. A reveddit.com page open in this browser
-              can ask whether you have a copy of each removed comment it shows, and show that copy when you click its
-              button.
+              can ask whether you have a copy of each removed post or comment it shows, and show that copy when you
+              click its button.
             </p>
             <p>
               Clearing the browser&apos;s history or site data doesn&apos;t remove them, so use &quot;Clear all
