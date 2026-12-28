@@ -11,6 +11,7 @@ import { isBlockPageByWords } from './logged-in-fetch'
 import {
     PROFILE_CONTROL_USER,
     AuthItemsMeta,
+    LoginCheck,
     recordWwwDetectOutcome,
     recordUnreadableTabOutcome,
     reportPublicProfileShadowban,
@@ -47,7 +48,7 @@ import {
 import { lookupOtherItemsByID_authed } from './followed-lookup'
 import { lookupItemsByID_fromViewer, viewerRest, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
 import { noteListed } from './own-pages'
-import { isSuspendedNow } from './reddit-auth'
+import { readSuspension } from './reddit-auth'
 
 const PROFILE_CONTROL_KEY = 'public_profile_control'
 
@@ -183,7 +184,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     username: string,
     authItemsMeta: AuthItemsMeta = {},
     restBegan = 0,
-    unasked = false,
+    login: LoginCheck = 'answered',
 ) => {
     const start = Date.now()
     const fetcher = await getWwwHtmlFetcher()
@@ -212,8 +213,7 @@ export const lookupItemsByID_fromPublicProfile = async (
                     username,
                     'missing (404)',
                     true,
-                    await isSuspendedNow(username, unasked),
-                    unasked,
+                    await readSuspension(username, login),
                 )
             }
             dlog('feed', `[reveddit] public profile for ${username} is a 404, but so is the control; not a shadowban`)
@@ -525,12 +525,12 @@ export const lookupItemsByID_fromPublicProfile = async (
 // (viewer-lookup.ts restViewer).
 // Followed items have no profile to compare, so api/info says
 // (followed-lookup.ts).
-// unasked: this check left out its login check (reddit-auth.ts isSuspendedNow)
+// login: how this check asked who's signed in (reddit-auth.ts readSuspension)
 export const lookupItemsByID = (
     ids: string | string[],
     username = '',
     authItemsMeta: AuthItemsMeta = {},
-    unasked = false,
+    login: LoginCheck = 'answered',
 ) => {
     const idsArray = (Array.isArray(ids) ? ids : String(ids).split(',')).filter(x => x)
     if (!idsArray.length) {
@@ -599,11 +599,11 @@ export const lookupItemsByID = (
         if (resting) viewerRestingFor.add(user)
         else viewerRestingFor.delete(user)
         return viewer
-            ? lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, viewer, restBegan, unasked).then(result => {
+            ? lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, viewer, restBegan, login).then(result => {
                   clearRateLimitBackoff()
                   return result
               })
-            : lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta, restBegan, unasked)
+            : lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta, restBegan, login)
                   .then(result => {
                       clearRateLimitBackoff()
                       return result

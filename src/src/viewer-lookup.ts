@@ -12,7 +12,7 @@ import { dlog, dlogSummary } from './diaglog'
 import { fullnameValue } from './parse_html/new'
 import { ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/profile-cards'
 import { isBlockPageByWords } from './logged-in-fetch'
-import { isSuspendedNow } from './reddit-auth'
+import { readSuspension } from './reddit-auth'
 import { CAPABILITY_REST_KEY, MECHANISM_VIEWER_PAGES } from './news'
 import { DEV_VIEWER_PAGES_KEY, noteListed, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
 import { checksOlderToo, OLDER_TOO_KEY, VIEWER_PAGES_KEY } from './own-pages-pace'
@@ -33,6 +33,7 @@ import {
     reportPublicProfileShadowban,
     isSuspended,
     isSeenSuspended,
+    LoginCheck,
     noteSeenSuspended,
     WWW_DETECT_FAILURES_KEY,
     recordAbsentVerifyOutcome,
@@ -796,7 +797,7 @@ const readJsonListings = async (
     ids: string[],
     route: 'json' | 'try',
     off: boolean,
-    unasked: boolean,
+    login: LoginCheck,
 ): Promise<Reading | null> => {
     // A 429 there enters the shared backoff like any other
     const identity = await checkViewerIdentity(viewer).catch(err => {
@@ -823,10 +824,11 @@ const readJsonListings = async (
         if (control.status === 429) {
             rateLimited()
         }
-        if (control.ok && !(await isSuspendedNow(username, unasked))) {
+        const reading = control.ok && (await readSuspension(username, login))
+        if (reading && !reading.suspended) {
             await noteCapabilityWorked('viewer_json')
             await recordViewerOutcome(true)
-            return reportPublicProfileShadowban(username, GONE_TO_SECOND, true, false, unasked)
+            return reportPublicProfileShadowban(username, GONE_TO_SECOND, true, reading)
         }
         controlMissing = control.status === 404
     }
@@ -885,7 +887,7 @@ const readPageListings = async (
     username: string,
     ids: string[],
     tried: boolean,
-    unasked: boolean,
+    login: LoginCheck,
     { fetchHtml, refusal }: PageFetcher,
 ): Promise<Reading> => {
     // Its login cookie expired: signed out, with nothing asked, as before
@@ -984,9 +986,10 @@ const readPageListings = async (
             await checkViewerIdentity(viewer, who)
             signedOut()
         }
-        if (who === 'same' && !(await isSuspendedNow(username, unasked))) {
+        const reading = who === 'same' && (await readSuspension(username, login))
+        if (reading && !reading.suspended) {
             await recordViewerOutcome(true)
-            return reportPublicProfileShadowban(username, GONE_TO_SECOND, true, false, unasked)
+            return reportPublicProfileShadowban(username, GONE_TO_SECOND, true, reading)
         }
         controlMissing = control.status === 404
     }
@@ -1146,15 +1149,15 @@ export const lookupItemsByID_fromViewer = async (
     authItemsMeta: AuthItemsMeta,
     viewer: ViewerAccount,
     restBegan = 0,
-    unasked = false,
+    login: LoginCheck = 'answered',
 ) => {
     // Chrome and Edge: the rule carrying its cookies dates from the worker's
     // start, and a cookie may have expired since. Made again, it leaves it out.
     await installViewerHeaderRule()
     const { route, off } = await viewerRoute()
-    const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off, unasked)
+    const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off, login)
     const pages = viewerPageFetcher(viewer)
-    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', unasked, pages))
+    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', login, pages))
     const onPages = !json
     await recordViewerOutcome(true)
     await noteProfileRead(viewer, username)

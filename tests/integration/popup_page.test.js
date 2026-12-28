@@ -75,6 +75,7 @@ describe('the warning of an account that shows nothing to others', () => {
     const HIDDEN = 'Only you can see your account'
     const EMPTY = '⚠ Your profile appears empty to logged-out users. That can mean a shadowban, or'
     const SUSPENDED = 'Reddit suspended your account'
+    const UNSURE = 'Unless Reddit told you that it suspended your account'
     const open = account =>
         openPopup({
             local: {
@@ -90,6 +91,7 @@ describe('the warning of an account that shows nothing to others', () => {
         ['one that’s hidden, as another is', { bob: { t: now }, alice: { t: now, since: now } }, HIDDEN, EMPTY],
         ['one an earlier version found hidden', { user: 'Alice', t: now }, HIDDEN, EMPTY],
         ['one Reddit suspended', { alice: { t: now, since: now, suspended: true } }, SUSPENDED, HIDDEN],
+        ['one Reddit doesn’t say of', { alice: { t: now, since: now, unsure: true } }, UNSURE, EMPTY],
         ['one whose profile is empty', undefined, EMPTY, HIDDEN],
         ['one whose profile is empty, another being hidden', { bob: { t: now, since: now } }, EMPTY, HIDDEN],
     ])('is right for %s', async (_, account, says, not) => {

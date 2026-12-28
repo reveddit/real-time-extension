@@ -447,6 +447,10 @@ interface UnavailableProfile {
     since?: number
     // Because Reddit suspended the account, as the last check found
     suspended?: true
+    // When Reddit was last asked whether it did
+    asked?: number
+    // And didn't say, so that may be why
+    unsure?: true
     // Its one notification was sent
     told?: true
 }
@@ -484,9 +488,38 @@ export const notePublicProfileAvailable = async (username: string) => {
 export const HIDDEN_ACCOUNT_NOTICE = 'reveddit:hidden_account:'
 const HIDDEN_ACCOUNT_TELL_MS = 10 * 60 * 1000
 
-// unasked: this check left out its login check (reddit-auth.ts isSuspendedNow), and only
-// that tells of a suspension, so another check has to tell of a likely shadowban
-const notePublicProfileUnavailable = async (username: string, suspended: boolean, unasked: boolean) => {
+// How a check asked Reddit who's signed in, whose answer alone tells of a suspension:
+// answered or not, left out for once to read a thread (collapse-check.ts), or never, as on
+// the person's profile pages (own-pages.ts)
+export type LoginCheck = 'answered' | 'unanswered' | 'skipped' | 'never'
+
+// What a check that finds the profile missing knows of a suspension (reddit-auth.ts
+// readSuspension): asked, whether Reddit was asked for it, and unsure, that it didn't say
+export interface SuspensionReading {
+    suspended: boolean
+    asked: boolean
+    unsure?: boolean
+}
+
+// Whether a check that never asks is to ask now: when it's the first to find the profile
+// missing, again before it tells of a likely shadowban, as Reddit may be a check late in
+// saying so, and once a day after that
+export const isSuspensionAskDue = async (username: string): Promise<boolean> => {
+    const [hidden, suspension] = await Promise.all([
+        readUnavailableProfile(username),
+        readLocal<any>(SUSPENSION_KEY, null),
+    ])
+    const now = Date.now()
+    const saysSo = suspension?.user === username.toLowerCase()
+    if (saysSo && isFresh(Number(suspension.t), SUSPENSION_MAX_AGE_MS, now)) return false
+    const asked = Number(hidden?.asked)
+    if (!hidden || !isFresh(asked, SUSPENSION_MAX_AGE_MS, now)) return true
+    const tellsAt = Number(hidden.since) + HIDDEN_ACCOUNT_TELL_MS
+    return !hidden.suspended && !hidden.told && asked < tellsAt && now >= tellsAt
+}
+
+// Only a check that asked tells of a likely shadowban
+const notePublicProfileUnavailable = async (username: string, { suspended, asked, unsure }: SuspensionReading) => {
     try {
         const now = Date.now()
         const accounts = hiddenAccounts(await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null))
@@ -499,7 +532,7 @@ const notePublicProfileUnavailable = async (username: string, suspended: boolean
         // Reddit tells people of a suspension itself
         const tell =
             !suspended &&
-            !unasked &&
+            asked &&
             !before?.told &&
             now - since >= HIDDEN_ACCOUNT_TELL_MS &&
             (await getOptions(options => getNotifyFlags(options).removal))
@@ -507,6 +540,8 @@ const notePublicProfileUnavailable = async (username: string, suspended: boolean
             t: now,
             since,
             ...(suspended && { suspended: true }),
+            ...((asked || before?.asked) && { asked: asked ? now : before!.asked }),
+            ...(!suspended && (asked ? unsure : before?.unsure) && { unsure: true }),
             ...((tell || before?.told) && { told: true }),
         })
         // Saved first: one that can't be saved would be told again at every check
@@ -530,14 +565,18 @@ export const isPublicProfileUnavailable = async (username: string): Promise<bool
     return !!stored && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
 }
 
-// While others can't see the account: when that was first found, and whether
-// it's because Reddit suspended it
+// While others can't see the account: when that was first found, and whether it's
+// because Reddit suspended it, or may be, as Reddit didn't say (unsure)
 export const getHiddenAccount = async (
     username: string,
-): Promise<{ hiddenSince: number; suspended?: true } | undefined> => {
+): Promise<{ hiddenSince: number; suspended?: true; unsure?: true } | undefined> => {
     const stored = await readUnavailableProfile(username)
     return stored && isFresh(Number(stored.t), PUBLIC_PROFILE_UNAVAILABLE_MAX_AGE_MS, Date.now())
-        ? { hiddenSince: Number(stored.since) || Number(stored.t), ...(stored.suspended && { suspended: true }) }
+        ? {
+              hiddenSince: Number(stored.since) || Number(stored.t),
+              ...(stored.suspended && { suspended: true }),
+              ...(stored.unsure && { unsure: true }),
+          }
         : undefined
 }
 
@@ -603,18 +642,17 @@ export const isSuspended = async (username: string): Promise<boolean> => {
 // missing: the profile is a 404 logged out, which the bridge then answers for
 // it too, and which the person is told of as an account only they can see. An
 // empty profile still exists, so the bridge keeps serving it, and the popup says
-// no more than that (popup-notices.tsx). suspended: it's missing because Reddit
-// suspended the account, which the popup says instead.
+// no more than that (popup-notices.tsx). reading: whether it's missing because
+// Reddit suspended the account, which the popup says instead.
 export const reportPublicProfileShadowban = async (
     username: string,
     what: string,
     missing: boolean,
-    suspended = false,
-    unasked = false,
+    reading: SuspensionReading = { suspended: false, asked: true },
 ): Promise<never> => {
-    const why = suspended ? 'Reddit suspended the account' : 'possible shadowban'
+    const why = reading.suspended ? 'Reddit suspended the account' : 'possible shadowban'
     dlog('feed', `[reveddit] public profile for ${username} is ${what} - ${why}`)
-    if (missing) await notePublicProfileUnavailable(username, suspended, unasked)
+    if (missing) await notePublicProfileUnavailable(username, reading)
     // Missing or empty, none of the user's items shows logged out: the bridge
     // must not keep presenting the last pass's as seen publicly
     try {
