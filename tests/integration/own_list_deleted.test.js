@@ -452,6 +452,31 @@ describe('on the pages', () => {
         },
     )
 
+    // A tab whose warning is up can be read again by then. Round 7's review found
+    // the warning up for good, and the list full: each yes put off the read that
+    // would have ended both.
+    it.each([
+        ['comments', 'own_comments_tab_failing'],
+        ['submitted', 'own_posts_tab_failing'],
+    ])('nor does the %s tab’s warning stay up, once its page has said so too', async (tab, warning) => {
+        await setUpTabs({ comments: COMMENTS, posts: POSTS })
+        let busy = false
+        answering(kind => (kind === `own:${tab}` && busy ? res(503, 'busy', HTML) : undefined))
+        await run(0, 4)
+        busy = true
+        expect((await run(5, 9)).at(-1).warning).toBe(warning)
+        busy = false
+        deleteAll()
+        const [first, ...held] = await run(10, 14, 1, m => wellAt(`minute ${m}`))
+        // The other tab's refresh is due too
+        expect(first.own.toSorted()).toEqual(['own:comments', 'own:submitted'])
+        expect(held.flatMap(({ own }) => own)).toEqual([])
+        const [second] = await run(15, 30, 1, m => wellAt(`minute ${m}`))
+        expect(second.own).toEqual(['own:comments', 'own:submitted'])
+        expect(list()).toEqual([])
+        expect([told(), notices()]).toEqual([[], []])
+    })
+
     it('at checks an hour apart, where an older post’s own page takes a tab’s place: no shadowban either', async () => {
         const posts = T0 => [postOf('t3_p2', T0 - 8 * DAY), ...POSTS(T0)]
         await setUpTabs({ comments: COMMENTS, posts, interval: 60 })

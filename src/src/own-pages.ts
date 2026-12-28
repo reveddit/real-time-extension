@@ -1520,6 +1520,9 @@ export const deletedEverything = async (
             s[tab] = { ...s[tab], at: now, endAt: now, ended: items.filter(ofTab(tab)).map(item => item.name) }
         }
     })
+    // Each tab was read, so a warning that one can't be ends, and with it the
+    // checks of its items, which would ask here again and put off the second read
+    for (const tab of tabs) await recordOwnTabOutcome(tab, true)
     dlogSummary('cycle', `[reveddit] own list: ${why}, as their own pages are too, so all was deleted`)
     return true
 }
