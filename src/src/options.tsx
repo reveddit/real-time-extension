@@ -722,8 +722,9 @@ function OptionsPage() {
             <Card>
               <h3>When Reddit stops answering the usual way</h3>
               <CardLead>
-                Sometimes Reddit stops answering the extension the usual way. Checks then go on by reading your profile
-                pages, which downloads more. These choices apply only while that lasts.
+                Sometimes Reddit stops answering the extension the usual way.{' '}
+                {!pauses.ownPages && 'Checks then go on by reading your profile pages, which downloads more. '}
+                These choices apply only while that lasts.
               </CardLead>
               <Situation>
                 <SituationHead>
