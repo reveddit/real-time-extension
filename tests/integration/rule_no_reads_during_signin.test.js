@@ -32,6 +32,7 @@ import { _resetArchiveBackground } from '../../src/src/archive-background'
 import { WATCH_ALARM } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
+import { OWN_PAGES_KEY } from '../../src/src/own-pages'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -47,6 +48,8 @@ const isReddit = url => {
 // rest get its edge's block page.
 const sent = []
 const toReddit = (from = 0) => sent.slice(from).filter(isReddit)
+// Those with their cache mode, as a refused read is made once more in the other
+const ways = []
 const SECOND_ACCOUNT = 'helper'
 const jsonAnswer = data =>
     new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -59,8 +62,9 @@ const asDuringSignIn = url =>
 let reply = asDuringSignIn
 Object.defineProperty(globalThis, 'fetch', {
     configurable: true,
-    get: () => async url => {
+    get: () => async (url, init) => {
         sent.push(String(url))
+        if (isReddit(url)) ways.push(`${url} ${init?.cache}`)
         return reply(String(url))
     },
     // Not loadBackground's fetch that never answers: a path that breaks the
@@ -152,6 +156,12 @@ const bridgeSaysBusy = answer =>
 const connectSaysWhy = answer =>
     expect(answer).toEqual({ success: false, indeterminate: true, reason: 'a second account is signing in' })
 
+// Reddit refusing the person's own list as JSON, asked for again from then on:
+// till then a check reads their profile pages in its place (own-pages.ts)
+const readOnThePages = until => {
+    __getLocalStorage()[CAPABILITY_REST_KEY] = { own_json: { refusals: 1, until, since: Date.now() } }
+}
+
 let background
 let contentCommon
 let atStart
@@ -166,13 +176,9 @@ const ROWS = [
         check: async () => expect(await savedLog()).toContain(SKIPPED),
     },
     {
-        // Reddit refusing the person's own list as JSON: the check reads their
-        // profile pages in its place (own-pages.ts)
         name: 'the monitoring alarm, while the own list comes from the profile pages',
         drive: () => {
-            __getLocalStorage()[CAPABILITY_REST_KEY] = {
-                own_json: { refusals: 1, until: Date.now() + 60 * 60 * 1000, since: Date.now() },
-            }
+            readOnThePages(Date.now() + 60 * 60 * 1000)
             fire('onAlarm', { name: ALARM_NAME })
         },
         check: async () => expect(await savedLog()).toContain(SKIPPED),
@@ -430,7 +436,7 @@ beforeEach(async () => {
     browserMock.runtime.sendMessage = message =>
         message?.action === 'update-badge' ? Promise.resolve() : background.send(message, FROM_REDDIT_TAB)
     await clearDiagLog()
-    sent.length = 0
+    sent.length = ways.length = 0
 })
 afterEach(() => {
     browserMock.runtime.sendMessage = savedSendMessage
@@ -471,6 +477,8 @@ describe("while a second account signs in, and reddit hasn't said who", () => {
         const answer = Promise.resolve(drive())
         await vi.advanceTimersByTimeAsync(SETTLE_MS)
         expect(toReddit().filter(url => !OWN_QUESTION.test(url))).toEqual([])
+        // Once each: a second time would be another reader's
+        expect(ways).toEqual([...new Set(ways)])
         const answered = await answer
         if (check) await check(answered)
     })
@@ -498,6 +506,45 @@ describe('a sign-in that starts while the user is being read for', () => {
         answerLoginCheck()
         await vi.advanceTimersByTimeAsync(SETTLE_MS)
         expect(toReddit(from)).toEqual([])
+    })
+
+    // Where the own list comes from the profile pages, the JSON tried first when
+    // it's due. Neither answer is one a check asks for again.
+    const saysNothing = url =>
+        /me\.json/.test(url)
+            ? new Response('{"error": 403}', { status: 403, headers: { 'content-type': 'application/json' } })
+            : new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } })
+    it.each([
+        ['the comments page', /\/user\/alice\/comments\//, 60 * 60 * 1000],
+        ["the JSON's next try", /\/user\/me\.json/, -1000],
+    ])('stops a check on the profile pages at %s', async (_, first, untilNext) => {
+        readOnThePages(Date.now() + untilNext)
+        let answerFirst
+        reply = url =>
+            isReddit(url) && !answerFirst
+                ? new Promise(resolve => (answerFirst = () => resolve(saysNothing(url))))
+                : asDuringSignIn(url)
+        fire('onAlarm', { name: ALARM_NAME })
+        await vi.advanceTimersByTimeAsync(11 * 1000)
+        expect(toReddit()).toEqual([expect.stringMatching(first)])
+        Object.assign(__getLocalStorage(), signingIn())
+        answerFirst()
+        await vi.advanceTimersByTimeAsync(SETTLE_MS)
+        expect(toReddit()).toHaveLength(1)
+    })
+
+    it('stops a check as it chooses between the JSON and the profile pages', async () => {
+        readOnThePages(Date.now() - 1000)
+        const { get } = browserMock.storage.local
+        vi.spyOn(browserMock.storage.local, 'get').mockImplementation(async (keys, ...rest) => {
+            const stored = await get(keys, ...rest)
+            if (keys?.[OWN_PAGES_KEY] === null) Object.assign(__getLocalStorage(), signingIn())
+            return stored
+        })
+        fire('onAlarm', { name: ALARM_NAME })
+        await vi.advanceTimersByTimeAsync(SETTLE_MS)
+        expect(__getLocalStorage()).toHaveProperty(VIEWER_CONNECT_KEY)
+        expect(toReddit()).toEqual([])
     })
 
     it('stops a bridge read waiting behind another from going out', async () => {
