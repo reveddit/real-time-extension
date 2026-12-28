@@ -724,7 +724,8 @@ export const getLocalStorageItems = (thing: string, isUser: boolean) => {
 // of the rest, until the write goes in. That leaves room for what else is saved
 // here too, such as the wait after a 429. A write that fails for another reason
 // cuts nothing. Only the message tells the two apart: it isn't a DOMException, as
-// the archive's is (archive-background.ts isQuotaError).
+// the archive's is (archive-background.ts isQuotaError). A text cut here is marked
+// (x), or the next check would take it for an edit and put the whole one back.
 const TEXT_KEPT_WITHOUT_ROOM = 10000
 const saveItems = (key: string, items: Record<string, any>): Promise<void> =>
     saveLocal(key, items).catch(error => {
@@ -733,7 +734,7 @@ const saveItems = (key: string, items: Record<string, any>): Promise<void> =>
         )
         if (!long.length || !/quota/i.test(String(error?.message))) throw error
         for (const [id, item] of long.slice(long.length / 2)) {
-            items[id] = { ...item, b: item.b.slice(0, TEXT_KEPT_WITHOUT_ROOM) }
+            items[id] = { ...item, b: item.b.slice(0, TEXT_KEPT_WITHOUT_ROOM), x: 1 }
         }
         return saveItems(key, items)
     })

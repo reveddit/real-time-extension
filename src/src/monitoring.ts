@@ -807,8 +807,10 @@ const followEdits = (
         const record = new LocalStorageItem({ item })
         keepTakenWords(record, had, item)
         const { t, b } = record
-        if (t && (t !== had.t || b !== had.b)) {
-            newLocalStorageItems[name] = Object.assign(new LocalStorageItem({ object: had }), { t, b })
+        // One cut for want of room (x) is no edit while Reddit's still starts with it
+        const isCut = !!had.x && !!b?.startsWith(had.b)
+        if (t && (t !== had.t || (b !== had.b && !isCut))) {
+            newLocalStorageItems[name] = Object.assign(new LocalStorageItem({ object: { ...had, x: 0 } }), { t, b })
         }
     }
 }

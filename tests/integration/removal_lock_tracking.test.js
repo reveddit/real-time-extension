@@ -533,6 +533,61 @@ describe('an account whose long posts leave the browser no room for one more', (
         const { t3_one: one, t3_two: two, t3_next: last } = __getLocalStorage()[localKey(USER)]
         expect([one, two, last].map(({ b }) => b.length)).toEqual([10000, 10000, 40000])
     })
+
+    // The list gives each post whole, which is no edit of one that was cut
+    it('leaves the ones it cut alone at the checks after that, until their author edits one', async () => {
+        const text = 'word '.repeat(8000)
+        const chapter = name => ({
+            author: USER,
+            created_utc: CREATED,
+            subreddit: 'test',
+            name,
+            title: 'A chapter',
+            selftext: text,
+            is_robot_indexable: true,
+        })
+        const listed = ['t3_one', 't3_two', 't3_next'].map(chapter)
+        const read = items =>
+            lookup(items, USER, SUBSCRIBED_FROM_NA, Object.fromEntries(items.map(item => [item.name, item])))
+        const kept = () => __getLocalStorage()[localKey(USER)]
+        const lengths = () => ['t3_one', 't3_two', 't3_next'].map(name => kept()[name]?.b.length)
+        seed(['approved'])
+        await read(listed.slice(0, 2))
+        const set = limitLocalStorage(localBytes() + 1000)
+        await read(listed)
+        const cut = lengths()
+        expect(cut.filter(length => length === 10000).length).toBeGreaterThan(0)
+        set.mockClear()
+        for (let i = 0; i < 3; i++) await read(listed)
+        expect(set.mock.calls.filter(([items]) => localKey(USER) in items)).toEqual([])
+        expect(lengths()).toEqual(cut)
+
+        // Nor after a check that saw it removed once, which its record counts
+        const edited = listed[cut.indexOf(10000)]
+        const gone = { ...edited, selftext: '[removed]', removed_by_category: 'moderator', is_robot_indexable: false }
+        const whole = Object.fromEntries(listed.map(item => [item.name, item]))
+        await lookup([...listed.filter(item => item !== edited), gone], USER, SUBSCRIBED_FROM_NA, whole)
+        expect(kept()[edited.name].r).toBe(1)
+        await read(listed)
+        expect(lengths()).toEqual(cut)
+        expect(set.mock.settledResults.map(({ type }) => type)).not.toContain('rejected')
+
+        edited.selftext = `As edited: ${text}`
+        await read(listed)
+        expect(kept()[edited.name].b).toMatch(/^As edited: /)
+    })
+
+    // Up to 0.0.6.6 every text was kept to its first 10,000 characters
+    it('completes one an older version kept the start of', async () => {
+        const text = 'word '.repeat(8000)
+        const one = { author: USER, created_utc: CREATED, subreddit: 'test', name: 't3_one', title: 'A chapter' }
+        seed(['approved'])
+        const record = { t: 'A chapter', b: text.slice(0, 10000), o: 2, c: CREATED, n: 0, r: 0 }
+        __getLocalStorage()[localKey(USER)].t3_one = record
+        const whole = { ...one, selftext: text, is_robot_indexable: true }
+        await lookup([whole], USER, SUBSCRIBED_FROM_NA, { t3_one: whole })
+        expect(__getLocalStorage()[localKey(USER)].t3_one.b).toBe(text)
+    })
 })
 
 describe('each track compared with the other switched off', () => {

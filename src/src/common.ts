@@ -350,6 +350,8 @@ export class LocalStorageItem {
     // By Reddit's own mark on it, its removal is being counted (r), or was told
     // here, and nothing here has shown it live since (monitoring.ts markChanges)
     m?: 1
+    // Its text was cut to its start for want of room (storage.ts saveItems)
+    x?: 1
     constructor({
         item = null,
         observed_utc = null,
@@ -372,6 +374,7 @@ export class LocalStorageItem {
             if (typeof object.b !== 'undefined') this.b = object.b
             if (typeof object.s !== 'undefined') this.s = object.s
             if (object.m) this.m = 1
+            if (object.x) this.x = 1
         } else {
             let text = ''
             if (item && isComment(item.name)) {
