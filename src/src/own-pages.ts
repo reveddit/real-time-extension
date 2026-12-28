@@ -907,11 +907,10 @@ type Waiting = (typeof WAITING)[number]
 const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
 // An item's own page that read nothing is read again only after this, so one
 // Reddit won't let through costs a read every 10 minutes, not every check. An
-// older batch that fails for itself is asked again as seldom (review 3's F3),
-// and after its fifth failure in a row hourly, 6 times, then every 6 hours for
-// as long as it fails. Its place is kept through any failure: only an answer
-// about the place itself ends it, a page saying the tab ends there (review
-// 4's M2).
+// older batch that fails is asked again as seldom (review 3's F3), and after
+// its fifth failure in a row hourly, 6 times, then every 6 hours for as long
+// as it fails. Its place is kept through any failure: only an answer about the
+// place itself ends it, a page saying the tab ends there (review 4's M2).
 const ITEM_RETRY_MS = 10 * MINUTE_MS
 const MORE_TRIES = 5
 const MORE_HOURLY_TRIES = 6
@@ -1027,7 +1026,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const postDue =
         (olderPosts.length > 0 || markedPosts.length > 0) && !isFresh(state.postAt, OLDER_POST_EVERY_MS, now)
     // Where a tab's older batch starts, while one is wanted, and not within its
-    // spacing of failing for itself (moreRetryMs)
+    // spacing of failing (moreRetryMs)
     const canRead = (place: MoreFrom) => !isFresh(place.failedAt || 0, moreRetryMs(place.fails), now)
     const nextPlace = (tab: Tab) => {
         const next = placesOf(tabs[tab]).find(place => !place.instead)
@@ -1084,10 +1083,10 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // its last card: a later read can't say so too, as no batch is read past a
     // tab's end (review 2's M2, and backlog item 8, a cursor the reader can't
     // read). Only a 429, or a page read signed out or as another account, stops
-    // the reads after it; a batch that fails for itself is asked again 10
-    // minutes on (review 3's F3), and after its fifth failure in a row less
-    // often, its place kept (moreRetryMs, review 4's M2). True where it was read
-    // as another account.
+    // the reads after it. Whatever failed but a 429, it's asked again 10 minutes
+    // on (review 3's F3), and after its fifth failure in a row less often, its
+    // place kept (moreRetryMs, review 4's M2). True where it was read as another
+    // account.
     const readBatch = async (tab: Tab, from: MoreFrom): Promise<boolean> => {
         slots--
         triedMore = tab
@@ -1096,7 +1095,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const failed = failureOf(walk, refused, true)
         const another = /another account/.test(walk.stopped || '')
         if (failed && ('limited' in failed || another || refused === 'login wall')) failure = failed
-        else if (failed) {
+        if (failed && !('limited' in failed)) {
             const fails = (from.fails || 0) + 1
             const places = placesOf(tabs[tab]).map(place =>
                 place === from ? { ...from, failedAt: now, fails } : place,

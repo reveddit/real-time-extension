@@ -1385,7 +1385,7 @@ describe('who reads the pages', () => {
         reddit.ownBatch = () => page(profileBatch([ownComment('t1_a', { reader: reader.reader })]))
         reddit.ownComments = () => page(ownPage([ownComment('t1_a', { reader: reader.reader })], reader))
         expect(ownOf(await checkAt(T0))).toEqual(['own:batch'])
-        expect(state().comments.more).toEqual(place)
+        expect(state().comments.more).toMatchObject(place)
         expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:comments'])
         expect(local().last_logged_in_user).toBe('bob')
     })
@@ -2103,17 +2103,15 @@ describe("review 3's findings on the person's own pages", () => {
             expect(state().comments.more).toMatchObject({ fails: 5, failedAt: around(T0 + 120 * MIN) })
         }, 30000)
 
-        it('a batch read signed out stops the reads after it in its check, and the next starts with what else waits', async () => {
-            reddit.ownBatch = () =>
-                page(
-                    `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
-                )
+        const signedOut = () =>
+            page(
+                `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
+            )
+        it('a batch read signed out stops the reads after it in its check, and the next goes on with what else waits', async () => {
+            reddit.ownBatch = signedOut
             await checkAt(T0)
             expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:batch'])
-            // Asked again at the next check, as it wasn't the batch's own
-            // failure, but after the older post's hourly read: every kind takes
-            // its turn (rule_backup_reads_take_turns.test.js)
-            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:item', 'own:batch'])
+            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:item'])
         })
 
         // Review 4's M2: whatever the failure, its place is kept and asked for
@@ -2156,6 +2154,17 @@ describe("review 3's findings on the person's own pages", () => {
             ['a block page', () => blockPage()],
             ['a challenge it never solves', () => page(CHALLENGE)],
             ['a page it can’t read', () => page('<html><body>a page</body></html>')],
+            // These stop the reads after them. Round 4's review found the batch
+            // asked for at every check then
+            ['a batch read signed out', signedOut],
+            [
+                'a login wall',
+                () => ({
+                    ...page('<html>log in</html>'),
+                    redirected: true,
+                    url: 'https://www.reddit.com/login/?dest=x',
+                }),
+            ],
         ])(
             '%s for 13 hours: its place kept, asked again 10 minutes on, then hourly, then every 6 hours, and read once it answers (review 4’s M2)',
             async (_, answer) => {
@@ -2179,18 +2188,8 @@ describe("review 3's findings on the person's own pages", () => {
             30000,
         )
 
-        it.each([
-            ['a 429', () => res(429, '')],
-            [
-                'a login wall',
-                () => ({
-                    ...page('<html>log in</html>'),
-                    redirected: true,
-                    url: 'https://www.reddit.com/login/?dest=x',
-                }),
-            ],
-        ])('%s for 2 hours: its place kept, and read once it answers (review 4’s M2)', async (_, answer) => {
-            reddit.ownBatch = url => (Date.now() < T0 + 120 * MIN ? answer() : nextBatch(url))
+        it('a 429 for 2 hours: its place kept, and read once it answers (review 4’s M2)', async () => {
+            reddit.ownBatch = url => (Date.now() < T0 + 120 * MIN ? res(429, '') : nextBatch(url))
             for (let m = 0; m < 120; m++) {
                 await checkAt(T0 + m * MIN)
                 if (m > 0) expect(state().comments.more).toBeDefined()

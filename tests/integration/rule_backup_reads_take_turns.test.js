@@ -182,9 +182,9 @@ describe('while the own pages of comments their author deleted say nothing', () 
 })
 
 // Reddit answering each older batch with its login page, which stops the reads
-// after it and is asked for again at the next check. The rest take their turns:
-// told are the removals of a comment further down, of one whose own page was
-// refused until then, and of an older post.
+// after it in its check. The rest take their turns: told are the removals of a
+// comment further down, of one whose own page was refused until then, and of an
+// older post.
 describe('while each older batch is answered with Reddit’s login page', () => {
     it.each([
         ['default settings', 1],
@@ -230,17 +230,22 @@ describe('while each older batch is answered with Reddit’s login page', () => 
                 return url.includes(`/${again.slice(3)}/`) && check < BACK ? refused() : undefined
             })
             const told = {}
-            let batches = 0
+            const asked = []
             const last = BACK + Math.ceil(60 / interval) + 12
             for (; check <= last; check++) {
                 const made = await checkAt(check * interval)
                 expect(made.filter(kind => kind.startsWith('own:')).length).toBeLessThanOrEqual(2)
-                if (check >= TAKEN && made.includes('own:batch')) batches++
+                if (check >= POSTED && made.includes('own:batch')) asked.push(check * interval)
                 for (const [name] of changes()) told[name] ??= check
             }
             expect(Object.keys(told).sort()).toEqual([first, again, OLD_POST].sort())
-            // And it's still asked for, in its turn
-            expect(batches).toBeGreaterThan(5)
+            // And it's still asked for, but not at every check, as round 4's
+            // review found: like any that fails, 10 minutes on, and hourly after
+            // its fifth failure
+            expect(asked.length).toBeGreaterThanOrEqual(5)
+            const apart = asked.slice(1).map((at, i) => at - asked[i])
+            expect(Math.min(...apart.slice(0, 4))).toBeGreaterThanOrEqual(10)
+            expect(Math.min(...apart.slice(4))).toBeGreaterThanOrEqual(60)
         },
         120000,
     )
