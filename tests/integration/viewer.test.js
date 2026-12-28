@@ -691,7 +691,30 @@ describe('checking the user’s items through the second account', () => {
         ])
         await lookup(['t1_one'], meta(['t1_one']))
         expect(__getLocalStorage().viewer_thread_consecutive_failures).toMatchObject({ failures: 4 })
-        expect(__getLocalStorage().error_status).not.toBe(VIEWER_UNAVAILABLE)
+        expect(__getLocalStorage().error_status).toBe('rate_limited')
+    })
+
+    // One that's up but hidden on the profile answers all along
+    it.each([
+        ["another's says nothing, and this one answered before too: it goes on", 'live', { v: 'unknown' }, 4],
+        ["another's says nothing, and this one said nothing before either: it ends", 'unknown', { v: 'unknown' }],
+        ["another's community keeps the account out: it ends", 'live', { v: 'unknown', h: 2 }],
+    ])('an answer to a count of failed thread reads, while %s', async (_, before, other, failures) => {
+        connect()
+        const HOURS = 3600 * 1000
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 4 }
+        __getLocalStorage().viewer_item_verdicts = {
+            t1_up: { v: before, t: Date.now() - 7 * HOURS, by: 'bob' },
+            t1_other: { ...other, t: Date.now(), by: 'bob' },
+        }
+        answer([
+            ['/user/alice/comments.json', listing([])],
+            ['/_/up.json', thread(comment('t1_up'))],
+        ])
+        const results = await lookup(['t1_up', 't1_other'], meta(['t1_up', 't1_other']))
+        expect(results.map(r => r.data.name)).toEqual(['t1_up'])
+        expect(__getLocalStorage().viewer_thread_consecutive_failures?.failures).toBe(failures)
     })
 
     // What Reddit's JSON answers about a thread in a community that keeps its

@@ -5,8 +5,9 @@
 // without it, Reddit's front page in its place (issue #14), or a page with no
 // comment tree at all (the owner's rule). The warning then stays until that
 // page answers, and what it says is told as it is. Posts are held to the same,
-// and one that's up, whose own page answers, hides none of it: the second
-// account's count of silent pages once ended with each. Review 5's N1 found
+// and one that's up, whose own page answers, hides none of it, whether it's a
+// post on the profile or a comment in a community hidden there: the count of
+// silent pages once ended with each. Review 5's N1 found
 // round 5 left such a comment quiet: two loads of a page that said nothing
 // gated it for 6 hours, and nothing said so. Checked on whole checks of the
 // backup (own-pages.ts), where every comment read from the person's pages is of
@@ -43,13 +44,18 @@ const WITHIN = 150
 // everyone, signed out and to the second account, until its removal, from then
 // missing, as a removal shows, or in no view's listing at all, hidden on the
 // profile; its own page shows it until then, and after it what the row says.
-// PUB stays up, and in some rows a post an hour old.
+// PUB stays up, and in some rows a post an hour old, or a comment as old that's
+// hidden on the profile, whose own page answers every 10 minutes or so.
 const PUB = 't1_pub1'
 const UP = 't3_up1'
+const UP_HIDDEN = 't1_uph1'
 const isPost = id => id.startsWith('t3_')
 const record = (created, p, s) => ({ t: 'words', o: 1, c: Math.floor(created / 1000), n: 0, r: 0, p, s })
-const removedAt = (removals, own, postUp) => T0 => [
-    ...(postUp ? [postOf(UP, T0 - 60 * MIN)] : []),
+const removedAt = (removals, own, up) => T0 => [
+    ...(up === 'post' ? [postOf(UP, T0 - 60 * MIN)] : []),
+    ...(up === 'hidden'
+        ? [commentOf(UP_HIDDEN, T0 - 60 * MIN, { subreddit: 'hid', post: 't3_hid1', shown: false })]
+        : []),
     ...removals.map(([id, at, hidden]) =>
         (isPost(id) ? postOf : commentOf)(id, T0 - 2 * 60 * MIN + at * MIN, {
             shown: t => !hidden && t < T0 + at * MIN,
@@ -93,7 +99,13 @@ const ROWS = [
         .slice(0, 3)
         .map(([page, own]) => [
             `one comment, a post of theirs up beside it, ${page}`,
-            { removals: ONE, own, postUp: true },
+            { removals: ONE, own, up: 'post' },
+        ]),
+    ...Object.entries(PAGES)
+        .slice(0, 3)
+        .map(([page, own]) => [
+            `one comment, one hidden on the profile up beside it, ${page}`,
+            { removals: ONE, own, up: 'hidden' },
         ]),
     ...Object.entries(PAGES).map(([page, own]) => [`one post, ${page}`, { removals: asPosts(ONE), own }]),
     ...Object.entries(PAGES)
@@ -131,10 +143,10 @@ const isCounted = id => __getLocalStorage().items_u_alice[id].r > 0
 describe.each(CONTEXTS)('%s', (_, context) => {
     it.each(ROWS)(
         '%s: told, or the warning up, within 2 h 30 m of going missing, and from then on',
-        async (__, { removals, own, postUp }) => {
+        async (__, { removals, own, up }) => {
             // Past the rule's bound every page answers, its thread without it
             const until = Math.max(...removals.map(([, at]) => at)) + WITHIN + context.interval
-            const theirs = removedAt(removals, m => (m < until ? own(m) : 'removed'), postUp)
+            const theirs = removedAt(removals, m => (m < until ? own(m) : 'removed'), up)
             await setUpTabs({
                 ...context,
                 comments: T0 => theirs(T0).filter(item => !isPost(item.id)),
@@ -145,7 +157,7 @@ describe.each(CONTEXTS)('%s', (_, context) => {
                     ),
                 }),
             })
-            const warning = context.viewer ? 'viewer_unavailable' : 'absent_verify_unavailable'
+            const warning = context.viewer ? 'viewer_verify_unavailable' : 'absent_verify_unavailable'
             // The first check each is missing at, the first check after that its
             // removal is told or the warning is up, and those after it, while its
             // page is as the row says, where it's neither
