@@ -74,6 +74,7 @@ import {
     fetchAndClassifyItemPage,
     gatedAgain,
     GateEnd,
+    inTurn,
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
@@ -403,7 +404,7 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 })
 
 // Each item through its own thread, as the second account: cached verdicts
-// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads (ranOut: in which order).
+// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads, in turn (inTurn).
 // read, resolved (fresh verdicts) and pending (items still without one, a
 // gated one aside) are for recordViewerThreadOutcome: a blank load of a
 // comment no view has listed is neither read nor pending, nor is a page Reddit
@@ -475,15 +476,6 @@ const readViewerThreads = async (
         }
         return true
     })
-    // One check may not get to them all. A removal being counted goes first, then
-    // those never read, then whichever answer ran out longest ago: newest first
-    // would keep older ones waiting for good, as new ones come due more often.
-    const ranOut = (id: string): number => {
-        const entry = cache[id]
-        if (!entry) return 1
-        return isConfirmingRemoval(entry, authItemsMeta[id]) ? 0 : Number(entry.t) + ttl(id, entry) || 1
-    }
-    due.sort((a, b) => ranOut(a) - ranOut(b))
     let read = 0
     let resolved = 0
     let answeredBefore = 0
@@ -495,7 +487,7 @@ const readViewerThreads = async (
     // is a failed read, from the first (review 5's N2)
     const blankIds = new Set<string>()
     const shown = new Set<string>()
-    for (const id of due) {
+    for (const id of inTurn(due, cache, authItemsMeta, ttl, now)) {
         if (how.spent(read) >= VIEWER_THREAD_READS_PER_CYCLE) {
             break
         }
@@ -547,14 +539,10 @@ const readViewerThreads = async (
         }
     }
     if (read) {
+        // One that ran out stays while there's room, as it says whose turn it is
+        // (inTurn), but none from a clock that ran ahead
         const kept = Object.entries(cache)
-            .filter(([, entry]) =>
-                isFresh(
-                    Number(entry?.t),
-                    entry?.h || entry?.m ? ABSENT_VERDICT_GATED_TTL_MS : (VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0),
-                    Date.now(),
-                ),
-            )
+            .filter(([, entry]) => Number(entry?.t) <= Date.now())
             .sort((a, b) => b[1].t - a[1].t)
             .slice(0, VIEWER_VERDICTS_MAX)
         await browser.storage.local.set({ [how.key]: Object.fromEntries(kept) }).catch(() => null)

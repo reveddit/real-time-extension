@@ -1,9 +1,9 @@
-// While Reddit refuses the usual way, the second account reads what isn't on the
-// person's profile from its own pages, at most ten a check. Someone who writes
+// A check reads only so many items' own pages: 20 of what isn't on the person's
+// profile, 10 of the posts on it, or 10 with a second account. Someone who writes
 // often in a community hidden there, or whose checks are far apart, has more due
 // than that, and new ones come due more often than old ones. Read newest first,
 // the older ones were never read again, so their removals were never told. Each
-// is read in its turn now (viewer-lookup.ts ranOut). Whole checks, over two days.
+// is read in its turn now (page-verify.ts inTurn). Whole checks, over two days.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -11,7 +11,7 @@ import '../mocks/chrome-api.js'
 import { it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { answering, checkAt, commentOf, DAY, MIN, tearDown } from '../mocks/backup-checks.js'
-import { quickReads, setUpTabs } from '../mocks/backup-tabs.js'
+import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 import { page } from '../mocks/responses.js'
 
 const HOUR = 60 * MIN
@@ -85,6 +85,60 @@ it.each([15, 30, 60])(
         for (const { id, created } of removals) {
             expect(told[id] * MIN - (created + GONE_AT - started), id).toBeLessThanOrEqual(12 * HOUR)
         }
+    },
+    60000,
+)
+
+// Signed out while Reddit answers the usual way, or through the second account
+// while it doesn't: an item an hour, for four days before the first check and
+// through them all. Every seventh made in the last days before it is removed, at
+// hours of their own: in the last day for posts, as a post still on the profile
+// is only looked at until it's two days old.
+const BEFORE = 90
+it.each([
+    ['comments', 'signed out', 60],
+    ['comments', 'signed out', 120],
+    ['posts', 'signed out', 60],
+    ['posts', 'signed out', 120],
+    ['comments', 'as the second account', 60],
+])(
+    '%s read %s, checks %i minutes apart: the older ones are read in time too',
+    async (tab, who, interval) => {
+        const make = tab === 'posts' ? postOf : commentOf
+        const goneAt = i => (i % 7 === 3 && i < BEFORE && i > (tab === 'posts' ? 60 : 40) ? 2 + (i % 5) * 2 : Infinity)
+        const nameOf = i => `${tab === 'posts' ? 't3' : 't1'}_n${String(i).padStart(3, '0')}`
+        const items = T0 =>
+            Array.from({ length: BEFORE + HOURS }, (_, i) => {
+                const created = T0 + (i - BEFORE) * HOUR
+                return make(nameOf(i), created, {
+                    subreddit: 'hid',
+                    ...(tab === 'comments' && { post: 't3_hid1' }),
+                    shown: tab === 'posts',
+                    posted: created,
+                    own: t => (t >= T0 + goneAt(i) * HOUR ? 'removed' : 'live'),
+                })
+            }).reverse()
+        await setUpTabs({
+            viewer: who !== 'signed out',
+            json: who === 'signed out',
+            interval,
+            comments: T0 => [...(tab === 'comments' ? items(T0) : []), commentOf('t1_pub1', T0 - 30 * DAY)],
+            posts: T0 => (tab === 'posts' ? items(T0) : []),
+            local: T0 => ({
+                items_u_alice: Object.fromEntries(
+                    items(T0)
+                        .filter(c => c.created < T0)
+                        .map(c => [c.id, record(c.created, c.post, c.subreddit)]),
+                ),
+            }),
+        })
+        const told = new Set()
+        for (let m = 0; m <= HOURS * 60; m += interval) {
+            await checkAt(m)
+            for (const { i } of __getSyncStorage().changes_u_alice || []) told.add(i)
+        }
+        const removals = Array.from({ length: BEFORE }, (_, i) => i).filter(i => goneAt(i) < Infinity)
+        expect([...told].sort()).toEqual(removals.map(nameOf))
     },
     60000,
 )

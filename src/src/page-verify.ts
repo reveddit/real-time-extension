@@ -98,6 +98,32 @@ const postVerdictTtl = (e: PostVerdictEntry): number =>
 export const isConfirmingRemoval = (entry: { v: string } | undefined, meta: AuthItemMeta | undefined): boolean =>
     !!meta?.confirming && (entry?.v === 'removed' || entry?.v === 'held')
 
+// The items due in the order a check reads them, as it may not get to them all:
+// those whose removal is being counted, then those with no answer that still
+// counts, then whichever's answer ran out longest ago. Newest first, as the list
+// has them, would leave the older ones of a long list unread for good where
+// checks are far apart, as the newer ones are due again each time. So an answer
+// that ran out is kept. keptFor: how long an item's answer counts, 0 if it no
+// longer does.
+export const inTurn = <E extends { v: string; t: number }>(
+    due: string[],
+    cache: Record<string, E>,
+    authItemsMeta: AuthItemsMeta,
+    keptFor: (id: string, entry: E) => number,
+    now: number,
+): string[] => {
+    const ranOut = (id: string): number => {
+        const entry = cache[id]
+        if (isConfirmingRemoval(entry, authItemsMeta[id])) return 0
+        const ms = entry ? keptFor(id, entry) : 0
+        const at = Number(entry?.t) + ms
+        // Nor does one from a clock that ran ahead count
+        return ms > 0 && at <= now ? at : 1
+    }
+    const turns = new Map(due.map(id => [id, ranOut(id)]))
+    return [...due].sort((a, b) => turns.get(a)! - turns.get(b)!)
+}
+
 // The other way round: a second account's rest switches views and back
 // (requests.ts lookupItemsByID), and the view that comes back may hold a
 // 'live' cached before a removal the other view recorded meanwhile. Such a
@@ -151,6 +177,10 @@ export const verifyFeedPresentPosts = async (
 ): Promise<{ verdicts: Record<string, ItemPageStatus>; owed: Set<string> }> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
+    const keptFor = (id: string, entry: PostVerdictEntry) =>
+        isStalePostVerdict(id, entry) || isLiveFromBeforeRemoval(entry, authItemsMeta[id], restBegan)
+            ? 0
+            : postVerdictTtl(entry)
     const verdicts: Record<string, ItemPageStatus> = {}
     // The posts only their page decides
     const needed: string[] = []
@@ -175,26 +205,22 @@ export const verifyFeedPresentPosts = async (
             continue
         }
         needed.push(id)
-        if (
-            cached &&
-            !isStalePostVerdict(id, cached) &&
-            !isConfirmingRemoval(cached, m) &&
-            !isLiveFromBeforeRemoval(cached, m, restBegan)
-        ) {
-            if (isFresh(cached.t, postVerdictTtl(cached), nowMs)) {
-                // A recent 'unknown' is paced, not returned: callers treat a
-                // missing verdict as unresolved
-                if (cached.v !== 'unknown') {
-                    verdicts[id] = keptVerdict(cached, m)
-                }
-                continue
+        if (cached && !isConfirmingRemoval(cached, m) && isFresh(cached.t, keptFor(id, cached), nowMs)) {
+            // A recent 'unknown' is paced, not returned: callers treat a
+            // missing verdict as unresolved
+            if (cached.v !== 'unknown') {
+                verdicts[id] = keptVerdict(cached, m)
             }
+            continue
         }
         toFetch.push(id)
     }
     // Paced like absent-item verification, and slower after a recent 429
     const budget = computeAbsentVerifyBudget(await getMsSinceLastRateLimitHit())
-    const batch = toFetch.slice(0, Math.min(POST_VERIFY_MAX_PER_CYCLE, budget.maxPerCycle))
+    const batch = inTurn(toFetch, cache, authItemsMeta, keptFor, nowMs).slice(
+        0,
+        Math.min(POST_VERIFY_MAX_PER_CYCLE, budget.maxPerCycle),
+    )
     const wasAdverse = (id: string) => isAdverseVerdict(cache[id])
     let fetched = 0
     for (const id of batch) {
@@ -227,10 +253,12 @@ export const verifyFeedPresentPosts = async (
     }
     if (fetched) {
         // Expired entries go first (an adverse one stays while there's room,
-        // since it decides whether a mature post is verified), then the oldest
-        const entries = Object.entries(cache)
-            .filter(([, e]) => isAdverseVerdict(e) || isFresh(e.t, postVerdictTtl(e), nowMs))
-            .sort((a, b) => b[1].t - a[1].t)
+        // since it decides whether a mature post is verified), then the oldest.
+        // Till then one says whose turn it is (inTurn).
+        const counts = (e: PostVerdictEntry) => isAdverseVerdict(e) || isFresh(e.t, postVerdictTtl(e), nowMs)
+        const entries = Object.entries(cache).sort(
+            (a, b) => Number(counts(b[1])) - Number(counts(a[1])) || b[1].t - a[1].t,
+        )
         cache = Object.fromEntries(entries.slice(0, POST_VERDICT_CACHE_MAX))
         try {
             await browser.storage.local.set({ [POST_VERDICT_CACHE_KEY]: cache })
@@ -546,43 +574,36 @@ export const verifyFeedAbsentItems = async (
     // Items whose verdict is gated (h), kept or read this cycle, the blank loads
     // read this cycle of comments no outside view has listed, and past notices
     let gatedItems = 0
+    const isGated = ({ h }: AbsentVerdictEntry, meta: AuthItemMeta | undefined) =>
+        h === 2 || (!!h && !!meta?.class_unknown && !wasSeen(meta))
+    const keptFor = (id: string, entry: AbsentVerdictEntry): number => {
+        const meta = authItemsMeta[id]
+        if (entry.over || isStalePostVerdict(id, entry) || isLiveFromBeforeRemoval(entry, meta, restBegan)) return 0
+        if (entry.v === 'live' || isPastNotice(entry, meta)) return absentLiveTtl(meta?.created_utc, nowMs)
+        if (entry.v === 'reddit') return takedownTtl(meta?.created_utc, nowMs)
+        if (entry.v === 'removed') return ABSENT_VERDICT_ADVERSE_TTL_MS
+        if (entry.h === 2 && meta?.class_unknown && !meta.was_listed) return GATED_NEVER_SHOWN_TTL_MS
+        return isGated(entry, meta) ? ABSENT_VERDICT_GATED_TTL_MS : ABSENT_VERDICT_UNKNOWN_TTL_MS
+    }
     for (const id of ids) {
         const cached = cache[id]
         const meta = authItemsMeta[id]
         if (
             cached &&
-            !cached.over &&
-            !isStalePostVerdict(id, cached) &&
             !(isConfirmingRemoval(cached, meta) && !profileEmpty) &&
-            !isLiveFromBeforeRemoval(cached, meta, restBegan)
+            isFresh(cached.t, keptFor(id, cached), nowMs)
         ) {
-            const gated = cached.h === 2 || (!!cached.h && !!meta?.class_unknown && !wasSeen(meta))
-            const past = isPastNotice(cached, meta)
-            const ttl =
-                cached.v === 'live' || past
-                    ? absentLiveTtl(authItemsMeta[id]?.created_utc, nowMs)
-                    : cached.v === 'reddit'
-                      ? takedownTtl(authItemsMeta[id]?.created_utc, nowMs)
-                      : cached.v === 'removed'
-                        ? ABSENT_VERDICT_ADVERSE_TTL_MS
-                        : cached.h === 2 && meta?.class_unknown && !meta.was_listed
-                          ? GATED_NEVER_SHOWN_TTL_MS
-                          : gated
-                            ? ABSENT_VERDICT_GATED_TTL_MS
-                            : ABSENT_VERDICT_UNKNOWN_TTL_MS
-            if (isFresh(cached.t, ttl, nowMs)) {
-                if (past || (cached.v === 'unknown' && gated)) {
-                    gatedItems++
-                } else if (cached.v === 'unknown') {
-                    // Recently confirmed unreadable — pace instead of retrying
-                    // every cycle. Stays out of `verdicts` (callers treat it as
-                    // unresolved, fail-open).
-                    recentUnknownSkipped++
-                } else {
-                    verdicts[id] = keptVerdict(cached, meta)
-                }
-                continue
+            if (isPastNotice(cached, meta) || (cached.v === 'unknown' && isGated(cached, meta))) {
+                gatedItems++
+            } else if (cached.v === 'unknown') {
+                // Recently confirmed unreadable — pace instead of retrying
+                // every cycle. Stays out of `verdicts` (callers treat it as
+                // unresolved, fail-open).
+                recentUnknownSkipped++
+            } else {
+                verdicts[id] = keptVerdict(cached, meta)
             }
+            continue
         }
         toFetch.push(id)
     }
@@ -600,7 +621,7 @@ export const verifyFeedAbsentItems = async (
     // be behind such a page, gated or not yet (review 5's N2), unless an
     // outside view has listed it, as then it may be the removal (N1)
     let counted = 0
-    for (const id of toFetch) {
+    for (const id of inTurn(toFetch, cache, authItemsMeta, keptFor, nowMs)) {
         if (fetched >= budget.maxPerCycle || !mayRead()) {
             break
         }
