@@ -81,10 +81,12 @@ const RowCard = styled(Card)`
 
 export function ChangeCard({
   row,
+  isRemovedSince = false,
   onResolve,
   cardRef,
 }: {
   row: ChangeRow
+  isRemovedSince?: boolean
   onResolve: (id: string) => void
   cardRef?: Ref<HTMLDivElement>
 }) {
@@ -143,13 +145,13 @@ export function ChangeCard({
         )}
       </CardBody>
 
-      {isCollapsed && (
+      {isCollapsed && !isRemovedSince && (
         <CardNote>
           Others see this comment folded in its thread and have to click to read it. You see it open, and so does anyone
           who follows a direct link to it.
         </CardNote>
       )}
-      {isOrphaned && (
+      {isOrphaned && !isRemovedSince && (
         <CardNote>
           The comment this one replies to was removed. Others can still read yours, but it's harder to see in the
           thread.
@@ -182,7 +184,8 @@ export function toRow(
 ): ChangeRow {
   const id = change.getID()
   const observedUTC = change.getObservedUTC() || 0
-  const action = change.getChangeType() || ''
+  // A kind this version doesn't know comes from a newer one, on another computer
+  const action = change.getChangeType() || 'changed'
   const seenCount = change.getSeenCount()
   const user = change.user || ''
   const isUser = user !== FOLLOWED_NOTIFICATION

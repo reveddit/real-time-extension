@@ -13,7 +13,7 @@ import { useDiagStatus } from './diag-status'
 import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
-import { isViewerConnecting } from './viewer'
+import { isViewerConnecting, VIEWER_CONNECT_KEY } from './viewer'
 import { ChangeRow, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
 import { HistoryControls } from './history-controls'
 import { FullWelcomeBanner, SlimWelcomeBanner } from './history-welcome'
@@ -76,27 +76,34 @@ function History() {
   const [notifLog, setNotifLog] = useState<NotificationLogEntry[]>([])
   const [logOpen, setLogOpen] = useState(false)
   const logSectionRef = useRef<HTMLDivElement>(null)
-  // A warning stands (error_status): checks may have stopped
-  const [warning, setWarning] = useState(false)
+  // A warning stands (error_status), or a second account is signing in, which stops
+  // the checks with none up: they may have stopped
+  const [errorStatus, setErrorStatus] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const warning = errorStatus || signingIn
   const diagStatus = useDiagStatus()
 
-  // The first scan is done once a check has read the user's items, or, with
-  // nobody signed in to Reddit, once a check has run: a check whose lookup
-  // failed still ends, so the last check alone would say so too soon
+  // The first scan is done once a check has read the user's items, not those of
+  // an account signed in before, or, with nobody signed in to Reddit, once a
+  // check has run: a check whose lookup failed still ends, so the last check
+  // alone would say so too soon
   const refreshScanDone = useCallback(() => {
     chrome.storage.local.get([OWN_ITEMS_CHECK_KEY, 'last_logged_in_user'], local => {
       chrome.storage.sync.get(['last_check'], sync => {
+        const { ok, user } = local?.[OWN_ITEMS_CHECK_KEY] || {}
+        const me = local?.last_logged_in_user
         setInitialScanDone(
-          !!local?.[OWN_ITEMS_CHECK_KEY]?.ok || (!local?.last_logged_in_user && sync?.last_check != null),
+          me ? !!ok && String(user).toLowerCase() === String(me).toLowerCase() : !!ok || sync?.last_check != null,
         )
       })
     })
   }, [])
 
   const loadData = useCallback(() => {
-    chrome.storage.local.get(['last_logged_in_user', 'error_status'], result => {
+    chrome.storage.local.get(['last_logged_in_user', 'error_status', VIEWER_CONNECT_KEY], result => {
       setCurrentUser(result?.last_logged_in_user || null)
-      setWarning(!!result?.error_status)
+      setErrorStatus(!!result?.error_status)
+      setSigningIn(!!result?.[VIEWER_CONNECT_KEY])
     })
     refreshScanDone()
     getAllChanges(changesByUser => {
@@ -136,11 +143,18 @@ function History() {
       if ((area === 'sync' && changes.last_check) || (area === 'local' && changes[OWN_ITEMS_CHECK_KEY])) {
         refreshScanDone()
       }
+      if (area === 'local' && changes.last_logged_in_user) {
+        setCurrentUser(changes.last_logged_in_user.newValue || null)
+        refreshScanDone()
+      }
       if (area === 'local' && changes.notification_log) {
         setNotifLog(changes.notification_log.newValue || [])
       }
       if (area === 'local' && changes.error_status) {
-        setWarning(!!changes.error_status.newValue)
+        setErrorStatus(!!changes.error_status.newValue)
+      }
+      if (area === 'local' && changes[VIEWER_CONNECT_KEY]) {
+        setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
       }
     }
     chrome.storage.onChanged.addListener(onChange)
@@ -197,6 +211,16 @@ function History() {
     return sorted
   }, [changes, filter, sort])
 
+  // When each item was last removed: what a card says of how others see a comment
+  // ends there
+  const removedAt = useMemo(() => {
+    const last = new Map<string, number>()
+    for (const { user, id, actionVariant, observedUTC } of changes) {
+      const key = `${user} ${id}`
+      if (actionVariant === 'removed') last.set(key, Math.max(observedUTC, last.get(key) || 0))
+    }
+    return last
+  }, [changes])
   // An item removed, then approved, has a row for each: the first is its latest
   const openAtIndex = visible.findIndex(row => row.id === openAt.id && row.user === openAt.user)
   const openAtRef = useRef<HTMLDivElement>(null)
@@ -252,6 +276,7 @@ function History() {
           <ChangeCard
             key={`${row.user}-${row.id}-${row.action}-${row.observedUTC}`}
             row={row}
+            isRemovedSince={(removedAt.get(`${row.user} ${row.id}`) || 0) >= row.observedUTC}
             onResolve={handleResolve}
             cardRef={idx === openAtIndex ? openAtRef : undefined}
           />

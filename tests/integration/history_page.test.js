@@ -37,6 +37,27 @@ describe("the history page's first scan", () => {
         await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
     })
 
+    // The last check that read any was of the account before (0.0.6.8 knows the new
+    // one from its first Reddit page, before a check)
+    it('is scanning again after a switch of accounts, open or not, until a check has read those of the new one', async () => {
+        const ofAlice = { user: 'alice', ok: Date.now() }
+        const local = { last_logged_in_user: 'alice', own_items_check: ofAlice }
+        const { document, storageChanged, __getLocalStorage } = await openHistory({ local, banner: true })
+        await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
+        __getLocalStorage().last_logged_in_user = 'Bob'
+        storageChanged({ last_logged_in_user: { oldValue: 'alice', newValue: 'Bob' } }, 'local')
+        await vi.waitFor(() => expect(document.body.textContent).toContain(SCANNING))
+        expect(document.querySelector('h2').textContent).toBe('Monitoring is active for u/Bob')
+
+        const ofBob = { user: 'bob', ok: Date.now() }
+        __getLocalStorage().own_items_check = ofBob
+        storageChanged({ own_items_check: { newValue: ofBob } }, 'local')
+        await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
+        await lastEffects()
+        const other = await openHistory({ local: { ...local, last_logged_in_user: 'carol' }, banner: true })
+        await vi.waitFor(() => expect(other.document.body.textContent).toContain(SCANNING))
+    })
+
     it('with nobody signed in to Reddit, a check that has run is enough', async () => {
         const { document } = await openHistory({ sync: { last_check: 1700000000 }, banner: true })
         await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
@@ -136,6 +157,57 @@ describe('the history page', () => {
         const badge = words =>
             Array.from(document.querySelectorAll('span')).find(element => element.textContent === words).className
         expect(badge('parent removed')).toBe(badge('collapsed for others'))
+    })
+
+    // "Others can still read yours" isn't so once it's removed too
+    it.each([
+        ['parent removed', PARENT_REMOVED, 'Others can still read yours'],
+        ['collapsed for others', COLLAPSED, 'Others see this comment folded in its thread'],
+    ])('says no more of how others see a comment %s once that one is removed', async (words, kind, note) => {
+        const cards = async changes => {
+            const { document } = await openHistory({
+                sync: {
+                    user_subscriptions: { alice: true },
+                    changes_u_alice: changes.map(([i, o, g]) => ({ i, o, g, n: 0 })),
+                },
+            })
+            await vi.waitFor(() => expect(document.body.textContent).toContain(words))
+            const said = document.body.textContent
+            await lastEffects()
+            return said.split(note).length - 1
+        }
+        expect(await cards([['t1_reply', 3600, kind]])).toBe(1)
+        expect(
+            await cards([
+                ['t1_reply', 3600, kind],
+                ['t1_reply', 7200, REMOVED],
+            ]),
+        ).toBe(0)
+        // Another one's removal, or its own before, says nothing of it
+        expect(
+            await cards([
+                ['t1_reply', 3600, kind],
+                ['t1_other', 7200, REMOVED],
+            ]),
+        ).toBe(1)
+        expect(
+            await cards([
+                ['t1_reply', 1800, REMOVED],
+                ['t1_reply', 2400, APPROVED],
+                ['t1_reply', 3600, kind],
+            ]),
+        ).toBe(1)
+    })
+
+    // As from a newer version on another of the person's computers
+    it('names a change of a kind it doesn’t know', async () => {
+        const { document } = await openHistory({
+            sync: { user_subscriptions: { alice: true }, changes_u_alice: [{ i: 't1_new', o: 7200, g: 99, n: 0 }] },
+            local: { items_u_alice: { t1_new: { t: 'my words', c: 3600, p: 't3_post' } } },
+        })
+        await vi.waitFor(() => expect(bodies(document)[0]).toBe('my words'))
+        expect(Array.from(document.querySelectorAll('span')).map(span => span.textContent)).toContain('changed')
+        expect(document.body.textContent).toContain('changed 1 hour after creation')
     })
 
     // Nothing kept says who wrote one, and u/other is somebody's account
@@ -391,6 +463,19 @@ describe('a warning about checks', () => {
         page.storageChanged({ error_status: { oldValue: 'checks_failing' } }, 'local')
         await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring is active for u/alice'))
         expect(page.document.body.textContent).not.toContain(WARNING_LINE)
+    })
+
+    // Nothing is checked till that ends, and no warning says so (monitoring.ts)
+    it('stands while a second account signs in, and goes as that ends', async () => {
+        const viewer_connect = { started: Date.now(), mainUser: 'alice', main: [] }
+        const page = await openWith({ last_logged_in_user: 'alice', viewer_connect })
+        await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring u/alice'))
+        expect(page.document.body.textContent).toContain(WARNING_LINE)
+        page.storageChanged({ viewer_connect: { oldValue: viewer_connect } }, 'local')
+        await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring is active for u/alice'))
+        expect(page.document.body.textContent).not.toContain(WARNING_LINE)
+        page.storageChanged({ viewer_connect: { newValue: viewer_connect } }, 'local')
+        await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring u/alice'))
     })
 
     it('with nobody signed in, the welcome says what it monitors', async () => {
