@@ -15,7 +15,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { res } from '../mocks/responses.js'
+import { blockPage, res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, DAY, MIN, tearDown, USER } from '../mocks/backup-checks.js'
 import { OTHER, postOf, quickReads, setUpTabs, signInAs, SMALL, theirs } from '../mocks/backup-tabs.js'
 import { REMOVED } from '../../src/src/common'
@@ -366,6 +366,33 @@ describe('signing in to another account with gaps open, and back', () => {
             if (!more) expect(listed()).toEqual(newest())
         },
     )
+
+    // A page Reddit blocks is asked for once more in another way, where the
+    // first page a batch stands in for may take one request
+    it.each(signedOut)('%s, %s: nor does a batch that Reddit blocks cost more', async (kind, pace) => {
+        const requests = async afresh => {
+            await openGaps(kind, 2, pace)
+            signInAs(OTHER)
+            await run(3)
+            signInAs(USER)
+            if (afresh) delete __getLocalStorage().own_pages.others
+            const made = { own: 0, batches: 0 }
+            answering(read => {
+                if (read.startsWith('own:')) made.own++
+                if (read !== 'own:batch') return undefined
+                made.batches++
+                return blockPage()
+            })
+            await run(40)
+            return made
+        }
+        const afresh = await requests(true)
+        expect(afresh.batches).toBe(0)
+        tearDown()
+        const kept = await requests(false)
+        expect(kept.batches).toBeGreaterThan(3)
+        expect(kept.own).toBeLessThanOrEqual(afresh.own)
+    })
 
     it('gaps on both tabs are read, one batch a check', async () => {
         await openGaps('comments', 2, 'default settings')

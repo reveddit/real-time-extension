@@ -579,13 +579,15 @@ export const pageFetcher = (get: (url: string) => Promise<PageAnswer>) => {
 }
 
 // The person's own pages, with their login, never from the browser's cache
-// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline
-const ownPageFetcher = () =>
+// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline; one
+// Reddit blocks is asked for again in the other mode, unless told not to be
+const ownPageFetcher = (canRetry = true) =>
     pageFetcher(url =>
         withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
             const { response, blockPage } = await fetchLoggedIn(url, {
                 signal,
                 modes: UNCACHED_MODES,
+                canRetry: () => canRetry,
                 isBlock: isBlockPageByWords,
             })
             if (blockPage) return { blocked: true, status: response.status }
@@ -1091,12 +1093,14 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // the reads after it. Whatever failed but a 429, it's asked again 10 minutes
     // on (review 3's F3), and after its fifth failure in a row less often, its
     // place kept (moreRetryMs, review 4's M2). True where it was read as another
-    // account.
-    const readBatch = async (tab: Tab, from: MoreFrom): Promise<boolean> => {
+    // account. instead: in place of a first page, which may take one request, so
+    // it takes no second one.
+    const readBatch = async (tab: Tab, from: MoreFrom, instead = false): Promise<boolean> => {
         slots--
         triedMore = tab
-        const walk = await walkProfilePages(fetchHtml, user, tab, () => false, 1, from)
-        const refused = refusal()
+        const pages = instead ? ownPageFetcher(false) : { fetchHtml, refusal }
+        const walk = await walkProfilePages(pages.fetchHtml, user, tab, () => false, 1, from)
+        const refused = pages.refusal()
         const failed = failureOf(walk, refused, true)
         const another = /another account/.test(walk.stopped || '')
         if (failed && ('limited' in failed || another || refused === 'login wall')) failure = failed
@@ -1140,7 +1144,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         // whose name the first page gives at the next check
         const place = insteadOf(tab)
         if (place) {
-            const another = await readBatch(tab, place)
+            const another = await readBatch(tab, place, true)
             const { passedOver: _over, ...rest } = tabs[tab]
             tabs[tab] = another ? { ...tabs[tab], deeper: true } : { ...rest, at: now, deeper: true }
             continue
