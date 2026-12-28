@@ -487,8 +487,9 @@ const wasSeen = (meta: AuthItemMeta | undefined): boolean => !!meta?.was_listed 
 // private, and the view lists the item again once it opens. So what a gated
 // verdict said is over then: an item that goes missing later is read anew, not
 // after the rest of the 6 hours, as that may be its removal. But only once in
-// that time, for a community that closes again and again. l: read while listed,
-// which being listed then doesn't contradict.
+// those 6 hours, which go on from the first read (again), for a community that
+// closes again and again. l: read while listed, which being listed then doesn't
+// contradict.
 export interface GateEnd {
     h?: 1 | 2
     t: number
@@ -506,8 +507,8 @@ export const endGates = (cache: Record<string, GateEnd>, listed: Iterable<string
     return ended.length > 0
 }
 // What a verdict that's gated keeps of the last one
-export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1 } =>
-    last?.over && isFresh(last.t, ABSENT_VERDICT_GATED_TTL_MS, now) ? { again: 1 } : {}
+export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1; t?: number } =>
+    last?.over && isFresh(last.t, ABSENT_VERDICT_GATED_TTL_MS, now) ? { again: 1, t: last.t } : {}
 
 // The same for the logged-out view, from what it lists in this check
 export const noteListedAgain = async (listed: string[]): Promise<void> => {
