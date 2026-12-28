@@ -325,6 +325,11 @@ interface AbsentVerdictEntry {
     // reads in a row, up to 2, that loaded a class-unknown comment's own page
     // and said nothing of it; a read that failed leaves the count as it was
     q?: number
+    // over: its item was listed since, so what kept others out has ended.
+    // again: gated anew within the time the last one would have been kept
+    // (GateEnd)
+    over?: 1
+    again?: 1
 }
 
 // Remote gate for the whole feed-absent verification path. Default: enabled
@@ -472,6 +477,39 @@ export const fetchAndClassifyItemPage = async (
 // where the over-18 page explains it, as until round 6 (the runs review's A)
 const wasSeen = (meta: AuthItemMeta | undefined): boolean => !!meta?.was_listed && !meta.nsfw_community
 
+// A private community keeps others out of an item's page for as long as it's
+// private, and the view lists the item again once it opens. So what a gated
+// verdict said is over then: an item that goes missing later is read anew, not
+// after the rest of the 6 hours, as that may be its removal. But only once in
+// that time, for a community that closes again and again. l: read while listed,
+// which being listed then doesn't contradict.
+export interface GateEnd {
+    h?: 1 | 2
+    t: number
+    l?: 1
+    over?: 1
+    again?: 1
+}
+// Marks the listed items' gated verdicts over. True when it marked any.
+export const endGates = (cache: Record<string, GateEnd>, listed: Iterable<string>): boolean => {
+    const ended = [...listed].filter(id => {
+        const entry = cache[id]
+        return entry?.h && !entry.l && !entry.over && !entry.again
+    })
+    for (const id of ended) cache[id] = { ...cache[id], over: 1 }
+    return ended.length > 0
+}
+// What a verdict that's gated keeps of the last one
+export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1 } =>
+    last?.over && isFresh(last.t, ABSENT_VERDICT_GATED_TTL_MS, now) ? { again: 1 } : {}
+
+// The same for the logged-out view, from what it lists in this check
+export const noteListedAgain = async (listed: string[]): Promise<void> => {
+    const cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
+    if (!endGates(cache, listed)) return
+    await browser.storage.local.set({ [ABSENT_VERDICT_CACHE_KEY]: cache }).catch(() => {})
+}
+
 // profileEmpty: the profile reads empty to others this check. A removal being
 // counted then keeps its cached verdict, as the shadowban answer it gives
 // (requests.ts) holds the count where it is: its page is read once in the
@@ -497,6 +535,7 @@ export const verifyFeedAbsentItems = async (
         const meta = authItemsMeta[id]
         if (
             cached &&
+            !cached.over &&
             !isStalePostVerdict(id, cached) &&
             !(isConfirmingRemoval(cached, meta) && !profileEmpty) &&
             !isLiveFromBeforeRemoval(cached, meta, restBegan)
@@ -578,7 +617,7 @@ export const verifyFeedAbsentItems = async (
                 v: verdict,
                 t: nowMs,
                 ...classifierMark(id),
-                ...(gated && { h: gate ? (2 as const) : (1 as const) }),
+                ...(gated && { h: gate ? (2 as const) : (1 as const), ...gatedAgain(cache[id], nowMs) }),
                 ...(q > 0 && { q }),
             }
             if (gated || (blank && !listed)) gatedItems++

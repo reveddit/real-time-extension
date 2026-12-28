@@ -70,7 +70,10 @@ import {
 } from './request-gates'
 import {
     ABSENT_VERDICT_GATED_TTL_MS,
+    endGates,
     fetchAndClassifyItemPage,
+    gatedAgain,
+    GateEnd,
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
@@ -241,15 +244,21 @@ const viewerVerdictOf = (id: string, postId: string, json: any): ViewerVerdict =
 // page loaded and said nothing at two reads in a row (q counts them, up to 2; a
 // read that fails leaves the count), as the over-18 page does. 2, which holds
 // for one others could see too: it was a page Reddit puts in its place (the
-// over-18 page or a closed community's), Reddit said its community keeps this
-// account out (CLOSED_REASONS), or it was a moderator's view at both. It's kept
-// 6 hours and waits on nothing, so it's no failed cycle (review 4's M4).
-interface ViewerEntry {
+// over-18 page or a closed community's), or Reddit said its community keeps this
+// account out (CLOSED_REASONS). It's kept 6 hours, or till it's over (GateEnd),
+// and waits on nothing, so it's no failed cycle (review 4's M4).
+// m: its page was a moderator's view with no mark of removal, which says nothing
+// either way (K2), and l then that its card was on the profile, unmarked. Reddit
+// answered, so that's no failed cycle either. It's read again once that card is
+// gone or marked, and else as often as a 'live', as the page may be all that
+// tells of a removal.
+// by: whose read it was, by name in lower case, on one that says nothing: another
+// second account may be let in where the last was kept out, so it reads anew.
+interface ViewerEntry extends GateEnd {
     v: ViewerVerdict
-    t: number
-    l?: 1
-    h?: 1 | 2
     q?: number
+    m?: 1
+    by?: string
 }
 
 // After Reddit refuses its profile pages outright while its JSON rests, or
@@ -413,6 +422,8 @@ const readViewerThreads = async (
     listed: Map<string, any>,
     restBegan: number,
     how: ItemReads = jsonItems(viewer),
+    // Cards of communities the account moderates, with no mark of removal
+    moderated: Set<string> = new Set(),
 ): Promise<{
     verdicts: Record<string, ViewerVerdict>
     read: number
@@ -421,6 +432,9 @@ const readViewerThreads = async (
     shown: Set<string>
 }> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
+    if (endGates(cache, listed.keys())) {
+        await browser.storage.local.set({ [how.key]: cache }).catch(() => null)
+    }
     const verdicts: Record<string, ViewerVerdict> = {}
     // Items whose verdict is gated (h), kept or read now, or a past notice
     const gatedIds = new Set<string>()
@@ -429,16 +443,19 @@ const readViewerThreads = async (
     // A comment of unknown class no outside view has listed (review 5's N1)
     const unlisted = (id: string) => unclassed(id) && !authItemsMeta[id]?.was_listed
     const gated = (id: string, entry: ViewerEntry) => entry.h === 2 || (!!entry.h && unlisted(id))
+    const me = viewer.name.toLowerCase()
     const ttl = (id: string, entry: ViewerEntry) =>
-        gated(id, entry)
-            ? ABSENT_VERDICT_GATED_TTL_MS
-            : entry.v === 'reddit' && !isPastNotice(entry, authItemsMeta[id])
-              ? takedownTtl(authItemsMeta[id]?.created_utc, now)
-              : entry.v !== 'live' && entry.v !== 'reddit'
-                ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
-                : entry.l && !listed.has(id)
-                  ? 0
-                  : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
+        entry.over || (entry.by && entry.by !== me)
+            ? 0
+            : gated(id, entry)
+              ? ABSENT_VERDICT_GATED_TTL_MS
+              : entry.v === 'reddit' && !isPastNotice(entry, authItemsMeta[id])
+                ? takedownTtl(authItemsMeta[id]?.created_utc, now)
+                : entry.v !== 'live' && entry.v !== 'reddit' && !entry.m
+                  ? (VIEWER_VERDICT_TTL_MS[entry.v] ?? 0)
+                  : entry.l && !(entry.m ? moderated : listed).has(id)
+                    ? 0
+                    : absentLiveTtl(authItemsMeta[id]?.created_utc, now)
     const due = ids.filter(id => {
         const entry = cache[id]
         const meta = authItemsMeta[id]
@@ -448,7 +465,7 @@ const readViewerThreads = async (
             !isConfirmingRemoval(entry, meta) &&
             !isLiveFromBeforeRemoval(entry, meta, restBegan)
         ) {
-            if (isPastNotice(entry, meta) || (entry.v === 'unknown' && gated(id, entry))) {
+            if (isPastNotice(entry, meta) || entry.m || (entry.v === 'unknown' && gated(id, entry))) {
                 gatedIds.add(id)
             } else if (entry.v !== 'unknown') {
                 verdicts[id] = keptVerdict(entry, meta)
@@ -464,8 +481,8 @@ const readViewerThreads = async (
     // What each read said, for the log
     const said: ViewerVerdict[] = []
     // Reads of a page that loaded and said nothing of such a comment, gated or
-    // not, or of one Reddit puts in an item's place: none is a failed read,
-    // from the first (review 5's N2)
+    // not, of one Reddit puts in an item's place, or of a moderator's view: none
+    // is a failed read, from the first (review 5's N2)
     const blankIds = new Set<string>()
     const shown = new Set<string>()
     for (const id of due) {
@@ -489,23 +506,24 @@ const readViewerThreads = async (
         }
         const { v, stop, blank, visit } = answer
         said.push(v === 'reddit' ? 'removed' : v)
-        const blanks = cache[id]?.q || 0
+        const last = cache[id]?.by && cache[id].by !== me ? undefined : cache[id]
+        const blanks = last?.q || 0
         const gate = v === 'unknown' && !!visit?.gate
-        // A listed comment's blank load is a failed read: it leaves the count.
-        // Not a moderator's view of it, which never says live (K2): a comment
-        // on the profile is told by its card, but one hidden on it, marked as
-        // its own page showed it, has none.
-        const quiet = v === 'unknown' && !!blank && (unlisted(id) || (unclassed(id) && !!visit?.moderated))
+        const m = v === 'unknown' && !stop && !gate && !!visit?.moderated
+        // A listed comment's blank load is a failed read: it leaves the count
+        const quiet = v === 'unknown' && !!blank && !m && unlisted(id)
         const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
-        const h = gate ? 2 : !quiet || q < 2 ? undefined : unlisted(id) ? 1 : 2
+        const h = gate ? 2 : quiet && q >= 2 ? 1 : undefined
         if (h) gatedIds.add(id)
-        if (quiet || gate) blankIds.add(id)
+        if (quiet || gate || m) blankIds.add(id)
         cache[id] = {
             v,
             t: Date.now(),
-            ...(!stop && listed.has(id) && { l: 1 as const }),
-            ...(h && { h }),
+            ...(!stop && (m ? moderated : listed).has(id) && { l: 1 as const }),
+            ...(h && { h, ...gatedAgain(last, now) }),
             ...(q > 0 && { q }),
+            ...(m && { m: 1 as const }),
+            ...(v === 'unknown' && { by: me }),
         }
         if (v !== 'unknown') {
             verdicts[id] = v
@@ -523,7 +541,7 @@ const readViewerThreads = async (
             .filter(([, entry]) =>
                 isFresh(
                     Number(entry?.t),
-                    entry?.h ? ABSENT_VERDICT_GATED_TTL_MS : (VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0),
+                    entry?.h || entry?.m ? ABSENT_VERDICT_GATED_TTL_MS : (VIEWER_VERDICT_TTL_MS[entry?.v] ?? 0),
                     Date.now(),
                 ),
             )
@@ -1044,17 +1062,20 @@ const readPageListings = async (
                 else s.olderFailed = { user, n: failedRun }
             }
             if (fresh) {
+                const cards = [
+                    ...[...comments.items, ...posts.items].filter(
+                        ([name]) => !reach[name.startsWith('t3_') ? 't3' : 't1'],
+                    ),
+                    ...TABS.flatMap(tab => [...(bandOf(tab)?.walk.items || [])]),
+                ]
+                const moderated = cards.filter(([, card]) => card.moderated).map(([name]) => name)
                 s.older = {
                     user,
                     t: now,
-                    ids: [
-                        ...[...comments.items.keys(), ...posts.items.keys()].filter(
-                            name => !reach[name.startsWith('t3_') ? 't3' : 't1'],
-                        ),
-                        ...TABS.flatMap(tab => [...(bandOf(tab)?.walk.items.keys() || [])]),
-                    ],
+                    ids: cards.map(([name]) => name),
                     coverage: { t1: comments.floor, t3: posts.floor },
                     ...(Object.keys(reach).length && { bands: reach }),
+                    ...(moderated.length && { moderated }),
                 }
             }
             // The popup's line: items asked about below the first three pages
@@ -1186,6 +1207,7 @@ export const lookupItemsByID_fromViewer = async (
     // left to its own page, where only a mark of removal decides (pageItems).
     const all = [...reading.profile.items]
     const listed = new Map(all.filter(([, item]) => !isViewerBlockedItem(item) && !item.moderated))
+    const moderated = new Set(all.filter(([, item]) => item.moderated && !item.marked).map(([id]) => id))
     const blocked = all.filter(([, item]) => isViewerBlockedItem(item)).length
     if (blocked) {
         dlog('feed', `[reveddit] second account: ${blocked} listed items read [unavailable] (a block)`)
@@ -1193,8 +1215,8 @@ export const lookupItemsByID_fromViewer = async (
     // Comments of unknown class an outside view has listed: the logged-out
     // view, or this account's, now or at an earlier check (own-pages.ts
     // noteListed, review 5's N1). Not one whose card shows it's in a community
-    // the account moderates: its page then decides only a removal, which a
-    // mark would make a failed read every half hour (K2).
+    // the account moderates: that view shows it whole though others can't see
+    // it, so a page saying nothing isn't its removal (K2).
     // Its marks go by its name, which connecting it again doesn't change, as
     // its token does.
     const markedBy = viewer.name.toLowerCase()
@@ -1237,6 +1259,7 @@ export const lookupItemsByID_fromViewer = async (
         listed,
         Math.max(restBegan, since),
         onPages ? await pageItems(pages) : jsonItems(viewer),
+        moderated,
     )
     await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
     const verdicts = threads.verdicts

@@ -776,6 +776,11 @@ const oldRedditMarkedRemoved = (html: string, commentId: string): boolean => {
     return false
 }
 
+// Whether a profile card marks its item removed, as a moderator's view of that
+// item's own page does. card: its own tag's attributes, and all of its markup
+export const cardMarkedRemoved = (tagAttrs: string, card: string, id: string): boolean =>
+    markedRemoved({ tagAttrs, attrs: {}, own: card }, id) || oldRedditMarkedRemoved(card, id)
+
 export const readOwnComment = (html: string, commentId: string): OwnCommentRead => {
     const tag = ownCommentTag(html, commentId)
     if (!isModeratorView(html)) return tag ? readCommentTag(tag) : { verdict: 'unknown' }

@@ -26,6 +26,7 @@ import { newReddit } from './common'
 import {
     buildPartialUrl,
     buildTabUrl,
+    cardMarkedRemoved,
     classesOf,
     commentWords,
     decodeCursorValue,
@@ -54,6 +55,8 @@ import {
 // (common.ts isRemovedPost). reader is the account reading, never the author.
 // moderated: the card carries a moderator's tools (new.ts isModeratorView), as
 // in a community its reader moderates, whose view shows a removed item whole.
+// marked: and a mark that means removed, as that view's pages have. No save
+// shows one yet, so the item's own page still decides.
 export interface ProfileCard {
     name: string
     author: string
@@ -78,6 +81,7 @@ export interface ProfileCard {
     overflowMenu?: true
     reader?: string
     moderated?: true
+    marked?: true
 }
 
 // A page, or a batch of one, as read
@@ -299,16 +303,18 @@ const newCards = (html: string): ProfileCard[] => {
         const end = html.indexOf(`</${tag}>`, from)
         const inner = html.slice(from, end < 0 ? html.length : end)
         const card = tag === 'shreddit-post' ? newPost(m[2], inner) : newComment(m[2], inner)
-        return card ? [moderatedIf(card, m[0] + inner)] : []
+        return card ? [moderatedIf(card, m[2], m[0] + inner)] : []
     })
 }
-const moderatedIf = (card: ProfileCard, markup: string): ProfileCard =>
-    isModeratorView(markup) ? { ...card, moderated: true } : card
+const moderatedIf = (card: ProfileCard, tagAttrs: string, markup: string): ProfileCard =>
+    isModeratorView(markup)
+        ? { ...card, moderated: true, ...(cardMarkedRemoved(tagAttrs, markup, card.name) && { marked: true }) }
+        : card
 const oldCards = (html: string): ProfileCard[] =>
     [...html.matchAll(tagsNamed('div'))].flatMap(m => {
         const inner = classesOf(m[1]).includes('thing') ? elementInner(html, (m.index || 0) + m[0].length, 'div') : ''
         const card = inner ? oldThing(m[1], inner) : undefined
-        return card ? [moderatedIf(card, m[0] + inner)] : []
+        return card ? [moderatedIf(card, m[1], m[0] + inner)] : []
     })
 
 // Who reads the page, by old reddit's r.setup: its "logged" name, and its

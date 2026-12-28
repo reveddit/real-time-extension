@@ -43,6 +43,7 @@ import {
     verifyFeedPresentPosts,
     isAbsentVerificationDisabled,
     isAbsentUnverifiedUnknown,
+    noteListedAgain,
     verifyFeedAbsentItems,
 } from './page-verify'
 import { lookupOtherItemsByID_authed } from './followed-lookup'
@@ -322,6 +323,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     for (const id of unclassed) {
         if (marked.has(id)) withMarks[id] = { ...authItemsMeta[id], was_listed: true }
     }
+    await noteListedAgain(ids.filter(id => profile.items.has(id)))
     const absentVerdicts =
         absentToVerify.length && !rateLimited
             ? await verifyFeedAbsentItems(

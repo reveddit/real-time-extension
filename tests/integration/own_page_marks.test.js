@@ -196,11 +196,15 @@ describe('whose reads make the mark', () => {
         expect(itemOf(HID)).not.toHaveProperty('listedBy')
     })
 
-    // K2: a moderator's page shows a comment whatever others see
-    it("a moderator's view that shows it whole marks nothing for either view: gated after two loads, with no warning", async () => {
+    // K2: a moderator's page shows a comment whatever others see. With no card
+    // of it on the profile, that page alone tells of its removal, so it's read
+    // as often as one that shows it live: 100 minutes old at the start, after an
+    // eighth of its age.
+    const AS_LIVE = [0, 15, 32, 51, 73, 98, 127, 160]
+    it("a moderator's view that shows it whole marks nothing for either view: read as often as a live one, with no warning", async () => {
         await begin({ viewer: true, own: () => 'mod' })
         const { reads, warned } = await run(second, 160)
-        expect(reads).toEqual([0, 30])
+        expect(reads).toEqual(AS_LIVE)
         expect(warned).toEqual([])
         expect(itemOf(HID)).not.toHaveProperty('listedBy')
         expect(itemOf(HID)).not.toHaveProperty('listedOut')
@@ -213,11 +217,11 @@ describe('whose reads make the mark', () => {
         ['signed out', { listedOut: true }],
         ['by it before it moderated there', { listedBy: 'bob' }],
     ])(
-        "marked %s, the second account a moderator there: its page shows it whole, which is no failed read, so it's gated after two loads, with no warning",
+        'marked %s, the second account a moderator there: its page shows it whole, which is no failed read, so the same',
         async (_, mark) => {
             await begin({ viewer: true, own: () => 'mod', local: marked(mark) })
-            const { reads, warned } = await run(second, 400)
-            expect(reads).toEqual([0, 30, 390])
+            const { reads, warned } = await run(second, 160)
+            expect(reads).toEqual(AS_LIVE)
             expect(warned).toEqual([])
             expect(second.streak()).toBeUndefined()
             expect(itemOf(HID)).toMatchObject(mark)
@@ -225,9 +229,9 @@ describe('whose reads make the mark', () => {
         30000,
     )
 
-    // One the JSON listed before is left as it was (review 2's low 3): read
-    // every half hour, its removal is told that soon
-    it("a moderator's view of a comment of known class: its page read every half hour, as before", async () => {
+    // Until 0.0.6.9 each of its reads was a failed one, every half hour, and
+    // the fifth brought the warning
+    it("a moderator's view of a comment of known class: the same", async () => {
         const known = T0 => ({
             [LIST]: {
                 id: 't2_alice1',
@@ -241,9 +245,10 @@ describe('whose reads make the mark', () => {
             },
         })
         await begin({ viewer: true, own: () => 'mod', local: known })
-        const { reads } = await run(second, 125)
+        const { reads, warned } = await run(second, 160)
         expect(itemOf(HID)).not.toHaveProperty('fromPage')
-        expect(reads).toEqual([0, 30, 60, 90, 120])
+        expect(reads).toEqual(AS_LIVE)
+        expect(warned).toEqual([])
     }, 30000)
 
     it("the second account's mark counts for its own reads only: disconnected, a page that says nothing signed out is gated after two loads", async () => {
