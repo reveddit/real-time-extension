@@ -33,7 +33,15 @@ import {
     ownListKey,
     readOwnPages,
 } from '../../src/src/own-pages'
-import { oldPost, oldProfilePage, oldThread, profileComment, profileFeed, profilePost } from '../reddit-markup.js'
+import {
+    oldPost,
+    oldProfilePage,
+    oldThread,
+    profileBatch,
+    profileComment,
+    profileFeed,
+    profilePost,
+} from '../reddit-markup.js'
 
 const USER = 'alice'
 const ID = 't2_alice1'
@@ -336,6 +344,23 @@ describe('the switch to the pages', () => {
         expect(await logLines('the checks go on as u/bob')).toEqual([
             `[reveddit] own pages: read as u/bob, not u/${USER}; the checks go on as u/bob`,
         ])
+    })
+
+    it('starts afresh for the account it reads, and leaves what was kept of another', async () => {
+        refuseJson()
+        readyToTest(T0)
+        const place = { url: 'https://www.reddit.com/svc/x', reader: 't2_bob1', below: 5, oldest: 1 }
+        const mine = { ...place, reader: ID, instead: true }
+        local()[OWN_PAGES_KEY] = {
+            user: 'bob',
+            comments: { at: T0 - MIN, more: place },
+            submitted: { at: T0 - MIN },
+            others: [{ user: USER, comments: { at: 0, more: mine }, submitted: { at: 0 }, postAt: 0, postLast: '' }],
+        }
+        expect(await checkAt(T0)).toContain('own:comments')
+        expect(state()).toMatchObject({ user: USER, comments: { at: around(T0) }, others: [{ user: 'bob' }] })
+        expect(state().comments).not.toHaveProperty('more')
+        expect(state().others[0].comments.more).toEqual({ ...place, instead: true })
     })
 
     it('needs the login cookie: without it, the JSON check says so, as before', async () => {
@@ -750,6 +775,56 @@ describe('back to the JSON', () => {
         await checkAt(T0 + 15 * MIN)
         expect(rest()).toEqual({ refusals: 1, until: around(T0 + 45 * MIN), since: T0 })
         expect(local()[OWN_LIST_REFUSALS_KEY].n).toBe(20)
+    })
+
+    // Half an hour apart it's due at every check: what waits for its turn would
+    // get none (rule_backup_reads_take_turns.test.js)
+    it('but not at two checks in a row while a page can be read', async () => {
+        __getSyncStorage().options.interval = 30
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        const triedFrom = async (from, to) => {
+            const tried = []
+            for (let m = from; m <= to; m += 30) if ((await checkAt(T0 + m * MIN)).includes('json')) tried.push(m)
+            return tried
+        }
+        expect(await triedFrom(30, 210)).toEqual([30, 90, 150, 210])
+        reddit.ownComments = blockPage
+        reddit.ownPosts = blockPage
+        expect(await triedFrom(240, 390)).toEqual([270, 300, 330, 360, 390])
+    })
+
+    // The challenge a page's reader answers with a second request
+    const CHALLENGE =
+        '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
+        '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
+    const solved = url => page(url.includes('js_challenge') ? ownPage([ownComment('t1_a')]) : CHALLENGE)
+    // Blocked at every other request: each read's first
+    let blocked = false
+    const blockedFirst = () => ((blocked = !blocked) ? blockPage() : page(ownPage([ownComment('t1_a')])))
+    it.each([
+        ['none more for one Reddit blocks', { ownPosts: blockPage }, ['own:comments', 'own:submitted']],
+        ['nor to answer a challenge', { ownPosts: () => page(CHALLENGE) }, ['own:comments', 'own:submitted']],
+        ['no page where the first one took two', { ownComments: solved }, ['own:comments', 'own:comments']],
+        ['nor where Reddit blocked it first', { ownComments: blockedFirst }, ['own:comments', 'own:comments']],
+    ])('the page read in place of a try takes one request, as that does: %s', async (_name, answers, made) => {
+        __getSyncStorage().options.interval = 30
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        Object.assign(reddit, answers)
+        expect(await checkAt(T0 + 30 * MIN)).toContain('json')
+        const next = await nextCheck(30)
+        expect(next.filter(kind => !kind.startsWith('public:'))).toEqual(made)
+    })
+
+    // Its answer says to wait half an hour
+    it('but a check after one that tried it, no try due yet, reads both tabs as ever, though Reddit blocks one', async () => {
+        __getSyncStorage().options.interval = 15
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        expect(await checkAt(T0 + 30 * MIN)).toContain('json')
+        reddit.ownComments = blockPage
+        expect(ownOf(await nextCheck(15))).toEqual(['own:comments', 'own:comments', 'own:submitted'])
     })
 
     it('after five checks in a row whose pages failed, tries it early, at most every half hour', async () => {
@@ -1343,6 +1418,25 @@ describe('who reads the pages', () => {
         await checkAt(T0 + MIN)
         const asked = globalThis.fetch.mock.calls.map(([url]) => new URL(url).pathname)
         expect(asked.slice(0, 2)).toEqual(['/user/bob/comments/', '/user/bob/submitted/'])
+    })
+
+    // A batch doesn't name its reader, as a first page does
+    it('a batch in place of a first page read as another account: the next check asks the first page who it is', async () => {
+        const reader = { reader: 't2_bob1', name: 'bob' }
+        const url = `https://www.reddit.com/svc/shreddit/profiles/profile_comments-more-posts/new/?after=${b64('t1_b')}`
+        const place = { url, reader: ID, below: parseInt('b', 36), oldest: T0 / 1000, instead: true }
+        local()[OWN_PAGES_KEY] = {
+            user: USER,
+            comments: { at: T0 - 5 * MIN, more: place },
+            submitted: { at: T0 },
+            seen: {},
+        }
+        reddit.ownBatch = () => page(profileBatch([ownComment('t1_a', { reader: reader.reader })]))
+        reddit.ownComments = () => page(ownPage([ownComment('t1_a', { reader: reader.reader })], reader))
+        expect(ownOf(await checkAt(T0))).toEqual(['own:batch'])
+        expect(state().comments.more).toMatchObject(place)
+        expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:comments'])
+        expect(local().last_logged_in_user).toBe('bob')
     })
 
     // The first Reddit page after a switch of accounts says who it is
@@ -2058,17 +2152,15 @@ describe("review 3's findings on the person's own pages", () => {
             expect(state().comments.more).toMatchObject({ fails: 5, failedAt: around(T0 + 120 * MIN) })
         }, 30000)
 
-        it('a batch read signed out stops the reads after it in its check, and the next starts with what else waits', async () => {
-            reddit.ownBatch = () =>
-                page(
-                    `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
-                )
+        const signedOut = () =>
+            page(
+                `<faceplate-batch>${profileComment(names[1], { author: USER, authorId: ID, created: iso(at(20)) })}</faceplate-batch>`,
+            )
+        it('a batch read signed out stops the reads after it in its check, and the next goes on with what else waits', async () => {
+            reddit.ownBatch = signedOut
             await checkAt(T0)
             expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:batch'])
-            // Asked again at the next check, as it wasn't the batch's own
-            // failure, but after the older post's hourly read: every kind takes
-            // its turn (rule_backup_reads_take_turns.test.js)
-            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:item', 'own:batch'])
+            expect(ownOf(await checkAt(T0 + 2 * MIN))).toEqual(['own:item'])
         })
 
         // Review 4's M2: whatever the failure, its place is kept and asked for
@@ -2111,6 +2203,17 @@ describe("review 3's findings on the person's own pages", () => {
             ['a block page', () => blockPage()],
             ['a challenge it never solves', () => page(CHALLENGE)],
             ['a page it can’t read', () => page('<html><body>a page</body></html>')],
+            // These stop the reads after them. Round 4's review found the batch
+            // asked for at every check then
+            ['a batch read signed out', signedOut],
+            [
+                'a login wall',
+                () => ({
+                    ...page('<html>log in</html>'),
+                    redirected: true,
+                    url: 'https://www.reddit.com/login/?dest=x',
+                }),
+            ],
         ])(
             '%s for 13 hours: its place kept, asked again 10 minutes on, then hourly, then every 6 hours, and read once it answers (review 4’s M2)',
             async (_, answer) => {
@@ -2134,18 +2237,8 @@ describe("review 3's findings on the person's own pages", () => {
             30000,
         )
 
-        it.each([
-            ['a 429', () => res(429, '')],
-            [
-                'a login wall',
-                () => ({
-                    ...page('<html>log in</html>'),
-                    redirected: true,
-                    url: 'https://www.reddit.com/login/?dest=x',
-                }),
-            ],
-        ])('%s for 2 hours: its place kept, and read once it answers (review 4’s M2)', async (_, answer) => {
-            reddit.ownBatch = url => (Date.now() < T0 + 120 * MIN ? answer() : nextBatch(url))
+        it('a 429 for 2 hours: its place kept, and read once it answers (review 4’s M2)', async () => {
+            reddit.ownBatch = url => (Date.now() < T0 + 120 * MIN ? res(429, '') : nextBatch(url))
             for (let m = 0; m < 120; m++) {
                 await checkAt(T0 + m * MIN)
                 if (m > 0) expect(state().comments.more).toBeDefined()

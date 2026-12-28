@@ -321,6 +321,8 @@ const SWITCH_TEST_EVERY_MS = 30 * MINUTE_MS
 // own_json: 15 minutes, then twice as long each time), in place of a page, or
 // early, at most every half hour, once the pages have failed five checks in a
 // row. A try that says nothing either way is tried again after half an hour.
+// Not at two checks in a row while the pages can be read: at checks half an hour
+// or more apart each would take the read of what waits (WAITING, review 10).
 const EARLY_TRY_AFTER = 5
 const EARLY_TRY_EVERY_MS = 30 * MINUTE_MS
 export const UNCLEAR_TRY_AGAIN_MS = 30 * MINUTE_MS
@@ -368,7 +370,7 @@ export const ownListRoute = async (options: Record<string, any> = {}): Promise<O
         if (mode === 'off' || !user) route = json
         else if (mode === 'on') route = { pages: user }
         else if (rest) {
-            if (!isRestActive(rest, now)) route = { pages: user, tryJson: 'due' }
+            if (!isRestActive(rest, now) && !state.triedJson) route = { pages: user, tryJson: 'due' }
             else if (state.failed >= EARLY_TRY_AFTER && !isFresh(Number(state.earlyAt) || 0, EARLY_TRY_EVERY_MS, now)) {
                 route = { pages: user, tryJson: 'early' }
             } else route = { pages: user }
@@ -395,12 +397,16 @@ export const OWN_PAGES_KEY = 'own_pages'
 type Tab = 'comments' | 'submitted'
 const TABS: Tab[] = ['comments', 'submitted']
 // A batch to read next: the walk's own from, the id's value its items lie
-// below, and the oldest item above it (created_utc); while it fails for
-// itself, when it last did and how many times in a row (review 3's F3)
-type MoreFrom = WalkFrom & { below: number; oldest?: number; failedAt?: number; fails?: number }
+// below, and the oldest item above it (created_utc); while it fails, when it
+// last did and how many times in a row (review 3's F3).
+// instead: read only in place of its tab's first page, every other time that's
+// due, so it costs no request (readOwnPages)
+type MoreFrom = WalkFrom & { below: number; oldest?: number; failedAt?: number; fails?: number; instead?: true }
 interface TabState {
-    // when its first page was last read as the person
+    // when its first page was last read as the person, or a batch in its place
     at: number
+    // it was a batch
+    deeper?: true
     // where its next older batch starts, while one is wanted, kept across
     // refreshes (review 2's M6); and the ones put off while the walk goes first
     // through new items past the first page, newest first, one for each gap in
@@ -411,6 +417,8 @@ interface TabState {
     // passed over for that (tabDue)
     pins?: true
     passedOver?: number
+    // the posts it showed pinned, above the others
+    pinned?: string[]
     // when its first page last failed for itself, while it fails
     failedReadAt?: number
     // and how many times in a row
@@ -424,7 +432,7 @@ interface TabState {
     ended?: string[]
 }
 interface OwnPagesState {
-    // The account it's for, in lower case: another's starts afresh
+    // The account it's for, in lower case; the others' are in others
     user: string
     comments: TabState
     submitted: TabState
@@ -447,12 +455,45 @@ interface OwnPagesState {
     // When its pages were last asked if all was deleted and didn't say so (deletedEverything)
     emptyAt?: number
     // For the browser, whichever account: checks in a row whose page reads
-    // failed and why the last did, when the JSON was last tried early, and
-    // when the switch's test last read a page
+    // failed and why the last did, when the JSON was last tried early, when the
+    // switch's test last read a page, and whether the last check tried the JSON
+    // and read a page too
     failed: number
     why: string
     earlyAt: number
     testAt: number
+    triedJson?: boolean
+    // What the accounts signed in to before left, the last one first
+    others?: Left[]
+}
+const placesOf = ({ more, resume }: TabState) => [more, resume].flat().filter(Boolean) as MoreFrom[]
+const withPlaces = ({ more: _more, resume: _resume, ...tab }: TabState, [more, ...resume]: MoreFrom[]): TabState => ({
+    ...tab,
+    ...(more && { more }),
+    ...(resume.length && { resume }),
+})
+// What's kept of an account while the person is signed in to another: the
+// batches it had still to read, which no check would find again, and whose turn
+// it was. Not the items being counted: one its author deletes meanwhile would
+// be told as a removal.
+type Left = Pick<
+    OwnPagesState,
+    'user' | Tab | 'lastMore' | 'turn' | 'postAt' | 'postLast' | 'markedLast' | 'markedTurn'
+>
+const OTHERS_MAX = 5
+const left = (state: OwnPagesState): Left => {
+    const { user, lastMore, turn, postAt, postLast, markedLast, markedTurn } = state
+    // Its first page is read first once they're back, which gives the batch
+    // after pinned posts again
+    const tab = (kept: TabState) =>
+        withPlaces(
+            { at: 0 },
+            placesOf(kept)
+                .filter(({ below }) => below)
+                .map(place => ({ ...place, instead: true })),
+        )
+    const tabs = { comments: tab(state.comments), submitted: tab(state.submitted) }
+    return { user, ...tabs, lastMore, turn, postAt, postLast, markedLast, markedTurn }
 }
 const accountState = (user: string) => ({
     user: user.toLowerCase(),
@@ -469,9 +510,18 @@ const readState = async (user: string): Promise<OwnPagesState> => {
         why: String(stored?.why || ''),
         earlyAt: Number(stored?.earlyAt) || 0,
         testAt: Number(stored?.testAt) || 0,
+        triedJson: !!stored?.triedJson,
     }
-    const account = stored?.user === user.toLowerCase() ? { ...accountState(user), ...stored } : accountState(user)
-    return { ...account, ...browserWide }
+    const name = user.toLowerCase()
+    if (!stored?.user || stored.user === name) return { ...accountState(user), ...stored, ...browserWide }
+    const others = [left({ ...accountState(stored.user), ...stored }), ...((stored.others || []) as Left[])]
+    const back = others.find(other => other.user === name)
+    return {
+        ...accountState(user),
+        ...back,
+        ...browserWide,
+        others: others.filter(other => other !== back).slice(0, OTHERS_MAX),
+    }
 }
 // Each change in its turn, read again, so two checks at once lose none
 const updateState = (user: string, update: (state: OwnPagesState) => void) =>
@@ -532,15 +582,26 @@ export const pageFetcher = (get: (url: string) => Promise<PageAnswer>) => {
 }
 
 // The person's own pages, with their login, never from the browser's cache
-// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline. once:
-// as fetchLoggedIn takes it
-const ownPageFetcher = (once?: 'usual' | 'other') =>
-    pageFetcher(url =>
-        withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
+// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline. A page
+// may take a second request, to answer a challenge, or in the other mode where
+// Reddit blocks it, but not while isSingle says so, nor in the other mode where
+// once names the one to ask in, as fetchLoggedIn takes it. onRequest: at each.
+interface OwnPageAsk {
+    isSingle?: () => boolean
+    once?: 'usual' | 'other'
+    onRequest?: () => void
+}
+const ownPageFetcher = ({ isSingle = () => false, once, onRequest }: OwnPageAsk = {}) =>
+    pageFetcher(async url => {
+        if (isSingle() && isSolvedChallengeUrl(url)) return { blocked: false, status: 0, refused: 'challenge page' }
+        onRequest?.()
+        return withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
             const { response, blockPage } = await fetchLoggedIn(url, {
                 signal,
                 modes: UNCACHED_MODES,
                 once,
+                canRetry: () => !isSingle(),
+                onRetry: onRequest,
                 isBlock: isBlockPageByWords,
             })
             if (blockPage) return { blocked: true, status: response.status }
@@ -551,8 +612,8 @@ const ownPageFetcher = (once?: 'usual' | 'other') =>
                 type: response.headers?.get?.('content-type') || '',
                 ...(response.ok && { html: await response.text() }),
             }
-        }),
-    )
+        })
+    })
 
 // Why a read gave nothing to go by: a 429, a refusal (the fetcher's, or a page
 // that came and can't be read), or an answer that says nothing (an outage, no
@@ -626,12 +687,14 @@ const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: st
 // --- The own list, kept up to date by the pages ---
 
 // What one page or batch showed of a tab: its cards, and the ids it covers,
-// from floor (an id's value) up to below
+// from floor (an id's value) up to below, but for those pinned, which a batch
+// doesn't show
 interface Shown {
     kind: 't1_' | 't3_'
     cards: Map<string, ProfileCard>
     floor: number
     below: number
+    pinned?: string[]
 }
 
 // A card on the list. Marks a page doesn't show stay as known: a lock (a card
@@ -682,9 +745,9 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
     const key = ownListKey(user)
     const apply = (kept: RememberedList | null): RememberedList => {
         const items = new Map((kept?.items || []).map(item => [item.name, item]))
-        for (const { kind, cards, floor, below } of changes.shown) {
+        for (const { kind, cards, floor, below, pinned } of changes.shown) {
             for (const [name] of items) {
-                if (!name.startsWith(kind) || cards.has(name)) continue
+                if (!name.startsWith(kind) || cards.has(name) || pinned?.includes(name)) continue
                 const value = fullnameValue(name)
                 if (value >= floor && value < below) items.delete(name)
             }
@@ -875,11 +938,10 @@ const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
 const OTHER_MODE_EVERY = 6
 // An item's own page that read nothing is read again only after this, so one
 // Reddit won't let through costs a read every 10 minutes, not every check. An
-// older batch that fails for itself is asked again as seldom (review 3's F3),
-// and after its fifth failure in a row hourly, 6 times, then every 6 hours for
-// as long as it fails. Its place is kept through any failure: only an answer
-// about the place itself ends it, a page saying the tab ends there (review
-// 4's M2).
+// older batch that fails is asked again as seldom (review 3's F3), and after
+// its fifth failure in a row hourly, 6 times, then every 6 hours for as long
+// as it fails. Its place is kept through any failure: only an answer about the
+// place itself ends it, a page saying the tab ends there (review 4's M2).
 const ITEM_RETRY_MS = 10 * MINUTE_MS
 const MORE_TRIES = 5
 const MORE_HOURLY_TRIES = 6
@@ -950,24 +1012,34 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const state = ctx.test ? { ...stored, ...accountState(user) } : stored
     const before = await readRememberedList(user)
     const known = new Map((before?.items || []).map(item => [item.name, item]))
-    const { fetchHtml, refusal } = ownPageFetcher()
+    // Where a try of the JSON is due but waits (ownListRoute), the second read is
+    // in its place. A try takes one request: so does that read, and there's none
+    // where the first one took two.
+    const rest = (await readLocal(CAPABILITY_REST_KEY, {} as Record<string, any>)).own_json
+    const forTry = !!state.triedJson && !!rest && !isRestActive(rest, now)
+    const isInItsPlace = () => forTry && !slots
+    let requests = 0
+    const asking = (ask: OwnPageAsk) => ownPageFetcher({ ...ask, onRequest: () => void requests++ })
+    const { fetchHtml, refusal } = asking({ isSingle: isInItsPlace })
     const everyMs = refreshEveryMs(refreshesEveryCheck(await readLocal(EVERY_CHECK_KEY, false)))
     let slots = OWN_PAGES_READS - ctx.reads
     const changes: ListChanges = { shown: [], gone: new Set(), removals: new Map() }
     const cards = new Map<string, ProfileCard>()
     const tabs: Record<Tab, TabState> = { comments: { ...state.comments }, submitted: { ...state.submitted } }
     const walks: Partial<Record<Tab, ProfileWalk>> = {}
+    // What was kept of each tab whose first page this check reads
+    const was: Partial<Record<Tab, TabState>> = {}
     // What stops the reads after it: a 429, another reader, or a later read's
     // failure. A first page that fails for itself stops nothing (tabFailed).
     let failure: ReadFailure | undefined
     const tabFailed: Partial<Record<Tab, ReadFailure>> = {}
     let readOne = false
     let readFirst = false
-    let readMore: Tab | undefined
+    let batch: { tab: Tab; from: MoreFrom; walk: ProfileWalk } | undefined
     let triedMore: Tab | undefined
     let post: { name: string; at: number; marked: boolean } | undefined
     const result: OwnPagesCheck = { user }
-    const go = async () => slots > 0 && !failure && (await ctx.stillGo())
+    const go = async () => slots > 0 && !failure && !(forTry && requests > 1) && (await ctx.stillGo())
     // What waits besides the first pages
     const tried = state.tried || {}
     const confirming = [...ctx.counting].filter(
@@ -992,13 +1064,14 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     )
     const postDue =
         (olderPosts.length > 0 || markedPosts.length > 0) && !isFresh(state.postAt, OLDER_POST_EVERY_MS, now)
-    // A tab's older batch, while one is wanted, and not within its spacing of
-    // failing for itself (moreRetryMs)
-    const moreDue = (tab: Tab) => {
-        const more = tabs[tab].more
-        return !!more && !isFresh(more.failedAt || 0, moreRetryMs(more.fails), now)
+    // Where a tab's older batch starts, while one is wanted, and not within its
+    // spacing of failing (moreRetryMs)
+    const canRead = (place: MoreFrom) => !isFresh(place.failedAt || 0, moreRetryMs(place.fails), now)
+    const nextPlace = (tab: Tab) => {
+        const next = placesOf(tabs[tab]).find(place => !place.instead)
+        return next && canRead(next) ? next : undefined
     }
-    const othersWait = confirming.length > 0 || TABS.some(moreDue) || postDue
+    const othersWait = confirming.length > 0 || TABS.some(nextPlace) || postDue
     // A tab is due at the refresh's pace. While its first page shows pinned
     // posts alone, the batch after them is read each time too, so every other
     // refresh is passed over, unless two take no longer than one check. One
@@ -1035,6 +1108,71 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         !ctx.test && othersWait && TABS.every(tabDue) && !itsTurn
             ? behind || (askedAt('comments') <= askedAt('submitted') ? 'submitted' : 'comments')
             : undefined
+    // The batch a tab reads in place of its first page, if it read the first page
+    // last: one that's read no other way (MoreFrom's instead), or one behind a
+    // batch that stays first, be it the one after pinned posts alone, wanted each
+    // time those are read, or one that keeps failing. The one that failed least
+    // goes first. Not while an item of its kind waits for an own page to show it,
+    // as the first page may.
+    const insteadOf = (tab: Tab) => {
+        const { at, deeper, pins } = tabs[tab]
+        const mayShow = unasked.some(id => id.startsWith(tab === 'comments' ? 't1_' : 't3_'))
+        if (!at || deeper || mayShow || triedMore) return undefined
+        const places = placesOf(tabs[tab])
+        const first = places.find(place => !place.instead)
+        const keepsFailing = (first?.fails || 0) >= MORE_TRIES + MORE_HOURLY_TRIES
+        const isBehind = (place: MoreFrom) => (pins ? place.below > 0 : keepsFailing && place !== first)
+        return places
+            .filter(place => (place.instead || isBehind(place)) && canRead(place))
+            .sort((a, b) => (a.fails || 0) - (b.fails || 0))[0]
+    }
+    // An older batch, one a check. One that ends the tab covers only down to
+    // its last card: a later read can't say so too, as no batch is read past a
+    // tab's end (review 2's M2, and backlog item 8, a cursor the reader can't
+    // read). Only a 429, or a page read signed out or as another account, stops
+    // the reads after it. Whatever failed but a 429, it's asked again 10 minutes
+    // on (review 3's F3), and after its fifth failure in a row less often, its
+    // place kept (moreRetryMs, review 4's M2). True where it was read as another
+    // account. instead: in place of a first page, which may take one request, so
+    // it takes no second one.
+    const readBatch = async (tab: Tab, from: MoreFrom, instead = false): Promise<boolean> => {
+        slots--
+        triedMore = tab
+        const pages = instead ? asking({ isSingle: () => true }) : { fetchHtml, refusal }
+        const walk = await walkProfilePages(pages.fetchHtml, user, tab, () => false, 1, from)
+        const refused = pages.refusal()
+        const failed = failureOf(walk, refused, true)
+        const another = /another account/.test(walk.stopped || '')
+        if (failed && ('limited' in failed || another || refused === 'login wall')) failure = failed
+        if (failed && !('limited' in failed)) {
+            const fails = (from.fails || 0) + 1
+            const places = placesOf(tabs[tab]).map(place =>
+                place === from ? { ...from, failedAt: now, fails } : place,
+            )
+            tabs[tab] = withPlaces(tabs[tab], places)
+            if (fails === MORE_TRIES) {
+                dlogSummary(
+                    'feed',
+                    `[reveddit] own pages: the ${tab === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
+                        `failed ${fails} times in a row (${describe(failed)}); it's asked for again hourly, then every 6 hours`,
+                )
+            }
+        }
+        if (failed) return another
+        readOne = true
+        batch = { tab, from, walk }
+        const shown = [...walk.items.values()].filter(card => !card.stickied)
+        const last = shown.length ? Math.min(...shown.map(card => fullnameValue(card.name))) : Infinity
+        changes.shown.push({
+            kind: tab === 'comments' ? 't1_' : 't3_',
+            cards: walk.items,
+            floor: walk.floor === 0 ? last : walk.floor,
+            below: from.below,
+            pinned: tabs[tab].pinned,
+        })
+        for (const card of walk.items.values()) cards.set(card.name, card)
+        return false
+    }
 
     // 1. The first pages: the comments tab first, where the test reads. One
     // that fails for itself leaves the other to be read (the owner, 12-19),
@@ -1046,9 +1184,19 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const isLeft = tab === waits && !(tabFailed[other(tab)] && isNeeded(tab))
         const due = (ctx.test && tab === 'comments') || (!isLeft && tabDue(tab))
         if (!due || !(await go())) continue
+        // It counts as the first page read, but where another account read it,
+        // whose name the first page gives at the next check
+        const place = insteadOf(tab)
+        if (place) {
+            const another = await readBatch(tab, place, true)
+            const { passedOver: _over, ...rest } = tabs[tab]
+            tabs[tab] = another ? { ...tabs[tab], deeper: true } : { ...rest, at: now, deeper: true }
+            continue
+        }
         slots--
         const once = (tabs[tab].fails || 1) % OTHER_MODE_EVERY ? 'usual' : 'other'
-        const asked = tab === failing && (everyMs || behind) ? ownPageFetcher(once) : { fetchHtml, refusal }
+        const inOneMode = tab === failing && (everyMs || behind)
+        const asked = inOneMode ? asking({ isSingle: isInItsPlace, once }) : { fetchHtml, refusal }
         const walk = await walkProfilePages(asked.fetchHtml, user, tab, () => false, 1)
         const failed = failureOf(walk, asked.refusal(), false)
         const who = failed ? undefined : readerOf(walk, user, before?.id || '')
@@ -1071,6 +1219,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         if (!before?.id && walk.reader) changes.id = walk.reader
         // Pinned posts come first whatever their age, so a page that shows
         // nothing else says nothing of the ones after them
+        const pinned = [...walk.items.values()].filter(card => card.stickied).map(card => card.name)
         const unpinned = [...walk.items.values()].filter(card => !card.stickied)
         if (walk.next && !unpinned.length) walk.floor = Infinity
         walks[tab] = walk
@@ -1095,10 +1244,10 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
                 end = { endAt: since, ended: below }
             }
         }
-        // Read: the batch to read next is kept, unless the tab ends here
-        const { more, resume } = walk.floor === 0 && !end.endAt ? ({} as TabState) : tabs[tab]
-        const pins = walk.floor === Infinity && { pins: true as const }
-        tabs[tab] = { at: now, ...pins, ...(more && { more }), ...(resume && { resume }), ...end }
+        // Read: the batches to read next are kept, unless the tab ends here
+        const pins = { ...(walk.floor === Infinity && { pins: true as const }), ...(pinned.length && { pinned }) }
+        was[tab] = tabs[tab]
+        tabs[tab] = withPlaces({ at: now, ...pins, ...end }, walk.floor === 0 && !end.endAt ? [] : placesOf(tabs[tab]))
         changes.shown.push({ kind, cards: walk.items, floor, below: Infinity })
         for (const card of walk.items.values()) cards.set(card.name, card)
     }
@@ -1181,53 +1330,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     await confirm(unasked)
 
     // 3. What else waits, from the turn after the last one used
-    let batch: ProfileWalk | undefined
     const waiting: Record<Waiting, () => Promise<void>> = {
-        // An older batch, one a check, each tab in turn, while one is wanted. One
-        // that ends the tab covers only down to its last card: a later read
-        // can't say so too, as no batch is read past a tab's end (review 2's
-        // M2, and backlog item 8, a cursor the reader can't read). Only a 429,
-        // or a page read signed out or as another account, stops the reads
-        // after it; a batch that fails for itself is asked again 10 minutes on,
-        // the other tab's next (review 3's F3), and after its fifth failure in
-        // a row less often, its place kept (moreRetryMs, review 4's M2).
+        // An older batch, each tab in turn, while one is wanted (readBatch)
         batch: async () => {
-            const wanting = TABS.filter(moreDue)
+            const wanting = TABS.filter(nextPlace)
             const next = wanting.find(tab => tab !== state.lastMore) || wanting[0]
             if (triedMore || !next || !(await go())) return
-            slots--
-            triedMore = next
-            const from = tabs[next].more!
-            const walk = await walkProfilePages(fetchHtml, user, next, () => false, 1, from)
-            const refused = refusal()
-            const failed = failureOf(walk, refused, true)
-            const signIn = /another account/.test(walk.stopped || '') || refused === 'login wall'
-            if (failed && ('limited' in failed || signIn)) failure = failed
-            else if (failed) {
-                const fails = (from.fails || 0) + 1
-                tabs[next] = { ...tabs[next], more: { ...from, failedAt: now, fails } }
-                if (fails === MORE_TRIES) {
-                    dlogSummary(
-                        'feed',
-                        `[reveddit] own pages: the ${next === 'comments' ? 'comments' : 'posts'} tab's next older batch ` +
-                            `failed ${fails} times in a row (${describe(failed)}); it's asked for again hourly, then every 6 hours`,
-                    )
-                }
-            }
-            if (!failed) {
-                readOne = true
-                readMore = next
-                batch = walk
-                const shown = [...walk.items.values()].filter(card => !card.stickied)
-                const last = shown.length ? Math.min(...shown.map(card => fullnameValue(card.name))) : Infinity
-                changes.shown.push({
-                    kind: next === 'comments' ? 't1_' : 't3_',
-                    cards: walk.items,
-                    floor: walk.floor === 0 ? last : walk.floor,
-                    below: from.below,
-                })
-                for (const card of walk.items.values()) cards.set(card.name, card)
-            }
+            await readBatch(next, nextPlace(next)!)
         },
         // An older post's own page, or a younger one's marked removed, once an
         // hour: the marked ones first, then each kind in its turn, and each
@@ -1295,11 +1404,15 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // One that says the tab ends there may be wrong, so it leaves them.
     const cutoff = list.items.length >= OWN_LIST_MAX ? list.items[OWN_LIST_MAX - 1].created_utc : -Infinity
     const goOn = (tab: Tab, walk: ProfileWalk, from?: MoreFrom) => {
-        const { more, resume, ...rest } = tabs[tab]
         const read = [...walk.items.values()].filter(card => !card.stickied)
         const oldest = Math.min(...read.map(card => card.created_utc))
-        const kept = [more, resume].flat().filter(place => place && place !== from) as MoreFrom[]
-        const passed = [from, ...kept].filter(place => place && place.below > walk.floor) as MoreFrom[]
+        const kept = placesOf(tabs[tab]).filter(place => place !== from)
+        // How far up it read. A batch may start below others: one in place of a
+        // first page, or after a pinned post, once that's back among its neighbors
+        const top = from ? Math.max(from.below, ...read.map(({ name }) => fullnameValue(name))) : Infinity
+        const passed = [from, ...kept].filter(
+            place => place && place.below > walk.floor && place.below <= top,
+        ) as MoreFrom[]
         const lowest = Math.min(...passed.map(place => place.below))
         const isKnown = (name: string) => known.has(name) && !known.get(name)!.pinned
         const done = oldest <= cutoff || read.some(({ name }) => isKnown(name) && fullnameValue(name) < lowest)
@@ -1307,18 +1420,28 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         // The batch after pinned posts alone starts at the newest of the others,
         // and takes none off the list: it doesn't show the pinned ones
         const below = walk.floor === Infinity ? 0 : walk.floor
-        const on = !done && walk.next && reader && { url: walk.next, reader, below, oldest }
-        const next = kept.filter(
-            place => (place.oldest ?? Infinity) > cutoff && !((done || on) && passed.includes(place)),
-        )
-        if (on && !next.some(({ url }) => url === on.url)) next.unshift(on)
-        tabs[tab] = {
-            ...rest,
-            ...(next.length && { more: next[0] }),
-            ...(next.length > 1 && { resume: next.slice(1) }),
-        }
+        // One that goes on from a batch read in place of a first page is read so
+        // too, and one a first page leaves after such a batch: the first page it
+        // stood in for may have left none
+        const late = !from && was[tab]?.deeper
+        const instead = below > 0 && (late || [from, ...passed].some(place => place?.instead))
+        const on = !done &&
+            walk.next &&
+            reader && { url: walk.next, reader, below, oldest, ...(instead && { instead: true as const }) }
+        // A batch goes on in its own place, which may be behind another's
+        const goesOn: MoreFrom[] = on && !kept.some(({ url }) => url === on.url) ? [on] : []
+        const next = placesOf(tabs[tab]).flatMap(place => {
+            if (place === from) return goesOn
+            if ((place.oldest ?? Infinity) <= cutoff) return []
+            if (!(done || on) || place.below <= walk.floor) return place
+            if (place.below <= top) return []
+            // Above where it began, so still to be read. The batch after pinned
+            // posts dropped it before, so after that one it must cost no request.
+            return from!.below ? place : { ...place, instead: true as const }
+        })
+        tabs[tab] = withPlaces(tabs[tab], from ? next : [...goesOn, ...next])
     }
-    if (batch && readMore) goOn(readMore, batch, tabs[readMore].more)
+    if (batch) goOn(batch.tab, batch.walk, batch.from)
     for (const tab of TABS) if (walks[tab]) goOn(tab, walks[tab]!)
 
     // What the log and the next checks need: a check whose reads all failed,
@@ -1343,6 +1466,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             if (post.marked) s.markedLast = post.name
             else s.postLast = post.name
         }
+        s.triedJson = ctx.reads > 0 && readOne
         if (readOne) s.failed = 0
         else if (failedNow) s.failed = (s.failed || 0) + 1
         if (failedNow || readOne) s.why = failedNow ? why : ''
@@ -1463,6 +1587,9 @@ export const deletedEverything = async (
             s[tab] = { ...s[tab], at: now, endAt: now, ended: items.filter(ofTab(tab)).map(item => item.name) }
         }
     })
+    // Each tab was read, so a warning that one can't be ends, and with it the
+    // checks of its items, which would ask here again and put off the second read
+    for (const tab of tabs) await recordOwnTabOutcome(tab, true)
     dlogSummary('cycle', `[reveddit] own list: ${why}, as their own pages are too, so all was deleted`)
     return true
 }
