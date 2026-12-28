@@ -34,6 +34,7 @@ const VIEWS = { 'signed out': false, 'with a second account': true }
 const cases = Object.keys(KINDS).flatMap(kind =>
     Object.keys(PACES).flatMap(pace => Object.keys(VIEWS).map(view => [kind, pace, view])),
 )
+const signedOut = Object.keys(KINDS).flatMap(kind => Object.keys(PACES).map(pace => [kind, pace]))
 
 // Items that come at once, more than a first page holds. A batch reaches past
 // what the first page left of one burst into what it left of the burst before,
@@ -128,14 +129,11 @@ describe('the gaps new items leave under one first page after another', () => {
         )
     })
 
-    it.each(cases.filter(([, , view]) => view === 'signed out'))(
-        '%s, %s: one that opens as an older one is read costs neither',
-        async (kind, pace) => {
-            await openGaps(kind, 4, pace, { answered: true })
-            await run(30)
-            expect(listed()).toEqual(newest())
-        },
-    )
+    it.each(signedOut)('%s, %s: one that opens as an older one is read costs neither', async (kind, pace) => {
+        await openGaps(kind, 4, pace, { answered: true })
+        await run(30)
+        expect(listed()).toEqual(newest())
+    })
 
     it.each(['comments', 'posts'])(
         '%s: a batch that reads into the next gap goes on from there, and costs no read twice',
@@ -242,6 +240,48 @@ describe('the gaps new items leave under one first page after another', () => {
     })
 })
 
+// A batch Reddit has no page for fails for good. It's asked for ever more
+// seldom, and stays first: round 5's review found the gaps behind it waiting for
+// good.
+describe('a gap whose batch keeps failing', () => {
+    it.each(signedOut)(
+        '%s, %s: the ones behind it are read, for no more reads with their login',
+        async (kind, pace) => {
+            let failing
+            const ownReads = async dropped => {
+                await openGaps(kind, 3, pace)
+                const { more } = tabOf(kind)
+                // Its 11th failure in a row is the next
+                Object.assign(more, { fails: 10, failedAt: 0 })
+                if (dropped) delete tabOf(kind).resume
+                failing = true
+                let reads = 0
+                answering((read, url) => {
+                    if (read.startsWith('own:')) reads++
+                    return read === 'own:batch' && failing && url === more.url ? res(404, '') : undefined
+                })
+                await run(40)
+                return reads
+            }
+            const dropped = await ownReads(true)
+            const others = newest().filter(id => !id.includes('_d2'))
+            expect(listed()).not.toEqual(expect.arrayContaining(others))
+            tearDown()
+            expect(await ownReads(false)).toBeLessThanOrEqual(dropped)
+            expect(listed()).toEqual(expect.arrayContaining(others))
+            // It takes no first page's turn itself
+            let first = 0
+            answering(read => void (read === `own:${kind === 'posts' ? 'submitted' : kind}` && first++))
+            await run(6 * PACES[pace][1])
+            expect(first).toBeGreaterThanOrEqual(6)
+            // And it's still asked for, every 6 hours
+            failing = false
+            await run((7 * 60) / interval + 4)
+            expect(listed()).toEqual(newest())
+        },
+    )
+})
+
 // The checks go on as whichever account the person is signed in to. The max
 // review of 0.0.6.4 found that a change of accounts, and back, forgot the gaps
 // of the first, for as long as Reddit refused the JSON.
@@ -291,12 +331,20 @@ describe('signing in to another account with gaps open, and back', () => {
         expect(listed()).toEqual(expect.arrayContaining(last))
     })
 
+    it.each(signedOut)('%s, %s: nor do the others wait for one whose batch keeps failing', async (kind, pace) => {
+        await openGaps(kind, 3, pace)
+        const { url } = tabOf(kind).more
+        signInAs(OTHER)
+        await run(3)
+        signInAs(USER)
+        answering((read, asked) => (read === 'own:batch' && asked === url ? res(404, '') : undefined))
+        await run(60)
+        expect(listed()).toEqual(expect.arrayContaining(newest().filter(id => !id.includes('_d2'))))
+    })
+
     // Each batch is read in place of a first page, every other time. With five
     // new ones between two of those, the next first page may show none it knows.
-    it.each([
-        ...cases.filter(([, , view]) => view === 'signed out').map(([kind, pace]) => [kind, pace, 0]),
-        ['comments', 'default settings', 5],
-    ])(
+    it.each([...signedOut.map(row => [...row, 0]), ['comments', 'default settings', 5]])(
         '%s, %s, %i new every 5 checks: costs no more reads with their login than starting afresh',
         async (kind, pace, more) => {
             const ownReads = async afresh => {

@@ -1063,15 +1063,22 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
                 : 'comments'
             : undefined
     // The batch a tab reads in place of its first page, if it read the first page
-    // last: one that's read no other way (MoreFrom's instead), or one behind the
-    // batch after pinned posts alone, which goes first each time those are read.
-    // Not while an item of its kind waits for an own page to show it, as the
-    // first page may.
+    // last: one that's read no other way (MoreFrom's instead), or one behind a
+    // batch that stays first, be it the one after pinned posts alone, wanted each
+    // time those are read, or one that keeps failing. The one that failed least
+    // goes first. Not while an item of its kind waits for an own page to show it,
+    // as the first page may.
     const insteadOf = (tab: Tab) => {
         const { at, deeper, pins } = tabs[tab]
         const mayShow = unasked.some(id => id.startsWith(tab === 'comments' ? 't1_' : 't3_'))
         if (!at || deeper || mayShow || triedMore) return undefined
-        return placesOf(tabs[tab]).find(place => (place.instead || (pins && place.below)) && canRead(place))
+        const places = placesOf(tabs[tab])
+        const first = places.find(place => !place.instead)
+        const keepsFailing = (first?.fails || 0) >= MORE_TRIES + MORE_HOURLY_TRIES
+        const isBehind = (place: MoreFrom) => (pins ? place.below > 0 : keepsFailing && place !== first)
+        return places
+            .filter(place => (place.instead || isBehind(place)) && canRead(place))
+            .sort((a, b) => (a.fails || 0) - (b.fails || 0))[0]
     }
     // An older batch, one a check. One that ends the tab covers only down to
     // its last card: a later read can't say so too, as no batch is read past a
