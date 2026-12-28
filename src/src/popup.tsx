@@ -18,7 +18,9 @@ import {
   TEST_SENT_TEXT,
   clearNewBadge,
   OWN_ITEMS_CHECK_KEY,
+  getObjectNamesForThing,
   historyUrlFor,
+  inHistoryOrder,
 } from './storage'
 import { OWN_PAGES_ON_KEY } from './own-pages'
 import {
@@ -423,7 +425,8 @@ function Popup() {
       delete users[FOLLOWED_NOTIFICATION]
       setUserData({
         users,
-        otherUnseen: other.unseen,
+        // The row's link opens History at the first of these
+        otherUnseen: inHistoryOrder(other.unseen, storage[getObjectNamesForThing('other', false).changes]),
         otherTotal: Object.keys(storage.other_subscriptions).length,
       })
 

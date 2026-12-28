@@ -513,15 +513,23 @@ describe("a click on followed items' row", () => {
             { removed_other: { t1_a: { c: 1, u: false } }, changes_other: [change('t1_a', 10)] },
             'other.html',
         ],
-        ["where its link goes when it can't read or mark them", latestStoredLast, 'history.html?at=t1_a', unreadable],
-    ])('opens %s, and the popup closes', async (_, stored, page, fakes) => {
-        const { document, window } = await openPopup({
-            sync: { other_subscriptions: { t1_a: { t: 1 }, t1_b: { t: 1 } }, ...stored },
+        ["History at the latest change when it can't read or mark them", latestStoredLast, 'history.html?at=t1_b', unreadable],
+        [
+            'History at the latest change when all were marked seen since, on another computer',
+            latestStoredLast,
+            'history.html?at=t1_b',
+            undefined,
+            sync => Object.values(sync.removed_other).forEach(item => (item.u = false)),
+        ],
+    ])('opens %s, and the popup closes', async (_, stored, page, fakes, meanwhile = () => {}) => {
+        const { document, window, __getSyncStorage } = await openPopup({
+            sync: { other_subscriptions: { t1_a: { t: 1 }, t1_b: { t: 1 } }, ...structuredClone(stored) },
             fakes,
         })
         const row = () =>
             Array.from(document.querySelectorAll('a')).find(a => a.firstElementChild?.textContent === 'followed')
         await vi.waitFor(() => expect(row()).toBeTruthy())
+        meanwhile(__getSyncStorage())
         row().click()
         await vi.waitFor(() => expect(window.close).toHaveBeenCalled())
         expect(chrome.tabs.create.mock.calls).toEqual([[{ url: chrome.runtime.getURL(`src/${page}`) }]])

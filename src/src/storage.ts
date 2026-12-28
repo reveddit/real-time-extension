@@ -441,7 +441,7 @@ export const markThingAsSeen = (storage: Record<string, any>, thing: string, isU
 
 // Ids in the order History lists their latest changes: the latest first, and
 // those one check found in the order it recorded them. Then any it no longer lists.
-const inHistoryOrder = (ids: string[], changes: any[] = []): string[] => {
+export const inHistoryOrder = (ids: string[], changes: any[] = []): string[] => {
     const latestFirst = [...changes].sort((a, b) => b.o - a.o).map(change => change.i)
     return [...new Set([...latestFirst.filter(id => ids.includes(id)), ...ids])]
 }
