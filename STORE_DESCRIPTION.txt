@@ -34,6 +34,9 @@ https://www.reveddit.com/about/donate
 
 VERSION HISTORY:
 
+2026/12/27 - 0.0.6.9
+- private copies keep what you read right up to when you leave a page
+
 2026/12/27 - 0.0.6.8
 - tells you when the comment you replied to was removed
 
