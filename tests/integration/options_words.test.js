@@ -30,6 +30,12 @@ const answering = replies => () => {
         return Promise.resolve(reply)
     }
 }
+// The browser holding a login of the person's own
+const withLogin = async () => {
+    answering(ANSWERS)()
+    const { default: browser } = await import('../mocks/webextension-polyfill.js')
+    browser.cookies = { get: async ({ name }) => (name === 'reddit_session' ? { name } : null) }
+}
 const ANSWERS = {
     'get-diag-status': { lastCheck: Math.floor((NOW - 2 * MINUTE) / 1000), nextCheck: NOW + 3 * MINUTE },
     'archive-usage': { ok: true, comments: 12345, posts: 1, bytes: 9.4 * 1024 * 1024 },
@@ -169,12 +175,12 @@ const STATES = [
     ['a sign-in under way', { local: { viewer_connect: { t: NOW } } }, 'Cancel the sign-in'],
     ...Object.entries(SIGN_IN_ENDED).map(([error, words]) => [
         `a sign-in that ended with ${error}`,
-        { local: { viewer_connect_result: { ok: false, error, t: NOW } } },
+        { local: { viewer_connect_result: { ok: false, error, t: NOW } }, load: withLogin },
         words,
     ]),
     [
         'a sign-in that worked',
-        { local: { ...VIEWER, viewer_connect_result: { ok: true, t: NOW } } },
+        { local: { ...VIEWER, viewer_connect_result: { ok: true, t: NOW } }, load: withLogin },
         'Connected, and your own login is back.',
     ],
     [
@@ -203,6 +209,26 @@ const STATES = [
         'Private and incognito windows keep no copies',
     ],
 ]
+
+// Someone with no login of their own had none to put back
+describe("a sign-in that's over", () => {
+    const ENDS = [
+        [{ ok: true }, '✓ Connected, and your own login is back.', '✓ Connected.'],
+        ...['not_signed_in', 'unconfirmed', 'cancelled', 'timed_out'].map(error => [
+            { ok: false, error },
+            'Your own login is back.',
+            SIGN_IN_ENDED[error],
+        ]),
+    ]
+    it.each(ENDS)('%o says your own login is back only where the browser holds one', async (result, back, words) => {
+        const local = { ...VIEWER, viewer_connect_result: { ...result, t: NOW } }
+        await (await open({ local, load: withLogin })).shows(back)
+        const { document, shows } = await open({ local })
+        await shows(words)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(document.body.textContent).not.toMatch(/your own login is back/i)
+    })
+})
 
 describe("the options page's words", () => {
     it.each(STATES)('are plain with %s', async (_, state, words) => {

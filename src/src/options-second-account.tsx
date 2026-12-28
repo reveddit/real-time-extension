@@ -9,6 +9,7 @@ import {
   isSignedInViewer,
   isViewerSignedOut,
   inIncognitoContext,
+  hasRedditLoginCookie,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
 import { Actions, Card, ConfirmDialog, Group, Note, sendMessageAny, runtimeAny } from './options-shared'
@@ -25,6 +26,8 @@ const SIGN_IN_ENDED: Record<string, string> = {
   timed_out: 'The sign-in took too long, so it ended. Your own login is back.',
   no_tab: "Couldn't open Reddit's login page.",
 }
+// Not said to someone who had no login of their own to put back
+const LOGIN_BACK = ' Your own login is back.'
 const SIGN_IN_RESULT_SHOWN_MS = 10 * 60 * 1000
 
 // readThrough: no warning says the checks have stopped, or that its reads aren't
@@ -40,6 +43,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
   // Reddit was asked who's signed in, and hasn't said (viewer.ts)
   const [unsure, setUnsure] = useState(false)
   const [result, setResult] = useState<ViewerConnectResult | null>(null)
+  const [loginBack, setLoginBack] = useState(false)
   const [busy, setBusy] = useState(false)
   // The button that opened the confirm dialog, while it's open
   const [confirmFrom, setConfirmFrom] = useState<HTMLElement | null>(null)
@@ -56,6 +60,8 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
         setUnsure(!!res?.[VIEWER_CONNECT_KEY]?.unsure)
         const r = res?.[VIEWER_CONNECT_RESULT_KEY]
         setResult(r && Date.now() - Number(r.t) < SIGN_IN_RESULT_SHOWN_MS ? r : null)
+        // The person's own cookies are back in the browser by the time there's a result
+        void hasRedditLoginCookie().then(setLoginBack)
       })
     }
     const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
@@ -158,10 +164,12 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
           </>
         )}
         {result?.ok && viewer && (
-          <MessageBanner variant="success">✓ Connected, and your own login is back.</MessageBanner>
+          <MessageBanner variant="success">✓ Connected{loginBack && ', and your own login is back'}.</MessageBanner>
         )}
         {result && !result.ok && result.error && SIGN_IN_ENDED[result.error] && (
-          <MessageBanner variant="warning">{SIGN_IN_ENDED[result.error]}</MessageBanner>
+          <MessageBanner variant="warning">
+            {loginBack ? SIGN_IN_ENDED[result.error] : SIGN_IN_ENDED[result.error].replace(LOGIN_BACK, '')}
+          </MessageBanner>
         )}
       </Card>
       <ConfirmDialog
