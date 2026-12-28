@@ -193,8 +193,12 @@ export const isViewerConnecting = async (): Promise<boolean> => !!(await readCon
 
 // Whether one has been signing in since then, over by now or not. The browser held
 // its login meanwhile, so what Reddit said of who's signed in may be of that one.
-export const hasViewerConnectedSince = async (since: number): Promise<boolean> =>
-    (await isViewerConnecting()) || Number((await readLocal<any>(VIEWER_CONNECT_RESULT_KEY, null))?.t) >= since
+// One dated ahead, by a clock since put right, was before.
+export const hasViewerConnectedSince = async (since: number): Promise<boolean> => {
+    if (await isViewerConnecting()) return true
+    const ended = Number((await readLocal<any>(VIEWER_CONNECT_RESULT_KEY, null))?.t)
+    return ended >= since && ended <= Date.now()
+}
 
 // Chrome and Edge run a second copy of the extension for incognito windows
 // (incognito: 'split'), with its own cookies and tabs but the same storage. A

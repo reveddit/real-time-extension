@@ -1546,6 +1546,8 @@ describe('checking the user’s items through the second account', () => {
                     await finishViewerConnect(async () => 'bob')
                     const { token } = __getLocalStorage()[VIEWER_KEY]
                     __getLocalStorage().viewer_identity = { token, result: 'ok', t: Date.now() }
+                    // A check that asks who's signed in within the same millisecond would wait
+                    await new Promise(resolve => setTimeout(resolve, 5))
                 },
             ],
         ])("end %s, so in its rest the second account's warning comes up first", async (_, begin) => {

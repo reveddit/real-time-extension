@@ -668,6 +668,13 @@ describe('who Reddit names while, or after, a second account signs in', () => {
         isOnlyAlice()
     })
 
+    it('and a sign-in dated ahead, by a clock since put right, stops no check', async () => {
+        stall = undefined
+        __getLocalStorage().viewer_connect_result = { ok: true, t: Date.now() + 2 * 60 * 60 * 1000 }
+        await check()
+        expect(asked).toContain('/user/me.json')
+    })
+
     it.each(Object.entries(asks))('nor once the sign-in is over by the answer, asked %s', async (_, ask) => {
         await started(ask)
         // The next question goes out with that login, and is answered after it's over
