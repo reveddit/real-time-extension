@@ -466,6 +466,10 @@ const WARNINGS: Record<string, Warning> = {
     ),
     button: CONNECT_SECOND,
   },
+  // In place of the warning it was connected for, until a check gets through
+  second_account_new: {
+    text: "⚠ Your second account is connected, but it hasn't checked your posts and comments yet. The extension keeps trying.",
+  },
   viewer_signed_out: {
     text: "⚠ Your second Reddit account was signed out, so your posts and comments aren't being checked. Connect it again to pick up where it left off.",
     button: ['Connect it again', openSecondAccount],
@@ -665,11 +669,14 @@ export function ErrorNotice({
 // While a second account signs in nothing is checked, and no warning says so
 // (monitoring.ts). In the words of checks_failing and of Options, whose section
 // has the button that ends the sign-in.
-export function SigningInNotice() {
+export function SigningInNotice({ unsure = false }: { unsure?: boolean }) {
   return (
     <div>
       <MessageBanner variant="warning">
-        ⚠ Your posts and comments aren&apos;t being checked right now. Waiting for you to sign in on Reddit&apos;s page.
+        ⚠ Your posts and comments aren&apos;t being checked right now.{' '}
+        {unsure
+          ? "Reddit hasn't said yet who's signed in. The extension keeps asking."
+          : "Waiting for you to sign in on Reddit's page."}
       </MessageBanner>
       <ActionBtn onClick={openSecondAccount}>Second account settings</ActionBtn>
     </div>

@@ -292,6 +292,8 @@ function Popup() {
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   // A second account is signing in, which stops the checks with no warning up
   const [signingIn, setSigningIn] = useState(false)
+  // Reddit was asked who's signed in, and hasn't said (viewer.ts)
+  const [unsure, setUnsure] = useState(false)
   const [wwwTabFailures, setWwwTabFailures] = useState(0)
   // The accounts others can't see, and since when (lookup-status.ts)
   const [hiddenAccounts, setHiddenAccounts] = useState<unknown>(null)
@@ -394,6 +396,7 @@ function Popup() {
         setErrorStatus(result?.error_status || null)
         setItemsCheck(result?.[OWN_ITEMS_CHECK_KEY])
         setSigningIn(!!result?.[VIEWER_CONNECT_KEY])
+        setUnsure(!!result?.[VIEWER_CONNECT_KEY]?.unsure)
         setViewerName(String(result?.[VIEWER_KEY]?.name || ''))
         setViewerToken(String(result?.[VIEWER_KEY]?.token || ''))
         setWwwTabFailures(Number(result?.[WWW_TAB_FAILURES_KEY]) || 0)
@@ -467,7 +470,10 @@ function Popup() {
       // A check's change to the warning shows at once, as it does on the badge
       if (changes.error_status) setErrorStatus(changes.error_status.newValue || null)
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
-      if (changes[VIEWER_CONNECT_KEY]) setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
+      if (changes[VIEWER_CONNECT_KEY]) {
+        setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
+        setUnsure(!!changes[VIEWER_CONNECT_KEY].newValue?.unsure)
+      }
       if (changes[WWW_TAB_FAILURES_KEY]) setWwwTabFailures(Number(changes[WWW_TAB_FAILURES_KEY].newValue) || 0)
       if (changes[PUBLIC_PROFILE_UNAVAILABLE_KEY]) setHiddenAccounts(changes[PUBLIC_PROFILE_UNAVAILABLE_KEY].newValue)
       if (changes[OWN_PAGES_ON_KEY]) setOnPages(!!changes[OWN_PAGES_ON_KEY].newValue)
@@ -783,7 +789,7 @@ function Popup() {
       {/* First, as checks may be stopped. A notice waits until the popup
           knows whether a tab is open, rather than offer one and take it back.
           While a second account signs in, that's what stops them */}
-      {signingIn && <SigningInNotice />}
+      {signingIn && <SigningInNotice unsure={unsure} />}
       {errorStatus &&
         !signingIn &&
         wwwTabOpen !== null &&

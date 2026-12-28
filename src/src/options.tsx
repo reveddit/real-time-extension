@@ -30,7 +30,14 @@ import {
 import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
 import { haveChecksStopped, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
-import { isViewerSignedOut, isViewerWarning, VIEWER_CONNECT_KEY, VIEWER_IDENTITY_KEY, VIEWER_KEY } from './viewer'
+import {
+  isViewerSignedOut,
+  isViewerWarning,
+  SECOND_ACCOUNT_NEW,
+  VIEWER_CONNECT_KEY,
+  VIEWER_IDENTITY_KEY,
+  VIEWER_KEY,
+} from './viewer'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
 import { Button } from './ui/components'
@@ -497,7 +504,7 @@ function OptionsPage() {
       ? 'Signed out of Reddit'
       : warning === VIEWER_UNAVAILABLE
         ? 'Not answered right now'
-        : stopped && 'Connected'
+        : (stopped || warning === SECOND_ACCOUNT_NEW) && 'Connected'
 
   const changeTheme = (mode: ThemeMode) => {
     setTheme(mode)

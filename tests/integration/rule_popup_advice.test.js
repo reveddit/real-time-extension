@@ -8,7 +8,8 @@
 //   the popup's button leads to Options, whose button starts the sign-in, a
 //     working account being connected again without being disconnected first,
 //   the sign-in ends connected, and with that the warning, whose advice has
-//     been followed, though no other warning does, and
+//     been followed, though no other warning does. In its place the popup says
+//     that no check has got through yet, until one does, and
 //   however else it ends, the account connected before is still there.
 //
 // Add every new warning that advises either.
@@ -33,6 +34,7 @@ import {
     cancelViewerConnect,
     finishViewerConnect,
     recoverViewerConnect,
+    SECOND_ACCOUNT_NEW,
     startViewerConnect,
     VIEWER_CONNECT_RESULT_KEY,
     VIEWER_CONNECT_TIMEOUT_MS,
@@ -193,7 +195,8 @@ const advising = () => {
                 onReconnect() {},
             }),
         ).replace(/<style[^>]*>[\s\S]*?<\/style>|<[^>]*>/g, ' ')
-    return ALL_WARNINGS.filter(status =>
+    // One names the account that's connected, and advises nothing
+    return ALL_WARNINGS.filter(status => status !== SECOND_ACCOUNT_NEW).filter(status =>
         WAYS.some(way => ['', USER].some(viewer => /\bconnect\b|second account/i.test(says(status, way, viewer)))),
     )
 }
@@ -277,7 +280,7 @@ describe.each(Object.entries(STATES))('%s', (name, state) => {
         expect(result()).toMatchObject({ ok: true })
         expect(account()).toMatchObject({ name: 'bob', cookies: [{ name: 'reddit_session', value: 'B-NEW' }] })
         expect(find('reddit_session').value).toBe('A-SESSION')
-        expect(local()).not.toHaveProperty('error_status')
+        expect(local().error_status).toBe(SECOND_ACCOUNT_NEW)
     })
 
     it('however else the sign-in ends, the account connected before is still there', async () => {

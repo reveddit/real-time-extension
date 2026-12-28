@@ -8,7 +8,7 @@ import {
     OWN_ITEMS_CHECK_KEY,
     setWarningBadge,
 } from './storage'
-import { VIEWER_FAILURES_KEY, ViewerAccount, getViewer, isSignedInViewer } from './viewer'
+import { SECOND_ACCOUNT_NEW, VIEWER_FAILURES_KEY, ViewerAccount, getViewer, isSignedInViewer } from './viewer'
 import { isLoginWalled } from './www-fetcher'
 import { readLocal, isFresh } from './request-gates'
 import { createNotification, PRODUCT_NAME } from './common'
@@ -918,6 +918,7 @@ export const viewerRestingFor = new Set<string>()
 // Warnings about part of the check. A cycle that read nothing takes over from
 // them (recordCheckOutcome), and the next pass puts back the one still true.
 const PARTIAL_WARNINGS = new Set<string>([
+    SECOND_ACCOUNT_NEW,
     VIEWER_UNAVAILABLE,
     VIEWER_PAGINATION_UNAVAILABLE,
     ABSENT_VERIFY_UNAVAILABLE,

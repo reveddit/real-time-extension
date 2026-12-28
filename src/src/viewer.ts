@@ -34,7 +34,7 @@ import {
 } from './logged-in-fetch'
 import { getRemoteLoginCookies } from './news'
 import { readLocal, isFresh, forgetCapabilityRest } from './request-gates'
-import { updateBadgeUnseenCount } from './storage'
+import { OWN_ITEMS_CHECK_KEY, updateBadgeUnseenCount } from './storage'
 import { Reader, walkProfilePages } from './parse_html/profile-cards'
 
 export const VIEWER_KEY = 'viewer_account'
@@ -523,8 +523,7 @@ export const disconnectViewer = async () => {
 export const VIEWER_FAILURES_KEY = 'viewer_lookup_consecutive_failures'
 export const isViewerWarning = (status: unknown): boolean => String(status).startsWith('viewer_')
 // The logged-out view's warnings that advise connecting one (popup-notices.tsx
-// CONNECT_SECOND). Once one connects that's done, so they go too, and the next
-// check says what's still wrong.
+// CONNECT_SECOND). Once one connects that's done, so they go too.
 const ADVISE_CONNECTING = [
     'login_required',
     'public_view_unavailable',
@@ -533,11 +532,24 @@ const ADVISE_CONNECTING = [
     'profile_comments_unreadable',
     'profile_pagination_unavailable',
 ]
+// What's up in their place, until a check gets through or finds what's wrong: no
+// check has shown yet that connecting helped. Not a viewer_ one, as each of those
+// advises connecting it again.
+export const SECOND_ACCOUNT_NEW = 'second_account_new'
 const forgetViewerWarnings = async (connected = false) => {
     try {
-        const status = ((await browser.storage.local.get({ error_status: '' })) as any).error_status
-        const isOver = isViewerWarning(status) || (connected && ADVISE_CONNECTING.includes(status))
-        await browser.storage.local.remove([VIEWER_FAILURES_KEY, ...(isOver ? ['error_status'] : [])])
+        const { error_status: status, [OWN_ITEMS_CHECK_KEY]: last } = (await browser.storage.local.get({
+            error_status: '',
+            [OWN_ITEMS_CHECK_KEY]: null,
+        })) as any
+        const isOver =
+            isViewerWarning(status) ||
+            status === SECOND_ACCOUNT_NEW ||
+            (connected && ADVISE_CONNECTING.includes(status))
+        // Disconnecting it checks nothing either, where the last check didn't
+        const next = connected ? SECOND_ACCOUNT_NEW : last?.failing ? 'checks_failing' : ''
+        await browser.storage.local.remove([VIEWER_FAILURES_KEY, ...(isOver && !next ? ['error_status'] : [])])
+        if (isOver && next) await browser.storage.local.set({ error_status: next })
         // The icon's ! goes with the warning
         if (isOver) await updateBadgeUnseenCount()
     } catch {

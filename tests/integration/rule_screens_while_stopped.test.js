@@ -27,6 +27,7 @@ const WARNINGS = {
     from_another_version: 'stopped',
     reddit_blocked: 'either',
     login_required: 'either',
+    second_account_new: 'part',
     viewer_unavailable: 'part',
     viewer_pagination_unavailable: 'part',
     own_comments_tab_failing: 'part',
@@ -106,7 +107,8 @@ const openOptions = async (local, sync = SYNC) => {
     const section = () => document.getElementById('second-account').textContent
     // The second account's section is up before the account it read from storage
     // is, or the sign-in to one
-    const read = local.viewer_connect ? 'Waiting for you' : local.viewer_account?.name || 'Second account'
+    const signingIn = local.viewer_connect && (local.viewer_connect.unsure ? "hasn't said" : 'Waiting for you')
+    const read = signingIn || local.viewer_account?.name || 'Second account'
     await vi.waitFor(() => {
         expect(document.getElementById('checking')).toBeTruthy()
         expect(section()).toContain(read)
@@ -130,15 +132,14 @@ const THROUGH_IT = 'Your posts and comments are checked through it.'
 // What says, of the pace, that the checks go on
 const GOES_ON = /noticed at every check|are picked up/
 
-// What the second account's chip says while it isn't read through
+// What the second account's chip says while it isn't read through, whether or not
+// the checks have stopped, and only while they have
+const SECOND_NOT_READ = { viewer_unavailable: 'Not answered right now', second_account_new: 'Connected' }
 const SECOND_WHEN_STOPPED = { viewer_signed_out: 'Signed out of Reddit' }
 const expectedChips = (status, stopped) => [
     stopped ? 'Not being checked right now' : expect.stringMatching(ON_PAGES[0]),
-    status === 'viewer_unavailable'
-        ? 'Not answered right now'
-        : stopped
-          ? SECOND_WHEN_STOPPED[status] || 'Connected'
-          : expect.stringMatching(ON_PAGES[1]),
+    SECOND_NOT_READ[status] ||
+        (stopped ? SECOND_WHEN_STOPPED[status] || 'Connected' : expect.stringMatching(ON_PAGES[1])),
 ]
 
 const ROWS = Object.entries(WARNINGS).flatMap(([status, says]) =>
@@ -166,7 +167,7 @@ describe('a warning, and what the screens say of the checks under it', () => {
         expect(chips()).toEqual(expectedChips(status, stopped))
         expect(GOES_ON.test(choice())).toBe(!stopped)
         // Its section says it's read through only where its chip does
-        expect(section().includes(THROUGH_IT)).toBe(!stopped && status !== 'viewer_unavailable')
+        expect(section().includes(THROUGH_IT)).toBe(!stopped && !SECOND_NOT_READ[status])
     })
 
     it.each([
@@ -224,6 +225,23 @@ describe('while a second account signs in', () => {
             expect(section()).not.toContain(THROUGH_IT)
         },
     )
+
+    // Someone has signed in by then: with no login in the browser, Reddit isn't asked
+    it('both say so where Reddit was asked who that is, and hasn’t said', async () => {
+        const UNSURE = "Reddit hasn't said yet who's signed in. The extension keeps asking"
+        const local = { ...stored('', READ_THEM), viewer_connect: { ...SIGNING_IN, unsure: true } }
+        const popup = await openPopup(local)
+        expect(popup.warning()).toBe(`⚠ Your posts and comments aren't being checked right now. ${UNSURE}.`)
+        const { section } = await openOptions(local)
+        expect(section()).toContain(`${UNSURE}, then puts your own login back.`)
+        expect(section()).not.toContain(WAITING)
+        // An open popup follows it, both ways
+        const now = unsure => popup.storageChanged({ viewer_connect: { newValue: { ...SIGNING_IN, unsure } } }, 'local')
+        now(false)
+        await vi.waitFor(() => expect(popup.warning()).toBe(SAYS_SO))
+        now(true)
+        await vi.waitFor(() => expect(popup.warning()).toContain(UNSURE))
+    })
 
     it('and with no account connected before, that none is', async () => {
         const { viewer_account, viewer_pages, ...first } = stored('', READ_THEM)

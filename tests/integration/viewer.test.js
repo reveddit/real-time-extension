@@ -35,6 +35,7 @@ import {
     VIEWER_WHO_AM_I_TIMEOUT_MS,
     VIEWER_LOGIN_URL,
     VIEWER_RULE_ID,
+    SECOND_ACCOUNT_NEW,
 } from '../../src/src/viewer'
 import { storeRedditCookies } from '../../src/src/reddit-cookies'
 import { lookupItemsByID, getThreadFetcher } from '../../src/src/requests'
@@ -240,9 +241,12 @@ describe('connecting a second account', () => {
         await startViewerConnect('alice')
         signInAs(SECOND)
         await finishViewerConnect(async () => 'carol')
-        expect(__getLocalStorage().error_status).toBeUndefined()
+        expect(__getLocalStorage().error_status).toBe(SECOND_ACCOUNT_NEW)
         expect(__getLocalStorage().viewer_lookup_consecutive_failures).toBeUndefined()
-        expect(badge.mock.calls).toEqual([[{ text: '' }]])
+        expect(badge.mock.calls).toEqual([[{ text: '!' }]])
+        await disconnectViewer()
+        expect(__getLocalStorage()).not.toHaveProperty('error_status')
+        expect(badge.mock.calls.at(-1)).toEqual([{ text: '' }])
 
         __getLocalStorage().error_status = 'login_required'
         await disconnectViewer()
@@ -274,7 +278,7 @@ describe('connecting a second account', () => {
             await finishViewerConnect(async () => 'bob')
             expect(__getLocalStorage()[VIEWER_KEY]).toMatchObject({ name: 'bob' })
             for (const name of counts) expect(__getLocalStorage()).not.toHaveProperty(name)
-            expect(__getLocalStorage()).not.toHaveProperty('error_status')
+            expect(__getLocalStorage().error_status).toBe(SECOND_ACCOUNT_NEW)
         },
     )
 

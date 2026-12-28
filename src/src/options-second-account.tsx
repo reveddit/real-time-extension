@@ -37,6 +37,8 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
   const [viewerSignedOut, setViewerSignedOut] = useState(false)
   const [signedIn, setSignedIn] = useState('')
   const [connecting, setConnecting] = useState(false)
+  // Reddit was asked who's signed in, and hasn't said (viewer.ts)
+  const [unsure, setUnsure] = useState(false)
   const [result, setResult] = useState<ViewerConnectResult | null>(null)
   const [busy, setBusy] = useState(false)
   // The button that opened the confirm dialog, while it's open
@@ -51,6 +53,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
         setViewerSignedOut(isViewerSignedOut(v, res?.[VIEWER_IDENTITY_KEY]))
         setSignedIn(String(res?.last_logged_in_user || ''))
         setConnecting(!!res?.[VIEWER_CONNECT_KEY])
+        setUnsure(!!res?.[VIEWER_CONNECT_KEY]?.unsure)
         const r = res?.[VIEWER_CONNECT_RESULT_KEY]
         setResult(r && Date.now() - Number(r.t) < SIGN_IN_RESULT_SHOWN_MS ? r : null)
       })
@@ -87,7 +90,9 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
         ) : connecting ? (
           <>
             <Note>
-              Waiting for you to sign in on Reddit&apos;s page. Your other Reddit tabs are signed out until then.
+              {unsure
+                ? "Reddit hasn't said yet who's signed in. The extension keeps asking, then puts your own login back."
+                : "Waiting for you to sign in on Reddit's page. Your other Reddit tabs are signed out until then."}
             </Note>
             <Actions>
               <Button variant="secondary" onClick={() => send('viewer-connect-cancel')} disabled={busy}>
