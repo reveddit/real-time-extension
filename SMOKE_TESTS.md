@@ -19,9 +19,11 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 
 ## Installation / Welcome
 
-- [ ] Load unpacked extension in Chrome → welcome page opens if logged out of Reddit, its line about waiting for your session grey, not red; otherwise the history page opens
-- [ ] "Check connection now" detects logged-in Reddit user
-- [ ] User is auto-subscribed and redirected to the history page
+- [ ] Load unpacked extension in Chrome → welcome page opens if logged out of Reddit; otherwise the history page opens
+- [ ] The welcome page offers copies first, "See other people's removed comments" with "Turn it on", then "Know when yours are removed" with "Open Reddit" and a grey line, not red: "Once you're logged in, this page moves on by itself."
+- [ ] "Turn it on" gives way to "✓ It's on." and the icon's yellow "!" goes. It stays with copies off, for someone who follows a post or comment, and for someone who was logged in before
+- [ ] Log in to Reddit in another tab: the welcome page says who you are, subscribes you and moves on to the history page, with no click
+- [ ] The popup, never logged in: the offer of copies, and below it "Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser." with "Connect"
 
 ---
 
@@ -136,7 +138,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 
 ## Personal archive (posts and comments you read)
 
-- [ ] A fresh install has "Keep a private copy of posts and comments you read" off; the popup's card, the what's-new page's "Turn it on" and the one in the history page's welcome banner (history.html?welcome=1) tick it in options at once, without saving the page
+- [ ] A fresh install has "Keep a private copy of posts and comments you read" off; the popup's card, the what's-new page's "Turn it on", the welcome page's and the one in the history page's welcome banner (history.html?welcome=1) tick it in options at once, without saving the page
 - [ ] A fresh install's popup has no card for a release. An update opens no tab, and one from 0.0.6.4 puts NEW on the icon until the popup opens; one from 0.0.6.5 doesn't. After it, the popup's "v0.0.6.9 released" card links "See what's new →" to the what's-new page, or "See what's new since you last looked →" for someone who closed an earlier version's card with its × or opened that page before. It has no link if they did so, or installed, at 0.0.6.8, as the card itself says all that's new since. Opening the page is a look too: the next popup has no card
 - [ ] The what's-new page starts with each version since that look, newest first, with its notes, and is the same after a reload. If 0.0.6.3 is one of them, or it isn't known when they last looked, it's told of in full: "New in version 0.0.6.3", "Options now has a page of its own", "Open Options", which opens Options in a tab, and a picture of Options; "Also new", four boxes, the first picturing three notifications and the second the icon's yellow "3!" over the popup with a warning; then any versions before it that they missed, and links to the version history and GitHub issues. The pictures are light or dark as the extension's own theme is, changing with it, and show Options and the popup as they are now (if not, `node scripts/whatsnew-pictures.mjs`, then build). Under 800 pixels wide, Options is pictured as a narrow window shows it
 - [ ] The what's-new page with the archive off: above those links, "Keep a private copy of posts and comments you read?" with "Turn it on" and "How copies work", which opens Options at "Copies of what you read". "Turn it on" gives way to "✓ It's on." in its place with nothing moving; opened with the archive on, the page has no such box. In a private window the box says to turn it on from a normal window, with no button

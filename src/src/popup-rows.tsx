@@ -258,7 +258,8 @@ export function CurrentUserSection({ currentUser, users, historyUrl, connectResu
       ) : (
         <>
           <MessageBanner variant="info">
-            {connectMessage || 'Log in to www.reddit.com or old.reddit.com to get started.'}
+            {connectMessage ||
+              'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'}
           </MessageBanner>
           {/* Connect is tab-independent (direct cookie-authenticated fetch),
               so always offer it — the old tab gate left users with no

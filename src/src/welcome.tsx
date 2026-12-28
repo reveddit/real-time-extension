@@ -1,9 +1,15 @@
+// What someone sees who installs it with nobody signed in to Reddit in the
+// browser (background.ts); anyone signed in lands on History instead. Private
+// copies come first, as they need no login, then what a login adds (12-28).
 import { useState, useEffect, useCallback, useRef } from 'react'
 import styled from '@emotion/styled'
 import browser from 'webextension-polyfill'
 import { mountPage } from './ui/global'
 import { BlueLink, Button, Card } from './ui/components'
 import { tokens } from './ui/tokens'
+import { TurnItOn } from './ui/turn-it-on'
+import { useArchiveOn } from './archive-on'
+import { inIncognitoContext } from './viewer'
 
 const Page = styled.div`
   max-width: 560px;
@@ -25,6 +31,8 @@ const Logo = styled.img`
 const Title = styled.h1`
   margin: 0 0 ${tokens.space.xs} 0;
   font-size: 1.8em;
+  /* Not "real-" and "time" on a phone */
+  text-wrap: balance;
 `
 
 const Subtitle = styled.p`
@@ -33,40 +41,37 @@ const Subtitle = styled.p`
   line-height: 1.5;
 `
 
-const StatusCard = styled(Card)`
-  text-align: center;
+const Part = styled(Card)`
+  padding: ${tokens.space.lg};
+  & h2 {
+    font-size: 1.15em;
+    margin: 0 0 ${tokens.space.xs} 0;
+  }
+  & p {
+    margin: 0 0 ${tokens.space.md} 0;
+    line-height: 1.55;
+  }
+  & p:last-child {
+    margin-bottom: 0;
+  }
 `
 
-const StatusText = styled.div<{ statusType: 'checking' | 'success' | 'error' }>`
-  font-size: 1.05em;
+const Actions = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${tokens.space.sm};
+`
+
+const StatusText = styled.div<{ statusType: 'waiting' | 'success' | 'error' }>`
+  margin-top: ${tokens.space.md};
+  font-size: 0.9em;
+  line-height: 1.5;
   color: ${p =>
     p.statusType === 'success'
       ? 'var(--approved-border)'
       : p.statusType === 'error'
         ? 'var(--accent)'
         : 'var(--text-secondary)'};
-`
-
-const InstructionsCard = styled(Card)`
-  & h2 {
-    font-size: 1.1em;
-    margin: 0 0 ${tokens.space.sm} 0;
-  }
-  & ol {
-    margin: 0;
-    padding-left: 1.4em;
-    line-height: 1.8;
-    color: var(--text-primary);
-  }
-  & li { margin: ${tokens.space.xs} 0; }
-`
-
-const Actions = styled.div`
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: ${tokens.space.sm};
-  margin: ${tokens.space.lg} 0;
 `
 
 const Footer = styled.div`
@@ -76,149 +81,144 @@ const Footer = styled.div`
   border-top: 1px solid var(--border);
 `
 
+// What a look at who's signed in finds. indeterminate: Reddit gave no clear
+// answer (challenge page, block, 429, no connection), which isn't nobody. The
+// saved log has the reason, from each check's own look.
+interface Look {
+  user?: string
+  indeterminate?: boolean
+}
+
 // The popup's Connect, which the background runs with its own request headers:
 // it subscribes the user it finds, starts their first check and clears the
 // warning. Quiet, as this polls: a poll that finds nobody stores no log lines.
-const connect = (): Promise<{ user?: string; indeterminate?: boolean }> =>
-  browser.runtime.sendMessage({ action: 'try-reconnect', quiet: true })
+const connect = (): Promise<Look | undefined> => browser.runtime.sendMessage({ action: 'try-reconnect', quiet: true })
 
-function stopPolling(timer: { current: number | null }) {
-  if (timer.current !== null) {
-    window.clearInterval(timer.current)
-    timer.current = null
+const openReddit = () => {
+  try {
+    chrome.tabs.create({ url: 'https://www.reddit.com' })
+  } catch (e) {
+    console.log('chrome.tabs.create failed, falling back to window.open:', e)
+    window.open('https://www.reddit.com', '_blank')
   }
 }
 
+// Private windows keep no copies, so it isn't offered there
+function Copies({ on }: { on: boolean }) {
+  if (inIncognitoContext()) return null
+  return (
+    <Part>
+      <h2>See other people&apos;s removed comments</h2>
+      <p>
+        No login needed. It keeps a copy of what you read from now on, only in this browser. If moderators or Reddit
+        remove it later, you still see it.
+      </p>
+      {on ? (
+        <p role="status">
+          <strong>✓ It&apos;s on.</strong> Read Reddit as usual. When you come back to a thread, you&apos;ll see what
+          was removed since. You can clear the copies or turn this off{' '}
+          <BlueLink href={chrome.runtime.getURL('src/options.html#personal-archive')} target="_blank" rel="noreferrer">
+            in options
+          </BlueLink>
+          .
+        </p>
+      ) : (
+        <TurnItOn />
+      )}
+    </Part>
+  )
+}
+
 function Welcome() {
-  const [statusMessage, setStatusMessage] = useState('Checking Reddit connection...')
-  const [statusType, setStatusType] = useState<'checking' | 'success' | 'error'>('checking')
-  const [showInstructions, setShowInstructions] = useState(false)
-  const [succeeded, setSucceeded] = useState(false)
-
+  const copiesOn = useArchiveOn()
+  // Nobody at first, as the background found before it opened this page
+  const [{ user, indeterminate }, setFound] = useState<Look>({})
+  // While a look the person asked for is on its way
+  const [checking, setChecking] = useState(false)
   const inFlight = useRef(false)
-  const attemptCount = useRef(0)
-  const pollTimer = useRef<number | null>(null)
 
-  const checkConnection = useCallback((isManual: boolean = false) => {
-    if (inFlight.current || succeeded) return
+  const look = useCallback(() => {
+    if (inFlight.current) return
     inFlight.current = true
-    attemptCount.current += 1
-
-    if (isManual) {
-      setStatusMessage('Checking Reddit connection...')
-      setStatusType('checking')
-    }
-
     connect()
-      .then((result) => {
-        const user = result.user
-        inFlight.current = false
-        if (user) {
-          setSucceeded(true)
-          setStatusMessage(`Connected as ${user}! Redirecting...`)
-          setStatusType('success')
-          setShowInstructions(false)
-          stopPolling(pollTimer)
-          setTimeout(() => {
-            window.location.href = chrome.runtime.getURL('src/history.html?welcome=1')
-          }, 1000)
-        } else {
-          if (result.indeterminate) {
-            // The probe got no clear answer (challenge page, block, 429, no
-            // connection). The saved log has the reason, from each check's own
-            // look. Signing in again would not help; a www.reddit.com tab
-            // usually does.
-            setStatusMessage(
-              "Couldn't confirm your Reddit login right now. " +
-                "If you're already signed in, open www.reddit.com in a tab and try again. There's no need to sign in again.",
-            )
-          } else if (attemptCount.current === 1) {
-            setStatusMessage("We couldn't detect your Reddit session yet. If you're already signed in, open a Reddit tab so the extension can read your session. Otherwise, sign in to Reddit below.")
-          } else {
-            setStatusMessage('Waiting for Reddit session… (we\'ll detect it automatically)')
-          }
-          // Waiting for someone to sign in is no error
-          setStatusType(result.indeterminate ? 'error' : 'checking')
-          setShowInstructions(true)
-        }
-      })
-      .catch((err) => {
-        inFlight.current = false
+      .catch(err => {
         console.log('Error checking connection:', err)
-        setStatusMessage('Waiting for Reddit session… (we\'ll detect it automatically)')
-        setStatusType('checking')
-        setShowInstructions(true)
+        return undefined
       })
-  }, [succeeded])
+      .then(found => {
+        inFlight.current = false
+        setChecking(false)
+        setFound(found || {})
+      })
+  }, [])
 
   useEffect(() => {
-    checkConnection()
+    if (user) {
+      const timer = setTimeout(() => {
+        window.location.href = chrome.runtime.getURL('src/history.html?welcome=1')
+      }, 1000)
+      return () => clearTimeout(timer)
+    }
+    look()
     const startedAt = Date.now()
-    pollTimer.current = window.setInterval(() => {
-      if (succeeded) {
-        stopPolling(pollTimer)
-        return
-      }
+    // Every 2 s for a minute, then every 4
+    const timer = window.setInterval(() => {
       const elapsed = Date.now() - startedAt
-      const interval = elapsed < 60000 ? 2000 : 5000
-      if (interval === 5000 && Math.floor(elapsed / 2000) % 2 !== 0) return
-      checkConnection()
+      if (elapsed < 60000 || Math.floor(elapsed / 2000) % 2 === 0) look()
     }, 2000)
-    return () => {
-      stopPolling(pollTimer)
-    }
-  }, [checkConnection, succeeded])
+    return () => window.clearInterval(timer)
+  }, [look, user])
 
-  const openReddit = () => {
-    try {
-      chrome.tabs.create({ url: 'https://www.reddit.com' })
-    } catch (e) {
-      console.log('chrome.tabs.create failed, falling back to window.open:', e)
-      window.open('https://www.reddit.com', '_blank')
-    }
-  }
+  // Until it's known whether copies are on, so nothing moves once it is
+  if (copiesOn === null) return null
 
   return (
     <Page>
       <Header>
         <Logo src="/icons/icon.svg" alt="Reveddit" />
         <Title>Welcome to reveddit real-time</Title>
-        <Subtitle>
-          This extension monitors your Reddit comments and posts in real time,
-          notifying you when content is removed.
-        </Subtitle>
+        <Subtitle>See what gets removed on Reddit: what you read, and what you post.</Subtitle>
       </Header>
 
-      <StatusCard>
-        <StatusText statusType={statusType}>{statusMessage}</StatusText>
-      </StatusCard>
+      <Copies on={copiesOn} />
 
-      {showInstructions && (
-        <InstructionsCard>
-          <h2>Getting started</h2>
-          <ol>
-            <li>
-              Open <BlueLink href="https://www.reddit.com" target="_blank" rel="noreferrer">www.reddit.com</BlueLink>
-              {' '}or <BlueLink href="https://old.reddit.com" target="_blank" rel="noreferrer">old.reddit.com</BlueLink>
-            </li>
-            <li>Log in to your Reddit account</li>
-            <li>We'll detect you automatically, no click needed.</li>
-          </ol>
-        </InstructionsCard>
-      )}
-
-      {!succeeded && (
+      <Part>
+        <h2>Know when yours are removed</h2>
+        <p>
+          Log in to Reddit in this browser. It checks your account, so what you post from your phone counts too. You
+          also need this to use reveddit.com.
+        </p>
         <Actions>
-          <Button variant="primary" onClick={openReddit}>Open Reddit</Button>
-          <Button
-            variant="ghost"
-            onClick={() => checkConnection(true)}
-            disabled={inFlight.current}
-          >
-            Check connection now
+          <Button variant="secondary" onClick={openReddit}>
+            Open Reddit
           </Button>
+          {indeterminate && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setChecking(true)
+                look()
+              }}
+              disabled={checking}
+            >
+              Check again
+            </Button>
+          )}
         </Actions>
-      )}
+        {/* Nobody signed in is no error, nor anything it waits for: copies work without */}
+        <StatusText role="status" statusType={user ? 'success' : indeterminate && !checking ? 'error' : 'waiting'}>
+          {user
+            ? `Connected as ${user}! Redirecting...`
+            : checking
+              ? 'Checking Reddit connection...'
+              : indeterminate
+                ? // Signing in again wouldn't help. A www.reddit.com tab usually does.
+                  "Couldn't confirm your Reddit login right now. If you're already signed in, open www.reddit.com in a " +
+                  "tab and try again. There's no need to sign in again."
+                : "Once you're logged in, this page moves on by itself. If you already are, open a Reddit tab so the " +
+                  'extension can see it.'}
+        </StatusText>
+      </Part>
 
       <Footer>
         <BlueLink href="https://www.reveddit.com/about/faq/" target="_blank" rel="noreferrer">

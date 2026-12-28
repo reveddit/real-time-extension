@@ -1123,6 +1123,22 @@ describe("the personal archive's release card", () => {
     })
 })
 
+// With nobody signed in to Reddit it still has copies of what one reads to
+// offer, so a login is something it can use, not what it needs to start
+it('says what a login is for to someone who never signed in here, below the offer of copies', async () => {
+    const { document } = await openPopup({ local: { error_status: 'needs_user' } })
+    const line =
+        'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'
+    const at = found => [...document.querySelectorAll('*')].findIndex(found)
+    const lineAt = () => at(e => e.textContent === line)
+    const inviteAt = () => at(e => e.classList?.contains('archive-invite'))
+    await vi.waitFor(() => expect(Math.min(lineAt(), inviteAt())).toBeGreaterThan(-1))
+    expect(inviteAt()).toBeLessThan(lineAt())
+    expect([...document.querySelectorAll('button')].map(b => b.textContent)).toContain('Connect')
+    // No warning: nothing of theirs has stopped
+    expect(document.body.textContent).not.toContain('⚠')
+})
+
 // The What's new page is reached from the release card alone, and opening the
 // popup takes the icon's NEW off: an update opens no tab (the user, 12-05)
 describe("the way to the What's new page", () => {

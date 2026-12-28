@@ -291,6 +291,27 @@ const readFirst = async (context, worker, comments = [comment(A, { text: WORDS }
 }
 
 test.describe('the personal archive', () => {
+    // As someone has it who installs it with nobody signed in to Reddit
+    test('needs no login: turned on from the welcome page, it takes the ! off the icon and shows a removed comment', async ({
+        context,
+        worker,
+    }) => {
+        test.setTimeout(60000)
+        const icon = () => worker.evaluate(() => chrome.action.getBadgeText({}))
+        // The page the install opens itself
+        const welcome = () => context.pages().find(page => page.url().endsWith('/src/welcome.html'))
+        await expect.poll(() => !!welcome(), SAVED).toBe(true)
+        await expect.poll(icon).toBe('!')
+        await welcome().getByRole('button', { name: 'Turn it on' }).click()
+        await expect(welcome().getByText("✓ It's on.")).toBeVisible()
+        await expect.poll(icon).toBe('')
+        await readFirst(context, worker)
+        const page = await openNewReddit(context, THREAD, thread([comment(A, { kind: 'removed' })]))
+        await expect(page.locator(KEPT)).toBeVisible()
+        expect((await keptCopies(page))[0].text).toContain(WORDS)
+        expect(await icon()).toBe('')
+    })
+
     test('keeps a comment from a thread, and shows it in place of its tombstone the next time', async ({
         context,
         worker,

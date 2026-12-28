@@ -637,30 +637,40 @@ test.describe('News page', () => {
 })
 
 test.describe('Welcome page', () => {
-    test('renders welcome UI with connection check', async ({ context, openPage }) => {
-        // The rendered state depends on the connection check: "Getting started"
-        // only appears after /api/me.json resolves with no user. Stub it so the
-        // test exercises the UI deterministically — against live Reddit this
-        // request can 403, challenge, or stall for automation traffic, which
-        // left this test red regardless of code changes.
-        await context.route('**/api/me.json*', route =>
-            route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }),
-        )
+    // Turned on from here, with no login, is in archive.test.js
+    test('offers copies first, which need no login, then says what a login adds', async ({ openPage }) => {
         const page = await openPage('welcome.html')
-
-        // Welcome header
-        await expect(page.locator('h1')).toContainText('Welcome to reveddit real-time')
-
-        // Status message area
-        await expect(page.locator('h1 ~ *')).toBeVisible()
-
-        // Check connection button
-        await expect(page.getByRole('button', { name: /check connection/i })).toBeVisible()
-
-        // Getting Started instructions
-        await expect(page.getByRole('heading', { name: /getting started/i })).toBeVisible()
-
-        // Logo image
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Welcome to reveddit real-time')
         await expect(page.locator('img[alt="Reveddit"]')).toBeVisible()
+        await expect(page.getByRole('heading', { level: 2 })).toHaveText([
+            "See other people's removed comments",
+            'Know when yours are removed',
+        ])
+        await expect(page.getByRole('button')).toHaveText(['Turn it on', 'Open Reddit'])
+        // A look that finds nobody is no error
+        await page.waitForTimeout(2500)
+        await expect(page.getByRole('status')).toHaveText(/^Once you're logged in, this page moves on by itself\./)
+        await expect(page.getByRole('button')).toHaveText(['Turn it on', 'Open Reddit'])
+    })
+
+    test('moves on to History once someone is logged in, with copies still on offer there', async ({
+        worker,
+        openPage,
+    }) => {
+        await installWarned(worker)
+        const page = await openPage('welcome.html')
+        await expect(page.getByRole('button', { name: 'Turn it on' })).toBeVisible()
+        await worker.evaluate(async () => {
+            await chrome.cookies.set({ url: 'https://www.reddit.com/', name: 'reddit_session', value: 'test' })
+            const realFetch = globalThis.fetch.bind(globalThis)
+            globalThis.fetch = (url, init) =>
+                String(url).includes('/api/me.json')
+                    ? Promise.resolve(new Response(JSON.stringify({ data: { name: 'someone' } })))
+                    : String(url).includes('reddit.com')
+                      ? new Promise(() => {})
+                      : realFetch(url, init)
+        })
+        await expect(page).toHaveURL(/\/src\/history\.html\?welcome=1$/, { timeout: 15000 })
+        await expect(page.getByRole('button', { name: 'Turn it on' })).toBeVisible()
     })
 })
