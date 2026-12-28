@@ -1062,13 +1062,16 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
                 ? 'submitted'
                 : 'comments'
             : undefined
-    // The batch a tab reads in place of its first page (MoreFrom's instead), if
-    // it read the first page last. Not while an item of its kind waits for an own
-    // page to show it, as the first page may.
+    // The batch a tab reads in place of its first page, if it read the first page
+    // last: one that's read no other way (MoreFrom's instead), or one behind the
+    // batch after pinned posts alone, which goes first each time those are read.
+    // Not while an item of its kind waits for an own page to show it, as the
+    // first page may.
     const insteadOf = (tab: Tab) => {
+        const { at, deeper, pins } = tabs[tab]
         const mayShow = unasked.some(id => id.startsWith(tab === 'comments' ? 't1_' : 't3_'))
-        if (!tabs[tab].at || tabs[tab].deeper || mayShow || triedMore) return undefined
-        return placesOf(tabs[tab]).find(place => place.instead && canRead(place))
+        if (!at || deeper || mayShow || triedMore) return undefined
+        return placesOf(tabs[tab]).find(place => (place.instead || (pins && place.below)) && canRead(place))
     }
     // An older batch, one a check. One that ends the tab covers only down to
     // its last card: a later read can't say so too, as no batch is read past a
@@ -1353,15 +1356,18 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const on = !done &&
             walk.next &&
             reader && { url: walk.next, reader, below, oldest, ...(instead && { instead: true as const }) }
-        const next = kept.flatMap(place => {
+        // A batch goes on in its own place, which may be behind another's
+        const goesOn: MoreFrom[] = on && !kept.some(({ url }) => url === on.url) ? [on] : []
+        const next = placesOf(tabs[tab]).flatMap(place => {
+            if (place === from) return goesOn
             if ((place.oldest ?? Infinity) <= cutoff) return []
             if (!(done || on) || place.below <= walk.floor) return place
             if (place.below <= top) return []
-            // Above where it began, so still to be read
-            return from!.instead ? place : { ...place, instead: true as const }
+            // Above where it began, so still to be read. The batch after pinned
+            // posts dropped it before, so after that one it must cost no request.
+            return from!.below ? place : { ...place, instead: true as const }
         })
-        if (on && !next.some(({ url }) => url === on.url)) next.unshift(on)
-        tabs[tab] = withPlaces(tabs[tab], next)
+        tabs[tab] = withPlaces(tabs[tab], from ? next : [...goesOn, ...next])
     }
     if (batch) goOn(batch.tab, batch.walk, batch.from)
     for (const tab of TABS) if (walks[tab]) goOn(tab, walks[tab]!)

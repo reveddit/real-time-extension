@@ -446,41 +446,43 @@ describe('three or four posts pinned to the profile', () => {
         },
     )
 
-    // Posts that come at once, more than two batches hold. What the first batch
-    // leaves, the gap below it, fails once.
-    const openGap = () => {
+    const manyAtOnce = count => {
         const at = Date.now()
-        const many = Array.from({ length: 60 }, (_, i) => postOf(`t3_e${160 - i}`, at - i * 100, { posted: at }))
+        const many = Array.from({ length: count }, (_, i) => postOf(`t3_e${170 - i}`, at - i * 100, { posted: at }))
         theirs.posts.unshift(...many)
-        let older = 0
-        const reads = []
-        answering(read => {
-            if (read.startsWith('own:')) reads.push(read)
-            return read === 'own:batch' && ++older === 2 ? res(503, '') : undefined
-        })
-        return reads
+    }
+    // Whether a batch is the one after them, which goes first each time their
+    // page is read, and shows the newest of the others
+    const isFirst = (read, url) => {
+        const last = theirs.posts.findLast(item => item.pinned).id
+        return read === 'own:batch' && new URL(url).searchParams.get('after') === Buffer.from(last).toString('base64')
     }
 
     // Unpinned, the last of them is back among its neighbors, and so is where the
-    // batch after it starts. The max review of 0.0.6.4 found the gap above it
-    // taken for read.
-    it.each([
-        [1, 14],
-        [5, 2],
-        [15, 3],
-        [60, 6],
-    ])(
-        'checks %i minutes apart: one unpinned %i checks after many new ones costs none of them, nor any more reads with their login',
-        async (every, checks) => {
+    // first batch starts. The max review of 0.0.6.4 found the gap above it taken
+    // for read.
+    it.each([1, 5, 15, 60])(
+        'checks %i minutes apart: one unpinned costs none of what the first batch left, nor any more reads with their login',
+        async every => {
             const ownReads = async dropped => {
                 await pinSome(3, every, false, [0, 2, 5])
                 await run(8)
-                const reads = openGap()
-                await run(checks)
+                manyAtOnce(60)
+                let failing = true
+                let reads = 0
+                answering((read, url) => {
+                    if (read.startsWith('own:')) reads++
+                    return read === 'own:batch' && failing && !isFirst(read, url) ? res(503, '') : undefined
+                })
+                const waits = () => tabOf('posts').more?.below === 0 && !!tabOf('posts').resume
+                for (let n = 0; n < 40 && !waits(); n++) await run(1)
+                expect(waits()).toBe(true)
                 theirs.posts.find(({ id }) => id === 't3_b15').pinned = false
                 if (dropped) delete tabOf('posts').resume
+                failing = false
+                reads = 0
                 await run(60)
-                return reads.length
+                return reads
             }
             const dropped = await ownReads(true)
             expect(listed().sort()).not.toEqual(newest().sort())
@@ -490,12 +492,48 @@ describe('three or four posts pinned to the profile', () => {
         },
     )
 
+    // What the first batch leaves got no turn at checks 15 minutes apart or more,
+    // while an older post and a comment whose own page can't be read took theirs.
+    // The max review of 0.0.6.4 found it.
+    const deepGap = async every => {
+        await pinSome(3, every)
+        const T0 = Date.now()
+        const others = Array.from({ length: 9 }, (_, i) => commentOf(`t1_c${108 - i}`, T0 - (i + 1) * HOUR))
+        const gone = { shown: () => Date.now() < T0 + 4 * every * MIN, own: 'removed' }
+        theirs.comments.splice(0, 1, ...others, commentOf('t1_c99', T0 - DAY, gone))
+        answering((read, url) => (read === 'own:item' && url.includes('/c99/') ? res(403, '') : undefined))
+        await run(8)
+        manyAtOnce(70)
+    }
+    it.each([15, 60, 240])('checks %i minutes apart: what the first batch leaves gets its turn', async every => {
+        await deepGap(every)
+        await run(10)
+        expect(listed().sort()).toEqual(newest().sort())
+    })
+
+    // Nor does it take the first batch's
+    it.each([15, 60, 240])(
+        'checks %i minutes apart: a new one joins the list while the rest of a gap keeps failing',
+        async every => {
+            await deepGap(every)
+            let others = 0
+            answering((read, url) =>
+                read === 'own:batch' && !isFirst(read, url) && ++others > 1 ? res(503, '') : undefined,
+            )
+            await run(20)
+            expect(others).toBeGreaterThan(1)
+            await post()
+            await run(20)
+            expect(listed()).toContain('t3_c050')
+        },
+    )
+
     // Off the list, one unpinned before its tab's first page shows it again
     // would be lost
     it.each([1, 3])('%i pinned: each stays on the list as batches go past its age', async pins => {
         await pinSome(pins, 1, false, [3, 0, 5].slice(0, pins))
         await run(8)
-        openGap()
+        manyAtOnce(60)
         const pinned = theirs.posts.filter(item => item.pinned).map(item => item.id)
         for (let n = 0; n < 24; n++) {
             await run(1)
@@ -508,7 +546,9 @@ describe('three or four posts pinned to the profile', () => {
     it('a gap it has read into goes on from there', async () => {
         await pinSome(3, 1)
         await run(8)
-        openGap()
+        manyAtOnce(60)
+        let older = 0
+        answering(read => (read === 'own:batch' && ++older === 2 ? res(503, '') : undefined))
         await run(14)
         theirs.posts.splice(0, 10)
         await run(10)
