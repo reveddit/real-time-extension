@@ -213,6 +213,7 @@ export const lookupItemsByID_fromPublicProfile = async (
                     'missing (404)',
                     true,
                     await isSuspendedNow(username, unasked),
+                    unasked,
                 )
             }
             dlog('feed', `[reveddit] public profile for ${username} is a 404, but so is the control; not a shadowban`)

@@ -484,7 +484,9 @@ export const notePublicProfileAvailable = async (username: string) => {
 export const HIDDEN_ACCOUNT_NOTICE = 'reveddit:hidden_account:'
 const HIDDEN_ACCOUNT_TELL_MS = 10 * 60 * 1000
 
-const notePublicProfileUnavailable = async (username: string, suspended: boolean) => {
+// unasked: this check left out its login check (reddit-auth.ts isSuspendedNow), and only
+// that tells of a suspension, so another check has to tell of a likely shadowban
+const notePublicProfileUnavailable = async (username: string, suspended: boolean, unasked: boolean) => {
     try {
         const now = Date.now()
         const accounts = hiddenAccounts(await readLocal(PUBLIC_PROFILE_UNAVAILABLE_KEY, null))
@@ -497,6 +499,7 @@ const notePublicProfileUnavailable = async (username: string, suspended: boolean
         // Reddit tells people of a suspension itself
         const tell =
             !suspended &&
+            !unasked &&
             !before?.told &&
             now - since >= HIDDEN_ACCOUNT_TELL_MS &&
             (await getOptions(options => getNotifyFlags(options).removal))
@@ -558,11 +561,25 @@ export const noteSuspension = async (user: string, suspended = false) => {
         if (suspended !== wasSuspended) {
             dlog('auth', `[reveddit] Reddit says the account is ${suspended ? 'suspended' : 'no longer suspended'}`)
         }
-        if (suspended) await browser.storage.local.set({ [SUSPENSION_KEY]: { user: name, t: Date.now() } })
+        const seenBy = wasSuspended && before.seenBy && { seenBy: before.seenBy }
+        if (suspended) await browser.storage.local.set({ [SUSPENSION_KEY]: { user: name, t: Date.now(), ...seenBy } })
         else if (before) await browser.storage.local.remove(SUSPENSION_KEY)
     } catch {
         /* ignored */
     }
+}
+
+// Whether a second account, by its token, got the profile when it last heard anything
+// of it, while Reddit says so. Then what keeps it out later is no suspension.
+export const noteSeenSuspended = async (username: string, token: string, seen: boolean) => {
+    const stored = await readLocal<any>(SUSPENSION_KEY, null)
+    if (stored?.user !== username.toLowerCase() || (stored.seenBy === token) === seen) return
+    const { user, t } = stored
+    await browser.storage.local.set({ [SUSPENSION_KEY]: { user, t, ...(seen && { seenBy: token }) } }).catch(() => null)
+}
+export const isSeenSuspended = async (username: string, token: string): Promise<boolean> => {
+    const stored = await readLocal<any>(SUSPENSION_KEY, null)
+    return stored?.user === username.toLowerCase() && stored.seenBy === token
 }
 
 // Whether that explains a profile that's missing for others. It explains nothing
@@ -593,10 +610,11 @@ export const reportPublicProfileShadowban = async (
     what: string,
     missing: boolean,
     suspended = false,
+    unasked = false,
 ): Promise<never> => {
     const why = suspended ? 'Reddit suspended the account' : 'possible shadowban'
     dlog('feed', `[reveddit] public profile for ${username} is ${what} - ${why}`)
-    if (missing) await notePublicProfileUnavailable(username, suspended)
+    if (missing) await notePublicProfileUnavailable(username, suspended, unasked)
     // Missing or empty, none of the user's items shows logged out: the bridge
     // must not keep presenting the last pass's as seen publicly
     try {

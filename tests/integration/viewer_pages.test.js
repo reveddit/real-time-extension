@@ -347,6 +347,47 @@ describe('its JSON refused', () => {
         }
     })
 
+    it('with one try as the second account a day', async () => {
+        await refuse()
+        reddit['page:comments'] = reddit['page:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+        await noteSuspension(USER, true)
+        await failing(['t1_live', 't3_p1'])
+        const tried = []
+        for (let hour = 1; hour <= 50; hour++) {
+            later(60)
+            await noteSuspension(USER, true)
+            if ((await failing(['t1_live', 't3_p1'])).made.includes('page:comments')) tried.push(hour)
+        }
+        expect(tried).toEqual([24, 48])
+    })
+
+    // Reddit refuses anyone's reads now and then, so that's no word on the suspension
+    it('but one that has read the profile since rests as any other once it’s refused, until it gets a 404', async () => {
+        const { 'page:comments': comments, 'page:submitted': submitted } = reddit
+        const pages = answer => Object.assign(reddit, { 'page:comments': answer, 'page:submitted': answer })
+        const lookup = async () => {
+            const { error, made } = await failing(['t1_live', 't3_p1'])
+            return [error === 'null', made.includes('page:comments')]
+        }
+        await refuse()
+        await noteSuspension(USER, true)
+        expect(await lookup()).toEqual([true, true])
+        // Heard again since, which is kept afresh once an hour
+        later(61)
+        await noteSuspension(USER, true)
+        pages(() => blockPage())
+        expect(await lookup()).toEqual([false, true])
+        Object.assign(reddit, { 'page:comments': comments, 'page:submitted': submitted })
+        later()
+        expect(await lookup()).toEqual([true, false])
+        later(VIEWER_BLOCK_REST_MS / MIN)
+        expect(await lookup()).toEqual([true, true])
+        pages(() => json(404, { message: 'Not Found', error: 404 }))
+        later()
+        expect(await lookup()).toEqual([false, true])
+        expect(__getLocalStorage().viewer_rest.left).toBe(USER.toLowerCase())
+    })
+
     it('until Reddit says otherwise: then it checks again at once, and nothing warns of it', async () => {
         const { 'page:comments': comments, 'page:submitted': submitted } = reddit
         const lookup = async () => {
@@ -363,11 +404,14 @@ describe('its JSON refused', () => {
         expect(kept()).toEqual({ token: expect.any(String), t: began, left: USER.toLowerCase() })
         for (let i = 0; i < 4; i++) expect(await lookup()).toEqual(['null', false])
         Object.assign(reddit, { 'page:comments': comments, 'page:submitted': submitted })
-        // Someone else's profile, read meanwhile, says nothing of this one
+        // Someone else's profile, read meanwhile, says nothing of this one, whatever Reddit says of them
+        await noteSuspension('someone_else', true)
         const item = reddit['page:item']
         reddit['page:item'] = () => page(tabPage([]))
         await lookupItemsByID(['t1_live'], 'someone_else', meta(['t1_live']))
         reddit['page:item'] = item
+        await noteSuspension(USER, true)
+        expect(requests()).toContain('page:item')
         expect(kept().left).toBe(USER.toLowerCase())
         await noteSuspension(USER)
         for (let i = 0; i < 4; i++) expect(await lookup()).toEqual(['null', true])

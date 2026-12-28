@@ -1272,6 +1272,27 @@ describe('when something is wrong', () => {
         expect(made.length).toBe((await findsItGone('off')).length)
     })
 
+    // Reddit may be a check late in saying so, and the next check left its question out
+    it.each([
+        ['suspended the account, a check late', true, []],
+        ['says nothing of it', false, ['Only you can see your Reddit account. It may be shadowbanned.']],
+    ])("leaves a likely shadowban for a check that asked who's signed in to tell, and Reddit %s", async (_, late, messages) => {
+        start({ interval: 60 })
+        add('folded', 2, { folded: true })
+        await checks(1, 60)
+        let is_suspended = false
+        reddit.on['/api/me.json'] = () => json(200, { data: { name: ME, is_suspended } })
+        reddit.on[`/user/${ME}/`] = () => res(404, 'Not Found')
+        await checks(1, 60)
+        is_suspended = late
+        const [unasked] = await checks(1, 60)
+        expect(unasked.filter(isLoginCheck)).toEqual([])
+        expect(told()).toEqual([])
+        await checks(3, 60)
+        expect(told().map(({ message }) => message)).toEqual(messages)
+        expect(__getLocalStorage().public_profile_unavailable[ME].suspended).toBe(late || undefined)
+    })
+
     // What a second account gets of a suspended one isn't known (viewer-lookup.ts viewerRest)
     it.each([
         ['JSON', 'off'],
