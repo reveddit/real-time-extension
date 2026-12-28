@@ -189,7 +189,7 @@ export function UnseenRow({ thing, isUser, unseenCount, totalStr, url }: {
     // First, as the popup's page ends once the tab opens
     await updateBadgeUnseenCount()
     // At the latest unseen change, as their notification's click does (background.ts).
-    // Followed items' own link goes by the order they're stored in.
+    // Followed items' own link has it too, for when none is unseen any more by now.
     chrome.tabs.create({
       url: isUser ? historyUrlFor(thing, unseenIDs) : unseenIDs.length ? historyUrlFor(null, unseenIDs) : url,
     })
