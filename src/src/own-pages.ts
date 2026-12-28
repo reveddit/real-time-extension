@@ -995,11 +995,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const state = ctx.test ? { ...stored, ...accountState(user) } : stored
     const before = await readRememberedList(user)
     const known = new Map((before?.items || []).map(item => [item.name, item]))
-    // After a check that tried the JSON, a second read may be in place of another
-    // try (ownListRoute), which takes one request: so does that read, and there's
-    // none where the first one took two
-    const afterTry = !!state.triedJson
-    const { fetchHtml, refusal, requests } = ownPageFetcher(() => afterTry && !slots)
+    // Where a try of the JSON is due but waits (ownListRoute), the second read is
+    // in its place. A try takes one request: so does that read, and there's none
+    // where the first one took two.
+    const rest = (await readLocal(CAPABILITY_REST_KEY, {} as Record<string, any>)).own_json
+    const forTry = !!state.triedJson && !!rest && !isRestActive(rest, now)
+    const { fetchHtml, refusal, requests } = ownPageFetcher(() => forTry && !slots)
     const everyMs = refreshEveryMs(refreshesEveryCheck(await readLocal(EVERY_CHECK_KEY, false)))
     let slots = OWN_PAGES_READS - ctx.reads
     const changes: ListChanges = { shown: [], gone: new Set(), removals: new Map() }
@@ -1018,7 +1019,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let triedMore: Tab | undefined
     let post: { name: string; at: number; marked: boolean } | undefined
     const result: OwnPagesCheck = { user }
-    const go = async () => slots > 0 && !failure && !(afterTry && requests() > 1) && (await ctx.stillGo())
+    const go = async () => slots > 0 && !failure && !(forTry && requests() > 1) && (await ctx.stillGo())
     // What waits besides the first pages
     const tried = state.tried || {}
     const confirming = [...ctx.counting].filter(

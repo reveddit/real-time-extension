@@ -818,6 +818,16 @@ describe('back to the JSON', () => {
         expect(next.filter(kind => !kind.startsWith('public:'))).toEqual(made)
     })
 
+    // Its answer says to wait half an hour
+    it('but a check after one that tried it, no try due yet, reads both tabs as ever, though Reddit blocks one', async () => {
+        __getSyncStorage().options.interval = 15
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        expect(await checkAt(T0 + 30 * MIN)).toContain('json')
+        reddit.ownComments = blockPage
+        expect(ownOf(await nextCheck(15))).toEqual(['own:comments', 'own:comments', 'own:submitted'])
+    })
+
     it('after five checks in a row whose pages failed, tries it early, at most every half hour', async () => {
         onPagesSince(T0, 5)
         await checkAt(T0)
