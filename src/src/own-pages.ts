@@ -412,6 +412,8 @@ interface TabState {
     passedOver?: number
     // when its first page last failed for itself, while it fails
     failedReadAt?: number
+    // and how many times in a row
+    fails?: number
     // when a read first said the tab ends above items the list remembers of
     // its kind and didn't show them, which only a read at a later check that
     // says so too makes gone (review 2's M2); and those items, which no check
@@ -529,13 +531,15 @@ export const pageFetcher = (get: (url: string) => Promise<PageAnswer>) => {
 }
 
 // The person's own pages, with their login, never from the browser's cache
-// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline
-const ownPageFetcher = () =>
+// (logged-in-fetch.ts UNCACHED_MODES), the body under the same deadline. once:
+// as fetchLoggedIn takes it
+const ownPageFetcher = (once?: 'usual' | 'other') =>
     pageFetcher(url =>
         withDeadline(WWW_FETCH_TIMEOUT_MS, async signal => {
             const { response, blockPage } = await fetchLoggedIn(url, {
                 signal,
                 modes: UNCACHED_MODES,
+                once,
                 isBlock: isBlockPageByWords,
             })
             if (blockPage) return { blocked: true, status: response.status }
@@ -841,7 +845,8 @@ const jsonItem = (
 // pages when a refresh is, the own pages of items whose removal is being
 // counted, and then what else waits (WAITING). When both first pages are due
 // while other reads wait, the one read longer ago is refreshed and the other
-// read goes to what waits, at any interval (review 2's M5).
+// read goes to what waits, at any interval (review 2's M5). While one of them
+// fails, the other goes first once its list no longer serves.
 const OWN_PAGES_READS = 2
 // What else waits, by turns, going on from the turn after the last one used: an
 // older batch while new items may lie past the pages read, an older post's own
@@ -858,6 +863,10 @@ type Waiting = (typeof WAITING)[number]
 // fails costs nothing; past it, that tab gives no new items, and a check with
 // neither tab fresh checks nothing
 const OWN_LIST_SERVES_MS = 10 * MINUTE_MS
+// A tab that fails while the other works is asked for in one cache mode a try,
+// not in both (logged-in-fetch.ts), so it costs no more than if it worked: the
+// usual one, and every sixth time the other, as only that may work for it
+const OTHER_MODE_EVERY = 6
 // An item's own page that read nothing is read again only after this, so one
 // Reddit won't let through costs a read every 10 minutes, not every check. An
 // older batch that fails for itself is asked again as seldom (review 3's F3),
@@ -1006,22 +1015,36 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // Both due while other reads wait: the tab asked longer ago is read, and
     // the other read goes to what waits (review 2's M5)
     const askedAt = (tab: Tab) => Math.max(tabs[tab].at, tabs[tab].failedReadAt || 0)
+    // While one fails, the other goes first, whatever waits, once its list no
+    // longer serves, as the check would look nothing up (review-0603's S15). The
+    // one that fails takes turns with what waits, but lets items not asked about
+    // yet go before it, some 5 checks in a row at most.
+    const other = (tab: Tab): Tab => (tab === 'comments' ? 'submitted' : 'comments')
+    const failing = TABS.find(tab => tabs[tab].failedReadAt && !tabs[other(tab)].failedReadAt)
+    const isNeeded = (tab: Tab) => !tabs[tab].failedReadAt && !serves(refreshedAt(tab), now)
+    const behind = failing && isNeeded(other(failing)) ? failing : undefined
+    const since = (tab: Tab) => now - askedAt(tab)
+    const itsTurn = !!behind && since(behind) > since(other(behind)) * (unasked.length ? 5 : 1)
     const waits: Tab | undefined =
-        !ctx.test && othersWait && TABS.every(tabDue)
-            ? askedAt('comments') <= askedAt('submitted')
-                ? 'submitted'
-                : 'comments'
+        !ctx.test && othersWait && TABS.every(tabDue) && !itsTurn
+            ? behind || (askedAt('comments') <= askedAt('submitted') ? 'submitted' : 'comments')
             : undefined
 
     // 1. The first pages: the comments tab first, where the test reads. One
     // that fails for itself leaves the other to be read (the owner, 12-19),
     // except in the test, which needs the comments page.
-    for (const tab of TABS) {
-        const due = (ctx.test && tab === 'comments') || (tab !== waits && tabDue(tab))
+    const last = behind || waits
+    for (const tab of last ? [other(last), last] : TABS) {
+        // The one that waits is read after all where the other just failed and
+        // its own list no longer serves
+        const isLeft = tab === waits && !(tabFailed[other(tab)] && isNeeded(tab))
+        const due = (ctx.test && tab === 'comments') || (!isLeft && tabDue(tab))
         if (!due || !(await go())) continue
         slots--
-        const walk = await walkProfilePages(fetchHtml, user, tab, () => false, 1)
-        const failed = failureOf(walk, refusal(), false)
+        const once = (tabs[tab].fails || 1) % OTHER_MODE_EVERY ? 'usual' : 'other'
+        const asked = tab === failing && (everyMs || behind) ? ownPageFetcher(once) : { fetchHtml, refusal }
+        const walk = await walkProfilePages(asked.fetchHtml, user, tab, () => false, 1)
+        const failed = failureOf(walk, asked.refusal(), false)
         const who = failed ? undefined : readerOf(walk, user, before?.id || '')
         if (who === 'signed out') result.signedOut = true
         else if (who === 'another account') result.otherAccount = walk.readerName || ''
@@ -1032,7 +1055,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         }
         if (own) {
             tabFailed[tab] = own
-            tabs[tab] = { ...tabs[tab], failedReadAt: now }
+            tabs[tab] = { ...tabs[tab], failedReadAt: now, fails: (tabs[tab].fails || 0) + 1 }
             if (ctx.test) {
                 failure = own
                 break

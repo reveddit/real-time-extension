@@ -122,6 +122,8 @@ interface LoggedInFetchOptions {
     signal?: AbortSignal
     // The two cache modes to try, LOGGED_IN_CACHE_MODES unless given
     modes?: RequestCache[]
+    // No retry: one request, in the mode a read starts in or in the other one
+    once?: 'usual' | 'other'
     // Whether the retry may still go out (the bridge's deadline)
     canRetry?: () => boolean
     // Just before the retry goes out: the bridge counts it as a request
@@ -148,7 +150,8 @@ export const fetchLoggedIn = async (
     const kind = (opts.kindOf ?? '') + requestKind(url)
     const doubleBlock = doubleBlockKey(kind, modes)
     await loadState()
-    const first = firstMode(kind, modes)
+    const usual = firstMode(kind, modes)
+    const first = opts.once === 'other' ? otherOf(modes, usual) : usual
     let response = await fetchInMode(url, first, opts.signal)
     // The page reads' test is awaited; everyone else's runs as before
     let blockPage = opts.isBlock ? await opts.isBlock(response) : isBlockPage(response)
@@ -162,6 +165,7 @@ export const fetchLoggedIn = async (
             keepState()
         }
     }
+    if (!blockPage && opts.once === 'other') learn(kind, modes, first)
     // Skipped for a kind with no mode of its own too, unlike in viewer.ts: its
     // retry would double the refused me.json reads the login check makes every
     // cycle (issue #28)
@@ -170,7 +174,7 @@ export const fetchLoggedIn = async (
         doubleBlockMemoryMs(_loggedInFetchState.doubleBlockRun[doubleBlock]),
         Date.now(),
     )
-    if (blockPage && !doubleBlocked && (opts.canRetry?.() ?? true)) {
+    if (blockPage && !opts.once && !doubleBlocked && (opts.canRetry?.() ?? true)) {
         const other = otherOf(modes, first)
         opts.onRetry?.()
         retried = true

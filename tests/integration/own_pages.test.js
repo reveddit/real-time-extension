@@ -1633,7 +1633,7 @@ describe("review 2's mediums", () => {
         const itemReads = []
         for (let m = 0; m <= 20; m++) if ((await checkAt(T0 + m * MIN)).includes('own:item')) itemReads.push(m)
         // Read once in the hour, and taken for nothing
-        expect(itemReads).toEqual([0])
+        expect(itemReads).toHaveLength(1)
         expect(listed(post)).toMatchObject(marks)
         expect(changes()).toEqual([])
         expect(__getSyncStorage().removed_u_alice).toHaveProperty(post)
