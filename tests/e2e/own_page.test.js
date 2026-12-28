@@ -59,8 +59,14 @@ test('a reveddit.com page learns whether it is the visitor’s own, both ways, a
     await worker.evaluate(() => chrome.storage.local.remove(['last_logged_in_user', 'public_profile_unavailable']))
     await expectBoth('sample_reader', 1, { ok: true, own: 'unknown' })
     await worker.evaluate(() => chrome.storage.local.set({ last_logged_in_user: 'Sample_Reader' }))
-    await expectBoth('sample_reader', 2, { ok: true, own: 'yes' })
-    await expectBoth('someone', 3, { ok: true, own: 'no' })
+    // Nor read its items: a Reddit page says who signed in before a check does (0.0.6.8)
+    await worker.evaluate(() => chrome.storage.local.remove('own_items_check'))
+    await expectBoth('sample_reader', 2, { ok: true, own: 'yes', unchecked: true })
+    await worker.evaluate(() =>
+        chrome.storage.local.set({ own_items_check: { user: 'Sample_Reader', ok: Date.now() } }),
+    )
+    await expectBoth('sample_reader', 3, { ok: true, own: 'yes' })
+    await expectBoth('someone', 4, { ok: true, own: 'no' })
     await worker.evaluate(
         since =>
             chrome.storage.local.set({
@@ -68,10 +74,10 @@ test('a reveddit.com page learns whether it is the visitor’s own, both ways, a
             }),
         since,
     )
-    await expectBoth('sample_reader', 4, { ok: true, own: 'yes', hiddenSince: since })
+    await expectBoth('sample_reader', 5, { ok: true, own: 'yes', hiddenSince: since })
     // Signed out, though the name stays stored
     await signOut()
-    await expectBoth('sample_reader', 5, { ok: true, own: 'unknown' })
+    await expectBoth('sample_reader', 6, { ok: true, own: 'unknown' })
 
     // The browser lets no other site ask
     await page.goto('https://example.com/')

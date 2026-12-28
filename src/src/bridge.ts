@@ -78,6 +78,7 @@ import {
     getMsSinceLastRateLimitHit,
     getObjectNamesForThing,
     getPublicLiveKey,
+    OWN_ITEMS_CHECK_KEY,
     RATE_LIMIT_BASE_MS,
 } from './storage'
 import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
@@ -561,7 +562,8 @@ const accountToTell = async (otherIdentity: boolean) =>
 // yes or no, as that person's items here already say (reveddit_unverified),
 // and with nobody signed in it's told neither. While others can't see the
 // account, hiddenSince says since when (ms), and suspended (0.0.6.8) that it's
-// because Reddit suspended it.
+// because Reddit suspended it. unchecked (0.0.6.8): no check has read their items
+// since they signed in, so no mark on one says nothing of it.
 export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (typeof user !== 'string' || !/^[\w-]{1,30}$/.test(user)) {
         return { ok: false, error: 'bad_request' }
@@ -573,7 +575,9 @@ export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (me.toLowerCase() !== user.toLowerCase()) {
         return { ok: true, own: 'no' }
     }
-    return { ok: true, own: 'yes', ...(await getHiddenAccount(me)) }
+    const check: any = await readLocal(OWN_ITEMS_CHECK_KEY, null)
+    const isChecked = !!check?.ok && String(check.user).toLowerCase() === me.toLowerCase()
+    return { ok: true, own: 'yes', ...(await getHiddenAccount(me)), ...(!isChecked && { unchecked: true }) }
 }
 
 // As many as the site asks about at once, for the copies too (archive-messages.ts)

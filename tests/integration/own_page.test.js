@@ -14,6 +14,7 @@ import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfil
 import { loadBackground, loadedAhead } from '../mocks/background.js'
 import { cookie, fill } from '../mocks/cookies.js'
 import { HIDDEN_ACCOUNT_NOTICE, PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status'
+import { OWN_ITEMS_CHECK_KEY } from '../../src/src/storage'
 
 // Chrome's path, which loadBackground doesn't keep
 const external = []
@@ -37,7 +38,7 @@ beforeAll(async () => {
 const HOUR = 3600 * 1000
 const fetched = vi.fn(() => new Promise(() => {}))
 beforeEach(() => {
-    __resetStorage({}, { last_logged_in_user: 'Alice' })
+    __resetStorage({}, { last_logged_in_user: 'Alice', [OWN_ITEMS_CHECK_KEY]: { user: 'Alice', ok: Date.now() } })
     fill([cookie('reddit_session', 'alices')])
     chrome.extension.inIncognitoContext = false
     fetched.mockClear()
@@ -95,6 +96,24 @@ describe.each([
         // Another account's
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'other', t: Date.now(), since }
         expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes' })
+    })
+
+    // So the page doesn't take the lack of a mark for "none were removed": the
+    // name is known from the first Reddit page after a sign-in, before any check
+    it.each([
+        ['none has', undefined, true],
+        ['the last was of the account before', { user: 'Bob', ok: 1 }, true],
+        ['none got through', { user: 'alice', failing: 1 }, true],
+        ['one has, though later ones fail', { user: 'alice', ok: 1, failing: 2 }, false],
+    ])('says whether a check has read it since its owner signed in: %s', async (_, check, unchecked) => {
+        __getLocalStorage()[OWN_ITEMS_CHECK_KEY] = check
+        const yes = { ok: true, own: 'yes', ...(unchecked && { unchecked }) }
+        expect(await send(ask('Alice'))).toEqual(yes)
+        const since = Date.now() - HOUR
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', t: Date.now(), since }
+        expect(await send(ask('Alice'))).toEqual({ ...yes, hiddenSince: since })
+        expect(await send(ask('carol'))).toEqual({ ok: true, own: 'no' })
+        expect(fetched).not.toHaveBeenCalled()
     })
 
     it('takes the last check’s time from a version that kept no first one', async () => {
