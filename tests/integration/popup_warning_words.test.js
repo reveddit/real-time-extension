@@ -132,11 +132,14 @@ describe("the popup's warnings", () => {
     })
 
     // The backup's (PLAN-IF-JSON-CLOSES-2026-12.md): one of the person's own
-    // profile tabs failing, and the second account refused its older pages
-    it.each(['own_comments_tab_failing', 'own_posts_tab_failing', 'viewer_pagination_unavailable'])(
-        '%s is among them, so held to the same words',
-        status => expect(STATUSES).toContain(status),
-    )
+    // profile tabs failing, their items' own pages, and the second account
+    // refused its older pages
+    it.each([
+        'own_comments_tab_failing',
+        'own_posts_tab_failing',
+        'own_item_pages_failing',
+        'viewer_pagination_unavailable',
+    ])('%s is among them, so held to the same words', status => expect(STATUSES).toContain(status))
 })
 
 // While Reddit isn't answering the usual way, the popup's quiet lines say how

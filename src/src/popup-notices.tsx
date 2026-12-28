@@ -539,6 +539,14 @@ const WARNINGS: Record<string, Warning> = {
   profile_comments_unreadable: tabUnreadable('comments', 'posts'),
   own_posts_tab_failing: ownTabFailing('posts', 'comments'),
   own_comments_tab_failing: ownTabFailing('comments', 'posts'),
+  // While Reddit refuses the own pages that older ones wait for (lookup-status.ts
+  // OWN_ITEM_PAGES_FAILING, the owner, 12-28)
+  own_item_pages_failing: {
+    text:
+      "⚠ Reddit isn't showing the extension some of your older posts and comments right now, so if one is removed, " +
+      'you may be told late. The rest is still checked. If it keeps up, use “report a problem” below.',
+    restChecked: true,
+  },
   absent_verify_unavailable: {
     text: tabOpen =>
       "⚠ Reddit isn't letting the extension confirm whether missing content was removed, so some removals can't be detected. " +

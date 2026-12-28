@@ -5,9 +5,9 @@
 // verdict froze the "can't confirm" count. Checked on whole checks of the
 // backup (own-pages.ts) with the logged-out view and with a second account on
 // its pages, at default settings, with "pick up new ones at every check" on,
-// and at checks 15 minutes apart, through two outages: Reddit refusing items'
-// own pages, and refusing every read. The shadowban warning is about the
-// profile, not Reddit answering, so it isn't one of these.
+// and at checks 15 minutes apart, through three outages: Reddit refusing items'
+// own pages, only those the person's login reads, and every read. The shadowban
+// warning is about the profile, not Reddit answering, so it isn't one of these.
 //
 // A read that succeeds is one that tells something, and a comment of unknown
 // class whose page loads and says nothing, which no outside view has listed,
@@ -31,7 +31,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { checkAt, commentOf, DAY, MIN, refuse, setUp, tearDown } from '../mocks/backup-checks.js'
-import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
+import { LAST_COMMENT, postOf, quickReads, setUpTabs, thirtyEach } from '../mocks/backup-tabs.js'
 
 const OWN_TABS = ['own:comments', 'own:submitted']
 const tabsOf = viewer => (viewer ? ['viewer:comments', 'viewer:submitted'] : ['public:comments', 'public:submitted'])
@@ -43,6 +43,7 @@ const aboutOf = viewer => ({
     checks_failing: [...OWN_TABS, ...tabsOf(viewer)],
     own_comments_tab_failing: ['own:comments'],
     own_posts_tab_failing: ['own:submitted'],
+    own_item_pages_failing: ['own:item'],
     public_view_unavailable: tabsOf(false),
     public_view_unreadable: tabsOf(false),
     profile_comments_unreadable: ['public:comments'],
@@ -101,7 +102,18 @@ const SCENARIOS = [
 ]
 const OUTAGES = {
     "items' own pages": kind => isItem(kind),
+    "those the person's login reads": kind => kind === 'own:item',
     'every read': () => true,
+}
+// A comment past its tab's first page, removed in the outage, whose removal
+// waits for its own page
+const OLDER = {
+    comments: T0 =>
+        thirtyEach.comments(T0).map(c => {
+            const isLive = t => c.id !== LAST_COMMENT || t < T0 + 20 * MIN
+            return { ...c, shown: isLive, own: t => (isLive(t) ? 'live' : 'removed') }
+        }),
+    loads: 1,
 }
 // Refused from minute 1 to here; answered at the check at 0 and from here on
 const END = 150
@@ -127,11 +139,12 @@ afterEach(() => {
 
 const run = async ({ context, scenario, outage, until = 240 }) => {
     let T0 = 0
-    await setUp({
+    await (scenario === OLDER ? setUpTabs : setUp)({
         ...context,
-        comments: comments(scenario.own),
+        comments: scenario.comments || comments(scenario.own),
         local: t => {
             T0 = t
+            if (scenario === OLDER) return {}
             const verdict = scenario.verdict(t)
             return {
                 items_u_alice: records(t),
@@ -178,6 +191,11 @@ describe.each(CONTEXTS)('%s', (_, context) => {
             expect(warned.filter(([m]) => m < END).map(([, w]) => w)).toContain(expected)
         }, 30000)
     })
+
+    it("Reddit refusing items' own pages to the person's login alone from minute 1 to 150, an older comment removed: its warning came, and goes with the first read after", async () => {
+        const { warned } = await run({ context, scenario: OLDER, outage: "those the person's login reads" })
+        expect(new Set(warned.map(([, w]) => w))).toEqual(new Set(['own_item_pages_failing']))
+    }, 30000)
 
     it("Reddit refusing every read from minute 1 to 150, Z's gated verdict running out: every warning goes with the reads it's about", async () => {
         await run({ context, scenario: SCENARIOS[0][1], outage: 'every read' })

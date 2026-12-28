@@ -712,37 +712,64 @@ const OWN_TAB_FAILING = {
 // The two warnings, for the screens: under either, new ones of a kind aren't picked up
 export const OWN_TAB_WARNINGS = new Set<string>(Object.values(OWN_TAB_FAILING).map(tab => tab.warning))
 
-export const recordOwnTabOutcome = async (tab: 'comments' | 'submitted', ok: boolean, why = '') => {
-    const { key, warning } = OWN_TAB_FAILING[tab]
+// failed and over: what the log says of failures in a row, and of their end
+const recordOwnPageOutcome = async (
+    { key, warning }: { key: string; warning: string },
+    ok: boolean,
+    failed: (n: number) => string,
+    over: (n: number) => string,
+) => {
     const before = ok ? Number(await readLocal(key, 0)) : 0
     await recordStreak(
         key,
         ok,
-        n =>
-            void (
-                (n === 1 || n === STREAK_WARN_AT) &&
-                dlog('feed', `[reveddit] own pages: the ${tab} tab failed (${why}); failed reads of it in a row: ${n}`)
-            ),
+        n => void ((n === 1 || n === STREAK_WARN_AT) && dlog('feed', `[reveddit] own pages: ${failed(n)}`)),
         // Not over one that's up: the check's end puts up the one that comes first
         async () => {
             if (!(await readLocal('error_status', ''))) setWarningBadge(warning)
         },
     )
-    if (before) dlog('feed', `[reveddit] own pages: the ${tab} tab read again after ${before} failed reads in a row`)
+    if (before) dlog('feed', `[reveddit] own pages: ${over(before)}`)
 }
+
+export const recordOwnTabOutcome = (tab: 'comments' | 'submitted', ok: boolean, why = '') =>
+    recordOwnPageOutcome(
+        OWN_TAB_FAILING[tab],
+        ok,
+        n => `the ${tab} tab failed (${why}); failed reads of it in a row: ${n}`,
+        n => `the ${tab} tab read again after ${n} failed reads in a row`,
+    )
 
 // Whether a tab's warning is up, its reads having failed STREAK_WARN_AT times
 // in a row or more: it's asked again at the 5-minute pace from then on
 // (own-pages.ts, the owner, 12-19)
 export const ownTabWarned = (tab: 'comments' | 'submitted'): Promise<boolean> => isStreakLong(OWN_TAB_FAILING[tab].key)
 
-// Back on the JSON, what the tabs counted says nothing
-export const endOwnTabStreaks = () =>
-    browser.storage.local.remove(Object.values(OWN_TAB_FAILING).map(tab => tab.key)).catch(() => {})
+// The own pages of their single posts and comments, read the same way. One past
+// its tab's first page that others no longer see is told as removed only once
+// its own page shows it's still there (own-pages.ts confirm), so while Reddit
+// refuses those pages, its removal waits. The checks in a row that asked for
+// some and got none, ended by the first that gets one, or once no item waits for
+// its own, so the warning is up only while a removal does (the owner, 12-28).
+const OWN_ITEM_PAGES_FAILING = { key: 'own_item_page_failures', warning: 'own_item_pages_failing' }
 
-const ownTabWarning = async (): Promise<string | null> => {
-    for (const tab of ['comments', 'submitted'] as const) {
-        if (await isStreakLong(OWN_TAB_FAILING[tab].key)) return OWN_TAB_FAILING[tab].warning
+export const recordOwnItemPagesOutcome = (ok: boolean, why = '') =>
+    recordOwnPageOutcome(
+        OWN_ITEM_PAGES_FAILING,
+        ok,
+        n => `the own pages of items others no longer see failed (${why}); checks in a row that got none: ${n}`,
+        n => `an item's own page came, or none is waited for any more, after ${n} checks in a row that got none`,
+    )
+
+// Back on the JSON, what these counted says nothing
+export const endOwnTabStreaks = () =>
+    browser.storage.local
+        .remove([...Object.values(OWN_TAB_FAILING), OWN_ITEM_PAGES_FAILING].map(({ key }) => key))
+        .catch(() => {})
+
+const ownPagesWarning = async (): Promise<string | null> => {
+    for (const { key, warning } of [OWN_TAB_FAILING.comments, OWN_TAB_FAILING.submitted, OWN_ITEM_PAGES_FAILING]) {
+        if (await isStreakLong(key)) return warning
     }
     return null
 }
@@ -952,6 +979,7 @@ const PARTIAL_WARNINGS = new Set<string>([
     TAB_UNREADABLE.t1.warning,
     TAB_UNREADABLE.t3.warning,
     ...OWN_TAB_WARNINGS,
+    OWN_ITEM_PAGES_FAILING.warning,
 ])
 
 // The public view's own, which stop the checks. A cycle that read nothing at all,
@@ -985,9 +1013,10 @@ export const haveChecksStopped = (warning: string, itemsCheck: any): boolean => 
 // its thread reads; in the logged-out view, an unreadable tab, page checks
 // and pagination. When the logged-out view checked in place of a resting
 // second account, that account's own warning comes first (keepViewerWarning).
-// After the view's, one of the person's own tabs failing on the pages.
+// After the view's, one of the person's own tabs failing on the pages, and then
+// their items' own pages.
 export const lookupWarningToKeep = async (username: string): Promise<string | null> =>
-    (await viewWarningToKeep(username)) ?? (await ownTabWarning())
+    (await viewWarningToKeep(username)) ?? (await ownPagesWarning())
 
 const viewWarningToKeep = async (username: string): Promise<string | null> => {
     const viewer = await getViewer()

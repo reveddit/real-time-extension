@@ -928,13 +928,15 @@ describe('the same two writes one after the other', () => {
 // monitoring's login check last found and the personal archive's check rests
 // and gated communities (archive-check.ts), which one check at a time writes,
 // and the own pages' state and the mark that checks go through them
-// (own-pages.ts), with each own tab's failures in a row (lookup-status.ts),
-// and the second account's pages' state and their verdicts (viewer-lookup.ts).
+// (own-pages.ts), with each own tab's failures in a row, and their items' own
+// pages' (lookup-status.ts), and the second account's pages' state and their
+// verdicts (viewer-lookup.ts).
 const BACKGROUND_ONLY = [
     OWN_PAGES_KEY,
     OWN_PAGES_ON_KEY,
     'own_comments_tab_failures',
     'own_posts_tab_failures',
+    'own_item_page_failures',
     'viewer_pages',
     'viewer_page_verdicts',
     LOGIN_SEEN_KEY,

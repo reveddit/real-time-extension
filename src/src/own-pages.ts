@@ -61,6 +61,7 @@ import {
     isTakenDown,
     ownTabWarned,
     publiclyInvisibleReason,
+    recordOwnItemPagesOutcome,
     recordOwnTabOutcome,
 } from './lookup-status'
 import {
@@ -571,7 +572,7 @@ const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
 
 // An item's own page as its author sees it, a first challenge solved once:
 // whether it was served for the item and what its element says, gone (a 404
-// or 410), or nothing to go by. A post in the author's own profile's
+// or 410), failed, or nothing to go by. A post in the author's own profile's
 // community reads as the author's, not as the moderator's view owning it
 // gives (parse_html/new.ts readOwnPostPage). old: a post's page came in old
 // reddit's markup, as www sends it to an account set to old reddit, which
@@ -582,6 +583,7 @@ const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
 type AuthorPage =
     | { served: boolean; verdict: CheckVerdict; old?: true; words?: Partial<ProfileCard> }
     | 'gone'
+    | 'failed'
     | 'unknown'
     | 'limited'
 const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: string): Promise<AuthorPage> => {
@@ -613,7 +615,11 @@ const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: st
         }
     } catch (err) {
         const status = failedStatus(err)
-        return status === 429 ? 'limited' : status === 404 || status === 410 ? 'gone' : 'unknown'
+        if (status === 404 || status === 410) return 'gone'
+        if (status === 429) return 'limited'
+        // A 403 that isn't Reddit's block page, or a login page, is the page's
+        // own answer, as for a private community the person isn't in
+        return status === 403 || /login wall/.test(String(err)) ? 'unknown' : 'failed'
     }
 }
 
@@ -1130,6 +1136,9 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const triedNow: Record<string, number> = {}
     // What items say on their own pages, kept as their cards' words are
     const pageWords = new Map<string, Partial<ProfileCard>>()
+    // Whether Reddit gave one of their own pages, or why not
+    let itemCame = false
+    let itemsFailed = ''
     const readItem = async (item: RememberedItem) => {
         slots--
         const page = await readAsAuthor(fetchHtml, item, user)
@@ -1149,9 +1158,11 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
                 failure = { limited: true }
                 return
             }
+            if (page === 'failed') itemsFailed ||= refusal() || 'no answer'
+            else itemCame = true
             // Still theirs: its page shows it, as anything but deleted
             const theirs = typeof page === 'object' && page.served && page.verdict !== 'deleted'
-            if (page === 'unknown' || (typeof page === 'object' && !page.served)) {
+            if (page === 'unknown' || page === 'failed' || (typeof page === 'object' && !page.served)) {
                 triedNow[id] = now
                 continue
             }
@@ -1256,6 +1267,11 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
 
     noteLimited()
     const list = await updateOwnList(user, changes)
+    // For the warning their failing brings, while one still waits: once a check,
+    // so some removed at once from a tab's first page bring none, as it shows
+    // them within 5 minutes
+    if (itemCame || !list.items.some(({ name }) => triedNow[name])) await recordOwnItemPagesOutcome(true)
+    else if (itemsFailed) await recordOwnItemPagesOutcome(false, itemsFailed)
     const marks = pageMarks(list)
     const items = list.items.map(item => {
         // Old reddit's card of a post has no text, where its own page does
