@@ -1090,10 +1090,20 @@ describe('checking the user’s items through the second account', () => {
         it("nor does one the cycle's reads don't reach", async () => {
             const ahead = Array.from({ length: 10 }, (_, i) => `t1_c${i}`)
             setUp(url => thread(comment(`t1_${url.match(/\/_\/(\w+)\.json/)[1]}`)), [YOUNG])
-            cachedRemoved(['t3_young'])
-            const results = await lookup([...ahead, 't3_young'], { ...meta(ahead), ...young() })
+            cachedRemoved([...ahead, 't3_young'])
+            const results = await lookup([...ahead, 't3_young'], { ...counting(ahead), ...young() })
             expect(threadReads()).toHaveLength(10)
             expect(results.map(r => r.data.name)).toEqual(ahead)
+        })
+
+        it("it's read before the others due, which a cycle may not get to all of", async () => {
+            const others = Array.from({ length: 10 }, (_, i) => `t1_c${i}`)
+            setUp(url => thread(comment(`t1_${url.match(/\/_\/(\w+)\.json/)?.[1]}`)), [YOUNG])
+            cachedRemoved(['t3_young'])
+            await lookup([...others, 't3_young'], { ...meta(others), ...young() })
+            expect(threadReads()).toHaveLength(10)
+            expect(threadReads()[0][0]).toContain('/comments/young')
+            expect(threadReads().some(([url]) => url.includes('/_/c9'))).toBe(false)
         })
 
         it('an old listed one is still live from the listing alone, which decides for old posts', async () => {

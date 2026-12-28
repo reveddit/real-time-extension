@@ -402,7 +402,7 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 })
 
 // Each item through its own thread, as the second account: cached verdicts
-// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
+// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads (ranOut: in which order).
 // read, resolved (fresh verdicts) and pending (items still without one, a
 // gated one aside) are for recordViewerThreadOutcome: a blank load of a
 // comment no view has listed is neither read nor pending, nor is a page Reddit
@@ -474,6 +474,15 @@ const readViewerThreads = async (
         }
         return true
     })
+    // One check may not get to them all. A removal being counted goes first, then
+    // those never read, then whichever answer ran out longest ago: newest first
+    // would keep older ones waiting for good, as new ones come due more often.
+    const ranOut = (id: string): number => {
+        const entry = cache[id]
+        if (!entry) return 1
+        return isConfirmingRemoval(entry, authItemsMeta[id]) ? 0 : Number(entry.t) + ttl(id, entry) || 1
+    }
+    due.sort((a, b) => ranOut(a) - ranOut(b))
     let read = 0
     let resolved = 0
     let listedResolved = 0
