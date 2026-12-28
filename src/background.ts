@@ -14,7 +14,13 @@ import { getLoggedinUser, getLoggedinUserDetailed, isSettledByLogin, whoIsSigned
 import { storeRedditCookies } from './src/reddit-cookies'
 import { countCookieChange, countStorageWrites } from './src/activity-counts'
 import { isFresh } from './src/logged-in-fetch'
-import { getItemsCheckStatus, getPublicViewUncheckedLine, HIDDEN_ACCOUNT_NOTICE } from './src/lookup-status'
+import {
+    getItemsCheckStatus,
+    getPublicViewUncheckedLine,
+    HIDDEN_ACCOUNT_NOTICE,
+    isPublicProfileUnavailable,
+    PROFILE_PUBLICLY_EMPTY,
+} from './src/lookup-status'
 import { getLoginWallLine, messageRedditTabs } from './src/www-fetcher'
 import {
     initStorage,
@@ -212,6 +218,19 @@ const notePageLogin = async (user: unknown, tab?: chrome.tabs.Tab) => {
         if (isNewName) dlog('auth', "[reveddit] the browser's Reddit login changed, and a Reddit page says whose it is")
     })
 }
+// Another account's name, whoever stored it, is the browser's login's as of now:
+// that's settled, so no page left from the account before is heard. Nor does the
+// last check's word on that account's profile say anything of this one's.
+const noteNewAccount = async (user: string) => {
+    if (inIncognitoContext()) return
+    await oneAtATime(PAGE_LOGIN_KEY, async () =>
+        browser.storage.local.set({ [PAGE_LOGIN_KEY]: { login: await loginFingerprint(), settled: true } }),
+    )
+    const { error_status } = (await browser.storage.local.get({ error_status: '' })) as any
+    if (error_status !== PROFILE_PUBLICLY_EMPTY || (await isPublicProfileUnavailable(user))) return
+    await browser.storage.local.remove('error_status')
+    updateBadgeUnseenCount()
+}
 
 // Keep stored Reddit cookies up-to-date automatically. If signed out or the
 // login check failed, try to recover by fetching the logged-in user (throttled).
@@ -287,6 +306,7 @@ browser.storage.onChanged.addListener((changes, area) => {
             : {}),
     }
     if (!Object.keys(news).length) return
+    if (news.me && changes.last_logged_in_user.oldValue) noteNewAccount(String(news.me)).catch(() => {})
     messageRedditTabs({ action: BELLS_CHANGED, ...news })
 })
 

@@ -486,3 +486,77 @@ describe('a sign-in after a check found nobody signed in', () => {
         expect(stored()).toBe('Alice')
     })
 })
+
+// Another account's name, whoever stored it: a page, a check or a sign-in
+describe('once another account’s name is stored', () => {
+    // A browser reports a write that changes something, a moment later
+    const areas = [browserMock.storage.local, chrome.storage.local]
+    const real = areas.map(({ set }) => set)
+    let badge
+    beforeEach(() => {
+        areas.forEach((area, i) => {
+            area.set = (items, callback) => {
+                const oldValue = stored()
+                const done = real[i].call(area, items, callback)
+                const change = { last_logged_in_user: { oldValue, newValue: stored() } }
+                if (stored() !== oldValue) setTimeout(() => background.storageChanged(change, 'local'), 0)
+                return done
+            }
+        })
+        badge = vi.spyOn(chrome.browserAction, 'setBadgeText')
+    })
+    afterEach(() => areas.forEach((area, i) => (area.set = real[i])))
+
+    const local = () => __getLocalStorage()
+    const seenHidden = { t: Date.now(), since: Date.now() - 86400000, told: true }
+    // The last check found that others can't see Alice's profile
+    const hideAlice = () => {
+        local().error_status = 'profile_publicly_empty'
+        local().public_profile_unavailable = { alice: seenHidden }
+    }
+
+    it('the popup no longer says of it what the last check found of the one before', async () => {
+        hideAlice()
+        await switchToBob()
+        expect(local().error_status).toBe('profile_publicly_empty')
+        await load(newPageFor('Bob'))
+        expect(stored()).toBe('Bob')
+        expect(local()).not.toHaveProperty('error_status')
+        expect(badge).toHaveBeenLastCalledWith(expect.objectContaining({ text: '' }))
+        // It's kept for when Alice signs in again
+        expect(local().public_profile_unavailable).toEqual({ alice: seenHidden })
+        expect(asked).toEqual([])
+    })
+
+    it('that stays where an earlier check found the same of it', async () => {
+        hideAlice()
+        local().public_profile_unavailable.bob = seenHidden
+        await switchToBob()
+        await load(newPageFor('Bob'))
+        expect(stored()).toBe('Bob')
+        expect(local().error_status).toBe('profile_publicly_empty')
+    })
+
+    it.each(['login_required', 'public_view_unavailable', 'rate_limited', 'viewer_signed_out'])(
+        'so does %s, which is no word on an account',
+        async status => {
+            local().error_status = status
+            await switchToBob()
+            await load(newPageFor('Bob'))
+            expect(stored()).toBe('Bob')
+            expect(local().error_status).toBe(status)
+        },
+    )
+
+    it('no page left from the one before is heard, where a check learned of it first', async () => {
+        await switchToBob()
+        await check()
+        expect(stored()).toBe('Bob')
+        await load(newPageFor('Alice'))
+        expect(stored()).toBe('Bob')
+        await load(newPageFor('Bob'))
+        await load(oldPageFor('Alice'))
+        expect(stored()).toBe('Bob')
+        expect(await whosePage('Bob')).toBe('yes')
+    })
+})
