@@ -351,6 +351,25 @@ function Popup() {
   const [showRelease, setShowRelease] = useState<boolean | undefined>(() => (__LATEST_RELEASE__ ? undefined : false))
   const [seenRelease, setSeenRelease] = useState<string>()
 
+  // Each account's changes and what's followed, then who's signed in
+  const loadAccounts = useCallback(() => {
+    getSubscribedUsers_withSeenAndUnseenIDs(async (users, storage) => {
+      setSyncStorage(storage)
+      const other = users[FOLLOWED_NOTIFICATION]
+      delete users[FOLLOWED_NOTIFICATION]
+      setUserData({
+        users,
+        // The row's link opens History at the first of these
+        otherUnseen: inHistoryOrder(other.unseen, storage[getObjectNamesForThing('other', false).changes]),
+        otherTotal: Object.keys(storage.other_subscriptions).length,
+      })
+
+      chrome.storage.local.get(['last_logged_in_user'], result => {
+        setCurrentUser(result?.last_logged_in_user || null)
+      })
+    })
+  }, [])
+
   const loadData = useCallback(() => {
     setUserData(null)
     setCurrentUser(undefined)
@@ -420,21 +439,7 @@ function Popup() {
       setWwwTabOpen(supported.some(tab => new URL(tab.url!).hostname === 'www.reddit.com' && canTabAnswer(tab)))
     })
 
-    getSubscribedUsers_withSeenAndUnseenIDs(async (users, storage) => {
-      setSyncStorage(storage)
-      const other = users[FOLLOWED_NOTIFICATION]
-      delete users[FOLLOWED_NOTIFICATION]
-      setUserData({
-        users,
-        // The row's link opens History at the first of these
-        otherUnseen: inHistoryOrder(other.unseen, storage[getObjectNamesForThing('other', false).changes]),
-        otherTotal: Object.keys(storage.other_subscriptions).length,
-      })
-
-      chrome.storage.local.get(['last_logged_in_user'], result => {
-        setCurrentUser(result?.last_logged_in_user || null)
-      })
-    })
+    loadAccounts()
 
     // News feed: opportunistically refresh (at most hourly, MIN_FETCH_INTERVAL_MS) then read top unread.
     fetchNews().finally(() => {
@@ -462,7 +467,7 @@ function Popup() {
         })
       })
     })
-  }, [])
+  }, [loadAccounts])
 
   useEffect(() => {
     loadData()
@@ -484,10 +489,14 @@ function Popup() {
       if (changes[EVERY_CHECK_KEY]) setEveryCheck(refreshesEveryCheck(changes[EVERY_CHECK_KEY].newValue))
       if (changes[VIEWER_PAGES_KEY]) setViewerPages(changes[VIEWER_PAGES_KEY].newValue || null)
       if (changes[OLDER_TOO_KEY]) setOlderToo(checksOlderToo(changes[OLDER_TOO_KEY].newValue))
+      // Someone else signed in. A first name waits, as Connect says it first.
+      // Firefox reports writes that change nothing.
+      const me = changes.last_logged_in_user
+      if (me?.oldValue && me.newValue !== me.oldValue) loadAccounts()
     }
     chrome.storage.onChanged.addListener(listener)
     return () => chrome.storage.onChanged.removeListener(listener)
-  }, [])
+  }, [loadAccounts])
 
   useEffect(() => {
     chrome.storage.local.get([THEME_STORAGE_KEY], result => {

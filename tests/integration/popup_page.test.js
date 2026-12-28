@@ -426,6 +426,46 @@ describe('an account named other', () => {
     })
 })
 
+// A check can find someone else signed in while the popup is open
+describe('an account signed in while the popup is open', () => {
+    const OLD_CHANGES = { changes_u_bob: [{ i: 't1_b', n: 'removed', o: 1 }], removed_u_bob: { t1_b: { u: true } } }
+    const rows = document =>
+        Array.from(document.querySelectorAll('a'))
+            .filter(a => a.children.length > 1)
+            .map(a => [a.firstElementChild.textContent, a.children[1].textContent])
+
+    it('has the row in place of the one before, with its own changes', async () => {
+        const { document, storageChanged, __getLocalStorage } = await openPopup({
+            sync: { user_subscriptions: { alice: true, bob: true }, ...OLD_CHANGES },
+            local: { last_logged_in_user: 'alice' },
+        })
+        await vi.waitFor(() => expect(rows(document)[0]).toEqual(['alice', '0']))
+        __getLocalStorage().last_logged_in_user = 'bob'
+        storageChanged({ last_logged_in_user: { oldValue: 'alice', newValue: 'bob' } }, 'local')
+        await vi.waitFor(() => expect(rows(document)[0]).toEqual(['bob', '1']))
+        expect(rows(document).map(([name]) => name)).not.toContain('alice')
+    })
+
+    it('leaves a first one to Connect, which says who it connected before their row shows', async () => {
+        const { document, storageChanged, __getLocalStorage } = await openPopup({
+            fakes: () => {
+                chrome.runtime.sendMessage = (message, answer) => {
+                    if (message.action !== 'try-reconnect') return answer?.()
+                    __getLocalStorage().last_logged_in_user = 'alice'
+                    storageChanged({ last_logged_in_user: { newValue: 'alice' } }, 'local')
+                    answer({ success: true, user: 'alice' })
+                }
+            },
+        })
+        const connect = () => Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Connect')
+        await vi.waitFor(() => expect(connect()).toBeTruthy())
+        connect().click()
+        await new Promise(resolve => setTimeout(resolve, 50))
+        expect(document.body.textContent).toContain('✓ Connected as alice!')
+        await vi.waitFor(() => expect(rows(document)[0]).toEqual(['alice', '0']), { timeout: 3000 })
+    })
+})
+
 // A click on a row can't read what's unseen, or mark it
 const unreadable = async () => {
     const { default: browser } = await import('../mocks/webextension-polyfill.js')
