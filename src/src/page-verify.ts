@@ -609,7 +609,8 @@ export const verifyFeedAbsentItems = async (
     if (fetched > 0 || recentUnknownSkipped > 0) {
         dlogSummary(
             'verify',
-            `[reveddit] absent verify: ${fetched} fetched, ${recentUnknownSkipped} paced (recent unknown), ${freshDefinitive} resolved this cycle`,
+            `[reveddit] absent verify: ${fetched} fetched, ${recentUnknownSkipped} paced (recent unknown), ` +
+                `${gatedItems} gated (their pages can't say), ${freshDefinitive} resolved this cycle`,
         )
     }
     if (counted > 0) {

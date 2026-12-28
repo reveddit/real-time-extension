@@ -1,6 +1,6 @@
-// The grays against what they sit on, from the color tokens themselves
-// (ui/tokens.ts), in both themes: small text reads at 4.5:1 or more (WCAG 2.2,
-// 1.4.3).
+// The grays, and a card's links, against what they sit on, from the color tokens
+// themselves (ui/tokens.ts), in both themes: small text reads at 4.5:1 or more
+// (WCAG 2.2, 1.4.3).
 import { describe, it, expect } from 'vitest'
 import { globalTokens } from '../../src/src/ui/tokens'
 
@@ -35,6 +35,12 @@ describe.each([
     it.each(BACKGROUNDS)('muted and secondary text read on %s', background => {
         expect(contrast(theme['--text-muted'], theme[background])).toBeGreaterThanOrEqual(4.5)
         expect(contrast(theme['--text-secondary'], theme[background])).toBeGreaterThanOrEqual(4.5)
+    })
+
+    // The popup's update card and news (popup-notices.tsx NewsCard)
+    it('the links and the × of a card in the popup read on its blue', () => {
+        expect(contrast(theme['--link'], theme['--note-bg'])).toBeGreaterThanOrEqual(4.5)
+        expect(contrast(theme['--text-secondary'], theme['--note-bg'])).toBeGreaterThanOrEqual(4.5)
     })
 
     it.each(BACKGROUNDS)('muted text is plainly quieter than secondary text on %s', background => {

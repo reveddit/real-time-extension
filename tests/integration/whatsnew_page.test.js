@@ -208,6 +208,13 @@ describe("the What's new page's pictures", () => {
         ).toEqual(pictures.map(p => p.file).sort())
     })
 
+    // By their styles in the source, as nothing here lays a page out: while their
+    // height was fixed, Firefox's text-only zoom cut the notifications' top and bottom
+    it('grow with their words', () => {
+        const [, styles] = /& > \.picture \{([\s\S]*?)\n {2}\}/.exec(fs.readFileSync('src/src/whatsnew.tsx', 'utf8'))
+        expect(styles.match(/[\w-]*height: \w+/g)).toEqual(['min-height: 272px', 'min-height: 0'])
+    })
+
     it('say what they show, to someone who can’t see them', async () => {
         const { document } = await openWhatsNew()
         const alts = [...document.querySelectorAll('picture img')].map(img => img.getAttribute('alt'))

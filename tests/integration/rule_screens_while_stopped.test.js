@@ -38,6 +38,8 @@ const WARNINGS = {
     profile_pagination_unavailable: 'part',
 }
 const SAYS_STOPPED = /aren't being checked|\bpaused\b|will resume/
+// What one about part of the checks may say of the rest, only while they go on
+const REST_CHECKED = /are still checked/
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { lastEffects, openPage } from '../mocks/extension-page.js'
@@ -89,6 +91,7 @@ const openPopup = async local => {
             .filter(div => div.textContent.startsWith('⚠'))
             .at(-1)?.textContent ?? document.body.textContent.match(HIDDEN)?.[0]
     const lines = () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line))
+    const picksUp = () => document.body.textContent.includes('New ones are picked up')
     // Its buttons are up before what it read from storage is: the warning, or,
     // with none stored, the lines
     await vi.waitFor(() => {
@@ -96,7 +99,7 @@ const openPopup = async local => {
         expect(local.error_status || local.viewer_connect ? warning() : lines()[0]).toBeTruthy()
     })
     await settled()
-    return { ...page, warning, lines }
+    return { ...page, warning, lines, picksUp }
 }
 
 // Options: each chip's words and its look, the words of the choice about new
@@ -131,6 +134,8 @@ const ON_PAGES = [/^Checked through your profile page since /, /^Reading your pr
 const THROUGH_IT = 'Your posts and comments are checked through it.'
 // What says, of the pace, that the checks go on
 const GOES_ON = /noticed at every check|are picked up/
+// A warning's own words that new ones of a kind aren't, under which no screen says new ones are
+const NEW_ONES_MISSED = /so new (comments|posts) aren't being picked up/
 
 // What the second account's chip says while it isn't read through, whether or not
 // the checks have stopped, and only while they have
@@ -160,12 +165,16 @@ describe('a warning, and what the screens say of the checks under it', () => {
     it.each(ROWS)('%s, %s: the checks have stopped: %s', async (status, last, stopped) => {
         const local = stored(status, LAST_CHECK[last])
         const popup = await openPopup(local)
-        // What the table says of it is what its words say
-        expect(SAYS_STOPPED.test(popup.warning())).toBe(WARNINGS[status] === 'stopped')
+        // What the table says of it is what its words say. While the last check
+        // read none, one about part of the checks says nothing of the rest.
+        if (WARNINGS[status] === 'stopped' || !stopped) expect(SAYS_STOPPED.test(popup.warning())).toBe(stopped)
+        else expect(popup.warning()).not.toMatch(REST_CHECKED)
         expect(popup.lines()).toEqual(stopped ? [] : [PAGES_LINE, OLDER_LINE])
+        const picksUp = !stopped && !NEW_ONES_MISSED.test(popup.warning())
+        expect(popup.picksUp()).toBe(picksUp)
         const { chips, choice, section } = await openOptions(local)
         expect(chips()).toEqual(expectedChips(status, stopped))
-        expect(GOES_ON.test(choice())).toBe(!stopped)
+        expect(GOES_ON.test(choice())).toBe(picksUp)
         // Its section says it's read through only where its chip does
         expect(section().includes(THROUGH_IT)).toBe(!stopped && !SECOND_NOT_READ[status])
     })
@@ -179,13 +188,14 @@ describe('a warning, and what the screens say of the checks under it', () => {
         'checks %s: the choice about new ones says what it does, not that they are picked up',
         async (_, interval, on, says) => {
             const sync = { ...SYNC, options: { interval } }
-            for (const [status, stopped] of [
-                ['needs_user', true],
-                ['', false],
+            for (const [status, picksUp] of [
+                ['needs_user', false],
+                ['own_posts_tab_failing', false],
+                ['', true],
             ]) {
                 const { choice } = await openOptions({ ...stored(status, READ_THEM), own_pages_every_check: on }, sync)
                 expect(choice()).toContain(says)
-                expect(GOES_ON.test(choice())).toBe(!stopped)
+                expect(GOES_ON.test(choice())).toBe(picksUp)
             }
         },
     )
@@ -286,6 +296,16 @@ describe('while the screens are open', () => {
         await vi.waitFor(() => expect(lines()).toEqual([PAGES_LINE, OLDER_LINE]))
     })
 
+    it("the popup's warning about one tab says nothing is checked while a check reads nothing", async () => {
+        const { warning, storageChanged } = await openPopup(stored('own_posts_tab_failing', READ_THEM))
+        const aboutOneTab = warning()
+        expect(aboutOneTab).toMatch(REST_CHECKED)
+        storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
+        await vi.waitFor(() => expect(warning()).toContain("Your posts and comments aren't being checked right now."))
+        storageChanged({ own_items_check: { newValue: READ_THEM } }, 'local')
+        await vi.waitFor(() => expect(warning()).toBe(aboutOneTab))
+    })
+
     it('the chips and the section say it as such a warning comes, and go back as it goes', async () => {
         const { chips, choice, section, storageChanged } = await openOptions(stored('', READ_THEM))
         const goesOn = () => {
@@ -307,6 +327,22 @@ describe('while the screens are open', () => {
         expect(section()).not.toContain(THROUGH_IT)
         storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
         await vi.waitFor(() => expect(chips()).toEqual(expectedChips('viewer_unavailable', true)))
+    })
+
+    // Its warning comes at the fifth in a row. Meanwhile, as while it rests, the logged-out view checks.
+    it("the second account's chip and section say its lookups fail from the first on, until one gets through", async () => {
+        const { chips, section, storageChanged } = await openOptions({
+            ...stored('', READ_THEM),
+            viewer_lookup_consecutive_failures: 1,
+        })
+        expect(chips()).toEqual([expect.stringMatching(ON_PAGES[0]), 'Not answered right now'])
+        expect(section()).not.toContain(THROUGH_IT)
+        storageChanged({ viewer_lookup_consecutive_failures: { oldValue: 1 } }, 'local')
+        await vi.waitFor(() => expect(chips()).toEqual(expectedChips('', false)))
+        expect(section()).toContain(THROUGH_IT)
+        storageChanged({ viewer_lookup_consecutive_failures: { newValue: 1 } }, 'local')
+        await vi.waitFor(() => expect(chips()[1]).toBe('Not answered right now'))
+        expect(section()).not.toContain(THROUGH_IT)
     })
 
     it("the second account's chip says it's signed out as its section does, whatever warning is up", async () => {

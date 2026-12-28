@@ -7,7 +7,7 @@
 
 import { vi } from 'vitest'
 import { json, page, res } from './responses.js'
-import { commentEl, commentsPage, emptyStatePage, loadMoreEl, thingIdEl } from './public-profile.js'
+import { commentEl, commentsPage, emptyStatePage, FRONT_PAGE, loadMoreEl, thingIdEl } from './public-profile.js'
 import {
     closedCommunityPage,
     commentOf,
@@ -127,11 +127,15 @@ const batch = (who, url) => {
     )
 }
 // An item's own page: a post's, 'removed' with a moderator's banner, or, to all
-// but its author, 'closed' its community's notice and 'notree' a page that says
-// nothing; and what Reddit leaves of what its author deleted, to everyone: a
-// post's banner, or a comment's thread without it. backup-checks.js has a
-// comment's that's there.
-const INSTEAD = { closed: item => closedCommunityPage(item.subreddit), notree: () => NO_TREE }
+// but its author, 'closed' its community's notice, 'front' Reddit's front page
+// and 'notree' a page that says nothing; and what Reddit leaves of what its
+// author deleted, to everyone: a post's banner, or a comment's thread without
+// it. backup-checks.js has a comment's that's there.
+const INSTEAD = {
+    closed: item => closedCommunityPage(item.subreddit),
+    front: () => FRONT_PAGE,
+    notree: () => NO_TREE,
+}
 const itemPage = (url, author) => {
     const [, post, comment] = /\/comments\/(\w+)\/(?:comment\/(\w+)\/)?/.exec(new URL(url).pathname)
     if (comment) {

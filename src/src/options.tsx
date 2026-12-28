@@ -29,12 +29,13 @@ import {
 } from './own-pages-pace'
 import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
-import { haveChecksStopped, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
+import { haveChecksStopped, OWN_TAB_WARNINGS, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
 import {
   isViewerSignedOut,
   isViewerWarning,
   SECOND_ACCOUNT_NEW,
   VIEWER_CONNECT_KEY,
+  VIEWER_FAILURES_KEY,
   VIEWER_IDENTITY_KEY,
   VIEWER_KEY,
 } from './viewer'
@@ -291,11 +292,13 @@ function OptionsPage() {
   const [viewerToken, setViewerToken] = useState('')
   const [viewerPages, setViewerPages] = useState<ViewerPagesState>(null)
   // What says whether the checks go on at all: the warning that's up, the last
-  // check of the person's items, who the second account last was, and whether
-  // one is signing in, which stops them with no warning up
+  // check of the person's items, who the second account last was, whether its
+  // last lookup failed, as each does while it rests, and whether one is signing
+  // in, which stops them with no warning up
   const [warning, setWarning] = useState('')
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [viewerIdentity, setViewerIdentity] = useState<unknown>(null)
+  const [viewerFailing, setViewerFailing] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
   const [intervalText, setIntervalText] = useState('')
   const [intervalError, setIntervalError] = useState('')
@@ -338,6 +341,7 @@ function OptionsPage() {
           'error_status',
           OWN_ITEMS_CHECK_KEY,
           VIEWER_IDENTITY_KEY,
+          VIEWER_FAILURES_KEY,
           VIEWER_CONNECT_KEY,
         ],
         res => {
@@ -349,6 +353,7 @@ function OptionsPage() {
           setWarning(String(res?.error_status || ''))
           setItemsCheck(res?.[OWN_ITEMS_CHECK_KEY])
           setViewerIdentity(res?.[VIEWER_IDENTITY_KEY])
+          setViewerFailing(!!res?.[VIEWER_FAILURES_KEY])
           setSigningIn(!!res?.[VIEWER_CONNECT_KEY])
         },
       )
@@ -380,6 +385,7 @@ function OptionsPage() {
       if (changes.error_status) setWarning(String(changes.error_status.newValue || ''))
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[VIEWER_IDENTITY_KEY]) setViewerIdentity(changes[VIEWER_IDENTITY_KEY].newValue)
+      if (changes[VIEWER_FAILURES_KEY]) setViewerFailing(!!changes[VIEWER_FAILURES_KEY].newValue)
       if (changes[VIEWER_CONNECT_KEY]) setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
@@ -497,12 +503,14 @@ function OptionsPage() {
   // The second account's says why it isn't read through, in its section's
   // words, and that section says its reads go on only where the chip does.
   const stopped = signingIn || haveChecksStopped(warning, itemsCheck)
+  // Nor does that choice say new ones are picked up while one of the two tabs keeps failing
+  const noPace = stopped || OWN_TAB_WARNINGS.has(warning)
   const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
   const viewerNotRead = !viewerToken
     ? 'Not connected'
     : viewerSignedOut
       ? 'Signed out of Reddit'
-      : warning === VIEWER_UNAVAILABLE
+      : warning === VIEWER_UNAVAILABLE || viewerFailing
         ? 'Not answered right now'
         : (stopped || warning === SECOND_ACCOUNT_NEW) && 'Connected'
 
@@ -714,8 +722,9 @@ function OptionsPage() {
             <Card>
               <h3>When Reddit stops answering the usual way</h3>
               <CardLead>
-                Sometimes Reddit stops answering the extension the usual way. Checks then go on by reading your profile
-                pages, which downloads more. These choices apply only while that lasts.
+                Sometimes Reddit stops answering the extension the usual way.{' '}
+                {!pauses.ownPages && 'Checks then go on by reading your profile pages, which downloads more. '}
+                These choices apply only while that lasts.
               </CardLead>
               <Situation>
                 <SituationHead>
@@ -731,9 +740,9 @@ function OptionsPage() {
                 <Row
                   id="every-check"
                   label="Pick up new posts and comments within a check or two"
-                  hint={paceMatters ? (stopped ? pace.cost : `${pace.now} ${pace.cost}`) : undefined}
+                  hint={paceMatters ? (noPace ? pace.cost : `${pace.now} ${pace.cost}`) : undefined}
                   dim={!paceMatters}
-                  why={stopped ? 'Your checks are 5 minutes or more apart, so this makes no difference.' : pace.now}
+                  why={noPace ? 'Your checks are 5 minutes or more apart, so this makes no difference.' : pace.now}
                   paused={everyCheck && pauses.ownPages}
                 >
                   <Switch

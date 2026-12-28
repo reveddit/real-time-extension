@@ -170,12 +170,13 @@ const Item = styled(Card)`
   padding: 0;
   overflow: hidden;
   & > .picture {
-    height: 272px;
+    /* Grows with its words, which text-only zoom makes bigger */
+    min-height: 272px;
     overflow: hidden;
     border-bottom: 1px solid var(--border);
     background: var(--bg-primary);
     @media ${NARROW} {
-      height: auto;
+      min-height: 0;
     }
   }
   & > h3 {

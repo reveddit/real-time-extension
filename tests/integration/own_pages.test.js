@@ -357,8 +357,7 @@ describe('the switch to the pages', () => {
         }
         globalThis.fetch.mockClear()
         await checkForChanges()
-        await vi.waitFor(() => expect(requests()).toEqual(['own:comments']))
-        await new Promise(resolve => setTimeout(resolve, 50))
+        await vi.waitFor(async () => expect(await logLines('checkForChanges: stopped, ')).toHaveLength(1), 5000)
         expect(requests()).toEqual(['own:comments'])
     })
 })
@@ -2511,6 +2510,23 @@ describe("review 3's findings on the person's own pages", () => {
             setUp({ records: false, post: true })
             expect(await warnedAt()).toEqual(every())
             expect(changes()).toEqual([])
+        })
+
+        it.each([
+            ['their records kept', true],
+            ['after a fresh install', false],
+        ])('the posts tab failing too, %s: gives way to that warning at no moment', async (_, records) => {
+            setUp({ records })
+            reddit.ownPosts = () => res(404, '')
+            const write = vi.spyOn(browserMock.storage.local, 'set')
+            expect(await warnedAt()).toEqual(every())
+            expect(local().own_posts_tab_failures).toBeGreaterThanOrEqual(5)
+            const said = write.mock.calls.map(([items]) => items.error_status).filter(Boolean)
+            expect([...new Set(said)]).toEqual([warning])
+            // Its own warning comes once others see the profile again
+            reddit.publicComments = COMMENTS.map(id => thingIdEl(id)).join('')
+            await checkAt(T0 + 14 * MIN)
+            expect(local().error_status).toBe('own_posts_tab_failing')
         })
 
         it('a check of a list with no items left still clears it, as before', async () => {

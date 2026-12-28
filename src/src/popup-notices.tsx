@@ -293,17 +293,21 @@ const PagesInfo = styled.div`
 `
 
 // everyCheck: the person's choice of a refresh at every check, kept in this
-// browser (own-pages-pace.ts EVERY_CHECK_KEY)
+// browser (own-pages-pace.ts EVERY_CHECK_KEY). tabFailing: the warning above
+// says new ones of a kind aren't picked up, so the line doesn't say how often.
 export function OwnPagesNotice({
   options,
   everyCheck,
   onEveryCheck,
+  tabFailing = false,
 }: {
   options: Record<string, unknown>
   everyCheck: boolean
   onEveryCheck: (on: boolean) => void
+  tabFailing?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  if (tabFailing) return <PagesLine>{OWN_PAGES_LINE}</PagesLine>
   const { now, cost } = ownPagesPaceText(options, everyCheck)
   return (
     <PagesLine>
@@ -391,6 +395,8 @@ type Warning = {
   text: ReactNode | ((wwwTabOpen: boolean) => ReactNode)
   button?: Action
   fallback?: Action
+  // Its text says the rest is still checked
+  restChecked?: true
   // A line under the buttons. hiddenSince: when the account was first found
   // hidden from others (ms), if known.
   note?: (hiddenSince?: number) => string
@@ -428,6 +434,7 @@ const tabUnreadable = (what: string, other: string): Warning => ({
       : 'Opening a www.reddit.com tab sometimes gets past this. If it keeps up, connect a second Reddit account.'),
   button: OPEN_WWW,
   fallback: CONNECT_SECOND,
+  restChecked: true,
 })
 
 // One tab of the person's own profile, read with their login while Reddit
@@ -439,6 +446,7 @@ const ownTabFailing = (what: string, other: string): Warning => ({
     `⚠ The extension can't read the ${what} on your Reddit profile page right now, so new ${what} aren't being ` +
     `picked up. Your ${other}, and ${what} already picked up, are still checked. ` +
     'If it keeps up, use “report a problem” below.',
+  restChecked: true,
 })
 
 const WARNINGS: Record<string, Warning> = {
@@ -587,7 +595,8 @@ const WarningNote = styled.div`
 export const WARNING_STATUSES = Object.keys(WARNINGS)
 
 export function ErrorNotice({
-  errorStatus,
+  errorStatus: stored,
+  checksStopped = false,
   viewerName,
   currentUser,
   wwwTabOpen,
@@ -600,6 +609,8 @@ export function ErrorNotice({
   onReconnect,
 }: {
   errorStatus: string
+  // Nothing is checked (lookup-status.ts haveChecksStopped)
+  checksStopped?: boolean
   viewerName: string
   currentUser: string | null | undefined
   // A www.reddit.com tab that can carry the extension's reads is open
@@ -621,6 +632,8 @@ export function ErrorNotice({
         <MessageBanner variant="success">✓ Connected!</MessageBanner>
       </div>
     )
+  // Nor is the rest checked then, which its own warning says only after five failed checks in a row
+  const errorStatus = checksStopped && WARNINGS[stored]?.restChecked ? 'checks_failing' : stored
   const offersSecondAccount = (w?: Warning) => !!w && [w.button, w.fallback, w.lasting?.button].includes(CONNECT_SECOND)
   const asViewer = offersSecondAccount(WARNINGS[errorStatus]) && isSignedInViewer(viewerName, currentUser || '')
   const warning = asViewer

@@ -198,6 +198,11 @@ const run = async (view, to, step = 5) => {
     return { reads, warned, counted }
 }
 const listed = m => m < 20
+// Reddit's challenge, which each reader solves, before a page
+const CHALLENGE =
+    '<html><body><script>const solution = await(async e=>e+e)("ab");</script><form hidden method="GET">' +
+    '<input type="hidden" name="js_challenge" value="1"/><input type="hidden" name="jsc_token" value="tok1"/>' +
+    '</form></body></html>'
 // A listed post's own page is read too while it's young (page-verify.ts
 // verifyFeedPresentPosts), so where one was listed only later reads tell
 const since = (reads, minute) => reads.filter(m => m >= minute)
@@ -246,6 +251,16 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
             expect(counted.at(-1)).toBe(165)
         }, 30000)
 
+        it('behind a challenge at every read: known for what it is still, none a failed read', async () => {
+            await begin(kind, { viewer: view.viewer, own: () => 'closed' })
+            answering((what, url) =>
+                what === view.reads && !url.includes('solution=') ? res(200, CHALLENGE) : undefined,
+            )
+            const { reads, warned, counted } = await run(view, 355)
+            expect(reads).toEqual([0])
+            expect([warned, counted]).toEqual([[], []])
+        }, 30000)
+
         // The other's reads alone, every half hour from its going at minute 20
         it('beside a comment others saw whose page says nothing: only that one counts toward the warning, which comes', async () => {
             const X = 't1_cx1'
@@ -266,6 +281,32 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
             expect(warned).toEqual([140, 145])
             expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'unknown', h: 2 })
             expect(local()[view.verdicts][X]).not.toHaveProperty('h')
+        }, 30000)
+
+        it("kept from before as another comment's failed reads end, listed again: the warning goes at that check", async () => {
+            const others = T0 => {
+                const away = t => t >= T0 + 20 * MIN && t < T0 + 170 * MIN
+                return [
+                    commentOf('t1_cx1', T0 - 120 * MIN, {
+                        post: 't3_xyz123',
+                        shown: t => !away(t),
+                        own: t => (t < T0 + 20 * MIN ? 'live' : 'notree'),
+                    }),
+                ]
+            }
+            await begin(kind, { viewer: view.viewer, own: () => 'closed', others })
+            const { warned, counted } = await run(view, 200)
+            expect(warned).toEqual([140, 145, 150, 155, 160, 165])
+            expect(counted.at(-1)).toBe(165)
+        }, 30000)
+
+        it("read in the same check as another post's page that says nothing: that one counts toward the warning", async () => {
+            const others = T0 => [postOf('t3_cx1', T0 - 120 * MIN, { shown: false, own: 'notree' })]
+            await begin(kind, { viewer: view.viewer, own: () => 'closed', others })
+            const { reads, warned, counted } = await run(view, 130)
+            expect(reads).toEqual([0, 30, 60, 90, 120])
+            expect(counted[0]).toBe(0)
+            expect(warned).toEqual([120, 125, 130])
         }, 30000)
 
         // Its community open from minute 60, and it's removed at 80. The

@@ -1,16 +1,16 @@
 // A comment whose thread is marked NSFW after others could see it is no
-// removal, and nothing is wrong with the checks. So from then on it brings no
-// warning that removals can't be confirmed (signed out, or the second
-// account's "isn't answering") at any check, no read of its page counts toward
-// one, and its own page is read at most once in 6 hours. That's no more than
-// round 4 read it: every 6 hours signed out in a community with NSFW threads
-// on the list, else every half hour. Round 6 marked it as one others could see
-// and took its page saying nothing for its removal, so the warning stayed up as
-// long as it was on the list (the runs review's A). Its thread marked NSFW, no
-// view lists it any more, and its own page is Reddit's over-18 page, for the
-// second account too, as for one with mature content off. Checked on whole
-// checks of the backup (own-pages.ts), where every comment read from the
-// person's pages is of unknown class, with the logged-out view and with a
+// removal, and nothing is wrong with the checks. So from then on nothing is
+// told of it, no warning is up at any check, such as that removals can't be
+// confirmed or that the second account isn't answering, no read of its page
+// counts toward one, and that page is read at most once in 6 hours. That's no
+// more than round 4 read it: every 6 hours signed out in a community with NSFW
+// threads on the list, else every half hour. Round 6 marked it as one others
+// could see and took its page saying nothing for its removal, so the warning
+// stayed up as long as it was on the list (the runs review's A). Its thread
+// marked NSFW, no view lists it any more, and its own page is Reddit's over-18
+// page, for the second account too, as for one with mature content off. Checked
+// on whole checks of the backup (own-pages.ts), where every comment read from
+// the person's pages is of unknown class, with the logged-out view and with a
 // second account on its pages, at default settings, with "pick up new ones at
 // every check" on, and at checks 15 minutes apart: for a comment the views
 // listed and one hidden on the profile, in a community with an NSFW thread on
@@ -25,7 +25,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { checkAt, commentOf, DAY, MIN, setUp, tearDown, USER } from '../mocks/backup-checks.js'
 import { ownListKey } from '../../src/src/own-pages'
 
@@ -115,7 +115,6 @@ afterEach(() => {
     tearDown()
 })
 
-const WARNINGS = ['absent_verify_unavailable', 'viewer_unavailable']
 const streaks = () => [
     __getLocalStorage().absent_verify_consecutive_failures,
     __getLocalStorage().viewer_thread_consecutive_failures?.failures,
@@ -123,7 +122,7 @@ const streaks = () => [
 
 describe.each(CONTEXTS)('%s', (_, context) => {
     it.each(ROWS.filter(([, row]) => !row.out || !context.viewer))(
-        '%s: no warning at any check, no read counted toward one, and its page read once in 6 hours',
+        '%s: nothing told, no warning at any check, no read counted toward one, and its page read once in 6 hours',
         async (__, row) => {
             await setUp({ ...context, ...world(row) })
             const warned = []
@@ -134,12 +133,14 @@ describe.each(CONTEXTS)('%s', (_, context) => {
             const until = context.interval === 15 ? 375 : 245
             for (let m = 0; m <= until; m += context.interval) {
                 await checkAt(m)
-                if (WARNINGS.includes(__getLocalStorage().error_status)) warned.push(m)
+                const warning = __getLocalStorage().error_status
+                if (warning) warned.push([m, warning])
                 if (streaks().some(Boolean)) counted.push(m)
                 const read = globalThis.fetch.mock.calls.some(([url]) => String(url).includes(`/${C.slice(3)}`))
                 if (read && m < MARKED) reads.before++
                 else if (read) reads.after.push(m)
             }
+            expect(__getSyncStorage().changes_u_alice || []).toEqual([])
             expect(warned).toEqual([])
             expect(counted).toEqual([])
             // Its own page showed it where no view did, as each check read it

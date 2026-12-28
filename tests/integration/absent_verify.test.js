@@ -77,6 +77,23 @@ describe('unreadable-page diagnostics', () => {
         expect(String(line[0])).toContain('1 paced')
         expect(String(line[0])).toContain('0 resolved')
     })
+
+    // Such as a comment behind Reddit's over-18 page: read hours apart, and never warned of
+    it('counts the gated ones in it too, kept and just read, naming none, with no line at the checks between', async () => {
+        const spy = vi.spyOn(console, 'log')
+        const lines = () => spy.mock.calls.map(c => String(c[0])).filter(line => line.includes('absent verify:'))
+        const ids = ['t1_a', 't1_b', 't1_c']
+        const now = Date.now()
+        __getLocalStorage()[CACHE_KEY] = { t1_a: { v: 'unknown', t: now, h: 2 }, t1_c: { v: 'unknown', t: now } }
+        const metas = meta(ids)
+        Object.assign(metas.t1_b, { class_unknown: true, nsfw_community: true })
+        await verifyFeedAbsentItems(ids, metas, async () => SHELL_HTML)
+        expect(lines()).toEqual([
+            "[reveddit] absent verify: 1 fetched, 1 paced (recent unknown), 2 gated (their pages can't say), 0 resolved this cycle",
+        ])
+        await verifyFeedAbsentItems(['t1_a', 't1_b'], metas, async () => SHELL_HTML)
+        expect(lines()).toHaveLength(1)
+    })
 })
 
 describe('svc partial-first verification', () => {

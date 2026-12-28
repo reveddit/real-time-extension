@@ -709,6 +709,9 @@ const OWN_TAB_FAILING = {
     submitted: { key: 'own_posts_tab_failures', warning: 'own_posts_tab_failing' },
 } as const
 
+// The two warnings, for the screens: under either, new ones of a kind aren't picked up
+export const OWN_TAB_WARNINGS = new Set<string>(Object.values(OWN_TAB_FAILING).map(tab => tab.warning))
+
 export const recordOwnTabOutcome = async (tab: 'comments' | 'submitted', ok: boolean, why = '') => {
     const { key, warning } = OWN_TAB_FAILING[tab]
     const before = ok ? Number(await readLocal(key, 0)) : 0
@@ -720,7 +723,10 @@ export const recordOwnTabOutcome = async (tab: 'comments' | 'submitted', ok: boo
                 (n === 1 || n === STREAK_WARN_AT) &&
                 dlog('feed', `[reveddit] own pages: the ${tab} tab failed (${why}); failed reads of it in a row: ${n}`)
             ),
-        () => setWarningBadge(warning),
+        // Not over one that's up: the check's end puts up the one that comes first
+        async () => {
+            if (!(await readLocal('error_status', ''))) setWarningBadge(warning)
+        },
     )
     if (before) dlog('feed', `[reveddit] own pages: the ${tab} tab read again after ${before} failed reads in a row`)
 }
@@ -945,8 +951,7 @@ const PARTIAL_WARNINGS = new Set<string>([
     PROFILE_PAGINATION_UNAVAILABLE,
     TAB_UNREADABLE.t1.warning,
     TAB_UNREADABLE.t3.warning,
-    OWN_TAB_FAILING.comments.warning,
-    OWN_TAB_FAILING.submitted.warning,
+    ...OWN_TAB_WARNINGS,
 ])
 
 // The public view's own, which stop the checks. A cycle that read nothing at all,

@@ -788,6 +788,20 @@ describe('when Reddit stops answering the usual way', () => {
         await new Promise(resolve => setTimeout(resolve, 30))
         expect(text()).not.toContain(PAUSED)
     })
+
+    it('says checks go on through the profile pages only while no remote switch keeps those from being read', async () => {
+        const GO_ON = 'Checks then go on by reading your profile pages, which downloads more.'
+        const { text, storageChanged, __getLocalStorage } = await open({ local: { dev_own_list_pages: 'off' } })
+        await vi.waitFor(() =>
+            expect(text()).toContain(
+                'Sometimes Reddit stops answering the extension the usual way. These choices apply only while that lasts.',
+            ),
+        )
+        expect(text()).not.toContain(GO_ON)
+        delete __getLocalStorage().dev_own_list_pages
+        storageChanged({ dev_own_list_pages: { oldValue: 'off' } }, 'local')
+        await vi.waitFor(() => expect(text()).toContain(`the usual way. ${GO_ON} These choices`))
+    })
 })
 
 // The status line in the header, as the popup's (diag-status.ts)
