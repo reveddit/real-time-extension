@@ -538,11 +538,6 @@ export const getHiddenAccount = async (
         : undefined
 }
 
-// Whether the last check of the logged-out view that could say found it suspended,
-// and none has failed since
-export const isFoundSuspended = async (username: string): Promise<boolean> =>
-    !!(await getHiddenAccount(username))?.suspended && !(await readLocal(WWW_DETECT_FAILURES_KEY, 0))
-
 // Reddit says the account is suspended, in the answer that names who's signed in
 // (reddit-auth.ts). Its end, where Reddit gives one, isn't gone by: this computer's
 // clock could be wrong, and the next such answer says when it's over.

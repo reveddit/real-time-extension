@@ -1265,11 +1265,37 @@ describe('when something is wrong', () => {
         expect(__getLocalStorage().error_status).toBe('profile_publicly_empty')
         const found = () => __getLocalStorage().public_profile_unavailable[ME]
         expect(found().suspended).toBe(suspended)
-        // Nor does one after it ask more than the usual once, or say otherwise
-        for (const urls of await checks(3)) expect(urls.filter(isLoginCheck).length).toBeLessThanOrEqual(1)
+        // The next leaves out its own instead, as two in a row never do, and none says otherwise
+        expect((await checks(3)).map(urls => urls.filter(isLoginCheck).length)).toEqual([0, 1, 0])
         expect(found().suspended).toBe(suspended)
         // It sent no more than one that had no thread to read
         expect(made.length).toBe((await findsItGone('off')).length)
+    })
+
+    // What a second account gets of a suspended one isn't known (viewer-lookup.ts viewerRest)
+    it.each([
+        ['JSON', 'off'],
+        ['pages', 'on'],
+    ])("asks it too as a second account's %s first find it gone, and says nothing yet of a suspended one", async (_, pages) => {
+        const findsItGone = async is_suspended => {
+            start({ secondAccount: true })
+            add('folded', 2, { folded: true })
+            await checks(1)
+            __getLocalStorage().dev_viewer_pages = pages
+            const asSecond =
+                '<shreddit-app routeName="profile_comments" user-logged-in="true" logged-in-user-id="t2_second1">' +
+                '<shreddit-app-attrs logged-in-username="second"></shreddit-app-attrs>' +
+                '<shreddit-feed><div id="empty-feed-content">nothing yet</div></shreddit-feed></shreddit-app>'
+            reddit.on['/api/me.json'] = () => json(200, { data: { name: ME, is_suspended } })
+            reddit.on[`/user/${ME}/`] = () => json(404, { message: 'Not Found', error: 404 })
+            reddit.on['/user/reddit/comments/'] = () => res(200, `<html><body>${asSecond}</body></html>`)
+            const [made] = await checks(1)
+            expect(made.filter(isLoginCheck)).toHaveLength(1)
+            expect(made.filter(isThreadRead)).toEqual([])
+            return __getLocalStorage().public_profile_unavailable?.[ME]
+        }
+        expect(await findsItGone(false)).toBeTruthy()
+        expect(await findsItGone(true)).toBeUndefined()
     })
 
     it("asks who's signed in at every check while Reddit doesn't say", async () => {

@@ -1,3 +1,4 @@
+import { noteLoginAsked } from './collapse-check'
 import { dlog } from './diaglog'
 import { OWN_LISTING_QUERY } from './common'
 import { setWarningBadge } from './storage'
@@ -248,14 +249,15 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
 
 // Whether Reddit suspended the account, for a check that finds its profile missing.
 // One that left out its login check to read a thread (unasked, collapse-check.ts)
-// asks now, before it's the first to say that others can't see the account. That's
-// no request more, as it reads no thread then.
+// asks now, before it's the first to say that others can't see the account. It reads
+// no thread then, and the next check may leave out its own instead.
 export const isSuspendedNow = async (username: string, unasked: boolean): Promise<boolean> => {
     if (await isSuspended(username)) return true
     if (!unasked || (await getHiddenAccount(username))) return false
     const { user, suspended } = await getLoggedinUserDetailed()
     if (user?.toLowerCase() !== username.toLowerCase()) return false
     await noteSuspension(user, suspended)
+    await noteLoginAsked(user, true)
     return isSuspended(username)
 }
 

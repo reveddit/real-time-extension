@@ -18,7 +18,7 @@ import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from '
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { lookupItemsByID } from '../../src/src/requests'
-import { _viewerTiming, VIEWER_PAGES_KEY } from '../../src/src/viewer-lookup'
+import { _viewerTiming, VIEWER_BLOCK_REST_MS, VIEWER_PAGES_KEY } from '../../src/src/viewer-lookup'
 import {
     _viewerFetchState,
     disconnectViewer,
@@ -301,26 +301,112 @@ describe('its JSON refused', () => {
     })
 
     // Reddit says it of an account it only asks to verify too, which others still see
-    it('nor by a 404, by JSON or pages: the logged-out view tells, in the same check', async () => {
+    it('nor by a 404, by JSON or pages: it rests, and the logged-out view tells from then on', async () => {
         const gone = () => json(404, { message: 'Not Found', error: 404 })
+        const lookup = () => failing(['t1_live', 't3_p1'])
+        const ofSecond = made => made.filter(kind => /^(json|page):/.test(kind))
         for (const kind of ['json:comments', 'json:submitted', 'page:comments', 'page:submitted']) reddit[kind] = gone
-        reddit['json:control'] = () => listing([])
+        reddit['json:control'] = reddit['page:control'] = () => listing([])
         await noteSuspension(USER, true)
-        const { error, made } = await failing(['t1_live', 't3_p1'])
-        expect(error).toBe('null')
-        expect(made).toEqual(expect.arrayContaining(['json:comments', 'out:comments']))
+        for (const kind of ['json', 'page']) {
+            const { error, made } = await lookup()
+            expect(error).toContain('second-account lookup failed')
+            expect(ofSecond(made)).toEqual([`${kind}:comments`, `${kind}:submitted`])
+            later()
+        }
+        // The rest over or not, for as long as Reddit says so and that view reads
+        for (const minutes of [1, 10, REST / MIN, 3 * 60]) {
+            const { error, made } = await lookup()
+            expect(error).toBe('null')
+            expect(ofSecond(made)).toEqual([])
+            later(minutes)
+        }
         expect(await getHiddenAccount(USER)).toBeUndefined()
-
         reddit['out:comments'] = reddit['out:submitted'] = gone
         reddit['out:item'] = () => page('<shreddit-feed>doesn’t have any posts yet</shreddit-feed>')
-        later(REST / MIN + 1)
-        expect((await failing(['t1_live', 't3_p1'])).error).toBe('profile_publicly_empty')
+        for (let i = 0; i < 3; i++) {
+            const { error, made } = await lookup()
+            expect(error).toBe('profile_publicly_empty')
+            expect(ofSecond(made)).toEqual([])
+            later(60)
+        }
         expect(await getHiddenAccount(USER)).toMatchObject({ suspended: true })
-        // It goes on saying so, and nothing is asked as the second account meanwhile
-        later(REST / MIN + 1)
-        const next = await failing(['t1_live', 't3_p1'])
-        expect(next.error).toBe('profile_publicly_empty')
-        expect(next.made.filter(kind => /^(json|page):/.test(kind))).toEqual([])
+    })
+
+    it('and that view failing now and then brings up no warning of the second account', async () => {
+        const { 'out:comments': comments } = reddit
+        await refuse()
+        reddit['page:comments'] = reddit['page:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+        await noteSuspension(USER, true)
+        await failing(['t1_live', 't3_p1'])
+        for (let i = 0; i < 12; i++) {
+            later()
+            reddit['out:comments'] = i % 2 ? () => page('<html>?</html>') : comments
+            expect((await failing(['t1_live', 't3_p1'])).error).toContain(i % 2 ? 'unrecognized' : 'null')
+            expect(__getLocalStorage().error_status).toBeUndefined()
+        }
+    })
+
+    it('until Reddit says otherwise: then it checks again at once, and nothing warns of it', async () => {
+        const { 'page:comments': comments, 'page:submitted': submitted } = reddit
+        const lookup = async () => {
+            const { error, made } = await failing(['t1_live', 't3_p1'])
+            later()
+            return [error, made.some(kind => kind.startsWith('page:'))]
+        }
+        await refuse()
+        reddit['page:comments'] = reddit['page:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+        await noteSuspension(USER, true)
+        const began = now
+        await lookup()
+        const kept = () => __getLocalStorage().viewer_rest
+        expect(kept()).toEqual({ token: expect.any(String), t: began, left: USER.toLowerCase() })
+        for (let i = 0; i < 4; i++) expect(await lookup()).toEqual(['null', false])
+        Object.assign(reddit, { 'page:comments': comments, 'page:submitted': submitted })
+        // Someone else's profile, read meanwhile, says nothing of this one
+        const item = reddit['page:item']
+        reddit['page:item'] = () => page(tabPage([]))
+        await lookupItemsByID(['t1_live'], 'someone_else', meta(['t1_live']))
+        reddit['page:item'] = item
+        expect(kept().left).toBe(USER.toLowerCase())
+        await noteSuspension(USER)
+        for (let i = 0; i < 4; i++) expect(await lookup()).toEqual(['null', true])
+        // When it began still counts (page-verify.ts isLiveFromBeforeRemoval)
+        expect(kept()).toEqual({ token: expect.any(String), t: began, over: true })
+        expect(now - began).toBeLessThan(VIEWER_BLOCK_REST_MS)
+        expect(__getLocalStorage().error_status).toBeUndefined()
+    })
+
+    it('but a rest from before Reddit said so ends as any does', async () => {
+        const { 'page:comments': comments, 'page:submitted': submitted } = reddit
+        await refuse()
+        reddit['page:comments'] = reddit['page:submitted'] = () => blockPage()
+        await failing(['t1_live', 't3_p1'])
+        expect(__getLocalStorage().viewer_rest).toMatchObject({ t: now })
+        Object.assign(reddit, { 'page:comments': comments, 'page:submitted': submitted })
+        await noteSuspension(USER, true)
+        later(VIEWER_BLOCK_REST_MS / MIN + 1)
+        const { error, made } = await failing(['t1_live', 't3_p1'])
+        expect(error).toBe('null')
+        expect(made).toContain('page:comments')
+    })
+
+    // The view that's to tell can't, as where Reddit asks everyone signed out to log in
+    it('and it checks again where the logged-out view reads nothing, by turns only till it gets the profile', async () => {
+        const { 'page:comments': comments, 'page:submitted': submitted } = reddit
+        await refuse()
+        reddit['page:comments'] = reddit['page:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+        await noteSuspension(USER, true)
+        await failing(['t1_live', 't3_p1'])
+        reddit['out:comments'] = reddit['out:submitted'] = forbidden
+        Object.assign(reddit, { 'page:comments': comments, 'page:submitted': submitted })
+        const by = []
+        for (let i = 0; i < 6; i++) {
+            later(REST / MIN + 1)
+            const { error, made } = await failing(['t1_live', 't3_p1'])
+            by.push([made.some(kind => kind.startsWith('page:')) ? 'second' : 'out', error === 'null'])
+        }
+        expect(by).toEqual([['out', false], ...Array(5).fill(['second', true])])
     })
 
     it('both listings missing while the control profile is missing too rests its JSON; with the control there, the shadowban warning', async () => {

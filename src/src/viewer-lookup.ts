@@ -31,6 +31,8 @@ import {
     VIEWER_SIGNED_OUT,
     PROFILE_CONTROL_USER,
     reportPublicProfileShadowban,
+    isSuspended,
+    WWW_DETECT_FAILURES_KEY,
     recordAbsentVerifyOutcome,
     recordPaginationOutcome,
     recordWwwDetectOutcome,
@@ -259,29 +261,65 @@ const VIEWER_REST_KEY = 'viewer_rest'
 
 export const VIEWER_BLOCK_REST_MS = 30 * 60 * 1000
 
-// Kept as when the rest began, which must be in the past: a rest begun while
-// the clock ran ahead then doesn't outlast its half hour once the clock is put
-// right. The personal archive's checks skip a resting account too
-// (archive-check.ts).
-export const viewerRestUntil = async (viewer: ViewerAccount): Promise<number> => {
-    try {
-        const stored: any = await readLocal(VIEWER_REST_KEY, null)
-        const began = Number(stored?.t)
-        if (began > Date.now()) {
-            // Dated ahead by a clock since put right: removed, so it doesn't
-            // begin a rest of its own once real time reaches it
-            await browser.storage.local.remove(VIEWER_REST_KEY)
-            return 0
-        }
-        return stored?.token === viewer.token && began > 0 ? began + VIEWER_BLOCK_REST_MS : 0
-    } catch {
-        return 0
-    }
+interface StoredRest {
+    token: string
+    t: number
+    // Whose suspension it's about (viewerRest)
+    left?: string
+    // Ended before its half hour was up (endLeftRest)
+    over?: true
 }
 
-const restViewer = async (viewer: ViewerAccount, reason: string) => {
+// Kept as when the rest began, which must be in the past: a rest begun while
+// the clock ran ahead then doesn't outlast its half hour once the clock is put
+// right.
+const readViewerRest = async (viewer: ViewerAccount): Promise<StoredRest | null> => {
+    const stored = await readLocal<StoredRest | null>(VIEWER_REST_KEY, null)
+    const began = Number(stored?.t)
+    if (began > Date.now()) {
+        // Dated ahead by a clock since put right: removed, so it doesn't
+        // begin a rest of its own once real time reaches it
+        await browser.storage.local.remove(VIEWER_REST_KEY).catch(() => null)
+        return null
+    }
+    return stored?.token === viewer.token && began > 0 ? stored : null
+}
+const isOn = (rest: StoredRest | null): boolean => !!rest && !rest.over && rest.t + VIEWER_BLOCK_REST_MS > Date.now()
+
+// The personal archive's checks skip a resting account too (archive-check.ts)
+export const isViewerResting = async (viewer: ViewerAccount): Promise<boolean> => isOn(await readViewerRest(viewer))
+
+// Its latest rest, for a check of this person's items: when it began, 0 for none, and
+// whether it's on, over, or left to the logged-out view.
+// Reddit says a person's account is suspended, as it also does of one it only asks to
+// verify, which others still see (lookup-status.ts isSuspended). What another account
+// gets of that one isn't known, so where it gets no profile, only the logged-out view
+// tells which it is. So a rest that begins while Reddit says so is left to that view
+// for as long as it does and that view reads the profile. It's over once it doesn't.
+export const viewerRest = async (
+    viewer: ViewerAccount,
+    username: string,
+): Promise<{ began: number; state: 'on' | 'over' | 'left' }> => {
+    const rest = await readViewerRest(viewer)
+    const began = rest ? rest.t : 0
+    const state = isOn(rest) ? 'on' : 'over'
+    if (!rest?.left) return { began, state }
+    if (!(await isSuspended(username))) return { began, state: 'over' }
+    return { began, state: (await readLocal(WWW_DETECT_FAILURES_KEY, 0)) ? state : 'left' }
+}
+
+// It read the profile of the person it was left for, so that rest is over. When it
+// began still counts (isLiveFromBeforeRemoval).
+const endLeftRest = async (username: string) => {
+    const { left, ...rest } = await readLocal<Partial<StoredRest>>(VIEWER_REST_KEY, {})
+    if (left !== username.toLowerCase()) return
+    await browser.storage.local.set({ [VIEWER_REST_KEY]: { ...rest, over: true } }).catch(() => null)
+}
+
+const restViewer = async (viewer: ViewerAccount, username: string, reason: string) => {
     const t = Date.now()
-    await browser.storage.local.set({ [VIEWER_REST_KEY]: { token: viewer.token, t } }).catch(() => null)
+    const left = (await isSuspended(username)) && { left: username.toLowerCase() }
+    await browser.storage.local.set({ [VIEWER_REST_KEY]: { token: viewer.token, t, ...left } }).catch(() => null)
     // The logged-out view checks meanwhile: the popup's line on older ones
     // is about the second account's pages
     await updatePagesState(viewer, state => void delete state.beyond)
@@ -703,16 +741,6 @@ const walkNeeded = async <L extends ViewerListing>(ids: string[], walk: (tab: Ta
     return { comments, posts, walked }
 }
 
-// Reddit says the person's account is suspended, as it also does of one it only asks to
-// verify, which others still see (lookup-status.ts isSuspended). What another account
-// gets of that one isn't known, so its 404s are only a refusal then: it rests, and the
-// logged-out view says which it is, from this check on (requests.ts).
-export const LEFT_TO_LOGGED_OUT = new Error('the second account gets no profile (404)')
-const leaveToSignedOut = async (viewer: ViewerAccount): Promise<never> => {
-    await restViewer(viewer, '404, and Reddit says the account is suspended')
-    throw LEFT_TO_LOGGED_OUT
-}
-
 const signedOut = (): never => {
     dlog('feed', '[reveddit] the second account is signed out; it can be connected again in options')
     setWarningBadge(VIEWER_SIGNED_OUT)
@@ -756,8 +784,8 @@ const readJsonListings = async (
     // Every listing walked refused, or missing as the control profile is too
     let refusedOutright = failed.length > 0 && failed.length === walked.length && failed.every(isRefusal)
     let controlMissing = false
-    if (failed.length === 2 && failed.every(listing => listing.status === 404) && ids.length) {
-        if (await isSuspendedNow(username, unasked)) return leaveToSignedOut(viewer)
+    const gone = failed.length === 2 && failed.every(listing => listing.status === 404) && ids.length > 0
+    if (gone && !(await isSuspended(username))) {
         // Both listings missing: logged in or out, the account doesn't exist for
         // others, which is how a sitewide shadowban looks, while a profile known
         // to exist still loads
@@ -768,15 +796,16 @@ const readJsonListings = async (
         if (control.status === 429) {
             rateLimited()
         }
-        if (control.ok) {
+        if (control.ok && !(await isSuspendedNow(username, unasked))) {
             await noteCapabilityWorked('viewer_json')
             await recordViewerOutcome(true)
             return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
         }
-        // Missing too: Reddit refuses the second account's JSON, whatever
-        // the profile is
-        controlMissing = refusedOutright = control.status === 404
+        controlMissing = control.status === 404
     }
+    // Missing too: Reddit refuses the second account's JSON, whatever the profile
+    // is. Of one Reddit says is suspended, a 404 is only a refusal (viewerRest).
+    if (gone) refusedOutright = controlMissing || (await isSuspended(username))
     if (failed.length) {
         const reason = failed.map(listing => listing.error).join('; ')
         const told = controlMissing ? `${reason}, and the control profile's too` : reason
@@ -788,7 +817,7 @@ const readJsonListings = async (
         }
         await recordViewerOutcome(false, reason)
         if (refusedOutright && off) {
-            await restViewer(viewer, told)
+            await restViewer(viewer, username, told)
         } else if (refusedOutright) {
             await noteCapabilityRefused('viewer_json', told)
             dlog(
@@ -916,8 +945,8 @@ const readPageListings = async (
     const failed = reads.filter(read => read.error)
     let refusedOutright = failed.length > 0 && failed.length === reads.length && failed.every(read => read.refused)
     let controlMissing = false
-    if (failed.length === 2 && failed.every(read => read.listing.status === 404) && ids.length) {
-        if (await isSuspendedNow(username, unasked)) return leaveToSignedOut(viewer)
+    const gone = failed.length === 2 && failed.every(read => read.listing.status === 404) && ids.length > 0
+    if (gone && !(await isSuspended(username))) {
         // As its JSON's: the account missing for others while a profile known
         // to exist loads is the shadowban signature
         const control = await walkProfilePages(fetchHtml, PROFILE_CONTROL_USER, 'comments', () => false, 1)
@@ -928,17 +957,18 @@ const readPageListings = async (
             await checkViewerIdentity(viewer, who)
             signedOut()
         }
-        if (who === 'same') {
+        if (who === 'same' && !(await isSuspendedNow(username, unasked))) {
             await recordViewerOutcome(true)
             return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
         }
-        controlMissing = refusedOutright = control.status === 404
+        controlMissing = control.status === 404
     }
+    if (gone) refusedOutright = controlMissing || (await isSuspended(username))
     if (failed.length) {
         const reason = failed.map(read => read.error).join('; ')
         await recordViewerOutcome(false, reason)
         if (refusedOutright) {
-            await restViewer(viewer, controlMissing ? `${reason}, and the control profile's too` : reason)
+            await restViewer(viewer, username, controlMissing ? `${reason}, and the control profile's too` : reason)
         }
         throw new Error(`second-account lookup failed: ${reason}`)
     }
@@ -1094,6 +1124,7 @@ export const lookupItemsByID_fromViewer = async (
     const reading = json || (await readPageListings(viewer, username, ids, route === 'try', unasked))
     const onPages = !json
     await recordViewerOutcome(true)
+    await endLeftRest(username)
     // Its JSON reads its listings 300 a tab: its pages' older ones say nothing
     if (!onPages) await recordViewerPaginationOutcome(viewer, false)
     // The logged-out view's own warnings outlive a pass until that view

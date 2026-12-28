@@ -46,7 +46,7 @@ import {
     VIEWER_IDENTITY_TTL_MS,
     ViewerAccount,
 } from './viewer'
-import { FetchJson, isViewerJsonRefused, viewerRestUntil } from './viewer-lookup'
+import { FetchJson, isViewerJsonRefused, isViewerResting } from './viewer-lookup'
 import { extraReadsWait, failedStatus, isFresh, isRateLimitedNow, noteRateLimited, readLocal } from './request-gates'
 import {
     fetchJsonLoggedIn,
@@ -298,7 +298,7 @@ const workingViewer = async (extra: boolean, reads: 'pages' | 'json'): Promise<V
     if (identity?.token === viewer.token && identity?.result === 'signed_out') return null
     const resting = await readRest(CHECK_REST_VIEWER_KEY)
     if (resting?.token === viewer.token && isResting(resting)) return null
-    if ((await viewerRestUntil(viewer)) > Date.now()) return null
+    if (await isViewerResting(viewer)) return null
     if (await isViewerJsonRefused()) {
         const seen =
             identity?.token === viewer.token &&
