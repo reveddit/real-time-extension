@@ -367,6 +367,45 @@ describe.each(VIEWS)("a comment's own page read by %s, the over-18 page", (_, vi
     }, 30000)
 })
 
+// A community with another NSFW thread on the list is marked as one
+// (own-pages.ts _nsfw_community), which says nothing of whether anyone saw the
+// comment: that alone tells how long its over-18 page waits
+it.each([
+    ['one others saw until minute 20 is read again after 6 hours', listed, [20, 380]],
+    ['one no one was seen to see, after a day', () => false, [0, 24 * 60]],
+])(
+    'signed out, in a community with another NSFW thread on the list: %s',
+    async (_, shown, expected) => {
+        const view = VIEWS[0][1]
+        const N = 't1_cn1'
+        await begin({
+            shown,
+            own: m => (shown(m) ? 'live' : 'gate'),
+            others: T0 => [
+                commentOf(N, T0 - 110 * MIN, { subreddit: 'mixed', post: OTHER, shown: false, own: 'gate' }),
+            ],
+            local: T0 => ({
+                [LIST]: {
+                    id: 't2_alice1',
+                    items: [
+                        {
+                            name: N,
+                            created_utc: Math.floor((T0 - 110 * MIN) / 1000),
+                            permalink: `/r/mixed/comments/zzz999/a_title/${N.slice(3)}/`,
+                            over_18: true,
+                        },
+                    ],
+                },
+            }),
+        })
+        const { reads, warned, counted } = await run(view, expected[1] + 5)
+        expect(reads).toEqual(expected)
+        expect([warned, counted]).toEqual([[], []])
+        expect(local()[view.verdicts][C]).toMatchObject({ v: 'unknown', h: 2 })
+    },
+    30000,
+)
+
 // Signed out a page is asked for in several ways, until one gives a page that
 // decides. Where none does, the reader gets the last it couldn't read
 // (www-fetcher.ts), which needn't be the over-18 page another way gave it.
