@@ -515,7 +515,7 @@ const checkForChanges_loggedInUser = async (
             if (!usedGrace && !standIn) {
                 await recordLoginDetectOutcome(false)
                 await noteLoginSeen(true)
-                await noteSuspension(loggedInUser, detect.suspension)
+                await noteSuspension(loggedInUser, detect.suspended)
             }
             if (!standIn) await noteLoginAsked(loggedInUser, !usedGrace)
             // Remember the last detected logged-in user for popup display without
@@ -1168,7 +1168,7 @@ const checkForChanges_thing_byId = async (
     if (preFetchedItems) {
         promise = Promise.resolve(preFetchedItems)
     } else {
-        promise = lookupItemsByID(ids, username, authItemsMeta)
+        promise = lookupItemsByID(ids, username, authItemsMeta, mayReadThread)
     }
     return promise.then(async result => {
         if (!result) return // handle expected errors

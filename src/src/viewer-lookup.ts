@@ -12,6 +12,7 @@ import { dlog, dlogSummary } from './diaglog'
 import { fullnameValue } from './parse_html/new'
 import { ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/profile-cards'
 import { isBlockPageByWords } from './logged-in-fetch'
+import { isSuspendedNow } from './reddit-auth'
 import { CAPABILITY_REST_KEY, MECHANISM_VIEWER_PAGES } from './news'
 import { DEV_VIEWER_PAGES_KEY, noteListed, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
 import { checksOlderToo, OLDER_TOO_KEY, VIEWER_PAGES_KEY } from './own-pages-pace'
@@ -30,7 +31,6 @@ import {
     VIEWER_SIGNED_OUT,
     PROFILE_CONTROL_USER,
     reportPublicProfileShadowban,
-    isSuspended,
     recordAbsentVerifyOutcome,
     recordPaginationOutcome,
     recordWwwDetectOutcome,
@@ -703,6 +703,16 @@ const walkNeeded = async <L extends ViewerListing>(ids: string[], walk: (tab: Ta
     return { comments, posts, walked }
 }
 
+// Reddit says the person's account is suspended, as it also does of one it only asks to
+// verify, which others still see (lookup-status.ts isSuspended). What another account
+// gets of that one isn't known, so its 404s are only a refusal then: it rests, and the
+// logged-out view says which it is, from this check on (requests.ts).
+export const LEFT_TO_LOGGED_OUT = new Error('the second account gets no profile (404)')
+const leaveToSignedOut = async (viewer: ViewerAccount): Promise<never> => {
+    await restViewer(viewer, '404, and Reddit says the account is suspended')
+    throw LEFT_TO_LOGGED_OUT
+}
+
 const signedOut = (): never => {
     dlog('feed', '[reveddit] the second account is signed out; it can be connected again in options')
     setWarningBadge(VIEWER_SIGNED_OUT)
@@ -731,6 +741,7 @@ const readJsonListings = async (
     ids: string[],
     route: 'json' | 'try',
     off: boolean,
+    unasked: boolean,
 ): Promise<Reading | null> => {
     // A 429 there enters the shared backoff like any other
     const identity = await checkViewerIdentity(viewer).catch(err => {
@@ -746,6 +757,7 @@ const readJsonListings = async (
     let refusedOutright = failed.length > 0 && failed.length === walked.length && failed.every(isRefusal)
     let controlMissing = false
     if (failed.length === 2 && failed.every(listing => listing.status === 404) && ids.length) {
+        if (await isSuspendedNow(username, unasked)) return leaveToSignedOut(viewer)
         // Both listings missing: logged in or out, the account doesn't exist for
         // others, which is how a sitewide shadowban looks, while a profile known
         // to exist still loads
@@ -759,8 +771,7 @@ const readJsonListings = async (
         if (control.ok) {
             await noteCapabilityWorked('viewer_json')
             await recordViewerOutcome(true)
-            const what = 'missing (404) to the second account'
-            return reportPublicProfileShadowban(username, what, true, await isSuspended(username))
+            return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
         }
         // Missing too: Reddit refuses the second account's JSON, whatever
         // the profile is
@@ -818,6 +829,7 @@ const readPageListings = async (
     username: string,
     ids: string[],
     tried: boolean,
+    unasked: boolean,
 ): Promise<Reading> => {
     // Its login cookie expired: signed out, with nothing asked, as before
     if (!(await hasViewerLoginCookie(viewer))) {
@@ -905,6 +917,7 @@ const readPageListings = async (
     let refusedOutright = failed.length > 0 && failed.length === reads.length && failed.every(read => read.refused)
     let controlMissing = false
     if (failed.length === 2 && failed.every(read => read.listing.status === 404) && ids.length) {
+        if (await isSuspendedNow(username, unasked)) return leaveToSignedOut(viewer)
         // As its JSON's: the account missing for others while a profile known
         // to exist loads is the shadowban signature
         const control = await walkProfilePages(fetchHtml, PROFILE_CONTROL_USER, 'comments', () => false, 1)
@@ -917,8 +930,7 @@ const readPageListings = async (
         }
         if (who === 'same') {
             await recordViewerOutcome(true)
-            const what = 'missing (404) to the second account'
-            return reportPublicProfileShadowban(username, what, true, await isSuspended(username))
+            return reportPublicProfileShadowban(username, 'missing (404) to the second account', true)
         }
         controlMissing = refusedOutright = control.status === 404
     }
@@ -1072,13 +1084,14 @@ export const lookupItemsByID_fromViewer = async (
     authItemsMeta: AuthItemsMeta,
     viewer: ViewerAccount,
     restBegan = 0,
+    unasked = false,
 ) => {
     // Chrome and Edge: the rule carrying its cookies dates from the worker's
     // start, and a cookie may have expired since. Made again, it leaves it out.
     await installViewerHeaderRule()
     const { route, off } = await viewerRoute()
-    const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off)
-    const reading = json || (await readPageListings(viewer, username, ids, route === 'try'))
+    const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off, unasked)
+    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', unasked))
     const onPages = !json
     await recordViewerOutcome(true)
     // Its JSON reads its listings 300 a tab: its pages' older ones say nothing

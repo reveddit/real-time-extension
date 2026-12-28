@@ -1244,6 +1244,34 @@ describe('when something is wrong', () => {
         expect(kept().user).toBe('bob')
     })
 
+    // Only that tells a suspension from a likely shadowban (lookup-status.ts), so one
+    // that left it out would say the wrong thing till the next check
+    it.each([
+        ['suspended the account', true],
+        ['says nothing of it', undefined],
+    ])("asks who's signed in after all as it's the first to find the profile gone, and Reddit %s", async (_, suspended) => {
+        const findsItGone = async collapse => {
+            start({ collapse })
+            add('folded', 2, { folded: true })
+            await checks(1)
+            const data = { name: ME, is_suspended: !!suspended, suspension_expiration_utc: null }
+            reddit.on['/api/me.json'] = () => json(200, { data })
+            reddit.on[`/user/${ME}/`] = () => res(404, 'Not Found')
+            return (await checks(1))[0]
+        }
+        const made = await findsItGone('on')
+        expect(made.filter(isLoginCheck)).toHaveLength(1)
+        expect(made.filter(isThreadRead)).toEqual([])
+        expect(__getLocalStorage().error_status).toBe('profile_publicly_empty')
+        const found = () => __getLocalStorage().public_profile_unavailable[ME]
+        expect(found().suspended).toBe(suspended)
+        // Nor does one after it ask more than the usual once, or say otherwise
+        for (const urls of await checks(3)) expect(urls.filter(isLoginCheck).length).toBeLessThanOrEqual(1)
+        expect(found().suspended).toBe(suspended)
+        // It sent no more than one that had no thread to read
+        expect(made.length).toBe((await findsItGone('off')).length)
+    })
+
     it("asks who's signed in at every check while Reddit doesn't say", async () => {
         start()
         for (let i = 0; i < 4; i++) add(`c${i}`, 2 + i, { parent: `t1_p${i}` })

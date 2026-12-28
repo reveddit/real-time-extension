@@ -90,7 +90,7 @@ describe('a check of it', () => {
         'says Reddit suspended it once the login check heard it, for %s, and tells nothing by notification',
         async (_, answer) => {
             others(answer)
-            await noteSuspension(USER, { until: null })
+            await noteSuspension(USER, true)
             await paused()
             // One request for each tab, and for the profile known to exist, which is
             // asked for again only 6 hours on
@@ -101,7 +101,7 @@ describe('a check of it', () => {
             expect(__getLocalStorage().error_status).toBe('profile_publicly_empty')
             for (const minutes of [15, 60, 3 * 24 * 60]) {
                 later(minutes)
-                await noteSuspension(USER, { until: null })
+                await noteSuspension(USER, true)
                 await paused()
             }
             expect(await getHiddenAccount(USER)).toEqual(SUSPENDED)
@@ -127,7 +127,7 @@ describe('a check of it', () => {
     // A check as it ends may still get no profile
     it('counts a likely shadowban from the end of a suspension, not from its start', async () => {
         others(() => res(404, 'Not Found'))
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await paused()
         later(3 * 24 * 60)
         await noteSuspension(USER)
@@ -142,7 +142,7 @@ describe('a check of it', () => {
     // As Reddit did with every feed: then it says nothing of this account
     it('says nothing of it while Reddit gives a 404 for every profile', async () => {
         globalThis.fetch = vi.fn(async () => res(404, 'Not Found'))
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await expect(check()).rejects.toThrow('www profile lookup invalid')
         expect(await getHiddenAccount(USER)).toBeUndefined()
         expect(__getLocalStorage().error_status).not.toBe('profile_publicly_empty')
@@ -154,9 +154,9 @@ describe('a check of it', () => {
         later(15)
         await paused()
         expect(notified).toEqual([NOTICE])
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         later(9 * 24 * 60)
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await paused()
         expect(await getHiddenAccount(USER)).toEqual(SUSPENDED)
         await noteSuspension(USER)
@@ -167,20 +167,27 @@ describe('a check of it', () => {
 
     it('ends it once others see the profile', async () => {
         others(() => res(200, BANNED))
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await paused()
         await notePublicProfileAvailable(USER)
         expect(await getHiddenAccount(USER)).toBeUndefined()
     })
 
-    it('says so of one suspended for some days, until that’s over', async () => {
+    // The end Reddit gives of one isn't gone by. Nor does it end for want of a login
+    // check, as while the person's list comes from their profile pages.
+    it('goes on saying so until a login check hears it’s over, and only then of a shadowban', async () => {
         others(() => res(404, 'Not Found'))
-        await noteSuspension(USER, { until: START + 3 * DAY })
+        await noteSuspension(USER, true)
         await paused()
-        expect(await getHiddenAccount(USER)).toEqual(SUSPENDED)
-        later(3 * 24 * 60)
+        for (let day = 1; day <= 3; day++) {
+            later(24 * 60)
+            await paused()
+            expect(await getHiddenAccount(USER)).toEqual(SUSPENDED)
+        }
+        await noteSuspension(USER)
         await paused()
         expect(await getHiddenAccount(USER)).toEqual({ hiddenSince: START + 3 * DAY })
+        expect(notified).toEqual([])
     })
 
     // Others may well see the account then, so its checks go on as anyone's
@@ -191,7 +198,7 @@ describe('a check of it', () => {
         ['a 429', () => res(429, 'Too Many Requests')],
     ])('takes %s for no more than it is, whatever Reddit says of the account', async (_, answer) => {
         others(answer)
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await expect(check()).rejects.toThrow('www profile lookup invalid')
         expect(__getLocalStorage()).not.toHaveProperty(PUBLIC_PROFILE_UNAVAILABLE_KEY)
         expect(__getLocalStorage().www_detect_consecutive_failures).toBe(1)
@@ -241,7 +248,8 @@ it('a whole check goes from Reddit’s answer to the login check to the popup’
 // its listings (the canary's run of 2026-12-05, 19:20 UTC).
 describe('an account whose owner is only asked to verify it', () => {
     let T0, profile
-    const start = viewer => {
+    // pages: what a second account gets of its profile's pages
+    const start = (viewer, pages = () => undefined) => {
         const isGone = () => Date.now() - T0 >= 5 * MINUTE
         setUp({
             viewer: viewer && 'json',
@@ -284,6 +292,8 @@ describe('an account whose owner is only asked to verify it', () => {
                     ? json(200, { data: { children: [] } })
                     : json(403, { message: 'Forbidden', error: 403 })
             }
+            if (/^viewer:(comments|submitted)$/.test(kind)) return pages()
+            if (kind === 'public:control') return res(200, emptyStatePage('comments'))
             return /^public:(comments|submitted)$/.test(kind) ? profile() : undefined
         })
     }
@@ -293,14 +303,40 @@ describe('an account whose owner is only asked to verify it', () => {
     it.each([
         ['', false],
         [' with a second account connected', true],
-    ])('is checked%s as any other, and its removals told', async (_, viewer) => {
-        start(viewer)
+        // Whether Reddit gives it that isn't known
+        [' with one that gets a 404 for it', true, () => res(404, 'Not Found')],
+    ])('is checked%s as any other, and its removals told', async (_, viewer, pages) => {
+        start(viewer, pages)
         const made = []
         for (let i = 0; i < 25; i++) made.push(...(await checkAt(i)))
         expect(told()).toEqual(['Your comment in r/pics was removed.'])
         expect(await getHiddenAccount(ALICE)).toBeUndefined()
         // No refused read at every check, as the second account
         expect(made.filter(kind => kind === 'viewer:json').length).toBeLessThan(10)
+    })
+
+    // Then it's one Reddit suspended, whatever the second account gets of it
+    it.each([
+        ['a 404', () => res(404, 'Not Found')],
+        ['Reddit’s page in its place', () => res(200, BANNED)],
+        ['a refusal', () => res(403, 'Forbidden')],
+    ])('is suspended once others get no profile, and goes on being so, where a second account gets %s', async (_, pages) => {
+        start(true, pages)
+        profile = () => res(404, 'Not Found')
+        for (let i = 0; i < 12; i++) {
+            const made = await checkAt(i)
+            if (i > 1) {
+                expect(__getLocalStorage().error_status).toBe('profile_publicly_empty')
+                expect(await getHiddenAccount(ALICE)).toMatchObject({ suspended: true })
+                expect(made.filter(kind => kind.startsWith('viewer:'))).toEqual([])
+            }
+        }
+        expect(told()).toEqual([])
+        // And checked again as soon as others see it
+        profile = () => undefined
+        await checkAt(12)
+        expect(__getLocalStorage().error_status).toBeUndefined()
+        expect(await getHiddenAccount(ALICE)).toBeUndefined()
     })
 
     it('isn’t said to be hidden after a read that failed', async () => {
@@ -315,7 +351,7 @@ describe('an account whose owner is only asked to verify it', () => {
 
 describe('what the login check heard', () => {
     it('is of the account it names, however it’s spelled, and of no other', async () => {
-        await noteSuspension('Alice', { until: null })
+        await noteSuspension('Alice', true)
         expect(await isSuspended('alice')).toBe(true)
         expect(await isSuspended('bob')).toBe(false)
         // Another signs in, who isn't
@@ -326,12 +362,12 @@ describe('what the login check heard', () => {
     // While the person's list comes from their profile pages no login check says
     it('is kept afresh once an hour, and counts for a day after the last word of it', async () => {
         const kept = () => __getLocalStorage().account_suspension
-        await noteSuspension('alice', { until: null })
+        await noteSuspension('alice', true)
         later(59)
-        await noteSuspension('alice', { until: null })
-        expect(kept()).toEqual({ user: 'alice', until: null, t: START })
+        await noteSuspension('alice', true)
+        expect(kept()).toEqual({ user: 'alice', t: START })
         later(1)
-        await noteSuspension('alice', { until: null })
+        await noteSuspension('alice', true)
         expect(kept().t).toBe(START + 60 * MINUTE)
         later(24 * 60 - 1)
         expect(await isSuspended('alice')).toBe(true)
@@ -342,7 +378,7 @@ describe('what the login check heard', () => {
     })
 
     it('stays in this browser', async () => {
-        await noteSuspension('alice', { until: null })
+        await noteSuspension('alice', true)
         expect(JSON.stringify(__getSyncStorage())).not.toContain('suspen')
     })
 })

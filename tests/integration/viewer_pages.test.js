@@ -285,7 +285,7 @@ describe('its JSON refused', () => {
     // asked to verify are. What that account's pages say of either isn't known, so
     // the logged-out view tells, as it does whenever the second account is refused.
     it('an account Reddit suspended is found by the logged-out view, not by what the second account is refused', async () => {
-        await noteSuspension(USER, { until: null })
+        await noteSuspension(USER, true)
         await refuse(['t1_live', 't3_p1'])
         const gone = () => page('<html><h1 id="shreddit-forbidden-title">This account has been banned</h1></html>')
         for (const kind of ['page:comments', 'page:submitted', 'out:comments', 'out:submitted']) reddit[kind] = gone
@@ -300,12 +300,27 @@ describe('its JSON refused', () => {
         expect(await getHiddenAccount(USER)).toMatchObject({ suspended: true })
     })
 
-    it('a 404 to the second account is a suspension where Reddit says so, by JSON too', async () => {
-        reddit['json:comments'] = reddit['json:submitted'] = () => json(404, { message: 'Not Found', error: 404 })
+    // Reddit says it of an account it only asks to verify too, which others still see
+    it('nor by a 404, by JSON or pages: the logged-out view tells, in the same check', async () => {
+        const gone = () => json(404, { message: 'Not Found', error: 404 })
+        for (const kind of ['json:comments', 'json:submitted', 'page:comments', 'page:submitted']) reddit[kind] = gone
         reddit['json:control'] = () => listing([])
-        await noteSuspension(USER, { until: now + 60 * MIN })
+        await noteSuspension(USER, true)
+        const { error, made } = await failing(['t1_live', 't3_p1'])
+        expect(error).toBe('null')
+        expect(made).toEqual(expect.arrayContaining(['json:comments', 'out:comments']))
+        expect(await getHiddenAccount(USER)).toBeUndefined()
+
+        reddit['out:comments'] = reddit['out:submitted'] = gone
+        reddit['out:item'] = () => page('<shreddit-feed>doesn’t have any posts yet</shreddit-feed>')
+        later(REST / MIN + 1)
         expect((await failing(['t1_live', 't3_p1'])).error).toBe('profile_publicly_empty')
         expect(await getHiddenAccount(USER)).toMatchObject({ suspended: true })
+        // It goes on saying so, and nothing is asked as the second account meanwhile
+        later(REST / MIN + 1)
+        const next = await failing(['t1_live', 't3_p1'])
+        expect(next.error).toBe('profile_publicly_empty')
+        expect(next.made.filter(kind => /^(json|page):/.test(kind))).toEqual([])
     })
 
     it('both listings missing while the control profile is missing too rests its JSON; with the control there, the shadowban warning', async () => {

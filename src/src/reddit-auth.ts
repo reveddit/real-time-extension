@@ -4,7 +4,7 @@ import { setWarningBadge } from './storage'
 import { hasRedditLoginCookie } from './viewer'
 import { MECHANISM_ME_CHALLENGE } from './news'
 import { solveChallenge } from './parse_html/new'
-import { isStreakLong, recordStreak, Suspension } from './lookup-status'
+import { getHiddenAccount, isStreakLong, isSuspended, noteSuspension, recordStreak } from './lookup-status'
 import { rehydrateStoredRedditCookies } from './reddit-cookies'
 import { flagIfRateLimited, isMechanismDisabled } from './request-gates'
 import { fetchLoggedIn, withDeadline, UNCACHED_MODES, WWW_FETCH_TIMEOUT_MS } from './logged-in-fetch'
@@ -87,7 +87,9 @@ export interface LoginDetectResult {
     // True when the browser holds no login cookie, so Reddit wasn't asked:
     // its "nobody" is the browser's word, not Reddit's
     unasked?: boolean
-    suspension?: Suspension
+    // Reddit says the account is suspended, as it also does of one it only asks to
+    // verify (lookup-status.ts isSuspended)
+    suspended?: boolean
 }
 
 // Retry-with-solution when me.json serves the string-doubling challenge, same
@@ -101,8 +103,7 @@ const isMeChallengeSolveDisabled = () =>
     isMechanismDisabled(DEV_DISABLE_ME_CHALLENGE_KEY, MECHANISM_ME_CHALLENGE, false)
 
 type MeProbe =
-    // suspension: Reddit says the account is suspended
-    | { state: 'user'; user: string; suspension?: Suspension }
+    | { state: 'user'; user: string; suspended?: boolean }
     | { state: 'loggedOut' }
     // status: reddit's answer's, when there was one
     | { state: 'indeterminate'; reason: string; html?: string; status?: number }
@@ -136,11 +137,9 @@ const probeMeJson = (url: string, send: MeSend = sendWithLogin, ms = WWW_FETCH_T
         }
         try {
             const data = JSON.parse(text)
-            const { name, is_suspended, suspension_expiration_utc: ends } = data?.data || {}
+            const { name, is_suspended } = data?.data || {}
             if (!name) return { state: 'loggedOut' }
-            // No end is one for good (seen 2026-11-05, for a flag its owner could lift)
-            const suspension = is_suspended === true && { until: Number(ends) * 1000 || null }
-            return { state: 'user', user: String(name), ...(suspension && { suspension }) }
+            return { state: 'user', user: String(name), ...(is_suspended === true && { suspended: true }) }
         } catch {
             return {
                 state: 'indeterminate',
@@ -207,7 +206,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
 
     let probe = await probeMeJsonWithChallengeRetry(primaryHost, log)
     if (probe.state === 'user') {
-        return { user: probe.user, indeterminate: false, suspension: probe.suspension }
+        return { user: probe.user, indeterminate: false, suspended: probe.suspended }
     }
     let sawLoggedOut = probe.state === 'loggedOut'
     let lastReason: string | undefined = probe.state === 'indeterminate' ? probe.reason : undefined
@@ -218,7 +217,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
         const fallbackHost = primaryHost === 'www.reddit.com' ? 'old.reddit.com' : 'www.reddit.com'
         probe = await probeMeJsonWithChallengeRetry(fallbackHost, log)
         if (probe.state === 'user') {
-            return { user: probe.user, indeterminate: false, suspension: probe.suspension }
+            return { user: probe.user, indeterminate: false, suspended: probe.suspended }
         }
         sawLoggedOut = sawLoggedOut || probe.state === 'loggedOut'
         lastReason = probe.state === 'indeterminate' ? probe.reason : lastReason
@@ -231,7 +230,7 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
         if (rehydrated) {
             probe = await probeMeJsonWithChallengeRetry(primaryHost, log)
             if (probe.state === 'user') {
-                return { user: probe.user, indeterminate: false, suspension: probe.suspension }
+                return { user: probe.user, indeterminate: false, suspended: probe.suspended }
             }
             if (probe.state === 'indeterminate') {
                 log('auth', 'Failed to authenticate with stored cookies')
@@ -245,6 +244,19 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
         return { user: null, indeterminate: false }
     }
     return { user: null, indeterminate: true, reason: lastReason || 'unknown' }
+}
+
+// Whether Reddit suspended the account, for a check that finds its profile missing.
+// One that left out its login check to read a thread (unasked, collapse-check.ts)
+// asks now, before it's the first to say that others can't see the account. That's
+// no request more, as it reads no thread then.
+export const isSuspendedNow = async (username: string, unasked: boolean): Promise<boolean> => {
+    if (await isSuspended(username)) return true
+    if (!unasked || (await getHiddenAccount(username))) return false
+    const { user, suspended } = await getLoggedinUserDetailed()
+    if (user?.toLowerCase() !== username.toLowerCase()) return false
+    await noteSuspension(user, suspended)
+    return isSuspended(username)
 }
 
 // Back-compat shape for callers that only care about the username (recovery,

@@ -538,11 +538,14 @@ export const getHiddenAccount = async (
         : undefined
 }
 
+// Whether the last check of the logged-out view that could say found it suspended,
+// and none has failed since
+export const isFoundSuspended = async (username: string): Promise<boolean> =>
+    !!(await getHiddenAccount(username))?.suspended && !(await readLocal(WWW_DETECT_FAILURES_KEY, 0))
+
 // Reddit says the account is suspended, in the answer that names who's signed in
-// (reddit-auth.ts): until when (ms), or null for good
-export interface Suspension {
-    until: number | null
-}
+// (reddit-auth.ts). Its end, where Reddit gives one, isn't gone by: this computer's
+// clock could be wrong, and the next such answer says when it's over.
 const SUSPENSION_KEY = 'account_suspension'
 // How long it counts once no login check says so any more, as while the person's
 // list comes from their profile pages, and how often it's kept afresh meanwhile
@@ -551,19 +554,17 @@ const SUSPENSION_REFRESH_MS = 3600 * 1000
 
 // What the login check just heard. One account's is kept, as only the one signed
 // in is checked.
-export const noteSuspension = async (user: string, suspension?: Suspension) => {
+export const noteSuspension = async (user: string, suspended = false) => {
     try {
         const name = user.toLowerCase()
         const before = await readLocal<any>(SUSPENSION_KEY, null)
-        const until = suspension?.until
-        const isSame = until === undefined ? !before : before?.user === name && before.until === until
-        if (isSame && (!before || isFresh(Number(before.t), SUSPENSION_REFRESH_MS, Date.now()))) return
-        if (!isSame) {
-            const says = suspension ? 'suspended' : 'no longer suspended'
-            dlog('auth', `[reveddit] Reddit says the account is ${says}`)
+        const wasSuspended = before?.user === name
+        if (suspended && wasSuspended && isFresh(Number(before.t), SUSPENSION_REFRESH_MS, Date.now())) return
+        if (suspended !== wasSuspended) {
+            dlog('auth', `[reveddit] Reddit says the account is ${suspended ? 'suspended' : 'no longer suspended'}`)
         }
-        if (suspension) await browser.storage.local.set({ [SUSPENSION_KEY]: { user: name, until, t: Date.now() } })
-        else await browser.storage.local.remove(SUSPENSION_KEY)
+        if (suspended) await browser.storage.local.set({ [SUSPENSION_KEY]: { user: name, t: Date.now() } })
+        else if (before) await browser.storage.local.remove(SUSPENSION_KEY)
     } catch {
         /* ignored */
     }
@@ -573,12 +574,16 @@ export const noteSuspension = async (user: string, suspension?: Suspension) => {
 // else: Reddit says the same, with no end, of an account whose owner is only asked to
 // verify it. Others still see that one signed out, though its listings are a 403 to
 // another account (the canary's runs of 2026-11-13 and 2026-12-05). So an account
-// others can't read just now is no suspended one, and its checks go on.
+// others can't read just now is no suspended one, and its checks go on. The login
+// check that hears it's over takes the word away. Until one does, an account already
+// found suspended stays so, however long none has asked.
 export const isSuspended = async (username: string): Promise<boolean> => {
     const stored = await readLocal<any>(SUSPENSION_KEY, null)
     if (stored?.user !== username.toLowerCase()) return false
-    const isCurrent = isFresh(Number(stored.t), SUSPENSION_MAX_AGE_MS, Date.now())
-    return isCurrent && (stored.until === null || stored.until > Date.now())
+    return (
+        isFresh(Number(stored.t), SUSPENSION_MAX_AGE_MS, Date.now()) ||
+        !!(await readUnavailableProfile(username))?.suspended
+    )
 }
 
 // The shadowban signature, as one warning instead of N removal alerts. Thrown

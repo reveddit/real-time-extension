@@ -6,7 +6,7 @@ import { clearRateLimitBackoff, getMsSinceLastRateLimitHit } from './storage'
 import { RateCount, rateCountSince } from './rate-headers'
 import { OLDER_PAGES_MS, olderPagesDue, ownPagePace } from './read-pace'
 import { isRemovedItem, RedditItem } from './common'
-import { fetchHtmlAsViewer, getViewer, isSignedInViewer } from './viewer'
+import { fetchHtmlAsViewer, getViewer, isSignedInViewer, ViewerAccount } from './viewer'
 import { isBlockPageByWords } from './logged-in-fetch'
 import {
     PROFILE_CONTROL_USER,
@@ -14,7 +14,7 @@ import {
     recordWwwDetectOutcome,
     recordUnreadableTabOutcome,
     reportPublicProfileShadowban,
-    isSuspended,
+    isFoundSuspended,
     publiclyInvisibleReason,
     notePublicProfileAvailable,
     recordPaginationOutcome,
@@ -46,8 +46,9 @@ import {
     verifyFeedAbsentItems,
 } from './page-verify'
 import { lookupOtherItemsByID_authed } from './followed-lookup'
-import { lookupItemsByID_fromViewer, viewerRestUntil, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
+import { LEFT_TO_LOGGED_OUT, lookupItemsByID_fromViewer, viewerRestUntil, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
 import { noteListed } from './own-pages'
+import { isSuspendedNow } from './reddit-auth'
 
 const PROFILE_CONTROL_KEY = 'public_profile_control'
 
@@ -183,6 +184,7 @@ export const lookupItemsByID_fromPublicProfile = async (
     username: string,
     authItemsMeta: AuthItemsMeta = {},
     restBegan = 0,
+    unasked = false,
 ) => {
     const start = Date.now()
     const fetcher = await getWwwHtmlFetcher()
@@ -207,7 +209,12 @@ export const lookupItemsByID_fromPublicProfile = async (
         if (ids.length && profile.missing) {
             if (await controlProfileLoads(fetchHtml)) {
                 await recordWwwDetectOutcome(true)
-                return reportPublicProfileShadowban(username, 'missing (404)', true, await isSuspended(username))
+                return reportPublicProfileShadowban(
+                    username,
+                    'missing (404)',
+                    true,
+                    await isSuspendedNow(username, unasked),
+                )
             }
             dlog('feed', `[reveddit] public profile for ${username} is a 404, but so is the control; not a shadowban`)
         }
@@ -518,7 +525,13 @@ export const lookupItemsByID_fromPublicProfile = async (
 // (viewer-lookup.ts restViewer).
 // Followed items have no profile to compare, so api/info says
 // (followed-lookup.ts).
-export const lookupItemsByID = (ids: string | string[], username = '', authItemsMeta: AuthItemsMeta = {}) => {
+// unasked: this check left out its login check (reddit-auth.ts isSuspendedNow)
+export const lookupItemsByID = (
+    ids: string | string[],
+    username = '',
+    authItemsMeta: AuthItemsMeta = {},
+    unasked = false,
+) => {
     const idsArray = (Array.isArray(ids) ? ids : String(ids).split(',')).filter(x => x)
     if (!idsArray.length) {
         if (username) {
@@ -568,33 +581,43 @@ export const lookupItemsByID = (ids: string | string[], username = '', authItems
         // second account failed, so its warning comes up as it did, and stays
         // in place of the logged-out view's own (keepViewerWarning).
         const restUntil = viewer ? await viewerRestUntil(viewer) : 0
+        // While the logged-out view finds the account suspended it goes on saying so,
+        // with nothing asked, counted or warned of the second account
+        if (viewer && (await isFoundSuspended(username))) viewer = null
         const resting = restUntil > Date.now() ? viewer : null
         // Each view's cached 'live' from before the latest rest began may be
         // from before a removal the other view recorded since
         // (isLiveFromBeforeRemoval). With no rest, it's 0, and nothing changes.
         const restBegan = restUntil && restUntil - VIEWER_BLOCK_REST_MS
-        if (resting) {
-            await recordViewerOutcome(
-                false,
-                `resting until ${new Date(restUntil).toISOString()}; the logged-out view checks meanwhile`,
-            )
-            viewer = null
-        }
         const user = username.toLowerCase()
-        viewerCheckedLast.set(user, !!viewer)
-        if (resting) viewerRestingFor.add(user)
-        else viewerRestingFor.delete(user)
-        return viewer
-            ? lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, viewer, restBegan).then(result => {
-                  clearRateLimitBackoff()
-                  return result
-              })
-            : lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta, restBegan)
-                  .then(result => {
-                      clearRateLimitBackoff()
-                      return result
-                  })
-                  .finally(() => resting && keepViewerWarning(resting))
+        const checkLoggedOut = async (instead: ViewerAccount | null, why: string, began: number) => {
+            if (instead) await recordViewerOutcome(false, `${why}; the logged-out view checks meanwhile`)
+            viewerCheckedLast.set(user, false)
+            if (instead) viewerRestingFor.add(user)
+            else viewerRestingFor.delete(user)
+            return lookupItemsByID_fromPublicProfile(idsArray, username, authItemsMeta, began, unasked)
+                .then(result => {
+                    clearRateLimitBackoff()
+                    return result
+                })
+                .finally(() => instead && keepViewerWarning(instead))
+        }
+        if (!viewer || resting) {
+            return checkLoggedOut(resting, `resting until ${new Date(restUntil).toISOString()}`, restBegan)
+        }
+        const asked = viewer
+        viewerCheckedLast.set(user, true)
+        viewerRestingFor.delete(user)
+        return lookupItemsByID_fromViewer(idsArray, username, authItemsMeta, asked, restBegan, unasked).then(
+            result => {
+                clearRateLimitBackoff()
+                return result
+            },
+            error => {
+                if (error !== LEFT_TO_LOGGED_OUT) throw error
+                return checkLoggedOut(asked, error.message, Date.now())
+            },
+        )
     })
 }
 
