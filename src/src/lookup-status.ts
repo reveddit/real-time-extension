@@ -723,7 +723,10 @@ export const recordOwnTabOutcome = async (tab: 'comments' | 'submitted', ok: boo
                 (n === 1 || n === STREAK_WARN_AT) &&
                 dlog('feed', `[reveddit] own pages: the ${tab} tab failed (${why}); failed reads of it in a row: ${n}`)
             ),
-        () => setWarningBadge(warning),
+        // Not over one that's up: the check's end puts up the one that comes first
+        async () => {
+            if (!(await readLocal('error_status', ''))) setWarningBadge(warning)
+        },
     )
     if (before) dlog('feed', `[reveddit] own pages: the ${tab} tab read again after ${before} failed reads in a row`)
 }

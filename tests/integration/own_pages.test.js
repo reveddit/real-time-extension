@@ -2513,6 +2513,23 @@ describe("review 3's findings on the person's own pages", () => {
             expect(changes()).toEqual([])
         })
 
+        it.each([
+            ['their records kept', true],
+            ['after a fresh install', false],
+        ])('the posts tab failing too, %s: gives way to that warning at no moment', async (_, records) => {
+            setUp({ records })
+            reddit.ownPosts = () => res(404, '')
+            const write = vi.spyOn(browserMock.storage.local, 'set')
+            expect(await warnedAt()).toEqual(every())
+            expect(local().own_posts_tab_failures).toBeGreaterThanOrEqual(5)
+            const said = write.mock.calls.map(([items]) => items.error_status).filter(Boolean)
+            expect([...new Set(said)]).toEqual([warning])
+            // Its own warning comes once others see the profile again
+            reddit.publicComments = COMMENTS.map(id => thingIdEl(id)).join('')
+            await checkAt(T0 + 14 * MIN)
+            expect(local().error_status).toBe('own_posts_tab_failing')
+        })
+
         it('a check of a list with no items left still clears it, as before', async () => {
             setUp({ records: false })
             await checkAt(T0)
