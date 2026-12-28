@@ -47,6 +47,7 @@ import { VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
 import {
   haveChecksStopped,
   hiddenAccountOf,
+  OWN_TAB_WARNINGS,
   PUBLIC_PROFILE_UNAVAILABLE_KEY,
   WWW_TAB_FAILURES_KEY,
 } from './lookup-status'
@@ -815,7 +816,12 @@ function Popup() {
       {/* Quiet lines, not warnings: how the checks go on while Reddit refuses
           its usual answers, after any warning, unless it says they've stopped */}
       {!checksStopped && onPages && syncStorage && (
-        <OwnPagesNotice options={syncStorage.options || {}} everyCheck={everyCheck} onEveryCheck={handleEveryCheck} />
+        <OwnPagesNotice
+          options={syncStorage.options || {}}
+          everyCheck={everyCheck}
+          onEveryCheck={handleEveryCheck}
+          tabFailing={OWN_TAB_WARNINGS.has(errorStatus || '')}
+        />
       )}
       {!checksStopped && viewerName && showsOlderLine(viewerPages, viewerToken, currentUser) && (
         <OlderPagesNotice olderToo={olderToo} onOlderToo={handleOlderToo} />

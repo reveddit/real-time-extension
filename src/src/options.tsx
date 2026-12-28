@@ -29,7 +29,7 @@ import {
 } from './own-pages-pace'
 import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMode } from './own-pages'
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
-import { haveChecksStopped, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
+import { haveChecksStopped, OWN_TAB_WARNINGS, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
 import {
   isViewerSignedOut,
   isViewerWarning,
@@ -497,6 +497,8 @@ function OptionsPage() {
   // The second account's says why it isn't read through, in its section's
   // words, and that section says its reads go on only where the chip does.
   const stopped = signingIn || haveChecksStopped(warning, itemsCheck)
+  // Nor does that choice say new ones are picked up while one of the two tabs keeps failing
+  const noPace = stopped || OWN_TAB_WARNINGS.has(warning)
   const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
   const viewerNotRead = !viewerToken
     ? 'Not connected'
@@ -731,9 +733,9 @@ function OptionsPage() {
                 <Row
                   id="every-check"
                   label="Pick up new posts and comments within a check or two"
-                  hint={paceMatters ? (stopped ? pace.cost : `${pace.now} ${pace.cost}`) : undefined}
+                  hint={paceMatters ? (noPace ? pace.cost : `${pace.now} ${pace.cost}`) : undefined}
                   dim={!paceMatters}
-                  why={stopped ? 'Your checks are 5 minutes or more apart, so this makes no difference.' : pace.now}
+                  why={noPace ? 'Your checks are 5 minutes or more apart, so this makes no difference.' : pace.now}
                   paused={everyCheck && pauses.ownPages}
                 >
                   <Switch

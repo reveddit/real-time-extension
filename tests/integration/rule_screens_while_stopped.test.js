@@ -89,6 +89,7 @@ const openPopup = async local => {
             .filter(div => div.textContent.startsWith('⚠'))
             .at(-1)?.textContent ?? document.body.textContent.match(HIDDEN)?.[0]
     const lines = () => [PAGES_LINE, OLDER_LINE].filter(line => document.body.textContent.includes(line))
+    const picksUp = () => document.body.textContent.includes('New ones are picked up')
     // Its buttons are up before what it read from storage is: the warning, or,
     // with none stored, the lines
     await vi.waitFor(() => {
@@ -96,7 +97,7 @@ const openPopup = async local => {
         expect(local.error_status || local.viewer_connect ? warning() : lines()[0]).toBeTruthy()
     })
     await settled()
-    return { ...page, warning, lines }
+    return { ...page, warning, lines, picksUp }
 }
 
 // Options: each chip's words and its look, the words of the choice about new
@@ -131,6 +132,8 @@ const ON_PAGES = [/^Checked through your profile page since /, /^Reading your pr
 const THROUGH_IT = 'Your posts and comments are checked through it.'
 // What says, of the pace, that the checks go on
 const GOES_ON = /noticed at every check|are picked up/
+// A warning's own words that new ones of a kind aren't, under which no screen says new ones are
+const NEW_ONES_MISSED = /so new (comments|posts) aren't being picked up/
 
 // What the second account's chip says while it isn't read through, whether or not
 // the checks have stopped, and only while they have
@@ -163,9 +166,11 @@ describe('a warning, and what the screens say of the checks under it', () => {
         // What the table says of it is what its words say
         expect(SAYS_STOPPED.test(popup.warning())).toBe(WARNINGS[status] === 'stopped')
         expect(popup.lines()).toEqual(stopped ? [] : [PAGES_LINE, OLDER_LINE])
+        const picksUp = !stopped && !NEW_ONES_MISSED.test(popup.warning())
+        expect(popup.picksUp()).toBe(picksUp)
         const { chips, choice, section } = await openOptions(local)
         expect(chips()).toEqual(expectedChips(status, stopped))
-        expect(GOES_ON.test(choice())).toBe(!stopped)
+        expect(GOES_ON.test(choice())).toBe(picksUp)
         // Its section says it's read through only where its chip does
         expect(section().includes(THROUGH_IT)).toBe(!stopped && !SECOND_NOT_READ[status])
     })
@@ -179,13 +184,14 @@ describe('a warning, and what the screens say of the checks under it', () => {
         'checks %s: the choice about new ones says what it does, not that they are picked up',
         async (_, interval, on, says) => {
             const sync = { ...SYNC, options: { interval } }
-            for (const [status, stopped] of [
-                ['needs_user', true],
-                ['', false],
+            for (const [status, picksUp] of [
+                ['needs_user', false],
+                ['own_posts_tab_failing', false],
+                ['', true],
             ]) {
                 const { choice } = await openOptions({ ...stored(status, READ_THEM), own_pages_every_check: on }, sync)
                 expect(choice()).toContain(says)
-                expect(GOES_ON.test(choice())).toBe(!stopped)
+                expect(GOES_ON.test(choice())).toBe(picksUp)
             }
         },
     )

@@ -293,17 +293,21 @@ const PagesInfo = styled.div`
 `
 
 // everyCheck: the person's choice of a refresh at every check, kept in this
-// browser (own-pages-pace.ts EVERY_CHECK_KEY)
+// browser (own-pages-pace.ts EVERY_CHECK_KEY). tabFailing: the warning above
+// says new ones of a kind aren't picked up, so the line doesn't say how often.
 export function OwnPagesNotice({
   options,
   everyCheck,
   onEveryCheck,
+  tabFailing = false,
 }: {
   options: Record<string, unknown>
   everyCheck: boolean
   onEveryCheck: (on: boolean) => void
+  tabFailing?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  if (tabFailing) return <PagesLine>{OWN_PAGES_LINE}</PagesLine>
   const { now, cost } = ownPagesPaceText(options, everyCheck)
   return (
     <PagesLine>

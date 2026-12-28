@@ -1401,6 +1401,25 @@ describe('the line while your posts and comments are checked through your profil
         await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.'))
     })
 
+    // One of the two tabs keeps failing: the warning above says its new ones aren't picked up
+    it.each(['own_comments_tab_failing', 'own_posts_tab_failing'])(
+        'says nothing of how often new ones are picked up under %s, and follows it while open',
+        async status => {
+            const { document, storageChanged } = await open({}, { ...ON_PAGES, error_status: status })
+            await vi.waitFor(async () => expect((await warningIn(document)).text).toContain("aren't being picked up"))
+            expect(line(document).textContent).toBe(LINE)
+            storageChanged({ error_status: { oldValue: status } }, 'local')
+            await vi.waitFor(() =>
+                expect(line(document).textContent).toBe(`${LINE} New ones are picked up about every 5 minutes. ⓘ`),
+            )
+            storageChanged({ error_status: { newValue: status } }, 'local')
+            await vi.waitFor(() => expect(line(document).textContent).toBe(LINE))
+            // Another warning leaves it
+            storageChanged({ error_status: { newValue: 'absent_verify_unavailable' } }, 'local')
+            await vi.waitFor(() => expect(line(document).textContent).toContain('New ones are picked up about every 5 minutes.'))
+        },
+    )
+
     it('shows no line while the list comes as before, and follows a switch while open', async () => {
         const { document, storageChanged } = await openPopup({
             sync: { options: { interval: 1 } },
