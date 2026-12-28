@@ -22,7 +22,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { page, res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, oldPage, tearDown, USER } from '../mocks/backup-checks.js'
-import { postOf, quickReads, setUpTabs, theirs } from '../mocks/backup-tabs.js'
+import { OTHER, postOf, quickReads, setUpTabs, signInAs, theirs } from '../mocks/backup-tabs.js'
 import { oldThread, postElement } from '../reddit-markup.js'
 import { REMOVED } from '../../src/src/common'
 
@@ -241,6 +241,34 @@ describe('while each older batch is answered with Reddit’s login page', () => 
             expect(Object.keys(told).sort()).toEqual([first, again, OLD_POST].sort())
             // And it's still asked for, in its turn
             expect(batches).toBeGreaterThan(5)
+        },
+        120000,
+    )
+})
+
+// Older posts are read one an hour, each in its turn, which goes on from where
+// it was as the person comes back from another account. The max review of
+// 0.0.6.4 found it started again, so someone who changes accounts every other
+// hour got the same two read each time, and no removal of the others was told.
+describe('while the person changes accounts every 2 hours', () => {
+    it.each([
+        ['default settings', 1],
+        ['checks 15 minutes apart', 15],
+        ['checks an hour apart', 60],
+    ])(
+        '%s: each older post gets its turn',
+        async (_, interval) => {
+            const posts = Array.from({ length: 5 }, (_item, i) => `t3_c${105 - i}`)
+            await setUpTabs({
+                interval,
+                // Still listed to others, so only their own pages tell
+                posts: T0 => posts.map((name, i) => postOf(name, T0 - (3 + i) * DAY, { own: 'removed' })),
+            })
+            for (let minutes = 0; minutes < 24 * 60; minutes += interval) {
+                signInAs(Math.floor(minutes / 120) % 2 ? OTHER : USER)
+                await checkAt(minutes)
+            }
+            expect(changes().sort()).toEqual(posts.map(name => [name, REMOVED]).sort())
         },
         120000,
     )

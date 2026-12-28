@@ -33,7 +33,15 @@ import {
     ownListKey,
     readOwnPages,
 } from '../../src/src/own-pages'
-import { oldPost, oldProfilePage, oldThread, profileComment, profileFeed, profilePost } from '../reddit-markup.js'
+import {
+    oldPost,
+    oldProfilePage,
+    oldThread,
+    profileBatch,
+    profileComment,
+    profileFeed,
+    profilePost,
+} from '../reddit-markup.js'
 
 const USER = 'alice'
 const ID = 't2_alice1'
@@ -336,6 +344,23 @@ describe('the switch to the pages', () => {
         expect(await logLines('the checks go on as u/bob')).toEqual([
             `[reveddit] own pages: read as u/bob, not u/${USER}; the checks go on as u/bob`,
         ])
+    })
+
+    it('starts afresh for the account it reads, and leaves what was kept of another', async () => {
+        refuseJson()
+        readyToTest(T0)
+        const place = { url: 'https://www.reddit.com/svc/x', reader: 't2_bob1', below: 5, oldest: 1 }
+        const mine = { ...place, reader: ID, instead: true }
+        local()[OWN_PAGES_KEY] = {
+            user: 'bob',
+            comments: { at: T0 - MIN, more: place },
+            submitted: { at: T0 - MIN },
+            others: [{ user: USER, comments: { at: 0, more: mine }, submitted: { at: 0 }, postAt: 0, postLast: '' }],
+        }
+        expect(await checkAt(T0)).toContain('own:comments')
+        expect(state()).toMatchObject({ user: USER, comments: { at: around(T0) }, others: [{ user: 'bob' }] })
+        expect(state().comments).not.toHaveProperty('more')
+        expect(state().others[0].comments.more).toEqual({ ...place, instead: true })
     })
 
     it('needs the login cookie: without it, the JSON check says so, as before', async () => {
@@ -1344,6 +1369,25 @@ describe('who reads the pages', () => {
         await checkAt(T0 + MIN)
         const asked = globalThis.fetch.mock.calls.map(([url]) => new URL(url).pathname)
         expect(asked.slice(0, 2)).toEqual(['/user/bob/comments/', '/user/bob/submitted/'])
+    })
+
+    // A batch doesn't name its reader, as a first page does
+    it('a batch in place of a first page read as another account: the next check asks the first page who it is', async () => {
+        const reader = { reader: 't2_bob1', name: 'bob' }
+        const url = `https://www.reddit.com/svc/shreddit/profiles/profile_comments-more-posts/new/?after=${b64('t1_b')}`
+        const place = { url, reader: ID, below: parseInt('b', 36), oldest: T0 / 1000, instead: true }
+        local()[OWN_PAGES_KEY] = {
+            user: USER,
+            comments: { at: T0 - 5 * MIN, more: place },
+            submitted: { at: T0 },
+            seen: {},
+        }
+        reddit.ownBatch = () => page(profileBatch([ownComment('t1_a', { reader: reader.reader })]))
+        reddit.ownComments = () => page(ownPage([ownComment('t1_a', { reader: reader.reader })], reader))
+        expect(ownOf(await checkAt(T0))).toEqual(['own:batch'])
+        expect(state().comments.more).toEqual(place)
+        expect(ownOf(await checkAt(T0 + MIN))).toEqual(['own:comments'])
+        expect(local().last_logged_in_user).toBe('bob')
     })
 
     // The first Reddit page after a switch of accounts says who it is

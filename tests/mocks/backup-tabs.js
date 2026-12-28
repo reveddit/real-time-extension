@@ -6,6 +6,7 @@
 // for any source import.
 
 import { vi } from 'vitest'
+import { __getLocalStorage } from './webextension-polyfill.js'
 import { json, page, res } from './responses.js'
 import { commentEl, commentsPage, emptyStatePage, loadMoreEl, thingIdEl } from './public-profile.js'
 import {
@@ -59,6 +60,11 @@ export const listOf = ({ comments, posts }, T0) => ({
 })
 
 const VIEWER = { reader: 't2_bob1', name: 'bob' }
+// Another account of theirs, whose profile is empty, as any but USER's is, and
+// the change to one, or back, as a Reddit page they open tells of it
+// (background.ts notePageLogin)
+export const OTHER = 'carol'
+export const signInAs = user => (__getLocalStorage().last_logged_in_user = user)
 // How many cards a batch has, and a tab's first page unless a test says it's
 // Reddit's own size (SMALL)
 const PAGE = 25
@@ -207,8 +213,16 @@ const viewerJson = url => {
     return json(200, items ? answers[0] : answers)
 }
 
+const otherTab = (who, name, kind) => {
+    if (who === 'public') return res(200, emptyStatePage(kind))
+    const reader = who === 'viewer' ? VIEWER : { reader: `t2_${name}1`, name }
+    return page(tabPage([], { ...reader, route: `profile_${kind}` }))
+}
+
 const answer = (kind, url) => {
     const [who, what] = kind.split(':')
+    const [, name, path] = /\/user\/(?!reddit\/)(\w+)\/(comments|submitted)\//.exec(url) || []
+    if (name && name !== USER) return otherTab(who, name, path === 'comments' ? path : 'posts')
     if (kind === 'viewer:json') return theirs.viewerJson ? viewerJson(url) : undefined
     if (kind === 'login') return theirs.json ? json(200, { data: { name: USER } }) : undefined
     if (kind === 'json') return theirs.json ? listing() : undefined
