@@ -139,6 +139,28 @@ test.describe('Popup page', () => {
         expect((await opened(page)).hash).toBe('#second-account')
     })
 
+    test("leaves space between a warning's last button and what's below it", async ({ worker, openPage }) => {
+        const lastButtons = {
+            public_view_unavailable: 'Connect a second account',
+            login_required: 'Connect a second account',
+            needs_user: 'Check again',
+        }
+        await installWarned(worker)
+        for (const [error_status, name] of Object.entries(lastButtons)) {
+            await worker.evaluate(values => chrome.storage.local.set(values), {
+                error_status,
+                last_logged_in_user: 'someone',
+            })
+            const page = await openPage('popup.html')
+            const space = await page.getByRole('button', { name }).evaluate(button => {
+                const below = button.parentElement.nextElementSibling
+                return below.getBoundingClientRect().top - button.getBoundingClientRect().bottom
+            })
+            expect(space, error_status).toBeGreaterThanOrEqual(8)
+            await page.close()
+        }
+    })
+
     test('signed in as the second account itself: asks for a different one', async ({ worker, openPage }) => {
         await setWarning(worker, {
             error_status: 'login_required',

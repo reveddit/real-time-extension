@@ -590,6 +590,10 @@ const WarningNote = styled.div`
   line-height: 1.45;
   color: var(--text-secondary);
 `
+// A warning with its buttons, as far from what's below as the cards are from each other
+const Notice = styled.div`
+  margin-bottom: ${tokens.space.md};
+`
 
 // Every warning the popup can show, for a test of their words
 export const WARNING_STATUSES = Object.keys(WARNINGS)
@@ -628,9 +632,9 @@ export function ErrorNotice({
 }) {
   if (reconnectSuccess)
     return (
-      <div>
+      <Notice>
         <MessageBanner variant="success">✓ Connected!</MessageBanner>
-      </div>
+      </Notice>
     )
   // Nor is the rest checked then, which its own warning says only after five failed checks in a row
   const errorStatus = checksStopped && WARNINGS[stored]?.restChecked ? 'checks_failing' : stored
@@ -645,7 +649,7 @@ export function ErrorNotice({
       : WARNINGS[errorStatus]
   if (!warning) {
     return (
-      <div>
+      <Notice>
         <MessageBanner variant="warning">
           {reconnectSuccess === false
             ? "⚠ Reddit still isn't showing you as logged in."
@@ -659,7 +663,7 @@ export function ErrorNotice({
         <SecondaryActionBtn onClick={onReconnect} disabled={reconnecting}>
           {reconnecting ? 'Checking...' : 'Check again'}
         </SecondaryActionBtn>
-      </div>
+      </Notice>
     )
   }
   // Checks without a tab don't count, so opening one always gets its checks
@@ -670,7 +674,7 @@ export function ErrorNotice({
   const button = offered(chosen.button)
   const fallback = offered(chosen.fallback)
   return (
-    <div>
+    <Notice>
       <MessageBanner variant="warning">
         {chosen.title && <WarningTitle>{chosen.title}</WarningTitle>}
         {typeof chosen.text === 'function' ? chosen.text(wwwTabOpen) : chosen.text}
@@ -678,7 +682,7 @@ export function ErrorNotice({
       {button && <ActionBtn onClick={button[1]}>{button[0]}</ActionBtn>}
       {fallback && <SecondaryActionBtn onClick={fallback[1]}>{fallback[0]}</SecondaryActionBtn>}
       {chosen.note && <WarningNote>{chosen.note(hiddenSince)}</WarningNote>}
-    </div>
+    </Notice>
   )
 }
 
@@ -687,7 +691,7 @@ export function ErrorNotice({
 // has the button that ends the sign-in.
 export function SigningInNotice({ unsure = false }: { unsure?: boolean }) {
   return (
-    <div>
+    <Notice>
       <MessageBanner variant="warning">
         ⚠ Your posts and comments aren&apos;t being checked right now.{' '}
         {unsure
@@ -695,6 +699,6 @@ export function SigningInNotice({ unsure = false }: { unsure?: boolean }) {
           : "Waiting for you to sign in on Reddit's page."}
       </MessageBanner>
       <ActionBtn onClick={openSecondAccount}>Second account settings</ActionBtn>
-    </div>
+    </Notice>
   )
 }
