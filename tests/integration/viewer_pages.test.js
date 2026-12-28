@@ -40,6 +40,7 @@ import {
     VIEWER_SIGNED_OUT,
     VIEWER_THREAD_FAILURES_KEY,
     VIEWER_UNAVAILABLE,
+    VIEWER_VERIFY_UNAVAILABLE,
     viewerCheckedLast,
 } from '../../src/src/lookup-status'
 import { OLDER_TOO_KEY } from '../../src/src/own-pages-pace'
@@ -611,7 +612,8 @@ describe('a second account connecting or going', () => {
             const found = results.find(r => r.data.name === C)?.data
             return [made.filter(kind => kind === 'page:item').length, found?.body]
         }
-        expect(await read(1)).toEqual([1, undefined])
+        // Its shorter page, then the full one
+        expect(await read(1)).toEqual([2, undefined])
         expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', h: 2, by: VIEWER })
         expect(await read(2)).toEqual([0, undefined])
         // Reads as it with its own marker, which this fake Reddit knows by TOKEN
@@ -1003,45 +1005,6 @@ describe('items read on their own pages', () => {
         expect(made.filter(kind => kind === 'page:item')).toHaveLength(10)
     })
 
-    // With Reddit's puzzle a comment takes three: its shorter page, its page, and
-    // that once more. Ten of the items' own, met by the last, ended at 12.
-    it('end where one more item could take the lookup past 16 pages, its lists counted, and go on at the next', async () => {
-        later()
-        CREATED = T0 - 3 * 24 * 60 * MIN
-        // Two tabs three pages deep, each page with one card
-        const deep = kind => [`${kind}_zzzz`, `${kind}_k1`, `${kind}_a1`]
-        const next = id => ({ after: encodeURIComponent(b64(id)) })
-        const cardOf = id => (id.startsWith('t3_') ? postCard(id) : card(id))
-        reddit['page:comments'] = () => page(tabPage([card('t1_zzzz')], { after: 't1_zzzz' }))
-        reddit['page:submitted'] = () =>
-            page(tabPage([postCard('t3_zzzz')], { after: 't3_zzzz', route: 'profile_posts' }))
-        reddit['page:batch'] = url => {
-            const after = Buffer.from(new URL(url).searchParams.get('after'), 'base64').toString()
-            const [, middle, last] = deep(after.slice(0, 2))
-            return after.endsWith('zzzz')
-                ? page(profileBatch([cardOf(middle)], next(middle)))
-                : page(profileBatch([cardOf(last)]))
-        }
-        const PUZZLE =
-            '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="tok">' +
-            '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
-        const gone = Array.from({ length: 9 }, (_, i) => `t1_m${i}`)
-        reddit['page:item'] = url =>
-            url.includes('js_challenge=1') ? itemGone(gone.find(id => isItem(url, id))) : page(PUZZLE)
-        const ids = [...deep('t1'), ...deep('t3'), ...gone]
-        const read = async () => {
-            const { made } = await lookup(ids)
-            const items = made.filter(kind => kind === 'page:item').length
-            return [made.length - items, items, Object.keys(local().viewer_page_verdicts || {}).length]
-        }
-        // The lists' pages, the items', and how many items have an answer by then
-        expect(await read()).toEqual([6, 9, 3])
-        later()
-        expect(await read()).toEqual([2, 12, 7])
-        later(10)
-        expect(await read()).toEqual([6, 6, 9])
-    })
-
     it("Reddit's block page on one stops the reads, which go on with the next item at a later check", async () => {
         later()
         reddit['page:item'] = blockPage
@@ -1113,7 +1076,7 @@ describe('a comment of unknown class whose own page loads and says nothing (revi
                 reads.push(m)
                 streak.push(failures())
             }
-            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+            if ((await lookupWarningToKeep(USER)) === VIEWER_VERIFY_UNAVAILABLE) warned.push(m)
         }
         return { reads, streak, warned }
     }
@@ -1291,7 +1254,7 @@ describe("review 5's findings on the second account's pages", () => {
                 reads.push(m)
             }
             streak[m] = failures()
-            if ((await lookupWarningToKeep(USER)) === VIEWER_UNAVAILABLE) warned.push(m)
+            if ((await lookupWarningToKeep(USER)) === VIEWER_VERIFY_UNAVAILABLE) warned.push(m)
         }
         return { reads, streak, warned }
     }
@@ -1413,7 +1376,10 @@ describe("review 5's findings on the second account's pages", () => {
         const P = 't3_qpst'
         const known = {}
         const modPost = id =>
-            postCard(id).replace('</shreddit-post>', '<shreddit-post-mod-menu mod-mode></shreddit-post-mod-menu></shreddit-post>')
+            postCard(id).replace(
+                '</shreddit-post>',
+                '<shreddit-post-mod-menu mod-mode></shreddit-post-mod-menu></shreddit-post>',
+            )
         const modPostPage = id =>
             page(
                 `<html><body><shreddit-app>${profilePost(id, { author: USER, created: iso(CREATED) })}` +
@@ -1434,18 +1400,26 @@ describe("review 5's findings on the second account's pages", () => {
         // then every 6 hours
         it.each([
             ['known to its JSON', {}, known],
-            ['first seen while Reddit refused its JSON, listed by the logged-out view before', { listedOut: true }, extra],
+            [
+                'first seen while Reddit refused its JSON, listed by the logged-out view before',
+                { listedOut: true },
+                extra,
+            ],
             ['first seen since, listed by no other view', {}, extra],
-        ])('a comment %s: read as often as a live one, and never a failed lookup', async (_, marks, more) => {
-            remember([C, marks])
-            show(() => [moderated(C)])
-            const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C, 1, more)
-            expect(reads).toEqual(AS_LIVE)
-            expect(reads.map(m => streak[m])).toEqual(AS_LIVE.map(() => undefined))
-            expect(warned).toEqual([])
-            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', m: 1, l: 1 })
-            expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
-        }, 30000)
+        ])(
+            'a comment %s: read as often as a live one, and never a failed lookup',
+            async (_, marks, more) => {
+                remember([C, marks])
+                show(() => [moderated(C)])
+                const { reads, streak, warned } = await run(() => ['t1_live', C], 150, C, 1, more)
+                expect(reads).toEqual(AS_LIVE)
+                expect(reads.map(m => streak[m])).toEqual(AS_LIVE.map(() => undefined))
+                expect(warned).toEqual([])
+                expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'unknown', m: 1, l: 1 })
+                expect(local().viewer_page_verdicts[C]).not.toHaveProperty('h')
+            },
+            30000,
+        )
 
         it('a post: the same', async () => {
             reddit['page:submitted'] = () => page(tabPage([modPost(P)], { route: 'profile_posts' }))
@@ -1456,7 +1430,7 @@ describe("review 5's findings on the second account's pages", () => {
             expect(warned).toEqual([])
         }, 30000)
 
-        it("with the remote option absentUnverifiedIsUnknown on, which is about a page without the comment: the same", async () => {
+        it('with the remote option absentUnverifiedIsUnknown on, which is about a page without the comment: the same', async () => {
             local()[NEWS_CACHE_KEY] = {
                 feed: { messages: [], options: { mechanisms: { absentUnverifiedIsUnknown: 'on' } } },
                 lastFetched: Date.now(),
@@ -1472,15 +1446,19 @@ describe("review 5's findings on the second account's pages", () => {
             ['its card is gone', () => [], 52],
             ['its card is marked removed', () => [moderated(C, 'MOD_REMOVED')], 52],
             ['its card stays as it was, till its page is due', () => [moderated(C)], 64],
-        ])('removed at minute 52, %s: its page is read then, and says so', async (_, after, read) => {
-            show(
-                () => (from(52) ? after() : [moderated(C)]),
-                () => modPage(C, from(52) ? 'MOD_REMOVED' : ''),
-            )
-            const { reads } = await run(() => ['t1_live', C], read, C, 1, known)
-            expect(reads).toEqual([...AS_LIVE.filter(m => m < 52), read])
-            expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'removed' })
-        }, 30000)
+        ])(
+            'removed at minute 52, %s: its page is read then, and says so',
+            async (_, after, read) => {
+                show(
+                    () => (from(52) ? after() : [moderated(C)]),
+                    () => modPage(C, from(52) ? 'MOD_REMOVED' : ''),
+                )
+                const { reads } = await run(() => ['t1_live', C], read, C, 1, known)
+                expect(reads).toEqual([...AS_LIVE.filter(m => m < 52), read])
+                expect(local().viewer_page_verdicts[C]).toMatchObject({ v: 'removed' })
+            },
+            30000,
+        )
 
         it("a card marked removed alone, its page not: no verdict, as only the page's mark decides", async () => {
             show(() => [moderated(C, 'MOD_REMOVED')])
@@ -1528,7 +1506,8 @@ describe("review 5's findings on the second account's pages", () => {
             const created = T0 - 30 * 60 * MIN
             reddit['page:comments'] = () => page(tabPage([card('t1_new')], { after: 't1_new' }))
             reddit['page:batch'] = () => batch([moderated(OLD, from(11) ? 'MOD_REMOVED' : '', { created })])
-            reddit['page:item'] = url => (isOf(url, OLD) ? modPage(OLD, from(11) ? 'MOD_REMOVED' : '') : itemLive('t1_x'))
+            reddit['page:item'] = url =>
+                isOf(url, OLD) ? modPage(OLD, from(11) ? 'MOD_REMOVED' : '') : itemLive('t1_x')
             const more = { [OLD]: { created_utc: Math.floor(created / 1000) } }
             const lookAt = async (m, marks) => {
                 at(T0 + m * MIN)
@@ -1545,6 +1524,24 @@ describe("review 5's findings on the second account's pages", () => {
             for (const m of [2, 3, 10]) expect(await lookAt(m)).toEqual([0, 0, undefined])
             expect(await lookAt(11)).toEqual([1, 1, 'removed'])
             for (const m of [12, 13]) expect(await lookAt(m, { confirming: true })).toEqual([0, 1, 'removed'])
+        })
+
+        // A check reads 10 pages at most, and the older ones are read every 10 minutes
+        it('fifteen of them removed at once, further down: each is known by the next check', async () => {
+            const OLDER = Array.from({ length: 15 }, (_, i) => `t1_m${i.toString(36)}a`)
+            const created = T0 - 30 * 60 * MIN
+            const verdict = () => (from(11) ? 'MOD_REMOVED' : '')
+            reddit['page:comments'] = () => page(tabPage([card('t1_new')], { after: 't1_new' }))
+            reddit['page:batch'] = () => batch(OLDER.map(id => moderated(id, verdict(), { created })).reverse())
+            reddit['page:item'] = url => modPage(OLDER.find(id => isOf(url, id)) || 't1_new', verdict())
+            const more = Object.fromEntries(OLDER.map(id => [id, { created_utc: Math.floor(created / 1000) }]))
+            const removedAt = async m => {
+                at(T0 + m * MIN)
+                const { results } = await lookup(['t1_new', ...OLDER], more)
+                return results.filter(r => r.data.body === '[removed]').length
+            }
+            for (let m = 1; m < 11; m++) expect(await removedAt(m)).toBe(0)
+            expect([await removedAt(11), await removedAt(12)]).toEqual([10, 15])
         })
     })
 

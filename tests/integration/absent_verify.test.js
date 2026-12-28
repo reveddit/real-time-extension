@@ -8,7 +8,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi } from 'vitest'
 import { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
-import { verifyFeedAbsentItems } from '../../src/src/page-verify'
+import { isSilent, verifyFeedAbsentItems } from '../../src/src/page-verify'
 import { ABSENT_VERIFY_UNAVAILABLE } from '../../src/src/lookup-status'
 import { SHELL_HTML, livePage, useFetcherHooks } from '../mocks/www-fetch-hooks.js'
 import { commentsPage, commentEl } from '../mocks/public-profile.js'
@@ -328,6 +328,40 @@ describe('absent_verify_unavailable badge (F4)', () => {
         await verifyFeedAbsentItems(['t1_ok'], meta(['t1_ok']), async () => livePage('t1_ok'))
         expect(__getLocalStorage()[FAILURES_KEY]).toBeUndefined()
         expect(__getLocalStorage().error_status).toBeUndefined()
+    })
+
+    // One that's up but hidden on the profile answers all along
+    const MIN = 60 * 1000
+    it.each([
+        ["another's page says nothing, and this one answered before too: it goes on", 'live', { v: 'unknown' }, 4],
+        ["another's page says nothing, and this one said nothing before either: it ends", 'unknown', { v: 'unknown' }],
+        ["Reddit puts a page in another's place: it ends", 'live', { v: 'unknown', h: 2 }],
+        ['another answered: it ends', 'live', { v: 'live' }],
+    ])('an answer, while %s', async (_, before, other, failures) => {
+        __getLocalStorage()[FAILURES_KEY] = 4
+        __getLocalStorage()[CACHE_KEY] = {
+            t1_up: { v: before, t: Date.now() - 7 * 60 * MIN },
+            t1_other: { ...other, t: Date.now() },
+        }
+        const ids = ['t1_up', 't1_other']
+        expect(await verifyFeedAbsentItems(ids, meta(ids), async () => livePage('t1_up'))).toMatchObject({
+            t1_up: 'live',
+        })
+        expect(__getLocalStorage()[FAILURES_KEY]).toBe(failures)
+    })
+
+    it.each([
+        ['never read', undefined, false, false],
+        ['read up', { v: 'live' }, false, false],
+        ['one whose read failed, or said nothing', { v: 'unknown' }, false, true],
+        ['the same, of a comment no outside view has seen', { v: 'unknown' }, true, true],
+        ['a page Reddit puts in its place', { v: 'unknown', h: 2 }, false, false],
+        ['a blank load of a comment no outside view has seen', { v: 'unknown', q: 1 }, true, false],
+        ['the second one of it', { v: 'unknown', q: 2, h: 1 }, true, false],
+        ['a blank load of one a view has seen', { v: 'unknown', q: 1 }, false, true],
+        ["a moderator's view", { v: 'unknown', m: 1 }, false, false],
+    ])('what counts as silent: %s', (_, entry, unseen, silent) => {
+        expect(isSilent(entry, unseen)).toBe(silent)
     })
 
     it('cycles that fetch nothing are neutral', async () => {

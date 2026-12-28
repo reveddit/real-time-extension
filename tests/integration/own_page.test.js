@@ -87,6 +87,9 @@ describe.each([
         const hidden = { t: Date.now(), since }
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { alice: { ...hidden, suspended: true }, other: hidden }
         expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since, suspended: true })
+        // Or may be, as Reddit didn't say (0.0.6.9)
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { alice: { ...hidden, unsure: true } }
+        expect(await send(ask('alice'))).toEqual({ ok: true, own: 'yes', hiddenSince: since, unsure: true })
         __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { user: 'Alice', ...hidden }
         // Nothing of it on anyone else's page
         expect(await send(ask('bob'))).toEqual({ ok: true, own: 'no' })

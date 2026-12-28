@@ -460,13 +460,14 @@ const WARNINGS: Record<string, Warning> = {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
   },
   // Others see a profile with nothing on it. Moderators may have removed all
-  // that was there, or it may all be in private subreddits, which only reading
-  // each item would tell, so this claims no more. Without a profile, it's
-  // HIDDEN_ACCOUNT.
+  // that was there, or it may all be what Reddit leaves off a profile it shows
+  // someone signed out, which only reading each item would tell, so this claims
+  // no more. Without a profile, it's HIDDEN_ACCOUNT.
   profile_publicly_empty: {
     text:
       '⚠ Your profile appears empty to logged-out users. That can mean a shadowban, or that everything on it was ' +
-      'removed or is in private subreddits. Removal alerts are paused. You can appeal a shadowban at reddit.com/appeals.',
+      'removed, or is NSFW, quarantined or in private subreddits. Removal alerts are paused. You can appeal a shadowban ' +
+      'at reddit.com/appeals.',
   },
   login_required: {
     text: (
@@ -487,6 +488,13 @@ const WARNINGS: Record<string, Warning> = {
   },
   viewer_unavailable: {
     text: "⚠ Reddit isn't answering checks through your second account right now. They keep retrying. If this keeps up, connect the account again, or use “report a problem” below.",
+    button: ['Second account settings', openSecondAccount],
+  },
+  // As absent_verify_unavailable, for the second account
+  viewer_verify_unavailable: {
+    text:
+      "⚠ Reddit isn't letting your second account confirm whether missing content was removed, so some removals can't " +
+      'be detected. If it keeps up, connect the account again, or use “report a problem” below.',
     button: ['Second account settings', openSecondAccount],
   },
   // As profile_pagination_unavailable, for the second account's reads of the

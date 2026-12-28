@@ -239,6 +239,14 @@ export const hasRedditLoginCookie = async (storeId?: string): Promise<boolean> =
     }
     return false
 }
+// Whether the person has a Reddit login of their own in this browser, which a
+// sign-in under way has set aside
+export const hasOwnLogin = async (): Promise<boolean> => {
+    const pending = await readConnect()
+    if (!pending) return hasRedditLoginCookie()
+    const names = await getRemoteLoginCookies()
+    return pending.main.some(c => names.includes(c.name))
+}
 const clearRedditCookies = async () => {
     for (const c of await redditCookies()) {
         const stored = toStoredCookie(c)

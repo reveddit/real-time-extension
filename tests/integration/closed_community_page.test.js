@@ -23,6 +23,7 @@ import {
     closedCommunityPage,
     commentOf,
     DAY,
+    endedBackoff,
     kindOf,
     MIN,
     NO_TREE,
@@ -38,7 +39,7 @@ import { postElement } from '../reddit-markup.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { ownListKey } from '../../src/src/own-pages'
 import { sanitizeMarkupConfig, setMarkupConfig } from '../../src/src/markup-config'
-import { fetchAndClassifyItemPage } from '../../src/src/page-verify'
+import { endGates, fetchAndClassifyItemPage } from '../../src/src/page-verify'
 import { isClosedCommunityPage } from '../../src/src/parse_html/new'
 
 // --- What's read as it ---
@@ -179,7 +180,7 @@ const VIEWS = [
             reads: 'viewer:item',
             verdicts: 'viewer_page_verdicts',
             streak: () => local().viewer_thread_consecutive_failures?.failures,
-            warning: 'viewer_unavailable',
+            warning: 'viewer_verify_unavailable',
         },
     ],
 ]
@@ -339,37 +340,105 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
 // Its community closes for the last 20 minutes of every hour. Each time it goes
 // from the list, which may be its removal, so its page is read, but only twice
 // in the 6 hours a notice is kept.
-it.each(VIEWS)("a comment in a community that closes every hour, read by %s: two reads, then two more 6 hours on", async (_, view) => {
-    const closed = m => m % 60 >= 40
-    await begin(KINDS[1][1], { viewer: view.viewer, shown: m => !closed(m), own: m => (closed(m) ? 'closed' : 'live') })
-    const { reads, warned, counted } = await run(view, 800)
-    expect(reads).toEqual([40, 100, 460, 520])
-    expect([warned, counted]).toEqual([[], []])
-    expect(told()).toEqual([])
-}, 30000)
-
-// The shorter page is read before the full one. Its notice says what the full
-// one would, so that's not asked for, and Reddit refusing it is no failed read.
 it.each(VIEWS)(
-    "a comment's own page read by %s, the notice on the shorter page: the full page isn't asked for, and none is a failed read",
+    'a comment in a community that closes every hour, read by %s: two reads, then two more 6 hours on',
     async (_, view) => {
-        const kind = KINDS[1][1]
-        await begin(kind, { viewer: view.viewer, own: () => 'closed' })
-        const full = []
-        answering((what, url) => {
-            if (what !== view.reads) return undefined
-            if (url.includes('/svc/')) return res(200, closedCommunityPage('closed'))
-            full.push(url)
-            return blockPage()
+        const closed = m => m % 60 >= 40
+        await begin(KINDS[1][1], {
+            viewer: view.viewer,
+            shown: m => !closed(m),
+            own: m => (closed(m) ? 'closed' : 'live'),
         })
-        const { reads, warned, counted } = await run(view, 200)
-        expect(full).toEqual([])
-        expect(reads).toEqual([0])
+        const { reads, warned, counted } = await run(view, 800)
+        expect(reads).toEqual([40, 100, 400, 460, 760])
         expect([warned, counted]).toEqual([[], []])
-        expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'unknown', h: 2 })
+        expect(told()).toEqual([])
     },
     30000,
 )
+
+// Its removal may be behind the second notice, which is kept no longer than the
+// first one would have been
+it.each(VIEWS)(
+    'a comment whose community closes twice, removed the second time, read by %s: told once 6 hours are over since the first',
+    async (_, view) => {
+        const closed = m => (m >= 20 && m < 80) || (m >= 300 && m < 310)
+        await begin(KINDS[1][1], {
+            viewer: view.viewer,
+            shown: m => !closed(m) && m < 305,
+            own: m => (closed(m) ? 'closed' : m < 305 ? 'live' : 'removed'),
+        })
+        const { reads, warned } = await run(view, 400)
+        expect(reads.slice(0, 3)).toEqual([20, 300, 380])
+        expect(warned).toEqual([])
+        expect(told()).toEqual([KINDS[1][1].id])
+    },
+    30000,
+)
+
+it.each(VIEWS)(
+    'a comment whose community closes again after those 6 hours, read by %s: once, as the first time',
+    async (_, view) => {
+        const closed = m => (m >= 20 && m < 80) || m >= 400
+        await begin(KINDS[1][1], {
+            viewer: view.viewer,
+            shown: m => !closed(m),
+            own: m => (closed(m) ? 'closed' : 'live'),
+        })
+        const { reads, warned } = await run(view, 700)
+        expect(reads).toEqual([20, 400])
+        expect(warned).toEqual([])
+    },
+    30000,
+)
+
+it('a notice is over from the first list that shows its item, and is saved so once', () => {
+    const kept = { t1_a: { h: 2, t: 1 }, t1_b: { h: 2, t: 1, l: 1 }, t1_c: { t: 1 } }
+    expect(endGates(kept, ['t1_a', 't1_b', 't1_c'])).toBe(true)
+    expect(kept).toEqual({ t1_a: { h: 2, t: 1, over: 1 }, t1_b: { h: 2, t: 1, l: 1 }, t1_c: { t: 1 } })
+    expect(endGates(kept, ['t1_a', 't1_b', 't1_c'])).toBe(false)
+})
+
+// The shorter page is read before the full one. The full one is asked for all the
+// same, as it may show the item or that it's gone. Refused, the notice is what's
+// known, and that's no failed read.
+describe.each(VIEWS)("a comment's own page read by %s, the notice on the shorter page", (_, view) => {
+    const kind = KINDS[1][1]
+    // The full page's answer from minute 20, when it's listed no more
+    const beginWith = async full => {
+        await begin(kind, { viewer: view.viewer, shown: listed, own: m => (listed(m) ? 'live' : 'removed') })
+        const start = Date.now()
+        answering((what, url) => {
+            if (what !== view.reads || Date.now() < start + 20 * MIN) return undefined
+            return url.includes('/svc/') ? res(200, closedCommunityPage('closed')) : full()
+        })
+    }
+
+    it('and Reddit refusing the full one: read once in 6 hours, and none is a failed read', async () => {
+        await beginWith(blockPage)
+        const { reads, warned, counted } = await run(view, 385)
+        expect(since(reads, 20)).toEqual([20, 380])
+        expect([warned, counted]).toEqual([[], []])
+        expect(local()[view.verdicts][kind.id]).toMatchObject({ v: 'unknown', h: 2 })
+        expect(told()).toEqual([])
+    }, 30000)
+
+    it('and the full one its thread without it: its removal is told', async () => {
+        await beginWith(() => undefined)
+        await run(view, 45)
+        expect(told()).toEqual([kind.id])
+    }, 30000)
+
+    it("and a 429 on the full one: that ends the check, and isn't taken for the notice", async () => {
+        let limited = true
+        await beginWith(() => (limited ? json(429, {}) : undefined))
+        await run(view, 20)
+        expect(endedBackoff()).toBeGreaterThan(Date.now())
+        limited = false
+        for (let m = 25; m <= 75; m += 5) await checkAt(m)
+        expect(told()).toEqual([kind.id])
+    }, 30000)
+})
 
 // Signed out a page is asked for in several ways, until one gives a page that
 // decides. Where none does, the reader gets the last it couldn't read
@@ -436,7 +505,7 @@ it.each(KINDS)(
 )
 // Listed though its thread is closed to that account, as in a quarantined
 // community it hasn't opted in to: that it's listed says nothing new
-it("a post that JSON lists, saying its community is quarantined: asked for once too", async () => {
+it('a post that JSON lists, saying its community is quarantined: asked for once too', async () => {
     const { id } = KINDS[0][1]
     await begin(KINDS[0][1], { viewer: true, shown: () => true, own: () => 'closed' })
     delete local()[CAPABILITY_REST_KEY].viewer_json

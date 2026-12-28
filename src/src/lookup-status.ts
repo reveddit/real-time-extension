@@ -133,7 +133,8 @@ export const isCovered = (id: string, coverage: { t1: number; t3: number }): boo
 // the person's choice), the values of the ids it covered, from where it got
 // down to up to where it began, the ids being only its own. moderated: those in
 // a community the second account moderates, whose cards don't say that others
-// see them (parse_html/profile-cards.ts).
+// see them (parse_html/profile-cards.ts), and marked: of those, the ones marked
+// removed.
 export type Bands = { t1?: [number, number]; t3?: [number, number] }
 export interface OlderRead {
     t: number
@@ -141,6 +142,7 @@ export interface OlderRead {
     coverage: { t1: number; t3: number }
     bands?: Bands
     moderated?: string[]
+    marked?: string[]
 }
 
 // Whether a read further down a tab covers an item (OlderRead's bands)
@@ -195,7 +197,12 @@ export const withOlderPages = <P extends Listed>(profile: P, older: OlderRead, a
         }
         for (const id of kept) {
             if (fullnameValue(id) >= floor) continue
-            items.set(id, { name: id, author, ...(older.moderated?.includes(id) && { moderated: true }) })
+            items.set(id, {
+                name: id,
+                author,
+                ...(older.moderated?.includes(id) && { moderated: true }),
+                ...(older.marked?.includes(id) && { marked: true }),
+            })
             keptOnly.add(id)
         }
     }
@@ -508,17 +515,13 @@ export interface SuspensionReading {
 // missing, again before it tells of a likely shadowban, as Reddit may be a check late in
 // saying so, and once a day after that
 export const isSuspensionAskDue = async (username: string): Promise<boolean> => {
-    const [hidden, suspension] = await Promise.all([
-        readUnavailableProfile(username),
-        readLocal<any>(SUSPENSION_KEY, null),
-    ])
+    const [hidden, suspension] = await Promise.all([readUnavailableProfile(username), suspensionOf(username)])
     const now = Date.now()
-    const saysSo = suspension?.user === username.toLowerCase()
-    if (saysSo && isFresh(Number(suspension.t), SUSPENSION_MAX_AGE_MS, now)) return false
+    if (isFresh(Number(suspension?.t), SUSPENSION_MAX_AGE_MS, now)) return false
     const asked = Number(hidden?.asked)
     if (!hidden || !isFresh(asked, SUSPENSION_MAX_AGE_MS, now)) return true
     const tellsAt = Number(hidden.since) + HIDDEN_ACCOUNT_TELL_MS
-    return !hidden.suspended && !hidden.told && asked < tellsAt && now >= tellsAt
+    return asked < tellsAt && now >= tellsAt
 }
 
 // Only a check that asked tells of a likely shadowban
@@ -552,7 +555,11 @@ const notePublicProfileUnavailable = async (username: string, { suspended, asked
         if (tell) {
             const notice = {
                 title: PRODUCT_NAME,
-                message: 'Only you can see your Reddit account. It may be shadowbanned.',
+                message:
+                    'Only you can see your Reddit account. ' +
+                    (unsure
+                        ? 'Unless Reddit told you it’s suspended, it may be shadowbanned.'
+                        : 'It may be shadowbanned.'),
             }
             void createNotification({ notificationId: `${HIDDEN_ACCOUNT_NOTICE}${username}`, ...notice })
             await appendNotificationLog({ ts: now, id: username, ...notice, source: 'hidden_account' })
@@ -592,20 +599,36 @@ const SUSPENSION_KEY = 'account_suspension'
 const SUSPENSION_MAX_AGE_MS = 24 * 3600 * 1000
 const SUSPENSION_REFRESH_MS = 3600 * 1000
 
-// What the login check just heard. One account's is kept, as only the one signed
-// in is checked.
+// By the account's name in lower case, as another may be signed in between two of
+// its checks. 0.0.6.8 kept one account's, with its name in it.
+interface Suspension {
+    // When Reddit last said so
+    t: number
+    // The second account that got its profile since, by its token
+    seenBy?: string
+}
+const readSuspensions = async (): Promise<Map<string, Suspension>> => {
+    const stored = await readLocal<any>(SUSPENSION_KEY, null)
+    if (typeof stored?.user !== 'string') return new Map(Object.entries(stored || {}))
+    const { user, ...suspension } = stored
+    return new Map([[user, suspension]])
+}
+const suspensionOf = async (username: string) => (await readSuspensions()).get(username.toLowerCase())
+
+// What the login check just heard of the account signed in
 export const noteSuspension = async (user: string, suspended = false) => {
     try {
         const name = user.toLowerCase()
-        const before = await readLocal<any>(SUSPENSION_KEY, null)
-        const wasSuspended = before?.user === name
-        if (suspended && wasSuspended && isFresh(Number(before.t), SUSPENSION_REFRESH_MS, Date.now())) return
-        if (suspended !== wasSuspended) {
+        const suspensions = await readSuspensions()
+        const before = suspensions.get(name)
+        if (suspended && before && isFresh(Number(before.t), SUSPENSION_REFRESH_MS, Date.now())) return
+        if (suspended === !before) {
             dlog('auth', `[reveddit] Reddit says the account is ${suspended ? 'suspended' : 'no longer suspended'}`)
         }
-        const seenBy = wasSuspended && before.seenBy && { seenBy: before.seenBy }
-        if (suspended) await browser.storage.local.set({ [SUSPENSION_KEY]: { user: name, t: Date.now(), ...seenBy } })
-        else if (before) await browser.storage.local.remove(SUSPENSION_KEY)
+        if (suspended) suspensions.set(name, { ...before, t: Date.now() })
+        else if (!suspensions.delete(name)) return
+        if (suspensions.size) await browser.storage.local.set({ [SUSPENSION_KEY]: Object.fromEntries(suspensions) })
+        else await browser.storage.local.remove(SUSPENSION_KEY)
     } catch {
         /* ignored */
     }
@@ -614,15 +637,14 @@ export const noteSuspension = async (user: string, suspended = false) => {
 // Whether a second account, by its token, got the profile when it last heard anything
 // of it, while Reddit says so. Then what keeps it out later is no suspension.
 export const noteSeenSuspended = async (username: string, token: string, seen: boolean) => {
-    const stored = await readLocal<any>(SUSPENSION_KEY, null)
-    if (stored?.user !== username.toLowerCase() || (stored.seenBy === token) === seen) return
-    const { user, t } = stored
-    await browser.storage.local.set({ [SUSPENSION_KEY]: { user, t, ...(seen && { seenBy: token }) } }).catch(() => null)
+    const suspensions = await readSuspensions()
+    const stored = suspensions.get(username.toLowerCase())
+    if (!stored || (stored.seenBy === token) === seen) return
+    suspensions.set(username.toLowerCase(), { t: stored.t, ...(seen && { seenBy: token }) })
+    await browser.storage.local.set({ [SUSPENSION_KEY]: Object.fromEntries(suspensions) }).catch(() => null)
 }
-export const isSeenSuspended = async (username: string, token: string): Promise<boolean> => {
-    const stored = await readLocal<any>(SUSPENSION_KEY, null)
-    return stored?.user === username.toLowerCase() && stored.seenBy === token
-}
+export const isSeenSuspended = async (username: string, token: string): Promise<boolean> =>
+    (await suspensionOf(username))?.seenBy === token
 
 // Whether that explains a profile that's missing for others. It explains nothing
 // else: Reddit says the same, with no end, of an account whose owner is only asked to
@@ -632,8 +654,8 @@ export const isSeenSuspended = async (username: string, token: string): Promise<
 // check that hears it's over takes the word away. Until one does, an account already
 // found suspended stays so, however long none has asked.
 export const isSuspended = async (username: string): Promise<boolean> => {
-    const stored = await readLocal<any>(SUSPENSION_KEY, null)
-    if (stored?.user !== username.toLowerCase()) return false
+    const stored = await suspensionOf(username)
+    if (!stored) return false
     return (
         isFresh(Number(stored.t), SUSPENSION_MAX_AGE_MS, Date.now()) ||
         !!(await readUnavailableProfile(username))?.suspended
@@ -863,6 +885,10 @@ export const VIEWER_SIGNED_OUT = 'viewer_signed_out'
 
 export const VIEWER_UNAVAILABLE = 'viewer_unavailable'
 
+// It reads the person's profile, but the threads of what's missing there say
+// nothing to it: as ABSENT_VERIFY_UNAVAILABLE, for the second account
+export const VIEWER_VERIFY_UNAVAILABLE = 'viewer_verify_unavailable'
+
 // Consecutive failed lookups through the second account, warned about after a
 // streak like the public view's (recordWwwDetectOutcome)
 export const recordViewerOutcome = (ok: boolean, reason = '') =>
@@ -879,13 +905,14 @@ export const recordViewerOutcome = (ok: boolean, reason = '') =>
 // warning, once its lookups' or its thread reads' failures say so, stays up in
 // place of any the logged-out view raises meanwhile, as it did when resting
 // checks read nothing.
-const viewerWarningDue = async (viewer: ViewerAccount): Promise<boolean> =>
-    (await isStreakLong(VIEWER_FAILURES_KEY)) || (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT
+const viewerWarningDue = async (viewer: ViewerAccount): Promise<string | null> => {
+    if (await isStreakLong(VIEWER_FAILURES_KEY)) return VIEWER_UNAVAILABLE
+    return (await viewerThreadFailures(viewer)) >= STREAK_WARN_AT ? VIEWER_VERIFY_UNAVAILABLE : null
+}
 
 export const keepViewerWarning = async (viewer: ViewerAccount) => {
-    if (await viewerWarningDue(viewer)) {
-        setWarningBadge(VIEWER_UNAVAILABLE)
-    }
+    const warning = await viewerWarningDue(viewer)
+    if (warning) setWarningBadge(warning)
 }
 
 // Consecutive cycles whose thread reads as the second account all came back
@@ -926,7 +953,7 @@ export const recordViewerThreadOutcome = async (
             `[reveddit] second-account thread reads resolved nothing — consecutive cycles: ${failures}`,
         )
         if (failures >= STREAK_WARN_AT) {
-            setWarningBadge(VIEWER_UNAVAILABLE)
+            setWarningBadge(VIEWER_VERIFY_UNAVAILABLE)
         }
     } catch {
         /* ignored */
@@ -987,6 +1014,7 @@ export const viewerRestingFor = new Set<string>()
 const PARTIAL_WARNINGS = new Set<string>([
     SECOND_ACCOUNT_NEW,
     VIEWER_UNAVAILABLE,
+    VIEWER_VERIFY_UNAVAILABLE,
     VIEWER_PAGINATION_UNAVAILABLE,
     ABSENT_VERIFY_UNAVAILABLE,
     PROFILE_PAGINATION_UNAVAILABLE,
@@ -1034,11 +1062,13 @@ const viewWarningToKeep = async (username: string): Promise<string | null> => {
     const viewer = await getViewer()
     const viaViewer = viewerCheckedLast.get(username.toLowerCase()) ?? !isSignedInViewer(viewer?.name || '', username)
     if (viewer && viaViewer) {
-        if ((await viewerThreadFailures(viewer)) >= STREAK_WARN_AT) return VIEWER_UNAVAILABLE
+        if ((await viewerThreadFailures(viewer)) >= STREAK_WARN_AT) return VIEWER_VERIFY_UNAVAILABLE
         return (await viewerPaginationShortfalls(viewer)) >= STREAK_WARN_AT ? VIEWER_PAGINATION_UNAVAILABLE : null
     }
-    if (viewer && viewerRestingFor.has(username.toLowerCase()) && (await viewerWarningDue(viewer))) {
-        return VIEWER_UNAVAILABLE
+    const resting = viewer && viewerRestingFor.has(username.toLowerCase())
+    const restingWarning = resting ? await viewerWarningDue(viewer) : null
+    if (restingWarning) {
+        return restingWarning
     }
     const tabWarning = await unreadableTabWarning()
     if (tabWarning) {

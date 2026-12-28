@@ -31,6 +31,7 @@ import {
     recordAbsentVerifyOutcome,
 } from './lookup-status'
 import {
+    failedStatus,
     noteRateLimited,
     isRateLimitedNow,
     RECENT_RATE_LIMIT_WINDOW_MS,
@@ -445,12 +446,17 @@ export const fetchAndClassifyItemPage = async (
                     String(err?.message || err),
                 )
             }
-            // A community keeps its reader out of all its pages alike, so the
-            // full one isn't asked for. The over-18 page may let a reader in there.
-            if (visit.gate === CLOSED_GATE) return 'unknown'
         }
     }
-    let html = await fetchHtml(url, readable)
+    let html: string
+    try {
+        html = await fetchHtml(url, readable)
+    } catch (err) {
+        // The full page refused, the notice on the shorter one is the answer: a
+        // community that keeps its reader out. Not at a 429, which ends the check.
+        if (visit.gate !== CLOSED_GATE || failedStatus(err) === 429) throw err
+        return 'unknown'
+    }
     let verdict = classify(html)
     if (verdict === 'unknown') {
         const firstPage = describePageForDiag(html)
@@ -481,8 +487,9 @@ const wasSeen = (meta: AuthItemMeta | undefined): boolean => !!meta?.was_listed 
 // private, and the view lists the item again once it opens. So what a gated
 // verdict said is over then: an item that goes missing later is read anew, not
 // after the rest of the 6 hours, as that may be its removal. But only once in
-// that time, for a community that closes again and again. l: read while listed,
-// which being listed then doesn't contradict.
+// those 6 hours, which go on from the first read (again), for a community that
+// closes again and again. l: read while listed, which being listed then doesn't
+// contradict.
 export interface GateEnd {
     h?: 1 | 2
     t: number
@@ -500,8 +507,8 @@ export const endGates = (cache: Record<string, GateEnd>, listed: Iterable<string
     return ended.length > 0
 }
 // What a verdict that's gated keeps of the last one
-export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1 } =>
-    last?.over && isFresh(last.t, ABSENT_VERDICT_GATED_TTL_MS, now) ? { again: 1 } : {}
+export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1; t?: number } =>
+    last?.over && isFresh(last.t, ABSENT_VERDICT_GATED_TTL_MS, now) ? { again: 1, t: last.t } : {}
 
 // The same for the logged-out view, from what it lists in this check
 export const noteListedAgain = async (listed: string[]): Promise<void> => {
@@ -509,6 +516,15 @@ export const noteListedAgain = async (listed: string[]): Promise<void> => {
     if (!endGates(cache, listed)) return
     await browser.storage.local.set({ [ABSENT_VERDICT_CACHE_KEY]: cache }).catch(() => {})
 }
+
+// Whether an item's last read failed, or said nothing its removal couldn't be
+// behind: not a page Reddit puts in its place (h), a moderator's view of it (m),
+// nor a blank load (q) of a comment no outside view has seen. While an item is so,
+// only one that was too, and answers, shows that Reddit does again. One that's up
+// but hidden on the profile answers all along, so its answers end no count of
+// failed reads.
+export const isSilent = (entry: { v: string; h?: 1 | 2; q?: number; m?: 1 } | undefined, isUnseen: boolean): boolean =>
+    entry?.v === 'unknown' && !entry.m && entry.h !== 2 && !(isUnseen && (entry.h || entry.q))
 
 // profileEmpty: the profile reads empty to others this check. A removal being
 // counted then keeps its cached verdict, as the shadowban answer it gives
@@ -577,6 +593,8 @@ export const verifyFeedAbsentItems = async (
     const scaffoldAbsence = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     let fetched = 0
     let freshDefinitive = 0
+    let answeredBefore = 0
+    const isUnseen = (id: string) => !!authItemsMeta[id]?.class_unknown && !wasSeen(authItemsMeta[id])
     // Reads that say how the channel does: not a page Reddit puts in the
     // item's place, nor one that loaded and said nothing of a comment that may
     // be behind such a page, gated or not yet (review 5's N2), unless an
@@ -591,6 +609,7 @@ export const verifyFeedAbsentItems = async (
         }
         fetched++
         const blanks = cache[id]?.q || 0
+        const wasSilent = isSilent(cache[id], isUnseen(id))
         try {
             const visit: PageVisit = {}
             const verdict = await fetchAndClassifyItemPage(
@@ -625,6 +644,7 @@ export const verifyFeedAbsentItems = async (
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
                 freshDefinitive++
+                if (!wasSilent) answeredBefore++
             }
         } catch (err: any) {
             counted++
@@ -652,8 +672,9 @@ export const verifyFeedAbsentItems = async (
                 `${gatedItems} gated (their pages can't say), ${freshDefinitive} resolved this cycle`,
         )
     }
-    if (counted > 0) {
-        await recordAbsentVerifyOutcome(freshDefinitive > 0)
+    const aside = ids.some(id => isSilent(cache[id], isUnseen(id))) ? answeredBefore : 0
+    if (counted > aside) {
+        await recordAbsentVerifyOutcome(freshDefinitive > aside)
     } else if (gatedItems > 0 && gatedItems + Object.keys(verdicts).length === ids.length) {
         // Every item decided or gated: as with nothing absent (requests.ts),
         // nothing is left to warn about, so a streak of failed reads ends once

@@ -1042,6 +1042,7 @@ describe('a warning about checks', () => {
         'own_posts_tab_failing',
         'viewer_pagination_unavailable',
         'viewer_unavailable',
+        'viewer_verify_unavailable',
     ])('%s comes first, above the quiet lines about the profile pages', async error_status => {
         const token = 'ab'.repeat(16)
         const local = {

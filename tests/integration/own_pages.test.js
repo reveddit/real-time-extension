@@ -628,7 +628,7 @@ describe('on the pages: one tab that keeps failing', () => {
         try {
             expect(await lookupWarningToKeep(USER)).toBe(POSTS_WARNING)
             local().viewer_thread_consecutive_failures = { token: 'ab'.repeat(16), failures: 5 }
-            expect(await lookupWarningToKeep(USER)).toBe('viewer_unavailable')
+            expect(await lookupWarningToKeep(USER)).toBe('viewer_verify_unavailable')
             local().own_posts_tab_failures = 4
             delete local().viewer_thread_consecutive_failures
             expect(await lookupWarningToKeep(USER)).toBeNull()

@@ -45,6 +45,7 @@ import {
     ABSENT_VERIFY_UNAVAILABLE,
     VIEWER_SIGNED_OUT,
     VIEWER_UNAVAILABLE,
+    VIEWER_VERIFY_UNAVAILABLE,
     PROFILE_PUBLICLY_EMPTY,
     getItemsCheckStatus,
     recordWwwDetectOutcome,
@@ -691,7 +692,30 @@ describe('checking the user’s items through the second account', () => {
         ])
         await lookup(['t1_one'], meta(['t1_one']))
         expect(__getLocalStorage().viewer_thread_consecutive_failures).toMatchObject({ failures: 4 })
-        expect(__getLocalStorage().error_status).not.toBe(VIEWER_UNAVAILABLE)
+        expect(__getLocalStorage().error_status).toBe('rate_limited')
+    })
+
+    // One that's up but hidden on the profile answers all along
+    it.each([
+        ["another's says nothing, and this one answered before too: it goes on", 'live', { v: 'unknown' }, 4],
+        ["another's says nothing, and this one said nothing before either: it ends", 'unknown', { v: 'unknown' }],
+        ["another's community keeps the account out: it ends", 'live', { v: 'unknown', h: 2 }],
+    ])('an answer to a count of failed thread reads, while %s', async (_, before, other, failures) => {
+        connect()
+        const HOURS = 3600 * 1000
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: Date.now() }
+        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 4 }
+        __getLocalStorage().viewer_item_verdicts = {
+            t1_up: { v: before, t: Date.now() - 7 * HOURS, by: 'bob' },
+            t1_other: { ...other, t: Date.now(), by: 'bob' },
+        }
+        answer([
+            ['/user/alice/comments.json', listing([])],
+            ['/_/up.json', thread(comment('t1_up'))],
+        ])
+        const results = await lookup(['t1_up', 't1_other'], meta(['t1_up', 't1_other']))
+        expect(results.map(r => r.data.name)).toEqual(['t1_up'])
+        expect(__getLocalStorage().viewer_thread_consecutive_failures?.failures).toBe(failures)
     })
 
     // What Reddit's JSON answers about a thread in a community that keeps its
@@ -730,7 +754,7 @@ describe('checking the user’s items through the second account', () => {
                 expect(await lookedUp()).toEqual({ results: [], reads: 2 })
                 expect(verdicts()).toMatchObject({ t1_shut: { v: 'unknown', h: 2 }, t3_shut: { v: 'unknown', h: 2 } })
                 expect(__getLocalStorage().viewer_thread_consecutive_failures).toBeUndefined()
-                expect(__getLocalStorage().error_status).not.toBe(VIEWER_UNAVAILABLE)
+                expect(__getLocalStorage().error_status).toBeUndefined()
                 expect([await hoursOn(5.9), await hoursOn(6.1)]).toEqual([0, 2])
             },
         )
@@ -743,7 +767,7 @@ describe('checking the user’s items through the second account', () => {
             expect(await lookedUp()).toEqual({ results: [], reads: 2 })
             expect(verdicts().t1_shut).not.toHaveProperty('h')
             expect(__getLocalStorage().viewer_thread_consecutive_failures).toMatchObject({ failures: 5 })
-            expect(__getLocalStorage().error_status).toBe(VIEWER_UNAVAILABLE)
+            expect(__getLocalStorage().error_status).toBe(VIEWER_VERIFY_UNAVAILABLE)
             expect([await hoursOn(0.4), await hoursOn(0.6)]).toEqual([0, 2])
         })
     })
@@ -1090,10 +1114,20 @@ describe('checking the user’s items through the second account', () => {
         it("nor does one the cycle's reads don't reach", async () => {
             const ahead = Array.from({ length: 10 }, (_, i) => `t1_c${i}`)
             setUp(url => thread(comment(`t1_${url.match(/\/_\/(\w+)\.json/)[1]}`)), [YOUNG])
-            cachedRemoved(['t3_young'])
-            const results = await lookup([...ahead, 't3_young'], { ...meta(ahead), ...young() })
+            cachedRemoved([...ahead, 't3_young'])
+            const results = await lookup([...ahead, 't3_young'], { ...counting(ahead), ...young() })
             expect(threadReads()).toHaveLength(10)
             expect(results.map(r => r.data.name)).toEqual(ahead)
+        })
+
+        it("it's read before the others due, which a cycle may not get to all of", async () => {
+            const others = Array.from({ length: 10 }, (_, i) => `t1_c${i}`)
+            setUp(url => thread(comment(`t1_${url.match(/\/_\/(\w+)\.json/)?.[1]}`)), [YOUNG])
+            cachedRemoved(['t3_young'])
+            await lookup([...others, 't3_young'], { ...meta(others), ...young() })
+            expect(threadReads()).toHaveLength(10)
+            expect(threadReads()[0][0]).toContain('/comments/young')
+            expect(threadReads().some(([url]) => url.includes('/_/c9'))).toBe(false)
         })
 
         it('an old listed one is still live from the listing alone, which decides for old posts', async () => {
@@ -1298,14 +1332,14 @@ describe('checking the user’s items through the second account', () => {
         // Its listings were refused once; its thread reads had failed five checks before
         __getLocalStorage().viewer_lookup_consecutive_failures = 1
         __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 5 }
-        __getLocalStorage().error_status = VIEWER_UNAVAILABLE
+        __getLocalStorage().error_status = VIEWER_VERIFY_UNAVAILABLE
         __getLocalStorage().www_detect_consecutive_failures = 4
         answerBoth([], [['/user/alice/', () => res(500, '')]])
         await expect(lookup(['t1_live'], meta(['t1_live']))).rejects.toThrow('www profile lookup invalid')
-        expect(__getLocalStorage().error_status).toBe(VIEWER_UNAVAILABLE)
+        expect(__getLocalStorage().error_status).toBe(VIEWER_VERIFY_UNAVAILABLE)
         answerBoth([], LOGGED_OUT)
         await lookup(['t1_live'], meta(['t1_live']))
-        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_VERIFY_UNAVAILABLE)
     })
 
     it("a lookup the logged-out view makes for another reason ends the resting mark, so the pass keeps that view's warnings", async () => {
@@ -1788,6 +1822,7 @@ describe('checking the user’s items through the second account', () => {
 
     it('the pass keeps the warnings of the view that checked, the logged-out one when the second account wrote the items', async () => {
         connect()
+        __getLocalStorage().viewer_lookup_consecutive_failures = 1
         globalThis.fetch = vi.fn(async () => {
             throw new TypeError('Failed to fetch')
         })
@@ -1797,9 +1832,14 @@ describe('checking the user’s items through the second account', () => {
         __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 5 }
         __getLocalStorage().absent_verify_consecutive_failures = 7
         expect(await lookupWarningToKeep('alice')).toBe(ABSENT_VERIFY_UNAVAILABLE)
+        // Nor does a lookup of the second account's that failed before that count on
+        // (options.tsx's chip): it's asked nothing, then or with no items
+        expect(__getLocalStorage().viewer_lookup_consecutive_failures).toBeUndefined()
+        __getLocalStorage().viewer_lookup_consecutive_failures = 1
         // A later pass with no items checks through neither view: the usual rule again
         expect(await lookupItemsByID([], 'alice', {})).toEqual([])
         expect(await lookupWarningToKeep('alice')).toBe(null)
+        expect(__getLocalStorage().viewer_lookup_consecutive_failures).toBeUndefined()
     })
 
     it('a thread read refused with the block page waits, and the next cycle reads the items after it', async () => {
@@ -1829,14 +1869,14 @@ describe('checking the user’s items through the second account', () => {
         for (let i = 1; i <= 5; i++) {
             const ids = ['t1_live', `t1_gone${i}`]
             expect((await lookup(ids, meta(ids))).map(r => r.data.name)).toEqual(['t1_live'])
-            expect(__getLocalStorage().error_status).toBe(i < 5 ? undefined : VIEWER_UNAVAILABLE)
+            expect(__getLocalStorage().error_status).toBe(i < 5 ? undefined : VIEWER_VERIFY_UNAVAILABLE)
         }
-        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_VERIFY_UNAVAILABLE)
         // The second account signed in to the browser doesn't check: the logged-out view's warnings apply
         expect(await lookupWarningToKeep('Bob')).toBe(null)
         // While an item it's about waits out its half hour, the warning stays
         await lookup(['t1_live', 't1_gone5'], meta(['t1_live', 't1_gone5']))
-        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_UNAVAILABLE)
+        expect(await lookupWarningToKeep('alice')).toBe(VIEWER_VERIFY_UNAVAILABLE)
 
         // a verdict ends the streak
         answer([

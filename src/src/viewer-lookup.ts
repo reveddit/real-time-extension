@@ -78,6 +78,7 @@ import {
     isConfirmingRemoval,
     isLiveFromBeforeRemoval,
     isPastNotice,
+    isSilent,
     keptVerdict,
     PageVisit,
     takedownTtl,
@@ -402,7 +403,7 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
 })
 
 // Each item through its own thread, as the second account: cached verdicts
-// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads in the order given.
+// first, then at most VIEWER_THREAD_READS_PER_CYCLE reads (ranOut: in which order).
 // read, resolved (fresh verdicts) and pending (items still without one, a
 // gated one aside) are for recordViewerThreadOutcome: a blank load of a
 // comment no view has listed is neither read nor pending, nor is a page Reddit
@@ -474,9 +475,18 @@ const readViewerThreads = async (
         }
         return true
     })
+    // One check may not get to them all. A removal being counted goes first, then
+    // those never read, then whichever answer ran out longest ago: newest first
+    // would keep older ones waiting for good, as new ones come due more often.
+    const ranOut = (id: string): number => {
+        const entry = cache[id]
+        if (!entry) return 1
+        return isConfirmingRemoval(entry, authItemsMeta[id]) ? 0 : Number(entry.t) + ttl(id, entry) || 1
+    }
+    due.sort((a, b) => ranOut(a) - ranOut(b))
     let read = 0
     let resolved = 0
-    let listedResolved = 0
+    let answeredBefore = 0
     let note = ''
     // What each read said, for the log
     const said: ViewerVerdict[] = []
@@ -509,7 +519,7 @@ const readViewerThreads = async (
         const last = cache[id]?.by && cache[id].by !== me ? undefined : cache[id]
         const blanks = last?.q || 0
         const gate = v === 'unknown' && !!visit?.gate
-        const m = v === 'unknown' && !stop && !gate && !!visit?.moderated
+        const m = v === 'unknown' && !gate && !!visit?.moderated
         // A listed comment's blank load is a failed read: it leaves the count
         const quiet = v === 'unknown' && !!blank && !m && unlisted(id)
         const q = v !== 'unknown' ? 0 : quiet ? Math.min(2, blanks + 1) : blanks
@@ -528,7 +538,7 @@ const readViewerThreads = async (
         if (v !== 'unknown') {
             verdicts[id] = v
             resolved++
-            if (listed.has(id)) listedResolved++
+            if (!isSilent(last, unlisted(id))) answeredBefore++
         }
         if (v === 'live') shown.add(id)
         if (stop) {
@@ -556,9 +566,7 @@ const readViewerThreads = async (
             `)${note}`,
     )
     const pending = ids.filter(id => !verdicts[id] && !gatedIds.has(id) && !blankIds.has(id))
-    // A listed post's page that answers says nothing of a missing item's: it
-    // isn't counted while one waits, and never is in the logged-out view
-    const aside = pending.some(id => !listed.has(id)) ? listedResolved : 0
+    const aside = pending.some(id => isSilent(cache[id], unlisted(id))) ? answeredBefore : 0
     return {
         verdicts,
         read: read - blankIds.size - aside,
@@ -682,8 +690,7 @@ const noteView = async (viewer: ViewerAccount, view: 'json' | 'pages'): Promise<
 // Its pages through the page fetcher the person's own pages use (own-pages.ts
 // pageFetcher), as it, with its marker and cookies: reads counts the pages
 // asked for. A redirect that lands without its marker was answered with no
-// cookies, so as nobody: it's no read of the account's ('redirect'). A lookup
-// has one, for its listings and the items it reads after them.
+// cookies, so as nobody: it's no read of the account's ('redirect').
 const viewerPageFetcher = (viewer: ViewerAccount) => {
     let reads = 0
     const fetcher = pageFetcher(async url => {
@@ -701,12 +708,6 @@ const viewerPageFetcher = (viewer: ViewerAccount) => {
     })
     return { ...fetcher, reads: () => reads }
 }
-type PageFetcher = ReturnType<typeof viewerPageFetcher>
-// The most pages a lookup asks for: three of each tab and ten of items' own. One
-// item can take three: a comment's shorter page, its page, and that once more
-// past Reddit's puzzle.
-const VIEWER_PAGES_PER_LOOKUP = 16
-const PAGES_PER_ITEM = 3
 
 // A page read's refusal of the account's pages, as isRefusal's of its JSON:
 // the block page, a page in place of the profile (a login page, a challenge,
@@ -729,11 +730,10 @@ const PAGE_REFUSALS = new Set([
 // removed, live is live. A refusal that would refuse every read stops them
 // (ITEM_STOPS); a page gone, or gated as a community's 403, says nothing of
 // the item. The reads count by the pages asked for, a comment's partial and
-// its page each, up to its JSON's ten, and end where one more could take the
-// lookup past VIEWER_PAGES_PER_LOOKUP.
+// its page each, so none reads more than its JSON's ten.
 const ITEM_STOPS = new Set(['block page', 'login wall', 'challenge page', 'not HTML'])
-const pageItems = async ({ fetchHtml, refusal, reads }: PageFetcher): Promise<ItemReads> => {
-    const before = reads()
+const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
+    const { fetchHtml, refusal, reads } = viewerPageFetcher(viewer)
     const scaffold = (await isAbsentUnverifiedUnknown()) ? 'unknown' : 'removed'
     return {
         key: VIEWER_PAGE_VERDICTS_KEY,
@@ -758,8 +758,7 @@ const pageItems = async ({ fetchHtml, refusal, reads }: PageFetcher): Promise<It
                 return ITEM_STOPS.has(why) ? { v: 'unknown', stop: `a ${why}` } : { v: 'unknown' }
             }
         },
-        spent: () =>
-            reads() + PAGES_PER_ITEM > VIEWER_PAGES_PER_LOOKUP ? VIEWER_THREAD_READS_PER_CYCLE : reads() - before,
+        spent: () => reads(),
     }
 }
 
@@ -906,7 +905,6 @@ const readPageListings = async (
     ids: string[],
     tried: boolean,
     login: LoginCheck,
-    { fetchHtml, refusal }: PageFetcher,
 ): Promise<Reading> => {
     // Its login cookie expired: signed out, with nothing asked, as before
     if (!(await hasViewerLoginCookie(viewer))) {
@@ -927,6 +925,7 @@ const readPageListings = async (
     const olderDue = !tried && (again || !isFresh(state.olderTried || 0, OLDER_PAGES_MS, now))
     const olderToo = checksOlderToo(await readLocal(OLDER_TOO_KEY, false))
     const deeper = olderToo && state.deeper?.user === user ? state.deeper : undefined
+    const { fetchHtml, refusal } = viewerPageFetcher(viewer)
     let askedOlder = false
     const refusals: Partial<Record<Tab, string>> = {}
     // Per tab: an item asked about lies below its first page; its turn
@@ -1068,7 +1067,10 @@ const readPageListings = async (
                     ),
                     ...TABS.flatMap(tab => [...(bandOf(tab)?.walk.items || [])]),
                 ]
-                const moderated = cards.filter(([, card]) => card.moderated).map(([name]) => name)
+                const namesOf = (mark: 'moderated' | 'marked') =>
+                    cards.filter(([, card]) => card[mark]).map(([name]) => name)
+                const moderated = namesOf('moderated')
+                const marked = namesOf('marked')
                 s.older = {
                     user,
                     t: now,
@@ -1076,6 +1078,7 @@ const readPageListings = async (
                     coverage: { t1: comments.floor, t3: posts.floor },
                     ...(Object.keys(reach).length && { bands: reach }),
                     ...(moderated.length && { moderated }),
+                    ...(marked.length && { marked }),
                 }
             }
             // The popup's line: items asked about below the first three pages
@@ -1177,8 +1180,7 @@ export const lookupItemsByID_fromViewer = async (
     await installViewerHeaderRule()
     const { route, off } = await viewerRoute()
     const json = route === 'pages' ? null : await readJsonListings(viewer, username, ids, route, off, login)
-    const pages = viewerPageFetcher(viewer)
-    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', login, pages))
+    const reading = json || (await readPageListings(viewer, username, ids, route === 'try', login))
     const onPages = !json
     await recordViewerOutcome(true)
     await noteProfileRead(viewer, username)
@@ -1258,7 +1260,7 @@ export const lookupItemsByID_fromViewer = async (
         withMarks,
         listed,
         Math.max(restBegan, since),
-        onPages ? await pageItems(pages) : jsonItems(viewer),
+        onPages ? await pageItems(viewer) : jsonItems(viewer),
         moderated,
     )
     await recordViewerThreadOutcome(viewer, threads.read, threads.resolved, threads.pending)
