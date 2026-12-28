@@ -98,30 +98,38 @@ const postVerdictTtl = (e: PostVerdictEntry): number =>
 export const isConfirmingRemoval = (entry: { v: string } | undefined, meta: AuthItemMeta | undefined): boolean =>
     !!meta?.confirming && (entry?.v === 'removed' || entry?.v === 'held')
 
-// The items due in the order a check reads them, as it may not get to them all:
-// those whose removal is being counted, then those with no answer that still
-// counts, then whichever's answer ran out longest ago. Newest first, as the list
-// has them, would leave the older ones of a long list unread for good where
-// checks are far apart, as the newer ones are due again each time. So an answer
-// that ran out is kept. keptFor: how long an item's answer counts, 0 if it no
-// longer does.
-export const inTurn = <E extends { v: string; t: number }>(
+// The items due in the order a check reads them, as it may not get to them all.
+// First those whose removal is being counted, then those with no answer that
+// still counts, newest first, then whichever has waited the most times over for
+// how long its answer counts. Newest first alone would leave the older ones of a
+// long list unread for good where checks are far apart, as the newer ones are due
+// again each time, and by the wait alone the newest's removals, which are the
+// most, would be told hours later. Posts still listed (isListed) have every third
+// turn. keptFor: how long an item's answer counts, 0 if it no longer does.
+export const inTurn = <E extends { t: number }>(
     due: string[],
     cache: Record<string, E>,
     authItemsMeta: AuthItemsMeta,
     keptFor: (id: string, entry: E) => number,
     now: number,
+    isListed: (id: string) => boolean = () => false,
 ): string[] => {
-    const ranOut = (id: string): number => {
-        const entry = cache[id]
-        if (isConfirmingRemoval(entry, authItemsMeta[id])) return 0
-        const ms = entry ? keptFor(id, entry) : 0
-        const at = Number(entry?.t) + ms
-        // Nor does one from a clock that ran ahead count
-        return ms > 0 && at <= now ? at : 1
-    }
-    const turns = new Map(due.map(id => [id, ranOut(id)]))
-    return [...due].sort((a, b) => turns.get(a)! - turns.get(b)!)
+    const isCounted = (id: string) => !!authItemsMeta[id]?.confirming
+    const waits = new Map(
+        due.map(id => {
+            const entry = cache[id]
+            const kept = entry ? keptFor(id, entry) : 0
+            const since = now - Number(entry?.t)
+            // Nor does one from a clock that ran ahead count
+            return [id, kept > 0 && since >= 0 ? since / kept : Number.MAX_VALUE]
+        }),
+    )
+    const byWait = due.filter(id => !isCounted(id)).sort((a, b) => waits.get(b)! - waits.get(a)!)
+    const listed = byWait.filter(isListed)
+    const missing = byWait.filter(id => !isListed(id))
+    const order = due.filter(isCounted)
+    while (missing.length || listed.length) order.push(...missing.splice(0, 2), ...listed.splice(0, 1))
+    return order
 }
 
 // The other way round: a second account's rest switches views and back

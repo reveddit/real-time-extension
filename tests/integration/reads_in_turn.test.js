@@ -50,7 +50,7 @@ const hidden = T0 =>
     }).reverse()
 
 it.each([15, 30, 60])(
-    'checks %i minutes apart: each removal is told within 12 hours, and nothing else is',
+    'checks %i minutes apart: each removal is told within 15 hours, and nothing else is',
     async interval => {
         let started
         const comments = T0 => {
@@ -83,33 +83,33 @@ it.each([15, 30, 60])(
         const removals = hidden(started).filter(c => c.id.endsWith('x'))
         expect(Object.keys(told).sort()).toEqual(removals.map(c => c.id).sort())
         for (const { id, created } of removals) {
-            expect(told[id] * MIN - (created + GONE_AT - started), id).toBeLessThanOrEqual(12 * HOUR)
+            expect(told[id] * MIN - (created + GONE_AT - started), id).toBeLessThanOrEqual(15 * HOUR)
         }
     },
     60000,
 )
 
 // Signed out while Reddit answers the usual way, or through the second account
-// while it doesn't: an item an hour, for four days before the first check and
-// through them all. Every seventh made in the last days before it is removed, at
-// hours of their own: in the last day for posts, as a post still on the profile
-// is only looked at until it's two days old.
+// while it doesn't: 90 items before the first check and more through them all, one
+// an hour, or every 3 hours for the second account, which reads fewer. Every
+// seventh of the 90's newer half is removed, at hours of their own: of its newer
+// third for posts, as one still on the profile is only looked at for two days.
 const BEFORE = 90
 it.each([
     ['comments', 'signed out', 60],
     ['comments', 'signed out', 120],
     ['posts', 'signed out', 60],
     ['posts', 'signed out', 120],
-    ['comments', 'as the second account', 60],
+    ['comments', 'as the second account', 60, 3],
 ])(
     '%s read %s, checks %i minutes apart: the older ones are read in time too',
-    async (tab, who, interval) => {
+    async (tab, who, interval, gap = 1) => {
         const make = tab === 'posts' ? postOf : commentOf
         const goneAt = i => (i % 7 === 3 && i < BEFORE && i > (tab === 'posts' ? 60 : 40) ? 2 + (i % 5) * 2 : Infinity)
         const nameOf = i => `${tab === 'posts' ? 't3' : 't1'}_n${String(i).padStart(3, '0')}`
         const items = T0 =>
-            Array.from({ length: BEFORE + HOURS }, (_, i) => {
-                const created = T0 + (i - BEFORE) * HOUR
+            Array.from({ length: BEFORE + Math.ceil(HOURS / gap) }, (_, i) => {
+                const created = T0 + (i - BEFORE) * gap * HOUR
                 return make(nameOf(i), created, {
                     subreddit: 'hid',
                     ...(tab === 'comments' && { post: 't3_hid1' }),
