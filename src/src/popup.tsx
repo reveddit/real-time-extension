@@ -816,6 +816,7 @@ function Popup() {
             wwwTabFailures={wwwTabFailures}
             isHidden={!!hiddenAccount}
             isSuspended={!!hiddenAccount?.suspended}
+            isUnsure={!!hiddenAccount?.unsure}
             hiddenSince={hiddenAccount?.since}
             reconnectSuccess={reconnectSuccess}
             reconnecting={reconnecting}

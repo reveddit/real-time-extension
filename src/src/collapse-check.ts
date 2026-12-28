@@ -176,6 +176,8 @@ export const noteLoginAsked = (user: string, asked: boolean): Promise<boolean> =
     updateChecks(user, checks => {
         checks.asked = asked
     })
+export const loginAnswer = async (user: string): Promise<'answered' | 'unanswered'> =>
+    !user || (await readChecks(user)).asked ? 'answered' : 'unanswered'
 
 // Reads one page for a due comment, and for any other due comment of theirs on
 // the same page: one never asked about, the newest first, or else the one asked

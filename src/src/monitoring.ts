@@ -4,6 +4,7 @@ import {
     findsWait,
     getFinds,
     isThreadReadDue,
+    loginAnswer,
     noteLoginAsked,
     readDueThread,
     settleChecks,
@@ -1170,7 +1171,8 @@ const checkForChanges_thing_byId = async (
     if (preFetchedItems) {
         promise = Promise.resolve(preFetchedItems)
     } else {
-        promise = lookupItemsByID(ids, username, authItemsMeta, mayReadThread)
+        const login = onPages ? 'never' : mayReadThread ? 'skipped' : await loginAnswer(username)
+        promise = lookupItemsByID(ids, username, authItemsMeta, login)
     }
     return promise.then(async result => {
         if (!result) return // handle expected errors

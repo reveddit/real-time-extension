@@ -5,7 +5,16 @@ import { setWarningBadge } from './storage'
 import { hasRedditLoginCookie } from './viewer'
 import { MECHANISM_ME_CHALLENGE } from './news'
 import { solveChallenge } from './parse_html/new'
-import { getHiddenAccount, isStreakLong, isSuspended, noteSuspension, recordStreak } from './lookup-status'
+import {
+    getHiddenAccount,
+    isStreakLong,
+    isSuspended,
+    isSuspensionAskDue,
+    LoginCheck,
+    noteSuspension,
+    recordStreak,
+    SuspensionReading,
+} from './lookup-status'
 import { rehydrateStoredRedditCookies } from './reddit-cookies'
 import { flagIfRateLimited, isMechanismDisabled } from './request-gates'
 import { fetchLoggedIn, withDeadline, UNCACHED_MODES, WWW_FETCH_TIMEOUT_MS } from './logged-in-fetch'
@@ -248,17 +257,22 @@ export const getLoggedinUserDetailed = async (log = dlog): Promise<LoginDetectRe
 }
 
 // Whether Reddit suspended the account, for a check that finds its profile missing.
-// One that left out its login check to read a thread (unasked, collapse-check.ts)
-// asks now, before it's the first to say that others can't see the account. It reads
-// no thread then, and the next check may leave out its own instead.
-export const isSuspendedNow = async (username: string, unasked: boolean): Promise<boolean> => {
-    if (await isSuspended(username)) return true
-    if (!unasked || (await getHiddenAccount(username))) return false
-    const { user, suspended } = await getLoggedinUserDetailed()
-    if (user?.toLowerCase() !== username.toLowerCase()) return false
-    await noteSuspension(user, suspended)
-    await noteLoginAsked(user, true)
-    return isSuspended(username)
+// One that left out its login check to read a thread (collapse-check.ts) asks now,
+// before it's the first to say that others can't see the account. It reads no thread
+// then, and the next check may leave out its own instead. One on the person's profile
+// pages, where none asks, does so now and then (lookup-status.ts isSuspensionAskDue).
+export const readSuspension = async (username: string, login: LoginCheck): Promise<SuspensionReading> => {
+    const isFirst = async () => !(await isSuspended(username)) && !(await getHiddenAccount(username))
+    const asksNow = login === 'skipped' ? await isFirst() : login === 'never' && (await isSuspensionAskDue(username))
+    let unsure = login === 'unanswered'
+    if (asksNow) {
+        const { user, suspended } = await getLoggedinUserDetailed()
+        unsure = user?.toLowerCase() !== username.toLowerCase()
+        if (!unsure) await noteSuspension(username, suspended)
+        if (!unsure && login === 'skipped') await noteLoginAsked(username, true)
+    }
+    const asked = asksNow || login === 'answered' || login === 'unanswered'
+    return { suspended: await isSuspended(username), asked, unsure }
 }
 
 // Back-compat shape for callers that only care about the username (recovery,

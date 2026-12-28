@@ -437,12 +437,12 @@ it.each([
 )
 
 // Its thread NSFW from the start, so no one was seen to see it, and no longer
-// from minute 60, so the view lists it until its removal at 80. Its over-18
-// page was read at 0 and may be asked about again only 6 hours on, but no later.
-it('signed out, one the view lists once its thread is no longer NSFW: its removal after that is told within 6 hours, not a day', async () => {
+// from minute 60, so the view lists it until its removal at 80. Until 0.0.6.9
+// its over-18 page, read at 0, was asked about again only 6 hours on.
+it('signed out, one the view lists once its thread is no longer NSFW: its removal after that is told by the checks after, as any', async () => {
     const view = VIEWS[0][1]
     await begin({ shown: m => m >= 60 && m < 80, own: m => (m < 60 ? 'gate' : m < 80 ? 'live' : 'removed') })
-    const { reads } = await run(view, 400)
-    expect(reads.slice(0, 2)).toEqual([0, 360])
+    const { reads } = await run(view, 100)
+    expect(reads.slice(0, 2)).toEqual([0, 80])
     expect((__getSyncStorage().changes_u_alice || []).map(change => change.i)).toEqual([C])
 }, 30000)

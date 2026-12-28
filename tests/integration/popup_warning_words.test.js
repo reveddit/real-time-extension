@@ -98,6 +98,15 @@ describe("the popup's warnings", () => {
         expect(words(undefined)).not.toContain('—')
     })
 
+    it('for one that may be suspended, as Reddit doesn’t say, tells how to know', () => {
+        const words = shown('profile_publicly_empty', { isHidden: true, isUnsure: true }).replace(/\s+/g, ' ')
+        expect(words.trim()).toBe(
+            'Only you can see your account Others can&#x27;t see your profile. Unless Reddit told you that it ' +
+                'suspended your account, that&#x27;s most likely a shadowban. Reddit doesn&#x27;t tell people about ' +
+                'those. Appeal to Reddit What does this mean? Removal alerts are paused until it ends.',
+        )
+    })
+
     // The owner's pick (12-27)
     it('for one Reddit suspended says that, and nothing of a shadowban', () => {
         const words = since =>

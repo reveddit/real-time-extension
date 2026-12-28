@@ -309,16 +309,15 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
             expect(warned).toEqual([120, 125, 130])
         }, 30000)
 
-        // Its community open from minute 60, and it's removed at 80. The
-        // notice was read at 0, so its page may be asked for again only 6 or
-        // 24 hours on for one never shown, but no later than 6 once it was.
-        it('its community opens at minute 60 and it is removed at 80: told within 6 hours of the notice', async () => {
+        // The notice was read at 0. Until 0.0.6.9 its page was asked for again
+        // only 6 hours on, whatever the view had listed since.
+        it('its community opens at minute 60 and it is removed at 80: told by the checks after, as any removal', async () => {
             await begin(kind, {
                 viewer: view.viewer,
                 shown: m => m >= 60 && m < 80,
                 own: m => (m < 60 ? 'closed' : m < 80 ? 'live' : 'removed'),
             })
-            const { warned, counted } = await run(view, 400)
+            const { warned, counted } = await run(view, 100)
             expect(told()).toEqual([kind.id])
             expect([warned, counted]).toEqual([[], []])
         }, 30000)
@@ -336,6 +335,18 @@ describe.each(VIEWS)("the notice in place of an item's own page, read by %s", (_
         }, 30000)
     })
 })
+
+// Its community closes for the last 20 minutes of every hour. Each time it goes
+// from the list, which may be its removal, so its page is read, but only twice
+// in the 6 hours a notice is kept.
+it.each(VIEWS)("a comment in a community that closes every hour, read by %s: two reads, then two more 6 hours on", async (_, view) => {
+    const closed = m => m % 60 >= 40
+    await begin(KINDS[1][1], { viewer: view.viewer, shown: m => !closed(m), own: m => (closed(m) ? 'closed' : 'live') })
+    const { reads, warned, counted } = await run(view, 800)
+    expect(reads).toEqual([40, 100, 460, 520])
+    expect([warned, counted]).toEqual([[], []])
+    expect(told()).toEqual([])
+}, 30000)
 
 // The shorter page is read before the full one. Its notice says what the full
 // one would, so that's not asked for, and Reddit refusing it is no failed read.
@@ -423,6 +434,51 @@ it.each(KINDS)(
     },
     30000,
 )
+// Listed though its thread is closed to that account, as in a quarantined
+// community it hasn't opted in to: that it's listed says nothing new
+it("a post that JSON lists, saying its community is quarantined: asked for once too", async () => {
+    const { id } = KINDS[0][1]
+    await begin(KINDS[0][1], { viewer: true, shown: () => true, own: () => 'closed' })
+    delete local()[CAPABILITY_REST_KEY].viewer_json
+    const asked = []
+    let now
+    const thing = (name, extra) => ({ data: { name, author: USER, ...extra } })
+    answering((what, url) => {
+        if (what !== 'viewer:json') return undefined
+        if (url.includes('/comments/')) {
+            asked.push(now)
+            return json(403, { reason: 'quarantined', message: 'Forbidden', error: 403 })
+        }
+        const shown = url.includes('/comments.json') ? thing(PUB, { body: 'Words' }) : thing(id, { title: 'A title' })
+        return json(200, { data: { after: null, children: [shown] } })
+    })
+    for (now = 0; now <= 100; now += 5) await checkAt(now)
+    expect(asked).toEqual([0])
+    expect(told()).toEqual([])
+}, 30000)
+it("the same comment, then listed by that JSON from minute 60 and gone from it at 80, removed: its thread is asked for again at once, and it's told", async () => {
+    const { id } = KINDS[1][1]
+    await begin(KINDS[1][1], { viewer: true, own: () => 'closed' })
+    delete local()[CAPABILITY_REST_KEY].viewer_json
+    const asked = []
+    let now
+    const thing = name => ({ data: { name, author: USER, body: 'Words' } })
+    const listing = children => ({ data: { after: null, children } })
+    answering((what, url) => {
+        if (what !== 'viewer:json') return undefined
+        if (url.includes('/comments/')) {
+            asked.push(now)
+            return now < 80
+                ? json(403, { reason: 'private', message: 'Forbidden', error: 403 })
+                : json(200, [listing([{ data: { name: POST, title: 'A title' } }]), listing([])])
+        }
+        const shown = now >= 60 && now < 80 ? [thing(id)] : []
+        return json(200, listing(url.includes('/comments.json') ? [...shown, thing(PUB)] : []))
+    })
+    for (now = 0; now <= 100; now += 5) await checkAt(now)
+    expect(asked.slice(0, 2)).toEqual([0, 80])
+    expect(told()).toEqual([id])
+}, 30000)
 
 // What the JSON knew of a community before Reddit refused it spreads to a new
 // item in it from the remembered list (own-pages.ts pageMarks), so there not

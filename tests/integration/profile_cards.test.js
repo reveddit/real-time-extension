@@ -232,6 +232,45 @@ describe('a post card on new reddit', () => {
             ['t1_o2d', false],
         ])
     })
+
+    // The mark a moderator's view of an item's own page has (new.ts K2), on its
+    // element or its action row, or old reddit's class. No save has one on a card.
+    it('says which of them are marked removed too, of either kind and either markup, and no card without the tools', () => {
+        const tools = '<shreddit-mod-inline-actions mod-mode></shreddit-mod-inline-actions>'
+        const as = { author: OWNER, reader: 't2_viewer' }
+        const removed = { ...as, verdict: 'MOD_REMOVED' }
+        const comment = (id, options) =>
+            profileComment(id, options).replace('</shreddit-comment-action-row>', `${tools}</shreddit-comment-action-row>`)
+        const modPost = (id, attributes) => post(id, { attributes }).replace('</shreddit-post>', `${tools}</shreddit-post>`)
+        const marks = page => readProfilePage(page).cards.map(card => [card.name, card.moderated, card.marked])
+        const comments = [
+            comment('t1_a1', removed),
+            comment('t1_a2', { ...as, verdict: 'MOD_APPROVED' }),
+            comment('t1_a3', as),
+            profileComment('t1_a4', removed),
+        ]
+        expect(marks(newPage(profileFeed(comments)))).toEqual([
+            ['t1_a1', true, true],
+            ['t1_a2', true, undefined],
+            ['t1_a3', true, undefined],
+            ['t1_a4', undefined, undefined],
+        ])
+        const posts = [modPost('t3_b1', 'moderation-verdict="MOD_REMOVED"'), modPost('t3_b2', 'moderation-verdict=""')]
+        expect(marks(newPage(profileFeed(posts), { route: 'profile_posts' }))).toEqual([
+            ['t3_b1', true, true],
+            ['t3_b2', true, undefined],
+        ])
+        const old = [
+            oldComment('t1_c1', { author: OWNER, canBan: true, spam: true }),
+            oldComment('t1_c2', { author: OWNER, canBan: true }),
+            oldComment('t1_c3', { author: OWNER, spam: true }),
+        ]
+        expect(marks(oldPage(oldProfilePage(old)))).toEqual([
+            ['t1_c1', true, true],
+            ['t1_c2', true, undefined],
+            ['t1_c3', undefined, undefined],
+        ])
+    })
 })
 
 describe('a thing on old reddit', () => {

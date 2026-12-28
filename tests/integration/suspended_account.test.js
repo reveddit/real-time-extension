@@ -349,6 +349,189 @@ describe('an account whose owner is only asked to verify it', () => {
     })
 })
 
+// While Reddit refuses the person's list as JSON, their own profile pages give it
+// (own-pages.ts), and no check asks who's signed in, which alone tells a suspension
+// from a shadowban. So the ones that find the profile missing do now and then.
+describe('an account checked on its own profile pages', () => {
+    let gone, says, asks
+    // says: what Reddit answers to who's signed in, which it may refuse as well
+    const start = (viewer = false) => {
+        gone = true
+        says = () => undefined
+        asks = []
+        setUp({ viewer, comments: t => [commentOf('t1_aaa1', t - A_DAY)] })
+        answering((kind, url) => {
+            if (kind === 'login') {
+                asks.push(new URL(url).hostname)
+                return says()
+            }
+            if (kind === 'public:control') return res(200, emptyStatePage('comments'))
+            return gone && /^(public|viewer):(comments|submitted)$/.test(kind) ? res(404, 'Not Found') : undefined
+        })
+    }
+    const answer = is_suspended => () => json(200, { kind: 't2', data: { name: ALICE, is_suspended } })
+    const refusal = () => json(403, { message: 'Forbidden', error: 403 })
+    const state = () => getHiddenAccount(ALICE)
+    const told = () => (__getLocalStorage().notification_log || []).map(({ message }) => message)
+    // The minutes of a check that asked, out of these
+    const asked = async minutes => {
+        const at = []
+        for (const minute of minutes) {
+            const before = asks.length
+            await checkAt(minute)
+            if (asks.length > before) at.push(minute)
+        }
+        return at
+    }
+    // One a minute for the first hour, after the first, then about one an hour for three
+    // days. None is on the minute the last ask runs out, as the clock runs on in a check.
+    const MINUTES = Array.from({ length: 59 }, (_, i) => i + 1.5)
+    const HOURS = Array.from({ length: 70 }, (_, i) => (i + 1) * 61)
+    const DAYS = [24 * 61, 48 * 61]
+    afterEach(tearDown)
+
+    it.each([
+        ['', false],
+        [' with a second account connected', true],
+    ])('is called suspended from the first check on%s, and tells nothing', async (_, viewer) => {
+        start(viewer)
+        says = answer(true)
+        await checkAt(0)
+        // A second account's own check gives up first, and the next leaves it to the logged-out view
+        if (viewer) await checkAt(1)
+        expect(await state()).toMatchObject({ suspended: true })
+        expect(__getLocalStorage().error_status).toBe('profile_publicly_empty')
+        expect(asks).toHaveLength(1)
+        // Then once a day, though maybe a check later, after one of the second account's own
+        const days = (await asked([...MINUTES, ...HOURS])).map(minute => Math.floor(minute / (24 * 60)))
+        expect(days).toEqual([1, 2])
+        expect(asks).toHaveLength(3)
+        expect(await state()).toMatchObject({ suspended: true })
+        expect(told()).toEqual([])
+    })
+
+    it.each([
+        ['', false],
+        [' with a second account connected', true],
+    ])('is a likely shadowban%s once Reddit was asked twice, then once a day', async (_, viewer) => {
+        start(viewer)
+        says = answer(false)
+        expect(await asked([0, ...MINUTES.slice(0, 9)])).toEqual([0])
+        expect(await state()).toEqual({ hiddenSince: expect.any(Number) })
+        expect(told()).toEqual([])
+        expect(await asked([...MINUTES.slice(9), ...HOURS])).toEqual([10.5, ...DAYS])
+        expect(asks).toHaveLength(4)
+        expect(told()).toEqual([NOTICE])
+        expect(await state()).toEqual({ hiddenSince: expect.any(Number) })
+    })
+
+    // Reddit may be a check late in saying so
+    it('isn’t told of as a likely shadowban where Reddit says a little later that it’s suspended', async () => {
+        start()
+        says = answer(false)
+        await asked([0, ...MINUTES.slice(0, 5)])
+        says = answer(true)
+        await asked(MINUTES.slice(5, 30))
+        expect(await state()).toMatchObject({ suspended: true })
+        expect(told()).toEqual([])
+    })
+
+    it('says so within a day of a suspension’s end, or of its start', async () => {
+        start()
+        says = answer(true)
+        await asked([0, 1])
+        says = answer(false)
+        await asked([12 * 60])
+        expect(await state()).toMatchObject({ suspended: true })
+        await asked([24 * 60 + 1])
+        // Counted from its end, so it isn't told of yet
+        const { hiddenSince, ...rest } = await state()
+        expect(Date.now() - hiddenSince).toBeLessThan(MINUTE)
+        expect(rest).toEqual({})
+        expect(told()).toEqual([])
+        await asked([24 * 60 + 5, 24 * 60 + 12])
+        expect(told()).toEqual([NOTICE])
+        says = answer(true)
+        await asked([48 * 60 + 13])
+        expect(await state()).toEqual({ hiddenSince, suspended: true })
+        gone = false
+        await checkAt(48 * 60 + 14)
+        expect(await state()).toBeUndefined()
+        expect(__getLocalStorage().error_status).toBeUndefined()
+    })
+
+    // Then nobody can tell, and the popup says it may be either (popup-notices.tsx UNSURE_ACCOUNT)
+    it('is said to be either while Reddit refuses to say, without asking at every check', async () => {
+        start()
+        says = refusal
+        expect(await asked([0, ...MINUTES, ...HOURS])).toEqual([0, 10.5, ...DAYS])
+        // Both hosts, each time
+        expect(asks).toHaveLength(8)
+        expect(await state()).toEqual({ hiddenSince: expect.any(Number), unsure: true })
+        expect(told()).toEqual([NOTICE])
+        says = answer(false)
+        await asked([72 * 61])
+        expect(await state()).toEqual({ hiddenSince: expect.any(Number) })
+        // And keeps that over a day it refuses again
+        says = refusal
+        await asked([73 * 61])
+        expect(await state()).toEqual({ hiddenSince: expect.any(Number) })
+    })
+
+    it('stays suspended while Reddit refuses to say more', async () => {
+        start()
+        says = answer(true)
+        await checkAt(0)
+        says = refusal
+        expect(await asked([1, ...HOURS])).toEqual(DAYS)
+        expect(await state()).toMatchObject({ suspended: true })
+        expect(told()).toEqual([])
+    })
+
+    it('is asked about by no check while others see it', async () => {
+        start()
+        gone = false
+        says = answer(true)
+        expect(await asked([0, ...MINUTES.slice(0, 20), ...HOURS.slice(0, 30)])).toEqual([])
+        expect(await state()).toBeUndefined()
+    })
+})
+
+// Its login check may be refused while its list isn't: the name last known stands in
+// (monitoring.ts, grace mode), and nothing says whether the account is suspended
+it('an account whose login check goes unanswered is said to be either', async () => {
+    let answers = true
+    let created
+    setUp({ comments: t => [commentOf('t1_aaa1', (created = t - A_DAY))] })
+    delete __getLocalStorage()[CAPABILITY_REST_KEY].own_json
+    delete __getLocalStorage()[OWN_LIST_REFUSALS_KEY]
+    answering(kind => {
+        if (kind === 'login') {
+            return answers ? json(200, { data: { name: ALICE, is_suspended: false } }) : json(403, {})
+        }
+        if (kind === 'json') {
+            const data = {
+                name: 't1_aaa1',
+                author: ALICE,
+                created_utc: created / 1000,
+                permalink: '/r/pics/comments/abc123/t/aaa1/',
+            }
+            return json(200, { data: { children: [{ kind: 't1', data }] } })
+        }
+        if (kind === 'public:control') return res(200, emptyStatePage('comments'))
+        return kind.startsWith('public:') ? res(404, 'Not Found') : undefined
+    })
+    await checkAt(0)
+    expect(await getHiddenAccount(ALICE)).toEqual({ hiddenSince: expect.any(Number) })
+    answers = false
+    await checkAt(1)
+    expect(await getHiddenAccount(ALICE)).toEqual({ hiddenSince: expect.any(Number), unsure: true })
+    answers = true
+    await checkAt(2)
+    expect(await getHiddenAccount(ALICE)).toEqual({ hiddenSince: expect.any(Number) })
+    tearDown()
+})
+
 describe('what the login check heard', () => {
     it('is of the account it names, however it’s spelled, and of no other', async () => {
         await noteSuspension('Alice', true)

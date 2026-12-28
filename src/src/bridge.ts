@@ -562,7 +562,8 @@ const accountToTell = async (otherIdentity: boolean) =>
 // yes or no, as that person's items here already say (reveddit_unverified),
 // and with nobody signed in it's told neither. While others can't see the
 // account, hiddenSince says since when (ms), and suspended (0.0.6.8) that it's
-// because Reddit suspended it. unchecked (0.0.6.8): no check has read their items
+// because Reddit suspended it, or unsure (0.0.6.9) that it may be, as Reddit didn't
+// say. unchecked (0.0.6.8): no check has read their items
 // since they signed in, so no mark on one says nothing of it.
 export const answerOwnPage = async (user: any, otherIdentity: boolean) => {
     if (typeof user !== 'string' || !/^[\w-]{1,30}$/.test(user)) {
