@@ -38,6 +38,8 @@ const WARNINGS = {
     profile_pagination_unavailable: 'part',
 }
 const SAYS_STOPPED = /aren't being checked|\bpaused\b|will resume/
+// What one about part of the checks may say of the rest, only while they go on
+const REST_CHECKED = /are still checked/
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { lastEffects, openPage } from '../mocks/extension-page.js'
@@ -163,8 +165,10 @@ describe('a warning, and what the screens say of the checks under it', () => {
     it.each(ROWS)('%s, %s: the checks have stopped: %s', async (status, last, stopped) => {
         const local = stored(status, LAST_CHECK[last])
         const popup = await openPopup(local)
-        // What the table says of it is what its words say
-        expect(SAYS_STOPPED.test(popup.warning())).toBe(WARNINGS[status] === 'stopped')
+        // What the table says of it is what its words say. While the last check
+        // read none, one about part of the checks says nothing of the rest.
+        if (WARNINGS[status] === 'stopped' || !stopped) expect(SAYS_STOPPED.test(popup.warning())).toBe(stopped)
+        else expect(popup.warning()).not.toMatch(REST_CHECKED)
         expect(popup.lines()).toEqual(stopped ? [] : [PAGES_LINE, OLDER_LINE])
         const picksUp = !stopped && !NEW_ONES_MISSED.test(popup.warning())
         expect(popup.picksUp()).toBe(picksUp)
@@ -290,6 +294,16 @@ describe('while the screens are open', () => {
         await vi.waitFor(() => expect(lines()).toEqual([]))
         storageChanged({ own_items_check: { newValue: READ_THEM } }, 'local')
         await vi.waitFor(() => expect(lines()).toEqual([PAGES_LINE, OLDER_LINE]))
+    })
+
+    it("the popup's warning about one tab says nothing is checked while a check reads nothing", async () => {
+        const { warning, storageChanged } = await openPopup(stored('own_posts_tab_failing', READ_THEM))
+        const aboutOneTab = warning()
+        expect(aboutOneTab).toMatch(REST_CHECKED)
+        storageChanged({ own_items_check: { newValue: READ_NONE } }, 'local')
+        await vi.waitFor(() => expect(warning()).toContain("Your posts and comments aren't being checked right now."))
+        storageChanged({ own_items_check: { newValue: READ_THEM } }, 'local')
+        await vi.waitFor(() => expect(warning()).toBe(aboutOneTab))
     })
 
     it('the chips and the section say it as such a warning comes, and go back as it goes', async () => {

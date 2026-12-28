@@ -800,6 +800,7 @@ function Popup() {
         (currentUser || errorStatus === 'logged_in_view_unavailable' || errorStatus === 'checks_failing') && (
           <ErrorNotice
             errorStatus={errorStatus}
+            checksStopped={checksStopped}
             viewerName={viewerName}
             currentUser={currentUser}
             wwwTabOpen={wwwTabOpen}
