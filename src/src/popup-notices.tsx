@@ -452,10 +452,13 @@ const WARNINGS: Record<string, Warning> = {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
   },
   // Others see a profile with nothing on it. Moderators may have removed all
-  // that was there, so this claims no more. Without a profile, it's
+  // that was there, or it may all be in private subreddits, which only reading
+  // each item would tell, so this claims no more. Without a profile, it's
   // HIDDEN_ACCOUNT.
   profile_publicly_empty: {
-    text: '⚠ Your profile appears empty to logged-out users, possibly a shadowban. Removal alerts are paused. You can appeal at reddit.com/appeals.',
+    text:
+      '⚠ Your profile appears empty to logged-out users. That can mean a shadowban, or that everything on it was ' +
+      'removed or is in private subreddits. Removal alerts are paused. You can appeal a shadowban at reddit.com/appeals.',
   },
   login_required: {
     text: (

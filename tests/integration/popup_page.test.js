@@ -73,7 +73,7 @@ const warningIn = async document => {
 // first (lookup-status.ts) lets the popup say that only its owner can see it.
 describe('the warning of an account that shows nothing to others', () => {
     const HIDDEN = 'Only you can see your account'
-    const EMPTY = '⚠ Your profile appears empty to logged-out users, possibly a shadowban.'
+    const EMPTY = '⚠ Your profile appears empty to logged-out users. That can mean a shadowban, or'
     const SUSPENDED = 'Reddit suspended your account'
     const open = account =>
         openPopup({
