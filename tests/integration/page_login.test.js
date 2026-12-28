@@ -25,7 +25,8 @@ import { commentEl, commentsPage, emptyStatePage, thingIdEl } from '../mocks/pub
 import { nameOnApp, newPageFor, oldPageFor } from '../reddit-markup.js'
 import { ALARM_NAME, PAGE_LOGIN } from '../../src/src/common'
 import { getUserInit } from '../../src/src/storage'
-import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
+import { reportPublicProfileShadowban } from '../../src/src/lookup-status'
+import { finishViewerConnect, VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 
 // content-common.ts asks where it's running as it loads
 globalThis.location.hostname = 'www.reddit.com'
@@ -65,10 +66,18 @@ const LOGINS = { alices: 'Alice', bobs: 'Bob' }
 const signedIn = () => LOGINS[find('reddit_session')?.value] || ''
 let asked = []
 let refusing = () => false
+// Reddit stalls on the login check until this settles, and then refuses it
+let stall
 const reddit = async (url, init) => {
     const { hostname, pathname } = new URL(String(url))
     if (!hostname.endsWith('reddit.com')) return json(200, {})
     asked.push(pathname)
+    if (stall && pathname === '/api/me.json') {
+        const stalled = stall
+        stall = undefined
+        await stalled
+        return blockPage()
+    }
     if (refusing(pathname)) return blockPage()
     const reader = init?.credentials === 'include' ? signedIn() : ''
     if (pathname === '/api/me.json') return reader ? json(200, { data: { name: reader } }) : blockPage()
@@ -102,6 +111,7 @@ const stored = () => __getLocalStorage().last_logged_in_user
 beforeEach(() => {
     asked = []
     refusing = () => false
+    stall = undefined
     const lists = {}
     const records = {}
     for (const [user, comments] of Object.entries(COMMENTS)) {
@@ -558,5 +568,71 @@ describe('once another account’s name is stored', () => {
         await load(oldPageFor('Alice'))
         expect(stored()).toBe('Bob')
         expect(await whosePage('Bob')).toBe('yes')
+    })
+})
+
+// The browser holds that one's login while Reddit is slow to say who is signed in
+describe('who Reddit names while, or after, a second account signs in', () => {
+    const OPTIONS = { url: chrome.runtime.getURL('src/options.html') }
+    let answer
+    beforeEach(() => {
+        browserMock.tabs.create = async () => ({ id: 42 })
+        browserMock.tabs.update = async () => ({})
+        browserMock.tabs.get = async id => ({ id })
+        LOGINS.carols = 'Carol'
+        __getLocalStorage().error_status = 'logged_in_view_unavailable'
+        stall = new Promise(resolve => (answer = resolve))
+        // It's asked at most every 30 seconds. Last in this file, as the clock goes on
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(Date.now() + 60 * 60 * 1000 * ++hours)
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+        for (const name of ['create', 'update', 'get']) delete browserMock.tabs[name]
+        delete LOGINS.carols
+    })
+    let hours = 0
+    const asks = {
+        'as a Reddit page loads': () => void background.pageLoaded(5, 'https://www.reddit.com/r/pics/'),
+        'by the popup’s button': () => void background.send({ action: 'try-reconnect' }),
+    }
+    const started = async ask => {
+        ask()
+        await vi.waitFor(() => expect(asked).toEqual(['/api/me.json']))
+        expect(await background.send({ action: 'viewer-connect-start' }, OPTIONS)).toEqual({ ok: true })
+        fill([cookie('reddit_session', 'carols')])
+    }
+
+    it.each(Object.entries(asks))('is never stored as the person’s own, asked %s', async (_, ask) => {
+        await started(ask)
+        answer()
+        await settle(60)
+        await finishViewerConnect(async () => 'Carol')
+        await settle()
+        expect(signedIn()).toBe('Alice')
+        expect(stored()).toBe('Alice')
+        expect(Object.keys(__getSyncStorage().user_subscriptions)).toEqual(['Alice'])
+    })
+
+    it.each(Object.entries(asks))('nor once the sign-in is over by the answer, asked %s', async (_, ask) => {
+        await started(ask)
+        // The next question goes out with that login, and is answered after it's over
+        let last
+        const late = new Promise(resolve => (last = resolve))
+        const { fetch } = globalThis
+        globalThis.fetch = vi.fn(async (url, init) => {
+            if (!String(url).includes('/api/me.json')) return fetch(url, init)
+            const name = signedIn()
+            await late
+            return json(200, { data: { name } })
+        })
+        answer()
+        await settle(60)
+        await finishViewerConnect(async () => 'Carol')
+        expect(signedIn()).toBe('Alice')
+        last()
+        await settle(60)
+        expect(stored()).toBe('Alice')
+        expect(Object.keys(__getSyncStorage().user_subscriptions)).toEqual(['Alice'])
     })
 })

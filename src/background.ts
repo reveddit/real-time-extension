@@ -69,6 +69,7 @@ import {
     installViewerHeaderRule,
     inIncognitoContext,
     isViewerConnecting,
+    hasViewerConnectedSince,
     isLoginTab,
     VIEWER_SETTLE_MS,
     VIEWER_CONNECT_ALARM,
@@ -169,10 +170,11 @@ async function recoverIfDegraded() {
         recoveringMe = false
         return
     }
+    const askedAt = Date.now()
     // A miss goes to the console: the next check logs the same one
     getLoggedinUser(consoleOnly)
-        .then(user => {
-            if (!user) return
+        .then(async user => {
+            if (!user || (await hasViewerConnectedSince(askedAt))) return
             // Reddit has just said who it is, so the name needn't wait for the
             // next check. Chrome's incognito copy asks with a login of its own.
             if (!inIncognitoContext()) chrome.storage.local.set({ last_logged_in_user: user })
@@ -611,11 +613,14 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
 // whoever is logged in and look them up. The poll is quiet, as it can find
 // nobody every few seconds for hours: its lines go to the console only.
 function tryReconnect(sendResponse: (response: any) => void, quiet: boolean) {
+    const askedAt = Date.now()
     storeRedditCookies()
         .then(() => getLoggedinUserDetailed(quiet ? consoleOnly : dlog))
-        .then(detail => {
+        .then(async detail => {
             const user = detail.user
-            if (user) {
+            if (user && (await hasViewerConnectedSince(askedAt))) {
+                sendResponse({ success: false, indeterminate: true, reason: 'a second account was signing in' })
+            } else if (user) {
                 chrome.storage.local.set({ last_logged_in_user: user })
                 // A check now, as the user expects one, whether the user was
                 // just subscribed or already was
