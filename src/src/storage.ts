@@ -512,7 +512,11 @@ export const markIDsAsSeenHere = (
         if (!storage || !trackedThings(storage).some(({ thing, isUser }) => thing === user && isUser === is_user)) {
             return false
         }
-        markSeenForStorageKey(storage, storage_keys, 'removed', removed_ids)
+        // One that's removed was maybe found collapsed before, or its parent
+        // removed, which counts on the icon as well
+        for (const key of ['removed', 'collapsed', 'orphaned']) {
+            markSeenForStorageKey(storage, storage_keys, key, removed_ids)
+        }
         markSeenForStorageKey(storage, storage_keys, 'approved', approved_ids)
         markSeenForStorageKey(storage, storage_keys, 'locked', locked_ids)
         markSeenForStorageKey(storage, storage_keys, 'unlocked', unlocked_ids)

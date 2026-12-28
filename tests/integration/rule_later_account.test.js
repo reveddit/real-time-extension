@@ -136,6 +136,18 @@ const rows = [
         },
     ],
     [
+        'its page on reveddit.com does so where one it shows removed was collapsed before, or its parent removed',
+        async () => {
+            const one = { c: NOW - 600, u: true }
+            const lists = ['collapsed_u_alice', 'orphaned_u_alice']
+            for (const list of lists) __getSyncStorage()[list] = { [GONE]: { ...one }, t1_up: { ...one } }
+            await markIDsAsSeenHere('alice', true, { [GONE]: NOW - 600 }, {}, {}, {})
+            for (const list of lists) {
+                expect(__getSyncStorage()[list]).toEqual({ [GONE]: { ...one, u: false }, t1_up: one })
+            }
+        },
+    ],
+    [
         "its page on reveddit.com adds nothing that no check has recorded, nor does one subscribed's",
         async () => {
             const LISTS = ['removed', 'approved', 'locked', 'unlocked']
