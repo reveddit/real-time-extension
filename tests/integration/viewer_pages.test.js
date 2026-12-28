@@ -952,6 +952,45 @@ describe('items read on their own pages', () => {
         expect(made.filter(kind => kind === 'page:item')).toHaveLength(10)
     })
 
+    // With Reddit's puzzle a comment takes three: its shorter page, its page, and
+    // that once more. Ten of the items' own, met by the last, ended at 12.
+    it('end where one more item could take the lookup past 16 pages, its lists counted, and go on at the next', async () => {
+        later()
+        CREATED = T0 - 3 * 24 * 60 * MIN
+        // Two tabs three pages deep, each page with one card
+        const deep = kind => [`${kind}_zzzz`, `${kind}_k1`, `${kind}_a1`]
+        const next = id => ({ after: encodeURIComponent(b64(id)) })
+        const cardOf = id => (id.startsWith('t3_') ? postCard(id) : card(id))
+        reddit['page:comments'] = () => page(tabPage([card('t1_zzzz')], { after: 't1_zzzz' }))
+        reddit['page:submitted'] = () =>
+            page(tabPage([postCard('t3_zzzz')], { after: 't3_zzzz', route: 'profile_posts' }))
+        reddit['page:batch'] = url => {
+            const after = Buffer.from(new URL(url).searchParams.get('after'), 'base64').toString()
+            const [, middle, last] = deep(after.slice(0, 2))
+            return after.endsWith('zzzz')
+                ? page(profileBatch([cardOf(middle)], next(middle)))
+                : page(profileBatch([cardOf(last)]))
+        }
+        const PUZZLE =
+            '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="tok">' +
+            '<input name="jsc_orig_r" value=""></form>js_challenge</html>'
+        const gone = Array.from({ length: 9 }, (_, i) => `t1_m${i}`)
+        reddit['page:item'] = url =>
+            url.includes('js_challenge=1') ? itemGone(gone.find(id => isItem(url, id))) : page(PUZZLE)
+        const ids = [...deep('t1'), ...deep('t3'), ...gone]
+        const read = async () => {
+            const { made } = await lookup(ids)
+            const items = made.filter(kind => kind === 'page:item').length
+            return [made.length - items, items, Object.keys(local().viewer_page_verdicts || {}).length]
+        }
+        // The lists' pages, the items', and how many items have an answer by then
+        expect(await read()).toEqual([6, 9, 3])
+        later()
+        expect(await read()).toEqual([2, 12, 7])
+        later(10)
+        expect(await read()).toEqual([6, 6, 9])
+    })
+
     it("Reddit's block page on one stops the reads, which go on with the next item at a later check", async () => {
         later()
         reddit['page:item'] = blockPage
