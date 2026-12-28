@@ -40,32 +40,32 @@ vi.mock('../../src/src/requests', async importOriginal => {
 })
 
 const HOUR = 60 * MIN
-const PUB = 't1_pub1'
+const PUBS = ['t1_pub1', 't1_pub2']
 const local = () => __getLocalStorage()
 
 // The check at minute 0 reads the pages, and every fifth minute's refreshes
-// them: what each way does after the first leaves every item of the list, a
-// comment, held back from the checks after the minute held, until the one at
-// the minute until, which asks about what then says. Its own page is refused
-// throughout.
+// them: what each way does after the first leaves every item of the list, two
+// comments, held back from the checks after the minute held, until the one at
+// the minute until, which asks about what then says. Their own pages are
+// refused throughout.
 let mine
-const theirs = T0 => (mine = [commentOf(PUB, T0 - 20 * HOUR)])
+const theirs = T0 => (mine = PUBS.map((id, i) => commentOf(id, T0 - (20 + i) * HOUR)))
 const isOwnItem = kind => kind === 'own:item'
 const WAYS = [
     [
         // No stored record puts an item in a check then, only its card, which
         // a refresh of the pages reads
         'removals off and locks on, between two refreshes of the pages',
-        { hold: () => (__getSyncStorage().options.removal_status.track = false), held: 0, until: 5, then: [PUB] },
+        { hold: () => (__getSyncStorage().options.removal_status.track = false), held: 0, until: 5, then: PUBS },
     ],
     [
         // Left out until an own page shows it since the count began
-        'the only comment’s removal being counted, its own page refused',
-        { hold: () => (local().items_u_alice[PUB].r = 1), held: 0, until: 5, then: [PUB] },
+        'the removal of each comment being counted, its own page refused',
+        { hold: () => PUBS.forEach(id => (local().items_u_alice[id].r = 1)), held: 0, until: 5, then: PUBS },
     ],
     [
-        // Its tab ends above it, so it's left out until the next refresh says
-        // so too, which empties the list: that's a good check
+        // Their tab ends above them, so they're left out until the next refresh
+        // says so too, which empties the list: that's a good check
         'everything deleted, between the refresh that shows it and the next',
         { hold: () => (mine.length = 0), held: 5, until: 10, then: [] },
     ],
@@ -191,8 +191,8 @@ describe.each(CONTEXTS)('others’ view refused for 2 hours, %s', (_, context) =
             warned.push([m, !!local().error_status, local()[ownListKey(USER)].items.length])
         }
         const later = warned.filter(([m]) => m >= GONE)
-        expect(later[0]).toEqual([GONE, true, 1])
-        // Up while the comment is on the list, down once it's off
+        expect(later[0]).toEqual([GONE, true, PUBS.length])
+        // Up while the comments are on the list, down once they're off
         expect(later.map(([, warning]) => warning)).toEqual(later.map(([, , items]) => items > 0))
         expect(later.filter(([, , items]) => items).at(-1)[0]).toBeLessThan(GONE + Math.max(11, 2 * context.interval))
     }, 60000)
