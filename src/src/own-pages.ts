@@ -414,6 +414,8 @@ interface TabState {
     // passed over for that (tabDue)
     pins?: true
     passedOver?: number
+    // the posts it showed pinned, above the others
+    pinned?: string[]
     // when its first page last failed for itself, while it fails
     failedReadAt?: number
     // when a read first said the tab ends above items the list remembers of
@@ -659,12 +661,14 @@ const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: st
 // --- The own list, kept up to date by the pages ---
 
 // What one page or batch showed of a tab: its cards, and the ids it covers,
-// from floor (an id's value) up to below
+// from floor (an id's value) up to below, but for those pinned, which a batch
+// doesn't show
 interface Shown {
     kind: 't1_' | 't3_'
     cards: Map<string, ProfileCard>
     floor: number
     below: number
+    pinned?: string[]
 }
 
 // A card on the list. Marks a page doesn't show stay as known: a lock (a card
@@ -715,9 +719,9 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
     const key = ownListKey(user)
     const apply = (kept: RememberedList | null): RememberedList => {
         const items = new Map((kept?.items || []).map(item => [item.name, item]))
-        for (const { kind, cards, floor, below } of changes.shown) {
+        for (const { kind, cards, floor, below, pinned } of changes.shown) {
             for (const [name] of items) {
-                if (!name.startsWith(kind) || cards.has(name)) continue
+                if (!name.startsWith(kind) || cards.has(name) || pinned?.includes(name)) continue
                 const value = fullnameValue(name)
                 if (value >= floor && value < below) items.delete(name)
             }
@@ -1106,6 +1110,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             cards: walk.items,
             floor: walk.floor === 0 ? last : walk.floor,
             below: from.below,
+            pinned: tabs[tab].pinned,
         })
         for (const card of walk.items.values()) cards.set(card.name, card)
         return false
@@ -1149,6 +1154,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         if (!before?.id && walk.reader) changes.id = walk.reader
         // Pinned posts come first whatever their age, so a page that shows
         // nothing else says nothing of the ones after them
+        const pinned = [...walk.items.values()].filter(card => card.stickied).map(card => card.name)
         const unpinned = [...walk.items.values()].filter(card => !card.stickied)
         if (walk.next && !unpinned.length) walk.floor = Infinity
         walks[tab] = walk
@@ -1174,7 +1180,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             }
         }
         // Read: the batches to read next are kept, unless the tab ends here
-        const pins = walk.floor === Infinity && { pins: true as const }
+        const pins = { ...(walk.floor === Infinity && { pins: true as const }), ...(pinned.length && { pinned }) }
         was[tab] = tabs[tab]
         tabs[tab] = withPlaces({ at: now, ...pins, ...end }, walk.floor === 0 && !end.endAt ? [] : placesOf(tabs[tab]))
         changes.shown.push({ kind, cards: walk.items, floor, below: Infinity })

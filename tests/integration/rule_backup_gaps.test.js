@@ -490,6 +490,20 @@ describe('three or four posts pinned to the profile', () => {
         },
     )
 
+    // Off the list, one unpinned before its tab's first page shows it again
+    // would be lost
+    it.each([1, 3])('%i pinned: each stays on the list as batches go past its age', async pins => {
+        await pinSome(pins, 1, false, [3, 0, 5].slice(0, pins))
+        await run(8)
+        openGap()
+        const pinned = theirs.posts.filter(item => item.pinned).map(item => item.id)
+        for (let n = 0; n < 24; n++) {
+            await run(1)
+            expect(listed()).toEqual(expect.arrayContaining(pinned))
+        }
+        expect(listed().sort()).toEqual(newest().sort())
+    })
+
     // Newer ones deleted, the batch after them reads past where the gap starts
     it('a gap it has read into goes on from there', async () => {
         await pinSome(3, 1)
