@@ -187,7 +187,7 @@ export function missingCandidates(
         if (ref.deleted || page.has(ref.id) || liveGap(ref)) continue
         const chain = [ref]
         let anchor = ''
-        for (let member = ref; ; ) {
+        for (let member = ref; ;) {
             const parent = placeOf(member)
             if (parent.startsWith('t3_') || page.has(parent)) {
                 anchor = parent

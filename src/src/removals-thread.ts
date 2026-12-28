@@ -75,9 +75,8 @@ const rowsFrom = (starts: Start[], children: Map<string, ThreadCopy[]>, met: Set
     for (let i = order.length - 1; i >= 0; i--) if (shows[i] && order[i].up >= 0) shows[order[i].up] = true
     return order
         .filter((_, i) => shows[i])
-        .map(
-            ({ id, depth, copy }): ThreadRow =>
-                !copy ? { kind: 'missing', id, depth } : { kind: copy.deleted ? 'tombstone' : 'copy', id, depth, copy },
+        .map(({ id, depth, copy }): ThreadRow =>
+            !copy ? { kind: 'missing', id, depth } : { kind: copy.deleted ? 'tombstone' : 'copy', id, depth, copy },
         )
 }
 

@@ -5,8 +5,7 @@ import { EDITED_UNTIMED, NOT_EDITED } from './archive-messages'
 // A comment's replies sit inside it, so a plain lookup can land on a reply's part
 export function ownPart(comment: Element, selector: string): HTMLElement | undefined {
     return Array.from(comment.querySelectorAll(selector)).find(el => el.closest(NESTED) === comment) as
-        | HTMLElement
-        | undefined
+        HTMLElement | undefined
 }
 // A copy the personal archive put back under a comment (recovered-inserter.ts)
 // is a reply too, so its parts aren't the comment's own
