@@ -366,3 +366,20 @@ describe('an update', () => {
         })
     })
 })
+
+// Someone with nobody signed in to Reddit turned copies on, from the welcome
+// page, the popup or a thread: the icon's ! goes at once, not at the next check
+it("takes the icon's ! off as copies are turned on, and puts it back as they're turned off", async () => {
+    __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {} }, { error_status: 'needs_user' })
+    const badge = vi.spyOn(chrome.action, 'setBadgeText')
+    const turn = async on => {
+        const oldValue = __getLocalStorage().personal_archive
+        __getLocalStorage().personal_archive = { ...oldValue, on }
+        badge.mockClear()
+        background.storageChanged({ personal_archive: { oldValue, newValue: { ...oldValue, on } } }, 'local')
+        await vi.waitFor(() => expect(badge).toHaveBeenCalled())
+        return badge.mock.calls.at(-1)[0].text
+    }
+    expect(await turn(true)).toBe('')
+    expect(await turn(false)).toBe('!')
+})

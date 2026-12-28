@@ -5,7 +5,7 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi } from 'vitest'
-import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
+import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import {
     getFullIDsFromPath,
     getFullIDsFromURL,
@@ -615,6 +615,29 @@ describe('updateBadgeUnseenCount', () => {
             updateBadgeUnseenCount()
             await vi.waitFor(() => expect(spies.title).toHaveBeenCalled())
             expect([last(spies.text), last(spies.color), last(spies.title)]).toEqual([text, color, title])
+        })
+
+        // Copies of what they read need no login. What they follow does, and so
+        // do checks of their own, which have stopped for someone signed in before.
+        describe('that nobody is signed in', () => {
+            const NOBODY = { error_status: 'needs_user', last_logged_in_user: undefined }
+            const COPIES = { personal_archive: { on: true } }
+            it.each([
+                ['no mark to someone who never was here and keeps copies', { ...NOBODY, ...COPIES }, {}, ''],
+                ['a ! to them with copies off', NOBODY, {}, '!'],
+                ['a ! to them while they follow something', { ...NOBODY, ...COPIES }, { t3_a: { t: 1 } }, '!'],
+                ['a ! to someone who was', { error_status: 'needs_user', ...COPIES }, {}, '!'],
+                ['a ! for any other warning', { ...NOBODY, ...COPIES, error_status: 'checks_failing' }, {}, '!'],
+            ])('gives %s', async (_, local, other_subscriptions, text) => {
+                const spies = withUnseen(0, local)
+                __getSyncStorage().other_subscriptions = other_subscriptions
+                updateBadgeUnseenCount()
+                await vi.waitFor(() => expect(spies.title).toHaveBeenCalled())
+                expect([last(spies.text), last(spies.title)]).toEqual([
+                    text,
+                    `reveddit real-time${text && ': a warning about checks. Click to read it.'}`,
+                ])
+            })
         })
 
         it('marks a warning set while changes are unseen, and keeps it for the popup', async () => {

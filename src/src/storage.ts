@@ -1064,6 +1064,19 @@ const badgeTitle = (total: number, warning: boolean) => {
     return total ? `${PRODUCT_NAME}: ${unseen}` : PRODUCT_NAME
 }
 
+// Whether a warning marks the icon. Not one that nobody is signed in to Reddit,
+// for someone who never has been here, keeps copies of what they read, which need
+// no login, and follows nothing, which does: nothing of theirs has stopped. The
+// popup says what a login adds.
+const marksIcon = (local: Record<string, any>, sync: Record<string, any>) =>
+    !!local.error_status &&
+    !(
+        local.error_status === 'needs_user' &&
+        !local.last_logged_in_user &&
+        archiveSettingsOf(local[ARCHIVE_SETTINGS_KEY]).on &&
+        !Object.keys(sync.other_subscriptions || {}).length
+    )
+
 // Every check ends here, so a warning still standing keeps its mark. Ends once
 // the icon is told, for a page about to close, whose reads would end with it.
 export const updateBadgeUnseenCount = () =>
@@ -1074,10 +1087,11 @@ export const updateBadgeUnseenCount = () =>
             return
         }
         // A failed read counts nothing, and a warning still shows
-        getSubscribedUsers_withSeenAndUnseenIDs(users => {
+        getSubscribedUsers_withSeenAndUnseenIDs((users, sync) => {
             const total = Object.values(users).reduce((sum, { unseen }) => sum + unseen.length, 0)
-            chrome.storage.local.get(['error_status', NEW_BADGE], local => {
-                const warning = !!local?.error_status
+            const keys = ['error_status', NEW_BADGE, 'last_logged_in_user', ARCHIVE_SETTINGS_KEY]
+            chrome.storage.local.get(keys, local => {
+                const warning = marksIcon(local || {}, sync)
                 const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])
                 actionApi().setBadgeBackgroundColor({ color })
                 actionApi().setBadgeText({ text })
