@@ -261,10 +261,13 @@ const expectTheRule = async () => {
 // whatever a test before it left. A millisecond on with every reading, so no
 // two steps share one.
 let clock = Date.now()
+// How far back a test has put it
+let putBack
 beforeEach(async () => {
     await clearDiagLog()
     clock += 60 * 60 * 1000
-    vi.spyOn(Date, 'now').mockImplementation(() => ++clock)
+    putBack = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => ++clock - putBack)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     // The alarm's jitter: a tenth of a second
     vi.spyOn(Math, 'random').mockReturnValue(0.01)
@@ -448,6 +451,35 @@ describe("a check's first steps that fail", () => {
                 await expectTheRule()
             },
         )
+    })
+})
+
+// A clock put right, backwards, leaves the check's start ahead of now. In Firefox,
+// whose background never stops, every trigger was then skipped until the clock had
+// passed that start by 3 minutes.
+describe('a clock put back', () => {
+    describe.each([
+        ['5 seconds', 5000],
+        ['5 hours', 5 * 60 * 60 * 1000],
+    ])('by %s while a check runs', (_, back) => {
+        it.each(triggers)('holds up nothing after one started by $name', async trigger => {
+            await trigger.fire()
+            await until('reached its requests', () => listings.length === 1)
+            putBack = back
+            await endEveryCheck()
+            await expectTheRule()
+        })
+    })
+
+    it("lets the options page's check now start another at once", async () => {
+        const checkNow = () => background.send({ action: 'run-check-now' })
+        expect(await checkNow()).toEqual({ started: true })
+        expect(await checkNow()).toEqual({ throttled: true })
+        await endEveryCheck()
+        putBack = 5 * 60 * 60 * 1000
+        expect(await checkNow()).toEqual({ started: true })
+        await endEveryCheck()
+        await expectTheRule()
     })
 })
 

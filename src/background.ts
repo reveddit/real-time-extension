@@ -613,7 +613,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             return true
         }
         const now = Date.now()
-        if (now - lastManualCheckTs < MANUAL_CHECK_MIN_INTERVAL_MS) {
+        if (isFresh(lastManualCheckTs, MANUAL_CHECK_MIN_INTERVAL_MS, now)) {
             sendResponse({ throttled: true })
             return true
         }

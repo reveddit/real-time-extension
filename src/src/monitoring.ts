@@ -28,7 +28,7 @@ import {
 } from './lookup-status'
 import { storeRedditCookies } from './reddit-cookies'
 import { logActivityHourly } from './activity-counts'
-import { isRateLimitedNow, flagIfRateLimited, noteCycleDone } from './request-gates'
+import { isRateLimitedNow, flagIfRateLimited, noteCycleDone, isFresh } from './request-gates'
 import { FOLLOWED_POST_IDS_KEY } from './followed-lookup'
 import { withTimeout, canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { dlog } from './diaglog'
@@ -261,8 +261,10 @@ const POLL_JITTER_MAX_MS = 10000
 // before Reddit's first observed 429s. The window bounds staleness: a cycle
 // that dies without reaching its done/catch marker (worker killed mid-cycle)
 // must not wedge monitoring until the next worker restart.
+// Both times go back to 0 once the cycle ends. One dated ahead, by a clock since
+// put back, counts as run out (isFresh), or every trigger would be skipped until
+// the clock got there again.
 let cycleStartedAtMs = 0
-let cycleEndedAtMs = 0
 // When the cycle's requests began: after the start jitter, which sends nothing
 let cycleBusySinceMs = 0
 const CYCLE_OVERLAP_WINDOW_MS = 3 * 60 * 1000
@@ -290,8 +292,7 @@ const noteLoginSeen = (signedIn: boolean | null) =>
 
 // The bridge (bridge.ts) yields to monitoring: it waits while a cycle's
 // requests are running, using the same staleness window as the overlap guard.
-export const isCycleInFlight = () =>
-    cycleBusySinceMs > cycleEndedAtMs && Date.now() - cycleBusySinceMs < CYCLE_OVERLAP_WINDOW_MS
+export const isCycleInFlight = () => isFresh(cycleBusySinceMs, CYCLE_OVERLAP_WINDOW_MS, Date.now())
 
 // A second account began signing in while a check ran. It's recorded before the
 // user's login is set aside (viewer.ts), so what was sent went with the user's
@@ -303,7 +304,7 @@ const stopIfSigningIn = async () => {
 
 export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff?: boolean } = {}) => {
     const nowMs = Date.now()
-    if (cycleStartedAtMs > cycleEndedAtMs && nowMs - cycleStartedAtMs < CYCLE_OVERLAP_WINDOW_MS) {
+    if (isFresh(cycleStartedAtMs, CYCLE_OVERLAP_WINDOW_MS, nowMs)) {
         dlog('cycle', '[reveddit] checkForChanges: previous cycle still running — skipping this trigger')
         return
     }
@@ -312,7 +313,7 @@ export const checkForChanges = async (applyJitter = false, opts: { bypassBackoff
     logActivityHourly()
     // A cycle that a newer one overlapped doesn't end that one when it ends
     const endCycle = () => {
-        if (cycleStartedAtMs === startedAt) cycleEndedAtMs = Date.now()
+        if (cycleStartedAtMs === startedAt) cycleStartedAtMs = cycleBusySinceMs = 0
     }
     // A first step that fails ends the claim too, so the next trigger runs
     try {
