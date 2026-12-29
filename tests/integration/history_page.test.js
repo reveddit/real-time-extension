@@ -184,7 +184,11 @@ describe('the history page', () => {
             ]),
         ).toBe(0)
         // Put back since, others see it as before
-        const undone = [['t1_reply', 9000, APPROVED], ['t1_reply', 3600, kind], ['t1_reply', 7200, REMOVED]]
+        const undone = [
+            ['t1_reply', 9000, APPROVED],
+            ['t1_reply', 3600, kind],
+            ['t1_reply', 7200, REMOVED],
+        ]
         expect(await cards(undone)).toBe(1)
         // Another one's removal, or its own before, says nothing of it
         expect(
