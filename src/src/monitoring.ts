@@ -1606,12 +1606,12 @@ function markChanges(
             if (name in alert_known_hash) {
                 // Recorded already, so its alert count is never read: the
                 // record is saved only when its seen count starts over, and
-                // most checks of it write nothing. But a count by Reddit's
-                // mark, which another computer told first, starts over too:
-                // what's kept of the mark would go on with it once that one
-                // tells it's back (isPastNotice, markStands).
-                const cutShort =
-                    alert_type === REMOVED && !!newLocalStorageItem.m && newLocalStorageItem.getCount('r') > 0
+                // most checks of it write nothing. But a count begun here of
+                // the person's own item, which another computer told first,
+                // starts over too: a mark still kept here would go on with it
+                // once that one tells it's back (isPastNotice, markStands,
+                // own-pages.ts listedCard).
+                const cutShort = alert_type === REMOVED && isUser && newLocalStorageItem.getCount('r') > 0
                 if (newLocalStorageItem.getCount(seen_key) > 0 || cutShort) {
                     newLocalStorageItem.resetCount(seen_key)
                     if (cutShort) newLocalStorageItem.resetCount('r')

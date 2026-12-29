@@ -1655,6 +1655,37 @@ describe("review 2's mediums", () => {
             expect(__getSyncStorage().removed_u_alice).not.toHaveProperty(post)
         })
 
+        // Told by another computer while this one was counting, and approved since:
+        // up to 5 minutes pass before this one reads the card again, and the
+        // hour's read of a post has gone to another
+        it('told reapproved by another computer first: its count here starts over, and no removal is told', async () => {
+            const post = 't3_p1'
+            const created = at(30)
+            const inList = { c: Math.floor(created / 1000), u: true }
+            const sync = __getSyncStorage()
+            const tell = g => sync.changes_u_alice.push({ i: post, o: Math.floor(Date.now() / 1000), g, n: null })
+            local().items_u_alice[post] = { t: 'A post', o: 1, c: inList.c, n: 0, r: 4, s: 'pics' }
+            local()[OWN_PAGES_KEY] = { user: USER, comments: {}, submitted: {}, seen: {}, postAt: T0 }
+            let removed = true
+            reddit.ownPosts = () => page(ownPage([ownPost(post, { created, removed })], { route: 'profile_posts' }))
+            reddit.publicPosts = thingIdEl(post)
+            reddit.publicItem = () => livePost(post)
+            reddit.ownItem = () => livePost(post)
+            sync.removed_u_alice[post] = inList
+            tell(REMOVED)
+            await checkAt(T0)
+            removed = false
+            delete sync.removed_u_alice[post]
+            sync.approved_u_alice[post] = inList
+            tell(APPROVED)
+            for (const m of [3, 4, 5, 6]) await checkAt(T0 + m * MIN)
+            expect(listed(post)).not.toHaveProperty('is_robot_indexable')
+            expect(changes()).toEqual([
+                [post, REMOVED],
+                [post, APPROVED],
+            ])
+        })
+
         it('stays where a later card has no menu, so says nothing of a removal', async () => {
             const post = 't3_p1'
             local()[LIST] = { id: ID, items: [kept('t1_a')] }
