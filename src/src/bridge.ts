@@ -1022,7 +1022,8 @@ const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeRes
 // tab: a Firefox private window's own login (tab-login.ts)
 export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<BridgeResponse> => {
     const deadline = Date.now() + BRIDGE_DEADLINE_MS
-    const log = tab ? consoleOnly : dlog
+    // The saved log outlives a private window, and its lines name who was looked up
+    const log = tab || inIncognitoCopy() ? consoleOnly : dlog
     const url = validateBridgeUrl(request?.url)
     if (!url) {
         return { ok: false, status: 0, error: 'invalid url' }

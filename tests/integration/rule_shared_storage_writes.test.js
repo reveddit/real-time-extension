@@ -31,6 +31,8 @@ import browserMock, { __resetStorage, __getSyncStorage, __getLocalStorage } from
 import { loadBackground } from '../mocks/background.js'
 import { cookie, fill, jar, cookiesApi } from '../mocks/cookies.js'
 import { json, res, blockPage } from '../mocks/responses.js'
+import { getDiagEntries } from '../mocks/diag-entries.js'
+import { clearDiagLog } from '../../src/src/diaglog'
 import {
     FOLLOWED_NOTIFICATION,
     getObjectNamesForThing,
@@ -1071,6 +1073,24 @@ describe('objects only one context writes', () => {
         expect([...written]).toEqual([])
         expect(__getLocalStorage()).toMatchObject(kept)
         expect(reddit).not.toHaveBeenCalled()
+    })
+
+    // Both copies write the saved log, which outlives a private window. A Firefox
+    // private window's lookups stay out of it too (tab_login.test.js).
+    it.each([
+        ["the incognito copy doesn't save", true, 0],
+        ["the normal windows' copy saves", false, 1],
+    ])('%s the name of an account that reveddit.com looked up and Reddit has none of', async (_, isPrivate, lines) => {
+        __resetStorage(SYNC, {})
+        await clearDiagLog()
+        fill([cookie('reddit_session', 'P1')])
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
+        chrome.extension.inIncognitoContext = isPrivate
+        vi.stubGlobal('fetch', async () => json(404, { message: 'Not Found', error: 404 }))
+        const url = 'https://www.reddit.com/user/someone/about.json'
+        const answer = await background.send({ action: 'bridge-fetch', url }, FROM_PAGE)
+        expect(answer).toMatchObject({ ok: false, status: 404 })
+        expect((await getDiagEntries()).filter(({ m }) => m.includes('someone'))).toHaveLength(lines)
     })
 })
 
