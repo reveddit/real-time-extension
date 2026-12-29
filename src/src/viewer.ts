@@ -264,8 +264,18 @@ export const restoreCookies = async (cookies: StoredCookie[]) => {
     }
 }
 
-const setResult = (result: Omit<ViewerConnectResult, 't'>) =>
-    browser.storage.local.set({ [VIEWER_CONNECT_RESULT_KEY]: { ...result, t: Date.now() } })
+// Ends the sign-in and says how, in one write, so a check always finds it under
+// way or over (hasViewerConnectedSince). It ends where that write fails too.
+const setResult = async (result: Omit<ViewerConnectResult, 't'>) => {
+    try {
+        await browser.storage.local.set({
+            [VIEWER_CONNECT_KEY]: null,
+            [VIEWER_CONNECT_RESULT_KEY]: { ...result, t: Date.now() },
+        })
+    } finally {
+        await browser.storage.local.remove(VIEWER_CONNECT_KEY)
+    }
+}
 
 // Where the sign-in tab goes when it's over: the options page's account section
 const VIEWER_OPTIONS_PATH = 'src/options.html#second-account'
@@ -349,7 +359,6 @@ const endConnect = async (why: string, detail = '') => {
     }
     await clearRedditCookies()
     await restoreCookies(pending.main)
-    await browser.storage.local.remove(VIEWER_CONNECT_KEY)
     await setResult({ ok: false, error: why })
     const told = detail ? `${why}: ${detail}` : why
     dlogSummary('ui', `[reveddit] second account: sign-in ended without connecting (${told}); the main login is back`)
@@ -496,7 +505,6 @@ export const finishViewerConnect = (
         await forgetCapabilityRest('viewer_json')
         await clearRedditCookies()
         await restoreCookies(pending.main)
-        await browser.storage.local.remove(VIEWER_CONNECT_KEY)
         await setResult({ ok: true })
         dlogSummary(
             'ui',

@@ -18,6 +18,7 @@ import {
     disconnectViewer,
     installViewerHeaderRule,
     isViewerConnecting,
+    hasViewerConnectedSince,
     wwwCookieHeader,
     viewerCookieHeaderFor,
     settableCookie,
@@ -206,6 +207,39 @@ describe('connecting a second account', () => {
         expect(browserMock.tabs.update).toHaveBeenCalledWith(LOGIN_TAB, {
             url: 'chrome-extension://fakeidsrc/options.html#second-account',
         })
+    })
+
+    // A check that asked who's signed in meanwhile takes no name then (monitoring.ts)
+    it.each([
+        ['finished', () => finishViewerConnect(async () => 'bob')],
+        ['cancelled', () => cancelViewerConnect('cancelled')],
+    ])('one that is %s is under way or over at each of its writes, never neither', async (_, end) => {
+        const since = Date.now()
+        await startViewerConnect('alice')
+        signInAs(SECOND)
+        const { local } = browserMock.storage
+        const seen = []
+        const spies = ['set', 'remove'].map(method => {
+            const write = local[method]
+            return vi.spyOn(local, method).mockImplementation(async (...args) => {
+                await write.apply(local, args)
+                seen.push(await hasViewerConnectedSince(since))
+            })
+        })
+        await end()
+        spies.forEach(spy => spy.mockRestore())
+        expect(seen.length).toBeGreaterThan(1)
+        expect(seen).not.toContain(false)
+        expect(__getLocalStorage()).not.toHaveProperty(VIEWER_CONNECT_KEY)
+    })
+
+    it('one cancelled while the browser saves nothing more is over all the same', async () => {
+        await startViewerConnect('alice')
+        const full = vi.spyOn(browserMock.storage.local, 'set').mockRejectedValue(new Error('QUOTA_BYTES exceeded'))
+        await cancelViewerConnect('cancelled').catch(() => {})
+        full.mockRestore()
+        expect(await isViewerConnecting()).toBe(false)
+        expect(jarValues()).toBe('csrf_token=A-CSRF; reddit_session=A-SESSION; token_v2=A-TOKEN')
     })
 
     it("a sign-in cancelled as its tab opens sends that tab away from reddit's login page, where nothing would watch a sign-in", async () => {
