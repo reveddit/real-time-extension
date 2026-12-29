@@ -340,6 +340,17 @@ describe('rate-limit backoff', () => {
         expect(await getRateLimitBackoffRemainingMs()).toBeGreaterThan(0)
         expect(__getLocalStorage().rate_limit_level).toBe(2)
     })
+
+    it('one started before the clock went back is over, and a success clears it', async () => {
+        await recordRateLimitHit()
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 5 * 60 * 60 * 1000 })
+        expect(await getRateLimitBackoffRemainingMs()).toBe(0)
+        await clearRateLimitBackoff()
+        // So none of it is left once the clock gets there again
+        vi.setSystemTime(Date.now() + 5 * 60 * 60 * 1000)
+        expect(await getRateLimitBackoffRemainingMs()).toBe(0)
+        expect(await recordRateLimitHit()).toBe(2 * 60 * 1000)
+    })
 })
 
 describe('getOptions / updateOptions', () => {

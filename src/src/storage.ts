@@ -977,6 +977,13 @@ export const getMsSinceLastRateLimitHit = async (): Promise<number | null> => {
     return last > 0 ? Math.max(0, Date.now() - last) : null
 }
 
+// How long a backoff until then still runs. One further ahead than the longest was
+// started before the clock went back, and is over.
+const backoffLeft = (until: unknown): number => {
+    const left = Number(until) - Date.now()
+    return left > 0 && left <= RATE_LIMIT_MAX_MS ? left : 0
+}
+
 // A lookup that answered ends the backoff, but only once it has run out. A
 // lookup that hit a 429 stops its own loop and still answers with what it
 // read, and a later lookup in the same cycle answers too; neither may erase
@@ -986,7 +993,7 @@ export const clearRateLimitBackoff = (): Promise<void> =>
     oneAtATime(BACKOFF_LOCK, async () => {
         const result = await browser.storage.local.get({ [RATE_LIMIT_LEVEL_KEY]: 0, [RATE_LIMIT_UNTIL_KEY]: 0 })
         const until = Number(result[RATE_LIMIT_UNTIL_KEY]) || 0
-        if (until > Date.now()) {
+        if (backoffLeft(until)) {
             return
         }
         if (result[RATE_LIMIT_LEVEL_KEY] || until) {
@@ -998,8 +1005,7 @@ export const clearRateLimitBackoff = (): Promise<void> =>
 export const getRateLimitBackoffRemainingMs = (): Promise<number> =>
     afterWrites(BACKOFF_LOCK, async () => {
         const result = await browser.storage.local.get({ [RATE_LIMIT_UNTIL_KEY]: 0 })
-        const until = (result[RATE_LIMIT_UNTIL_KEY] as number) || 0
-        return Math.max(0, until - Date.now())
+        return backoffLeft(result[RATE_LIMIT_UNTIL_KEY])
     })
 
 // Message for the popup's "send a test notification" link: confirms the

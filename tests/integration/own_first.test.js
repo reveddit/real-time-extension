@@ -98,10 +98,14 @@ describe('extra reads after a 429', () => {
     })
 
     it('wait no longer than its backoff for a 429 dated ahead of now, by a clock since put right', async () => {
-        await hitAt(NOW + DAY)
+        await hitAt(NOW + MINUTE)
         at(NOW)
         expect(await extraReadsWait()).toBe(true)
         backoffCleared()
+        expect(await extraReadsWait()).toBe(false)
+        // Further ahead than any backoff lasts, its own is over (storage.ts)
+        await hitAt(NOW + DAY)
+        at(NOW)
         expect(await extraReadsWait()).toBe(false)
     })
 })
