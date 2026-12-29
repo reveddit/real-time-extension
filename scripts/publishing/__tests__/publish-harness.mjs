@@ -451,11 +451,12 @@ export default {
 `
 
 // FAKE_CHROME: fail (the submit leaves the item out of review), slow (Google goes on
-// working on the upload after it answers) or warns (it takes the submit, with a
-// warning). FAKE_CHROME_UPLOAD, FAKE_CHROME_SUBMIT or FAKE_CHROME_STATUS=<status>: that
-// call answers Google's error body with that HTTP status. FAKE_EDGE: ok, unauthorized,
-// refuse-package, refuse-submit or slow (the submission never settles). With a version
-// in review (REVIEWS), Google refuses an upload and Edge a submission.
+// working on the upload after it answers), stuck (it never gets done with it) or warns
+// (it takes the submit, with a warning). FAKE_CHROME_UPLOAD, FAKE_CHROME_SUBMIT or
+// FAKE_CHROME_STATUS=<status>: that call answers Google's error body with that HTTP
+// status. FAKE_EDGE: ok, unauthorized, refuse-package, refuse-submit, slow (the submission
+// never settles) or slow-package (the package doesn't). With a version in review
+// (REVIEWS), Google refuses an upload and Edge a submission.
 // FAKE_COMMIT_DURING_SUBMIT: other code is committed while a store's step waits.
 // FAKE_CTRL_C: the first store call of a store's own script, after its login, gets
 // Ctrl+C, as at that store's prompt (only that script sees it, and exits 130).
@@ -534,7 +535,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (u === store + '/upload/v2/publishers/publisher/items/ext:upload' && method === 'POST') {
         log('upload chrome ' + hash(init.body))
         if (reviewAt('chrome')) return googleError(400)
-        return process.env.FAKE_CHROME_UPLOAD ? googleError(process.env.FAKE_CHROME_UPLOAD) : json({ uploadState: mode === 'slow' ? 'IN_PROGRESS' : 'SUCCEEDED' })
+        return process.env.FAKE_CHROME_UPLOAD ? googleError(process.env.FAKE_CHROME_UPLOAD) : json({ uploadState: ['slow', 'stuck'].includes(mode) ? 'IN_PROGRESS' : 'SUCCEEDED' })
     }
     if (u === store + '/v2/publishers/publisher/items/ext:fetchStatus') {
         if (process.env.FAKE_CHROME_STATUS) return googleError(process.env.FAKE_CHROME_STATUS)
@@ -542,7 +543,7 @@ globalThis.fetch = async (url, init = {}) => {
         const review = reviewAt('chrome')
         if (review?.looks) cancelIn('chrome', review.looks - 1)
         return json({
-            lastAsyncUploadState: 'SUCCEEDED',
+            lastAsyncUploadState: mode === 'stuck' ? 'IN_PROGRESS' : 'SUCCEEDED',
             publishedItemRevisionStatus: revision('PUBLISHED', '1.2.1'),
             ...(review && { submittedItemRevisionStatus: revision('PENDING_REVIEW', review.version) }),
         })
@@ -572,6 +573,7 @@ globalThis.fetch = async (url, init = {}) => {
             return accepted('op-package')
         }
         if (u.endsWith('/operations/op-package')) {
+            if (mode === 'slow-package') return json({ status: 'InProgress' })
             return json(mode === 'refuse-package' ? { status: 'Failed', errorCode: 'InvalidPackage', message: 'The package is not valid.' } : { status: 'Succeeded' })
         }
         if (method === 'POST' && u.endsWith('/submissions')) {

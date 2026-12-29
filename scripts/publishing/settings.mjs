@@ -6,6 +6,8 @@
 
 export const STORES = ['chrome', 'edge', 'firefox']
 export const STORE_NAMES = { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox' }
+// Stores named in a sentence: "Chrome and Edge", or "Chrome, Edge and Firefox"
+export const listStores = (stores, word = 'and') => stores.map(store => STORE_NAMES[store]).join(', ').replace(/, (\w+)$/, ` ${word} $1`)
 // Each store's file in a GitHub release: the package Chrome and Edge got, and the
 // one Mozilla signed. Names that never change, so releases/latest/download/<name>
 // always fetches the newest.

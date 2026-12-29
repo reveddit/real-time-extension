@@ -7,7 +7,7 @@ import path from 'path'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import { loadDotEnv } from '../lib/env.mjs'
-import { c, isInteractive, isOlder, prompt, readPublishStatus, reportReview, stop, wouldStop } from './common.mjs'
+import { STUCK, c, isInteractive, isOlder, prompt, readPublishStatus, reportReview, stop, wouldStop } from './common.mjs'
 import { sleep } from './publishing-chrome.mjs'
 
 const API = 'https://chromewebstore.googleapis.com'
@@ -139,7 +139,8 @@ export async function uploadPackage(zip) {
         await sleep(POLL_INTERVAL_MS)
         uploadState = (await call(STATUS(), {}, failure)).lastAsyncUploadState
     }
-    if (uploadState !== 'SUCCEEDED') stop(`Upload failed: Google says ${uploadState || 'nothing about it'}.`, '', failure.reason)
+    if (uploadState === 'SUCCEEDED') return
+    stop(`Upload failed: Google says ${uploadState || 'nothing about it'}.`, '', failure.reason, uploadState === 'IN_PROGRESS' ? STUCK : 1)
 }
 
 // Submits the uploaded package, with the draft saved in the dashboard, for review.

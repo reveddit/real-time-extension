@@ -12,7 +12,8 @@
 // only to the stores still missing it, and skips the checks that passed for this
 // code. Once every store has the version, it makes the version's GitHub release
 // (publish-release.mjs), on a rerun too, pushing the commit the stores got to GitHub
-// first when it isn't there yet. Ctrl+C, at a store's prompt too, kills the current
+// first when it isn't there yet. A stuck Chrome or Edge, still on another version's
+// review say, doesn't hold that up. Ctrl+C, at a store's prompt too, kills the current
 // child and aborts. `--dry-run` (yarn publish:dry) goes through all of it, but stops
 // before each upload and makes no release. It exits 1 when a publish would stop, or
 // wait for you, somewhere.
@@ -20,11 +21,11 @@ import { spawn } from 'child_process'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import {
-    CANCEL_REVIEW, DRY_RUN, ROOT, SETTINGS, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
+    CANCEL_REVIEW, DRY_RUN, ROOT, SETTINGS, STUCK, c, getManifest, readPublishStatus, writePublishStatus, headCommit, extensionChangedSince,
     descriptionChangedSince, assertArgs, assertSettings, assertVersionInDescription, assertPublishable, versionTaken,
     installLockedDependencies, releaseEnv, succeeds, logPublishEvent, logStops, stop,
 } from './common.mjs'
-import { STORE_NAMES } from './settings.mjs'
+import { STORE_NAMES, listStores } from './settings.mjs'
 import { checkToken } from './chrome-api.mjs'
 import { checkDashboards, hasForms } from './listing.mjs'
 import { checkReviews } from './reviews.mjs'
@@ -66,7 +67,7 @@ const run = (script, ...args) =>
             current = null
             // Ctrl+C at a store's prompt reaches only its script, which exits 130
             if (code === 130) abort()
-            code === 0 ? resolve() : reject(new Error(`${script} exited with code ${code}`))
+            code === 0 ? resolve() : reject(Object.assign(new Error(`${script} exited with code ${code}`), { code }))
         })
         current.on('error', err => {
             current = null
@@ -99,18 +100,27 @@ async function runCheck(status, check) {
     pinResult(status, check, {})
 }
 
-// The version's GitHub release, once every store has it. When it can't be made yet
-// (the commit isn't on GitHub and isn't safe to push, Mozilla hasn't signed it),
-// the stores' run still stands: it says what's left, and yarn publish:release or a
-// rerun makes it.
-async function release() {
-    if (readPublishStatus().release) return
+// The stores that can't take the version for now, whatever is in it: another version is
+// in review there, or the store doesn't get done with this one. The GitHub release
+// goes ahead without them. It waits for any other store that's missing, and always for
+// Firefox, whose file in it is the one Mozilla signed.
+const stuck = []
+const holdsRelease = store => store === 'firefox' || !stuck.includes(store)
+
+// The version's GitHub release, once the stores `left` without it are all stuck. When it
+// can't be made yet (the commit isn't on GitHub and isn't safe to push, Mozilla hasn't
+// signed it), the stores' run still stands: it says what's left, and yarn publish:release
+// or a rerun makes it.
+async function release(left = []) {
+    if (readPublishStatus().release || left.some(holdsRelease)) return
+    const flags = left.map(store => `--without-${store}`)
     console.log('')
     try {
-        await run('publish-release.mjs')
+        await run('publish-release.mjs', ...flags)
     } catch {
         if (aborted) return
-        console.log('\n' + c.yellow(`⚠ No GitHub release of ${version} yet (see above). Once that's sorted, run ${c.bold('yarn publish:release')}.`))
+        const command = ['yarn publish:release', ...flags].join(' ')
+        console.log('\n' + c.yellow(`⚠ No GitHub release of ${version} yet (see above). Once that's sorted, run ${c.bold(command)}.`))
     }
 }
 
@@ -151,7 +161,11 @@ await checkDashboards(due.filter(hasForms))
 if (due.includes('chrome')) await checkToken()
 const reviews = await checkReviews(due)
 const WAITING = `once that's over, or with ${c.bold('--cancel-review')} to cancel it`
-if (reviews.wait.length === due.length) stop('Nothing was published.', `Run this again ${WAITING}.`, 'another version is in review')
+stuck.push(...reviews.wait)
+if (reviews.wait.length === due.length) {
+    await release(due)
+    stop(`Nothing was published to ${listStores(due, 'or')}.`, `Run this again ${WAITING}.`, 'another version is in review')
+}
 // The checks test the dependencies the stores' builds get
 await installLockedDependencies()
 const status = readPublishStatus()
@@ -180,12 +194,16 @@ for (const store of stores) {
         await run(`publish-${store}.mjs`, ...(cancels ? ['--cancel-review'] : []))
         // Exited cleanly without recording it: the store didn't confirm it (Edge
         // still processing the submission, say)
-        if (!publishedAt(store)) unconfirmed.push(store)
+        if (!publishedAt(store)) {
+            unconfirmed.push(store)
+            stuck.push(store)
+        }
     } catch (error) {
         if (aborted) break
         // One store failing doesn't stop the others
         if (!DRY_RUN) console.error(c.red(`Failed: ${error.message}`))
         failed.push(name(store))
+        if (error.code === STUCK) stuck.push(store)
     }
 }
 
@@ -213,18 +231,19 @@ if (!aborted) {
         ...(notConfirmed.length && { unconfirmed: notConfirmed }),
         ...(waiting.length && { waiting }),
     })
-    if (!left.length) {
-        console.log('\n' + c.green(`✔ Every store has ${version}!`))
-        await release()
-    } else {
+    if (!left.length) console.log('\n' + c.green(`✔ Every store has ${version}!`))
+    await release(left)
+    if (left.length) {
         console.log('')
         if (notPublished.length) console.error(c.red(`✖ Not published: ${notPublished.map(name).join(', ')} (see its output above)`))
         if (notConfirmed.length) console.error(c.yellow(`⚠ Not confirmed by the store: ${notConfirmed.map(name).join(', ')} (see its output above)`))
         if (waiting.length) console.error(c.yellow(`⚠ Not published, with another version in review: ${waiting.map(name).join(', ')}`))
         const again = `run ${c.bold('yarn publish:all')} again`
+        const holding = left.filter(holdsRelease)
         console.log(
             `${waiting.length === left.length ? `To finish, ${again} ${WAITING}` : `Fix that, then ${again}`}. It publishes only to the stores ` +
-                `still missing ${version}, and skips the checks that already passed for this code.`,
+                `still missing ${version}, and skips the checks that already passed for this code.` +
+                (holding.length ? ` The GitHub release waits for ${listStores(holding)}.` : ''),
         )
         process.exit(1)
     }

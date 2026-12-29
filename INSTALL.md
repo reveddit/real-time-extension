@@ -2,7 +2,7 @@
 
 # Installing from GitHub
 
-The [latest release](../../releases/latest) holds the same files the browser stores got. Use them when a store doesn't offer the extension, or doesn't offer its newest version yet. The links below always download the latest release's files.
+The [latest release](../../releases/latest) has the extension's files for each browser. Use them when a store doesn't offer the extension, or doesn't offer its newest version yet. The links below always download the latest release's files.
 
 ## Firefox
 

@@ -52,12 +52,16 @@ export const c = {
 // Why a store's run stopped, for the publish log
 let failureReason = ''
 
+// How a store's script exits when the store can't take the version for now, whatever is
+// in it: publish:all makes the GitHub release without that store
+export const STUCK = 2
+
 // Stop the run: `message` in red, then `hint`. `reason` is what the publish log keeps.
-export function stop(message, hint = '', reason = '') {
+export function stop(message, hint = '', reason = '', code = 1) {
     if (reason) failureReason = reason
     console.error(c.red(message))
     if (hint) console.error(hint)
-    process.exit(1)
+    process.exit(code)
 }
 
 // shared.json's modules.publish, with the defaults filled in
@@ -369,10 +373,10 @@ export function readPublishStatus() {
 
 export function writePublishStatus(status) {
     // A dry run keeps another version's record while that one is partly out, since it
-    // says which stores have it
+    // says which stores have it. One released without a stuck store is out too.
     const { version, published = {}, firefoxSubmissions = [], release } = recordedStatus()
     const isBegun = Object.keys(published).length || firefoxSubmissions.length
-    const isOut = release && SETTINGS.stores.every(store => published[store])
+    const isOut = release && SETTINGS.stores.every(store => published[store] || release.without?.includes(store))
     if (DRY_RUN && version !== status.version && isBegun && !isOut) return
     fs.writeFileSync(FILES.status, JSON.stringify(status, null, 2) + '\n')
 }
