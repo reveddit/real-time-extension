@@ -1122,12 +1122,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     const askedBefore = confirming.filter(id => tried[id]).sort((a, b) => tried[a] - tried[b])
     // Posts younger than 48 hours marked removed, by a card or their own
     // page, or by the JSON before the pages (review 3's F5, review 4's M5 and
-    // its low 1), newest first as the list is, and the posts older than that,
-    // marked or not
+    // its low 1), whose category counts alone too, as it does for the removal
+    // (authMarksRemoved), newest first as the list is, and the posts older than
+    // that, marked or not
     const markedPosts = (before?.items || []).filter(
         item =>
             item.name.startsWith('t3_') &&
-            item.is_robot_indexable === false &&
+            (item.is_robot_indexable === false || !!item.removed_by_category) &&
             now / 1000 - item.created_utc <= OLDER_POST_SECONDS,
     )
     const olderPosts = (before?.items || []).filter(

@@ -24,7 +24,7 @@ import { page, res } from '../mocks/responses.js'
 import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, oldPage, tearDown, USER } from '../mocks/backup-checks.js'
 import { OTHER, postOf, quickReads, setUpTabs, signInAs, theirs } from '../mocks/backup-tabs.js'
 import { oldThread, postElement } from '../reddit-markup.js'
-import { REMOVED } from '../../src/src/common'
+import { APPROVED, REMOVED } from '../../src/src/common'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 
 // A removal is told at its third missing check here, where the extension takes 3
@@ -334,3 +334,46 @@ it('while the person deletes the older post read last: the turn goes on with the
     }
     expect(read).toEqual(posts)
 })
+
+// Nor is a younger post left out that Reddit's JSON called removed before it was
+// refused, whichever of its two marks the JSON gave. By who removed it alone, the
+// removal is told all the same, but its own page wasn't read for its approval,
+// which waited till the post was two days old (max review of 0.0.6.9).
+it.each([
+    ['both its marks', { is_robot_indexable: false, removed_by_category: 'moderator' }],
+    ['who removed it alone', { is_robot_indexable: true, removed_by_category: 'moderator' }],
+    ['its being out of search alone', { is_robot_indexable: false }],
+])(
+    'a post the JSON called removed by %s, approved once the JSON is refused: told within an hour and a half',
+    async (_, marks) => {
+        const POST = 't3_c050'
+        const REFUSED = 60
+        const BACK = 125
+        let minute = 0
+        const isDown = () => minute >= 10 && minute < BACK
+        await setUpTabs({
+            interval: 5,
+            json: true,
+            comments: T0 => [commentOf(id(1), T0 - HOUR)],
+            // And one older than two days, which takes turns with it
+            posts: T0 => [
+                Object.assign(
+                    postOf(POST, T0 - 2 * HOUR, { shown: () => !isDown(), own: () => (isDown() ? 'removed' : 'live') }),
+                    { fields: () => (isDown() ? marks : { is_robot_indexable: true }) },
+                ),
+                postOf(OLD_POST, T0 - 4 * DAY),
+            ],
+        })
+        for (; minute <= BACK + 90; minute += 5) {
+            if (minute === REFUSED) {
+                expect(changes()).toEqual([[POST, REMOVED]])
+                theirs.json = false
+            }
+            await checkAt(minute)
+        }
+        expect(changes()).toEqual([
+            [POST, REMOVED],
+            [POST, APPROVED],
+        ])
+    },
+)
