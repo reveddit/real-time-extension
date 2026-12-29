@@ -70,6 +70,9 @@ export const fetchAsTab = async (url: string, tab: TabLogin, signal?: AbortSigna
     }
 }
 
+// Where such a read landed, as an address of its own
+export const withoutTabMarker = (url: string): string => url.replace(new RegExp(`[?&]${MARKER_NAME}=[0-9a-f]+$`), '')
+
 // Firefox's listener: the Cookie header of a read that's out, or null for a
 // URL that carries no token of one
 export const tabCookieHeaderFor = (url: string): string | null => {

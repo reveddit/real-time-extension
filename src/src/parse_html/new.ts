@@ -153,12 +153,15 @@ const TAB_CONFIG = {
 } as const
 type TabName = keyof typeof TAB_CONFIG
 
-export const buildTabUrl = (username: string, tab: TabName): string =>
-    `${newReddit}/user/${encodeURIComponent(username)}/${TAB_CONFIG[tab].path}/?sort=new`
+// t: the time sort=top or controversial goes over, as the site's own menu names it
+export const buildTabUrl = (username: string, tab: TabName, sort = 'new', t = ''): string =>
+    `${newReddit}/user/${encodeURIComponent(username)}/${TAB_CONFIG[tab].path}/?sort=${sort}${t && `&t=${t}`}`
 
-export const buildPartialUrl = (username: string, tab: TabName, cursor: string): string =>
-    `${newReddit}/svc/shreddit/profiles/${TAB_CONFIG[tab].partialFeed}/new/` +
-    `?sort=new&after=${encodeURIComponent(cursor)}&name=${encodeURIComponent(username)}&feedLength=8`
+// A feed's address names its t in capitals (saved community pages, 2026-12)
+export const buildPartialUrl = (username: string, tab: TabName, cursor: string, sort = 'new', t = ''): string =>
+    `${newReddit}/svc/shreddit/profiles/${TAB_CONFIG[tab].partialFeed}/${sort}/` +
+    `?sort=${sort}${t && `&t=${t.toUpperCase()}`}&after=${encodeURIComponent(cursor)}` +
+    `&name=${encodeURIComponent(username)}&feedLength=8`
 
 interface ParsedPage {
     ids: string[]
@@ -642,18 +645,23 @@ export const decodeEntities = (text: string) =>
         const code = hex ? parseInt(hex, 16) : parseInt(decimal, 10)
         return code <= 0x10ffff ? String.fromCodePoint(code) : entity
     })
-const slotWords = (own: string, slots: string[]): SlotWords => {
+// The markup in that slot: undefined where the part has none
+export const slotMarkup = (own: string, slots: string[]): string | undefined => {
     for (const slot of slots) {
         const m = [...own.matchAll(SLOT_TAG_REGEX)].find(tag => tag[2] === slot)
-        if (!m) continue
-        const inner = elementInner(own, (m.index || 0) + m[0].length, m[1]).replace(/<!--[\s\S]*?-->/g, '')
-        const text = decodeEntities(inner.replace(/<[^>]*>/g, ' '))
-            .replace(/\s+/g, ' ')
-            .trim()
-        if (text === VIEWER_BLOCKED) return 'blocked'
-        return (text ? isErasedText(text) : !MEDIA_TAG_REGEX.test(inner)) ? 'erased' : 'words'
+        if (m) return elementInner(own, (m.index || 0) + m[0].length, m[1])
     }
-    return 'none'
+    return undefined
+}
+const slotWords = (own: string, slots: string[]): SlotWords => {
+    const markup = slotMarkup(own, slots)
+    if (markup === undefined) return 'none'
+    const inner = markup.replace(/<!--[\s\S]*?-->/g, '')
+    const text = decodeEntities(inner.replace(/<[^>]*>/g, ' '))
+        .replace(/\s+/g, ' ')
+        .trim()
+    if (text === VIEWER_BLOCKED) return 'blocked'
+    return (text ? isErasedText(text) : !MEDIA_TAG_REGEX.test(inner)) ? 'erased' : 'words'
 }
 // The box a tombstone's notice sits in, in a comment's own part: a div whose
 // class holds the token md itself, read whole as a page's classList reads it
@@ -670,7 +678,7 @@ const noticeBox = (own: string): RegExpMatchArray | undefined =>
 // it was edited (19ruj4tanq31h, saves 50 and 51). A second time the page
 // doesn't give is an edit at a time it doesn't say.
 const TIMEAGO_TAG_REGEX = /<faceplate-timeago(?![\w-])([^>]*)>/gi
-const editOf = (own: string): number => {
+export const editOf = (own: string): number => {
     const meta = [...own.matchAll(SLOT_TAG_REGEX)].find(tag => tag[2] === 'commentMeta')
     if (!meta) return NOT_EDITED
     const row = elementInner(own, (meta.index || 0) + meta[0].length, meta[1])
@@ -685,7 +693,7 @@ export interface OwnCommentRead {
     edited?: number
 }
 // The comment's own tag and its own part: from the tag to its first reply
-interface OwnCommentTag {
+export interface OwnCommentTag {
     tagAttrs: string
     attrs: Record<string, string>
     own: string
@@ -705,7 +713,7 @@ const ownCommentTag = (html: string, commentId: string): OwnCommentTag | undefin
 // wordsOnPage)
 export const commentWords = (html: string, commentId: string): string =>
     squashText(slotText(ownCommentTag(html, commentId)?.own || '', getMarkupConfig().commentTextSlots))
-const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnCommentRead => {
+export const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnCommentRead => {
     const markup = getMarkupConfig()
     const valueOf = (names: string[]) => names.map(name => ownAttr(attrs, name.toLowerCase())).find(Boolean)
     const author = ownAttr(attrs, 'author') || ''
@@ -802,10 +810,13 @@ export const ownCommentVerdict = (html: string, commentId: string): CheckVerdict
 // paragraphs people wrote. So should Reddit draw comments without a slot, one
 // whose words name Reddit reads live.
 const REDDITS_NOTICE_REGEX = /<p\s[^>]*\bclass="[^"]*"[^>]*>[^<]*\breddit(?!or)/i
+export const isTakenDown = (tag: OwnCommentTag): boolean => {
+    const box = readCommentTag(tag).verdict === 'reddit' ? noticeBox(tag.own) : undefined
+    return !!box && REDDITS_NOTICE_REGEX.test(elementInner(tag.own, (box.index || 0) + box[0].length, 'div'))
+}
 export const isTakenDownPage = (html: string, commentId: string): boolean => {
     const tag = ownCommentTag(html, commentId)
-    const box = tag && readCommentTag(tag).verdict === 'reddit' ? noticeBox(tag.own) : undefined
-    return !!tag && !!box && REDDITS_NOTICE_REGEX.test(elementInner(tag.own, (box.index || 0) + box[0].length, 'div'))
+    return !!tag && isTakenDown(tag)
 }
 
 // Whether the page opened at a comment, which readCollapses reads for a reply to

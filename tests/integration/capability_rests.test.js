@@ -98,6 +98,26 @@ describe("the second account's rest", () => {
     })
 })
 
+// What the bridge asks for reveddit.com, with web pages standing in for its JSON
+// meanwhile (bridge-pages.ts): someone is there to be answered, so a try is never
+// long in coming
+describe('the rests of what reveddit.com asks', () => {
+    it('double from 15 minutes, to 6 hours for the JSON and one hour for the pages', () => {
+        const minutes = name => [1, 2, 3, 4, 5, 6, 20].map(n => capabilityRestMs(n, name) / 60000)
+        for (const name of ['bridge_lists', 'bridge_abouts', 'bridge_threads', 'bridge_subreddits']) {
+            expect(minutes(name), name).toEqual([15, 30, 60, 120, 240, 360, 360])
+        }
+        expect(minutes('bridge_pages')).toEqual([15, 30, 60, 60, 60, 60, 60])
+    })
+
+    it('are kept over an update', async () => {
+        const rest = { refusals: 1, until: Date.now() + 3600 * 1000, since: 1 }
+        __getLocalStorage()[CAPABILITY_REST_KEY] = { legacy: rest, bridge_lists: rest, bridge_pages: rest }
+        await dropRetiredRests()
+        expect(Object.keys(__getLocalStorage()[CAPABILITY_REST_KEY])).toEqual(['bridge_lists', 'bridge_pages'])
+    })
+})
+
 // The person's own list as JSON, which their profile pages stand in for while
 // it rests (own-pages.ts): tried again after 15 minutes, not 6 hours, then
 // twice as long each time (the owner, 12-19)

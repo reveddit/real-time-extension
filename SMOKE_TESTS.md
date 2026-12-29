@@ -133,6 +133,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] With a moderator account: a subreddit you moderate shows mod-removed posts as removed
 - [ ] Logged out of Reddit: the "Could not connect" box says this browser isn't logged in to Reddit
 - [ ] Options → "check now", then reload a reveddit page while the check runs: the page loads once the check ends (the diagnostic log shows "bridge: waited …ms for a monitoring cycle")
+- [ ] As if Reddit refused its JSON (`chrome.storage.local.set({ dev_bridge_pages: 'on' })` in the background's console): `/y/<you>/`, someone else's page, a thread, one comment of it and a subreddit's page still load, your removed comments are still marked, "Load older ones" goes on past the first items, and the diagnostic log says "from Reddit's web pages". Once with an account set to old Reddit. `chrome.storage.local.remove('dev_bridge_pages')` ends it
 
 ---
 

@@ -86,7 +86,7 @@ export const GOOD: OwnListAnswer = { good: true }
 const isGood = (answer: OwnListAnswer): boolean => !!answer && 'good' in answer
 
 // The statuses that refuse the list. A 5xx is an outage and a 429 a rate limit.
-const REFUSED_STATUSES = new Set([401, 403, 404, 410])
+export const REFUSED_STATUSES = new Set([401, 403, 404, 410])
 
 // Whether a failed read of the own list was a refusal, and why: a 401, 403,
 // 404 or 410, a 200 that isn't JSON, or JSON with no list. Its own test, as
@@ -881,6 +881,13 @@ const pageMarks = (list: RememberedList) => {
         })
     }
     return { communities, nsfwThreads, nsfwCommunities }
+}
+// The private communities among those of the user's items, in lower case, for the
+// lists the bridge reads from pages (bridge.ts)
+export const privateCommunitiesOf = async (user: string): Promise<Set<string>> => {
+    const list = await readRememberedList(user)
+    const { communities } = pageMarks({ id: '', items: list?.items ?? [] })
+    return new Set([...communities].filter(([, marks]) => marks.subreddit_type === 'private').map(([name]) => name))
 }
 
 // One item of the list in the JSON's shape, as checkForChanges_thing_byId

@@ -17,14 +17,24 @@ import { oneAtATime } from './one-at-a-time'
 // 2026-10-24), 'thread_json' (a thread's JSON with the user's login, which
 // followed items read while api/info rests), 'own_json' (the person's own
 // list as JSON, which their profile pages stand in for while it rests,
-// own-pages.ts) and 'viewer_json' (the second account's JSON, whose profile
-// pages it reads in its place meanwhile, viewer-lookup.ts). One kind's refusal
+// own-pages.ts), 'viewer_json' (the second account's JSON, whose profile
+// pages it reads in its place meanwhile, viewer-lookup.ts), and what the bridge
+// asks for reveddit.com, by kind, with the web pages that stand in for it
+// (bridge-pages.ts): 'bridge_lists', 'bridge_abouts', 'bridge_threads',
+// 'bridge_subreddits' and 'bridge_pages'. One kind's refusal
 // says nothing about another's, so they don't share a rest. A refused method
 // rests, and each refusal in a row doubles the rest, up to a week. A blocked
 // method then costs almost nothing, yet is tried again at least weekly, in
 // case reddit restores it; one success ends the rest. Nothing gives up for good.
-const RESTING_CAPABILITIES = ['api_info', 'thread_json', 'own_json', 'viewer_json'] as const
-type RestingCapability = (typeof RESTING_CAPABILITIES)[number]
+const BRIDGE_CAPABILITIES = [
+    'bridge_lists',
+    'bridge_abouts',
+    'bridge_threads',
+    'bridge_subreddits',
+    'bridge_pages',
+] as const
+const RESTING_CAPABILITIES = ['api_info', 'thread_json', 'own_json', 'viewer_json', ...BRIDGE_CAPABILITIES] as const
+export type RestingCapability = (typeof RESTING_CAPABILITIES)[number]
 
 export const CAPABILITY_FIRST_REST_MS = 6 * 3600 * 1000
 
@@ -32,11 +42,21 @@ export const CAPABILITY_MAX_REST_MS = 7 * 24 * 3600 * 1000
 
 // The own list's first rest is short (the owner, 12-19): its profile pages
 // check less than the JSON does, so the JSON is tried again after 15 minutes,
-// then 30, and so on. The second account's pages too (step 8).
+// then 30, and so on. The second account's pages too (step 8), and the bridge's,
+// which give the site less at a time than the JSON.
 export const OWN_JSON_FIRST_REST_MS = 15 * 60 * 1000
 const FIRST_REST_MS: Partial<Record<RestingCapability, number>> = {
     own_json: OWN_JSON_FIRST_REST_MS,
     viewer_json: OWN_JSON_FIRST_REST_MS,
+    ...Object.fromEntries(BRIDGE_CAPABILITIES.map(name => [name, OWN_JSON_FIRST_REST_MS])),
+}
+// The bridge asks only when someone uses the site, so a try costs little: the
+// JSON gets one at least every 6 hours, and the pages, which nothing stands in
+// for, every hour
+const BRIDGE_MAX_REST_MS = 6 * 3600 * 1000
+const MAX_REST_MS: Partial<Record<RestingCapability, number>> = {
+    ...Object.fromEntries(BRIDGE_CAPABILITIES.map(name => [name, BRIDGE_MAX_REST_MS])),
+    bridge_pages: 3600 * 1000,
 }
 
 interface CapabilityRest {
@@ -50,7 +70,7 @@ interface CapabilityRest {
 export const capabilityRestMs = (refusals: number, capability?: RestingCapability): number =>
     Math.min(
         (FIRST_REST_MS[capability!] ?? CAPABILITY_FIRST_REST_MS) * 2 ** Math.max(0, refusals - 1),
-        CAPABILITY_MAX_REST_MS,
+        MAX_REST_MS[capability!] ?? CAPABILITY_MAX_REST_MS,
     )
 
 // A value from local storage: the fallback when it's missing or storage fails.

@@ -117,7 +117,7 @@ const OLD_NEXT_REGEX = /<span class="next-button">\s*<a\b[^>]*\bhref="([^"]*)"/
 // Every <name> tag and its attributes, not <name-…>
 const tagsNamed = (name: string) => new RegExp(`<${name}(?![\\w-])([^>]*)>`, 'gi')
 // The first <name> tag in markup, by an attribute's value where one is given
-const tagIn = (markup: string, name: string, key?: string, value?: string) =>
+export const tagIn = (markup: string, name: string, key?: string, value?: string) =>
     [...markup.matchAll(tagsNamed(name))].find(m => !key || ownAttr(lowercaseAttrs(m[1]), key) === value)
 const attrOf = (tag: RegExpMatchArray | undefined, key: string) =>
     tag ? ownAttr(lowercaseAttrs(tag[1]), key) : undefined
@@ -129,16 +129,19 @@ const carrying = (markup: string, names: string[]) =>
 const seconds = (ms: number) => Math.floor(ms / 1000)
 // A path in the JSON's form: no host or query, and a profile's own post under
 // /r/u_NAME/, where the site writes /user/NAME/ (new.ts sitePermalink)
-const jsonPath = (href = '') =>
+export const jsonPath = (href = '') =>
     decodeEntities(href)
         .replace(/^https?:\/\/[^/]+/, '')
         .replace(/[?#].*$/, '')
         .replace(/^\/user\/([^/]+)\//, '/r/u_$1/')
 const absolute = (href: string) => (href.startsWith('/') ? newReddit + href : href)
+// How a card's words are read from their box: as plain text, or as the JSON's
+// markdown for reveddit.com (page-json.ts)
+export type ReadWords = (markup: string) => string
 // A box's words, by its id: none where it holds no text
-const wordsIn = (inner: string, ids: string[]) => {
+const wordsIn = (inner: string, ids: string[], readWords: ReadWords) => {
     const box = [...inner.matchAll(tagsNamed('div'))].find(m => ids.includes(ownAttr(lowercaseAttrs(m[1]), 'id') || ''))
-    return (box && textIn(inner, box, 'div')) || undefined
+    return (box && readWords(elementInner(inner, (box.index || 0) + box[0].length, 'div'))) || undefined
 }
 
 // New reddit's comment card (Phase 0's save 76, and the own tabs saved
@@ -147,7 +150,7 @@ const wordsIn = (inner: string, ids: string[]) => {
 // box, its score on its action row unless its community hides scores, its
 // post's title in a link in an h2, and a lock as thread pages show one, on
 // its badges (seen on no card yet)
-const newComment = (tagAttrs: string, inner: string): ProfileCard | undefined => {
+export const newComment = (tagAttrs: string, inner: string, readWords: ReadWords): ProfileCard | undefined => {
     const markup = getMarkupConfig()
     const attrs = lowercaseAttrs(tagAttrs)
     const name = markup.profileCommentIdAttributes
@@ -166,7 +169,7 @@ const newComment = (tagAttrs: string, inner: string): ProfileCard | undefined =>
     const link = tagIn(h2Inner, 'a')
     const postPath = jsonPath(attrOf(link, 'href'))
     const ofPost = !!link && !!post && getFullIDsFromPath(postPath)[0] === post
-    const body = wordsIn(inner, markup.profileWordsIds)
+    const body = wordsIn(inner, markup.profileWordsIds, readWords)
     const badges = tagIn(inner, 'shreddit-comment-badges', 'thing-id', name)
     const reader = ownAttr(attrs, 'user-id')
     return {
@@ -193,14 +196,14 @@ const newComment = (tagAttrs: string, inner: string): ProfileCard | undefined =>
 // holds its parent's words, so none are read. NSFW and a lock as community
 // pages show them (Phase 0's save 31, r/news saved 12-16), seen on no
 // profile yet.
-const newPost = (tagAttrs: string, inner: string): ProfileCard | undefined => {
+export const newPost = (tagAttrs: string, inner: string, readWords: ReadWords): ProfileCard | undefined => {
     const { postIdAttributes, profileWordsIds } = getMarkupConfig()
     const attrs = lowercaseAttrs(tagAttrs)
     const name = postIdAttributes.map(key => ownAttr(attrs, key.toLowerCase())).find(id => POST_ID.test(id || ''))
     if (!name) return undefined
     const value = (key: string) => ownAttr(attrs, key) || ''
     const boxes = profileWordsIds.map(id => name + id)
-    const selftext = value('post-type') === 'crosspost' ? undefined : wordsIn(inner, boxes)
+    const selftext = value('post-type') === 'crosspost' ? undefined : wordsIn(inner, boxes, readWords)
     const menu = tagIn(inner, 'shreddit-post-overflow-menu', 'post-id', name)
     const has = (key: string) => hasBareAttr(tagAttrs, key)
     const reader = value('user-id')
@@ -228,12 +231,13 @@ const newPost = (tagAttrs: string, inner: string): ProfileCard | undefined => {
 // time in its tagline, words in its box, its post's title in the line above it
 // and its score in the span its reader's vote shows, and a post's NSFW mark.
 // Comments in an NSFW thread carry a stamp, a lock is the class locked, as a
-// community's listing shows it (seen on no profile yet).
-const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
+// community's listing shows it (seen on no profile yet). A removed or deleted
+// one's id is in its address alone.
+export const oldThing = (tagAttrs: string, whole: string, readWords: ReadWords, id = ''): ProfileCard | undefined => {
     const classes = classesOf(tagAttrs)
     const attrs = lowercaseAttrs(tagAttrs)
     const value = (key: string) => decodeEntities(ownAttr(attrs, key) || '')
-    const name = value('data-fullname')
+    const name = value('data-fullname') || id
     const comment = classes.includes('comment') && COMMENT_ID.test(name)
     if (!classes.includes('thing') || !(comment || (classes.includes('link') && POST_ID.test(name)))) return undefined
     // On its thread's page a comment's replies are in a box after its own part
@@ -248,7 +252,7 @@ const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
     const box = divs.find(d => classesOf(d[1]).includes('usertext-body'))
     const inBox = box ? inner.slice(box.index) : ''
     const md = [...inBox.matchAll(tagsNamed('div'))].find(d => classesOf(d[1]).includes('md'))
-    const body = (md && textIn(inBox, md, 'div')) || undefined
+    const body = (md && readWords(elementInner(inBox, (md.index || 0) + md[0].length, 'div'))) || undefined
     // Its box holds its parent's words, as on new reddit (newPost)
     const crosspost = divs.some(d => /\bcrosspost-preview/.test(d[1]))
     const vote = classesOf(divs.find(d => classesOf(d[1]).includes('entry'))?.[1] || '').find(c =>
@@ -290,22 +294,33 @@ const oldThing = (tagAttrs: string, whole: string): ProfileCard | undefined => {
     }
 }
 
-// The cards of a page or a batch, in its order
-const newCards = (html: string): ProfileCard[] => {
+// The cards of a page or a batch, in its order: each one's tag name, the tag's
+// attributes, what it holds, and all of it
+export interface CardMarkup {
+    tag: string
+    attrs: string
+    inner: string
+    whole: string
+}
+export const newCardMarkup = (html: string): CardMarkup[] => {
     const tags = getMarkupConfig()
         .profileCommentTags.map(tag => tag.toLowerCase().replace(/[^\w-]/g, ''))
         .filter(Boolean)
     const cardTags = new RegExp(`<(${['shreddit-post', ...tags].join('|')})(?![\\w-])([^>]*)>`, 'gi')
-    return [...html.matchAll(cardTags)].flatMap(m => {
+    return [...html.matchAll(cardTags)].map(m => {
         const tag = m[1].toLowerCase()
         const from = (m.index || 0) + m[0].length
         // Cards don't nest: each ends at its own end tag
         const end = html.indexOf(`</${tag}>`, from)
         const inner = html.slice(from, end < 0 ? html.length : end)
-        const card = tag === 'shreddit-post' ? newPost(m[2], inner) : newComment(m[2], inner)
-        return card ? [moderatedIf(card, m[2], m[0] + inner)] : []
+        return { tag, attrs: m[2], inner, whole: m[0] + inner }
     })
 }
+const newCards = (html: string): ProfileCard[] =>
+    newCardMarkup(html).flatMap(({ tag, attrs, inner, whole }) => {
+        const card = (tag === 'shreddit-post' ? newPost : newComment)(attrs, inner, squashText)
+        return card ? [moderatedIf(card, attrs, whole)] : []
+    })
 const moderatedIf = (card: ProfileCard, tagAttrs: string, markup: string): ProfileCard =>
     isModeratorView(markup)
         ? { ...card, moderated: true, ...(cardMarkedRemoved(tagAttrs, markup, card.name) && { marked: true }) }
@@ -313,14 +328,15 @@ const moderatedIf = (card: ProfileCard, tagAttrs: string, markup: string): Profi
 const oldCards = (html: string): ProfileCard[] =>
     [...html.matchAll(tagsNamed('div'))].flatMap(m => {
         const inner = classesOf(m[1]).includes('thing') ? elementInner(html, (m.index || 0) + m[0].length, 'div') : ''
-        const card = inner ? oldThing(m[1], inner) : undefined
+        const card = inner ? oldThing(m[1], inner, squashText) : undefined
         return card ? [moderatedIf(card, m[1], m[0] + inner)] : []
     })
 
 // Who reads the page, by old reddit's r.setup: its "logged" name, and its
 // "user_id", the account's id in base 10. Signed out, both are false.
+const OLD_SETUP_REGEX = /<script(?![\w-])[^>]*>\s*r\.setup\(/i
 const oldReader = (html: string) => {
-    const setup = html.slice(html.indexOf('r.setup('))
+    const setup = html.slice(html.search(OLD_SETUP_REGEX))
     const name = /"logged": (?:false|"([^"]+)")/.exec(setup)?.[1]
     const id = /"user_id": (\d+)/.exec(setup)?.[1]
     return {
@@ -353,7 +369,12 @@ const oldNext = (html: string): string | null => {
     return COMMENT_ID.test(after) || POST_ID.test(after) ? after : null
 }
 
-const isOldPage = (html: string) => !APP_TAG_REGEX.test(html) && html.includes('r.setup(')
+// By its own script: a comment's words can hold "logger.setup(" on any page
+export const isOldPage = (html: string) => !APP_TAG_REGEX.test(html) && OLD_SETUP_REGEX.test(html)
+
+// Who reads a page of either markup, by its frame, whatever the page shows
+export const pageReader = (html: string): { signedIn?: boolean; reader?: string; readerName?: string } =>
+    isOldPage(html) ? oldReader(html) : newReader(html, [])
 
 // Whether a page in old reddit's markup, as www sends one to an account set to
 // old reddit, shows a comment under this name (own-pages.ts readAsAuthor)

@@ -596,11 +596,13 @@ describe('0.0.5.27 review fixes: the bridge', () => {
         // both modes blocked: the retry is skipped for a while
         globalThis.fetch = vi.fn(refusing())
         expect(await handleBridgeFetch({ url: URL })).toMatchObject({ ok: false, status: 403 })
-        expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+        const asked = () => (globalThis.fetch as any).mock.calls.map((c: any) => c[0])
+        expect(asked().filter((url: string) => url === URL)).toHaveLength(2)
         ;(globalThis.fetch as any).mockClear()
         await new Promise(r => setTimeout(r, 350))
         await handleBridgeFetch({ url: URL })
-        expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+        // The community's web page got it too (bridge_pages.test.js), so it rests
+        expect(asked()).toEqual([URL])
 
         // the other mode gets the resource's own JSON 403: past the edge, so that mode stays
         _resetLoggedInFetchState()
