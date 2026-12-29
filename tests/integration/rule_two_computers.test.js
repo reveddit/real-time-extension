@@ -10,6 +10,11 @@
 // the item, whoever reads it for others' view, and wherever the person's own
 // list comes from. Whole checks on tests/mocks/backup-tabs.js's fake Reddit,
 // the other computer's removal written to synced storage between two of them.
+// Signed out, one computer alone keeps two such answers of a post, from when
+// others' list showed it and from when it didn't. Where that list showed a
+// removed one again, the older said live, so it was told approved, and removed
+// once more up to two hours later (the max review of 0.0.6.9). Now its page is
+// read again at once (isBeforeRemoval), and the next read of it waits for longer.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -52,19 +57,23 @@ const cases = Object.keys(ITEMS).flatMap(item =>
 
 // This computer's checks on an item others don't see from TAKEN to BACK: when
 // others' view read its own page, and what was told when
-const play = async ({ item, json, viewer, other = false, locks = false, by }) => {
-    const [id, age, shown] = ITEMS[item]
+const play = async ({ item, json, viewer, other = false, locks = false, by, isListed, back = BACK, seenFields }) => {
+    const [id, age, listed] = ITEMS[item]
     const isComment = id.startsWith('t1_')
     let T0
     const minute = () => (Date.now() - T0) / MIN
-    const taken = () => minute() >= TAKEN && minute() < BACK
+    const taken = () => minute() >= TAKEN && minute() < back
+    const shown = isListed ? () => isListed(minute()) : listed
     const theirs = () =>
-        (isComment ? commentOf : postOf)(id, T0 - age, {
-            shown,
-            own: () => (taken() ? 'removed' : 'live'),
-            locked: () => locks && minute() >= LOCK,
-            by: () => (taken() ? by : undefined),
-        })
+        Object.assign(
+            (isComment ? commentOf : postOf)(id, T0 - age, {
+                shown,
+                own: () => (taken() ? 'removed' : 'live'),
+                locked: () => locks && minute() >= LOCK,
+                by: () => (taken() ? by : undefined),
+            }),
+            seenFields && { seenFields: () => (taken() ? seenFields : {}) },
+        )
     await setUpTabs({
         interval: EVERY,
         json,
@@ -235,4 +244,43 @@ it('a post’s removal that this computer told from its author’s own view ends
         [REMOVED, TAKEN + 2 * EVERY],
         [APPROVED, BACK + EVERY],
     ])
+})
+
+describe.each(Object.keys(LISTS))('a post that others’ list drops and shows again, the list from %s', list => {
+    const post = { item: 'a post under two days old, still listed', json: LISTS[list] }
+
+    it.each(Object.keys(VIEWS))('still removed, %s: that’s told once, and no approval', async view => {
+        const isListed = at => at < TAKEN || at >= 40
+        const { told } = await play({ ...post, viewer: VIEWS[view], isListed, back: Infinity })
+        expect(told).toEqual([[REMOVED, TAKEN + 2 * EVERY]])
+    })
+
+    // Its page said live while it was off the list for one check, which counts
+    // for hours at its age. The removal is found by the next read of it listed,
+    // two hours after the first.
+    it('off it for one check, and once more while it’s removed: no approval is told', async () => {
+        const isListed = at => at < EVERY || (at >= TAKEN && at < 200)
+        const { told } = await play({ ...post, isListed, back: Infinity })
+        expect(told).toEqual([[REMOVED, 120 + 2 * EVERY]])
+    })
+
+    // Reddit's JSON marks a removed post that the second account still lists, so its
+    // removal is told with no read of it. The live one from the check whose list
+    // lacked it was older, and counted again once the post was off the list.
+    it('off it for one check, then marked removed on a second account’s JSON, then off it: no approval is told', async () => {
+        const isListed = at => at < EVERY || (at >= TAKEN && at < 40)
+        const seenFields = { is_robot_indexable: false, removed_by_category: 'moderator' }
+        const { told } = await play({ ...post, viewer: 'json', isListed, seenFields, back: Infinity })
+        expect(told).toEqual([[REMOVED, TAKEN + 2 * EVERY]])
+    })
+
+    it('approved: that’s told at once, by a read that takes the place of the next', async () => {
+        const { reads, told } = await play({ ...post, isListed: at => at < TAKEN || at >= BACK })
+        expect(told).toEqual([
+            [REMOVED, TAKEN + 2 * EVERY],
+            [APPROVED, BACK + EVERY],
+        ])
+        // Every two hours but for the one at BACK, and those that count the removal
+        expect(reads).toEqual([0, TAKEN, TAKEN + EVERY, TAKEN + 2 * EVERY, BACK, 240, 360])
+    })
 })

@@ -281,6 +281,7 @@ export const lookupItemsByID_fromPublicProfile = async (
         fetchHtml,
         mayReadOwnPage,
         restBegan,
+        keptOnly,
     )
     // Feed-absent items within coverage can be profile-hidden rather than
     // removed — verify against their own pages before concluding anything.

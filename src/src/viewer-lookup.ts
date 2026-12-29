@@ -443,7 +443,11 @@ const readViewerThreads = async (
     shown: Set<string>
 }> => {
     const cache = await readLocal<Record<string, ViewerEntry>>(how.key, {})
-    if (endGates(cache, listed.keys())) {
+    // A 'live' of an item the list now shows removed is from before that. Kept, it
+    // would tell an approval once the item is off the list.
+    const outdated = [...listed].filter(([id, item]) => cache[id]?.v === 'live' && showsRemoved(id, item))
+    for (const [id] of outdated) delete cache[id]
+    if (endGates(cache, listed.keys()) || outdated.length) {
         await browser.storage.local.set({ [how.key]: cache }).catch(() => null)
     }
     const verdicts: Record<string, ViewerVerdict> = {}

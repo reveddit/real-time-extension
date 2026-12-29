@@ -67,6 +67,9 @@ interface PostVerdictEntry {
     adverse?: boolean
     // POST_CLASSIFIER, when it was a post page's
     k?: number
+    // Of a 'live' read before the last one had run out (isBeforeRemoval): what that
+    // one had left, which this one counts for too, so it costs no read more
+    more?: number
 }
 
 // Which post-page classifier a cached post verdict came from. 2 (0.0.5.28)
@@ -86,7 +89,18 @@ const isAdverseVerdict = (e: PostVerdictEntry | undefined): boolean =>
     Boolean(e && (e.adverse || e.v === 'held' || e.v === 'removed'))
 
 const postVerdictTtl = (e: PostVerdictEntry): number =>
-    e.v === 'unknown' ? POST_VERDICT_UNKNOWN_TTL_MS : POST_VERDICT_TTL_MS
+    e.v === 'unknown' ? POST_VERDICT_UNKNOWN_TTL_MS : POST_VERDICT_TTL_MS + (e.more || 0)
+
+// A post has one answer kept from when its profile listed it, and another from
+// when it didn't. So as it comes back on the list, or goes again, the one in turn
+// may be a 'live' from before a removal the other has read since, which says
+// nothing of the post now: its page is read again. Not for one the other read
+// while the clock ran ahead, until the clock reaches it.
+const isBeforeRemoval = (
+    entry: PostVerdictEntry | undefined,
+    other: PostVerdictEntry | undefined,
+    now: number,
+): boolean => entry?.v === 'live' && isAdverseVerdict(other) && other!.t > entry.t && other!.t <= now
 
 // Monitoring reports a removal once 3 to 5 cycles in a row read it, to ride
 // out a stray answer, and marks each item it's counting and can still record
@@ -177,6 +191,8 @@ export const isPastNotice = (entry: { v: string }, meta: AuthItemMeta | undefine
 // after an 'unknown', undecided, or past the cycle's reads). mayRead is asked
 // before each page, here and for the absent items: read-pace.ts's ownPagePace.
 // restBegan: when a resting second account's rest began (isLiveFromBeforeRemoval).
+// keptOnly: posts only the last read of the older pages lists, maybe from before
+// their removal (requests.ts), so they aren't back on the list (isBeforeRemoval).
 export const verifyFeedPresentPosts = async (
     ids: string[],
     presentIds: Set<string>,
@@ -184,11 +200,14 @@ export const verifyFeedPresentPosts = async (
     fetchHtml: FetchHtml,
     mayRead: () => boolean = () => true,
     restBegan = 0,
+    keptOnly: ReadonlySet<string> = new Set(),
 ): Promise<{ verdicts: Record<string, ItemPageStatus>; owed: Set<string> }> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
+    const whenMissing = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
+    const isOutdated = (id: string) => !keptOnly.has(id) && isBeforeRemoval(cache[id], whenMissing[id], nowMs)
     const keptFor = (id: string, entry: PostVerdictEntry) =>
-        isStalePostVerdict(id, entry) || isLiveFromBeforeRemoval(entry, authItemsMeta[id], restBegan)
+        isStalePostVerdict(id, entry) || isOutdated(id) || isLiveFromBeforeRemoval(entry, authItemsMeta[id], restBegan)
             ? 0
             : postVerdictTtl(entry)
     const verdicts: Record<string, ItemPageStatus> = {}
@@ -244,11 +263,13 @@ export const verifyFeedPresentPosts = async (
         try {
             const verdict = await fetchAndClassifyItemPage(id, authItemsMeta[id] || {}, fetchHtml)
             dlog('verify', `[reveddit] post page verdict ${id}: ${verdict}`)
+            const more = verdict === 'live' && isOutdated(id) ? cache[id].t + POST_VERDICT_TTL_MS - nowMs : 0
             cache[id] = {
                 v: verdict,
                 t: nowMs,
                 k: POST_CLASSIFIER,
                 ...(verdict === 'unknown' && wasAdverse(id) && { adverse: true }),
+                ...(more > 0 && { more }),
             }
             if (verdict !== 'unknown') {
                 verdicts[id] = verdict
@@ -619,6 +640,7 @@ export const verifyFeedAbsentItems = async (
 ): Promise<Record<string, ItemPageStatus>> => {
     const nowMs = Date.now()
     let cache = await readLocal<Record<string, AbsentVerdictEntry>>(ABSENT_VERDICT_CACHE_KEY, {})
+    const whenListed = await readLocal<Record<string, PostVerdictEntry>>(POST_VERDICT_CACHE_KEY, {})
     const verdicts: Record<string, ItemPageStatus> = {}
     const toFetch: string[] = []
     let recentUnknownSkipped = 0
@@ -630,6 +652,7 @@ export const verifyFeedAbsentItems = async (
     const keptFor = (id: string, entry: AbsentVerdictEntry): number => {
         const meta = authItemsMeta[id]
         if (entry.over || isStalePostVerdict(id, entry) || isLiveFromBeforeRemoval(entry, meta, restBegan)) return 0
+        if (isBeforeRemoval(entry, whenListed[id], nowMs)) return 0
         if (entry.v === 'live' || isPastNotice(entry, meta)) return absentLiveTtl(meta?.created_utc, nowMs)
         if (entry.v === 'reddit') return takedownTtl(meta?.created_utc, nowMs)
         if (entry.v === 'removed') return ABSENT_VERDICT_ADVERSE_TTL_MS

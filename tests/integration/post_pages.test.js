@@ -274,6 +274,30 @@ describe('a post whose removal monitoring is counting', () => {
         }
     })
 
+    // Off the profile's list its page's verdict is kept apart (verifyFeedAbsentItems)
+    it('cached live before its page said removed while it was off the list, is read again once it’s back on it', async () => {
+        const ago = minutes => Date.now() - minutes * 60 * 1000
+        const kept = removedAt =>
+            __resetStorage(
+                {},
+                {
+                    www_post_page_verdicts: { [POST]: { v: 'live', t: ago(50), k: 2 } },
+                    www_absent_item_verdicts: { [POST]: { v: 'removed', t: removedAt, k: 2 } },
+                },
+            )
+        const fetchHtml = vi.fn(async () => HELD)
+        kept(ago(20))
+        expect(await verify(young(), fetchHtml)).toEqual({ [POST]: 'held' })
+        expect(await verify(young(), fetchHtml)).toEqual({ [POST]: 'held' })
+        expect(fetchHtml).toHaveBeenCalledTimes(1)
+        // Reused where the removal is from before it, or dated ahead of the clock
+        for (const removedAt of [ago(60), ago(-60)]) {
+            kept(removedAt)
+            expect(await verify(young(), fetchHtml)).toEqual({ [POST]: 'live' })
+        }
+        expect(fetchHtml).toHaveBeenCalledTimes(1)
+    })
+
     it("a read that decides nothing is cached as unknown, so the held isn't counted again, and the next read waits half an hour", async () => {
         vi.useFakeTimers({ toFake: ['Date'] })
         const failed = async () => {
