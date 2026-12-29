@@ -570,7 +570,7 @@ const readViewerThreads = async (
         resolved,
         pending: pending.length,
         // One whose removal was told has nothing left to miss
-        silent: pending.some(id => !authItemsMeta[id]?.known_removed && isSilent(lastOf(id))),
+        silent: pending.some(id => !authItemsMeta[id]?.known_removed && isSilent(lastOf(id)) && !isGone(lastOf(id))),
         shown,
     }
 }

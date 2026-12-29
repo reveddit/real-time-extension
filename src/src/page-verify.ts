@@ -559,9 +559,9 @@ export const noteListedAgain = async (listed: string[]): Promise<void> => {
 }
 
 // An item's reads in a row that failed, or said nothing its removal couldn't be
-// behind (f), and since when they have while others' pages answered (s). Not a
-// page Reddit puts in its place (h), a moderator's view of it (m), nor a blank
-// load (q) of a comment no outside view has seen.
+// behind (f), and since when it's been silent (isSilent) while others' pages
+// answered (s). Not a page Reddit puts in its place (h), a moderator's view of it
+// (m), nor a blank load (q) of a comment no outside view has seen.
 export interface Silence {
     f?: number
     s?: number
@@ -578,7 +578,7 @@ export const countSilence = (
     if (entry.v !== 'unknown' || entry.m || entry.h === 2 || (isUnseen && (entry.h || entry.q))) return {}
     if (!last?.f) return { f: 1, s: entry.t }
     const othersAnswer = Object.values(cache).some(({ v, t }) => v !== 'unknown' && t > last.t - SOME_ANSWER_MS)
-    return { f: last.f + 1, s: othersAnswer ? last.s : entry.t }
+    return { f: last.f + 1, s: isSilent(last) && othersAnswer ? last.s : entry.t }
 }
 // One such read is noise, and with many items some page fails at most checks. So
 // an item is silent from the fifth in a row, and then warned about whatever the
@@ -588,8 +588,8 @@ export const isSilent = (entry: Silence | undefined): boolean => (entry?.f || 0)
 // of its own, such as its community's ban, and not refused. It's read every 6
 // hours then, like one Reddit puts in its place, and nothing warns of it.
 const GONE_AFTER_MS = 24 * 3600 * 1000
-export const isGone = (entry: { t: number } & Silence): boolean =>
-    isSilent(entry) && entry.t - Number(entry.s) >= GONE_AFTER_MS
+export const isGone = (entry: ({ t: number } & Silence) | undefined): boolean =>
+    !!entry && isSilent(entry) && entry.t - Number(entry.s) >= GONE_AFTER_MS
 
 // profileEmpty: the profile reads empty to others this check. A removal being
 // counted then keeps its cached verdict, as the shadowban answer it gives

@@ -2,7 +2,7 @@
 // is noise: with many items some page fails at most checks, and the warning that
 // removals can't be confirmed then came and went all day. Five in a row are not
 // (page-verify.ts isSilent), so the warning comes at the fifth, and goes once the
-// page answers, or after a day, as the page is then gone for a reason of its own
+// page answers, or a day after, as the page is then gone for a reason of its own
 // (isGone). One whose removal was told has nothing left to miss. Whole checks,
 // read signed out and by a second account.
 
@@ -122,21 +122,29 @@ describe.each(VIEWS)('read %s', (_, view) => {
         expect(warnedAt).toEqual([])
     }, 60000)
 
-    it('one whose page is a 404 from an hour on: warned of within 2 hours, for a day, then read every 6 hours', async () => {
-        await begin(view, 12)
-        const readAt = goneFrom(() => 60)
-        const warnedAt = []
-        for (let m = 0; m <= 54 * 60; m += 5) {
-            await checkAt(m)
-            if (warned()) warnedAt.push(m)
-        }
-        const [first] = readAt
-        expect(warnedAt[0]).toBe(first + 120)
-        expect(warnedAt.at(-1)).toBe(first + 24 * 60 - 5)
-        expect(warnedAt).toHaveLength((22 * 60) / 5)
-        expect(readAt.filter(m => m > first + 24 * 60).map(m => m - first)).toEqual([30, 36, 42, 48].map(h => h * 60))
-        expect(told()).toEqual([])
-    }, 60000)
+    // Its fifth such read comes 2 hours after the first, or at the fifth check
+    it.each([5, 60, 240, 360, 720])(
+        'one whose page is a 404 from an hour on, checks %i minutes apart: warned of from its fifth read, for a day, then read every 6 hours',
+        async interval => {
+            await begin(view, 12, { interval })
+            const readAt = goneFrom(() => 60)
+            const DAY_OF = 24 * 60
+            const from = () => readAt[0] + Math.max(120, 4 * interval)
+            const warnedAt = []
+            for (let m = 0; !readAt[0] || m <= from() + DAY_OF + 26 * 60; m += interval) {
+                await checkAt(m)
+                if (warned()) warnedAt.push(m)
+            }
+            expect(warnedAt).toEqual(Array.from({ length: DAY_OF / interval }, (_, i) => from() + i * interval))
+            const onceGone = readAt.filter(m => m >= from() + DAY_OF)
+            const apart = onceGone.slice(1).map((m, i) => m - onceGone[i])
+            expect(Math.min(...apart)).toBeGreaterThanOrEqual(360)
+            // Its turn, among 12, may come a check later
+            expect(Math.max(...apart)).toBeLessThanOrEqual((Math.ceil(360 / interval) + 1) * interval)
+            expect(told()).toEqual([])
+        },
+        60000,
+    )
 
     it('one whose page says nothing for 3 hours: the warning goes at the check that reads it again', async () => {
         await begin(view, 12, { own: m => (m >= 60 && m < 240 ? 'front' : 'live') })

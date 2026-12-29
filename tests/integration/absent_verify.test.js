@@ -367,15 +367,15 @@ describe('absent_verify_unavailable badge (F4)', () => {
         ['a blank load of one a view has seen', { v: 'unknown', q: 1 }, false, true],
         ["a moderator's view", { v: 'unknown', m: 1 }, false, false],
     ])('which reads count as silent: %s', (_, entry, unseen, silent) => {
-        const last = { v: 'unknown', t: 5 * HOUR, f: 2, s: 4 * HOUR }
+        const last = { v: 'unknown', t: 5 * HOUR, f: 5, s: 4 * HOUR }
         const answered = { t1_up: { v: 'live', t: 5 * HOUR } }
         expect(countSilence({ ...entry, t: 6 * HOUR }, last, unseen, answered)).toEqual(
-            silent ? { f: 3, s: 4 * HOUR } : {},
+            silent ? { f: 6, s: 4 * HOUR } : {},
         )
     })
 
     // Reddit refusing them all for a day isn't one page being gone
-    it('the day a page is silent counts from when the others last answered', () => {
+    it('the day a page is silent counts from its fifth such read, and from when the others last answered', () => {
         let entry = { v: 'live', t: 0 }
         const read = (t, answeredAt) => {
             const now = { v: 'unknown', t: t * HOUR }
@@ -383,16 +383,15 @@ describe('absent_verify_unavailable badge (F4)', () => {
             entry = { ...now, ...countSilence(now, entry, false, cache) }
             return [entry.f, entry.s / HOUR, isGone(entry)]
         }
-        expect(read(1, 0)).toEqual([1, 1, false])
-        expect(read(2, 0)).toEqual([2, 1, false])
-        expect(read(8, 0)).toEqual([3, 1, false])
+        for (const t of [1, 2, 3, 4, 5]) expect(read(t, 0)).toEqual([t, t, false])
+        expect(read(11, 0)).toEqual([6, 5, false])
         // None has for 7 hours before its last read
-        expect(read(9, 0)).toEqual([4, 9, false])
-        expect(read(34, 0)).toEqual([5, 34, false])
+        expect(read(12, 0)).toEqual([7, 12, false])
+        expect(read(37, 0)).toEqual([8, 37, false])
         // One has since
-        expect(read(35, 35)).toEqual([6, 34, false])
-        expect(read(57, 54)).toEqual([7, 34, false])
-        expect(read(58, 54)).toEqual([8, 34, true])
+        expect(read(38, 38)).toEqual([9, 37, false])
+        expect(read(60, 57)).toEqual([10, 37, false])
+        expect(read(61, 57)).toEqual([11, 37, true])
     })
 
     it('cycles that fetch nothing are neutral', async () => {
