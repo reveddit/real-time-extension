@@ -800,6 +800,15 @@ describe('an account', () => {
         reddit.page = () => res(503, '', 'text/html')
         expect(await ask(`${USER}/about.json`)).toEqual({ ok: false, status: 404, data: null })
     })
+
+    it('has its own list from its page while it’s suspended, where the JSON refuses that', async () => {
+        const about = { kind: 't2', data: { name: ANN.name, is_suspended: true } }
+        reddit.json = url => (url.includes('/about.json') ? json(200, about) : bare(403)())
+        await ask(`${USER}/about.json`)
+        const own = await ask(`${USER}/comments.json?sort=new`, { own: true })
+        expect(own.from).toBe('pages')
+        expect(names(own)).not.toEqual([])
+    })
 })
 
 describe('a thread', () => {

@@ -768,8 +768,9 @@ const notePageShown = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => 
 }
 // The account the JSON last said is suspended, kept beside the refusals. Reddit
 // refuses its lists with a bare 403, which the site explains by its about, so no
-// page is read for them. (An account only asked to show it's human says the same,
-// though its page still has its items.) For a day, as long as the site keeps an about.
+// page is read for them, but for the person's own. (An account only asked to show
+// it's human says the same, though its page still has its items.) For a day, as long
+// as the site keeps an about.
 const SUSPENDED = { kind: 'suspended' }
 const SUSPENDED_MS = 24 * 60 * 60 * 1000
 const isKnownSuspended = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => {
@@ -1030,7 +1031,7 @@ const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeRes
                 await setRefusal(SUSPENDED, tab, { thing: thingOf(ask), t: Date.now(), status })
             if (!tab) await noteCapabilityWorked(ask.kind)
         } else if (ask && json.refused) {
-            if (json.isBare && (await isKnownSuspended(ask, tab))) return { answer: json.answer }
+            if (json.isBare && !asked.asksAsOwner && (await isKnownSuspended(ask, tab))) return { answer: json.answer }
             await noteJsonRefused(ask, tab, json.answer.status)
         }
         return json
