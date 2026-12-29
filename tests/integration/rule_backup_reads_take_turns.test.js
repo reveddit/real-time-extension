@@ -314,3 +314,23 @@ describe('while the person changes accounts every 2 hours', () => {
         120000,
     )
 })
+
+// Nor does the turn through older posts start again when the person deletes the
+// one read last. The posts after it waited another round then (max review of
+// 0.0.6.9).
+it('while the person deletes the older post read last: the turn goes on with the one after it', async () => {
+    const posts = Array.from({ length: 6 }, (_item, i) => `t3_c${106 - i}`)
+    await setUpTabs({
+        interval: 15,
+        posts: T0 => posts.map((name, i) => postOf(name, T0 - (3 + i) * DAY)),
+    })
+    const read = []
+    answering((kind, url) => {
+        if (kind === 'own:item') read.push(posts.find(name => url.includes(`/${name.slice(3)}/`)))
+    })
+    for (let minutes = 0; read.length < posts.length; minutes += 15) {
+        await checkAt(minutes)
+        if (read.length === 3) theirs.posts = theirs.posts.filter(post => post.id !== posts[2])
+    }
+    expect(read).toEqual(posts)
+})

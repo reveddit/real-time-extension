@@ -1475,8 +1475,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             if (!postDue || !(await go())) return
             const marked = markedPosts.length > 0 && (!state.markedTurn || !olderPosts.length)
             const posts = marked ? markedPosts : olderPosts
-            const after = posts.findIndex(item => item.name === (marked ? state.markedLast : state.postLast))
-            const item = posts[(after + 1) % posts.length]
+            // The one after that read last, or after where that was, once it's
+            // off the list, as a deleted one is
+            const last = marked ? state.markedLast : state.postLast
+            const at = posts.findIndex(({ name }) => name === last)
+            const isOff = last && at < 0
+            const next = isOff ? posts.findIndex(({ name }) => fullnameValue(name) < fullnameValue(last)) : at + 1
+            const item = posts[next] || posts[0]
             // Reddit tells the author only that it awaits approval, whoever
             // removed it, so a banner, or Reddit's own mark, is a removal here.
             // Old reddit's markup shows an author their removed post as any
