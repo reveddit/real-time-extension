@@ -286,14 +286,15 @@ async function main() {
         console.log(c.green(`✔ gh's account can make releases in ${REPO}`))
         return
     }
+    // Whichever stores it was made without
+    if (status.release) {
+        console.log(c.green(`✔ ${version} is already released: ${status.release.url}`))
+        return
+    }
     if (missing.length) {
         const flags = isBegun && missing.every(store => OPTIONAL.includes(store)) ? lacking.map(flagFor) : []
         const goesOn = flags.length ? `, or ${c.bold(`yarn publish:release ${flags.join(' ')}`)} to release it without ${listStores(lacking)}` : ''
         stop(`${listStores(missing)} ${missing.length > 1 ? "haven't" : "hasn't"} got ${version} yet.`, `Run ${c.bold('yarn publish:all')} first${goesOn}.`)
-    }
-    if (status.release) {
-        console.log(c.green(`✔ ${version} is already released: ${status.release.url}`))
-        return
     }
     if (!DRY_RUN) startRun('github')
     const commit = status.commit

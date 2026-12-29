@@ -197,6 +197,11 @@ describe.each(CASES)('publishing with $name', kase => {
                 releasedWithout(zipStores)
                 expect(run('publish-log.mjs').out).toContain(`without ${zipStores.join(', ')}`)
 
+                // By hand, while that store still lacks it
+                const again = run('publish-release.mjs')
+                expect(again.out).toContain(`${VERSION} is already released`)
+                expect(again).toMatchObject({ code: 0, calls: [] })
+
                 const before = gh()
                 const over = run('publish-all.mjs')
                 expect(over.code).toBe(0)
