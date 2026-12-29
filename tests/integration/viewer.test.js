@@ -725,6 +725,25 @@ describe('checking the user’s items through the second account', () => {
         expect(__getLocalStorage().viewer_thread_consecutive_failures?.failures).toBe(failures)
     })
 
+    // Its silence was the other account's, and this one hasn't got to it yet
+    it('nor does it warn of one the account connected before read five times, while it waits its turn', async () => {
+        connect()
+        const now = Date.now()
+        __getLocalStorage().viewer_identity = { token: TOKEN, result: 'ok', t: now }
+        __getLocalStorage().viewer_thread_consecutive_failures = { token: TOKEN, failures: 1 }
+        const entry = { v: 'unknown', t: now, by: 'carol', f: 5, s: now - 3 * 3600 * 1000 }
+        __getLocalStorage().viewer_item_verdicts = { t1_other: entry }
+        const up = Array.from({ length: 10 }, (_, i) => `t1_up${i}`)
+        answer([
+            ['/user/alice/comments.json', listing([])],
+            ...up.map(id => [`/_/${id.slice(3)}.json`, thread(comment(id))]),
+        ])
+        const ids = [...up, 't1_other']
+        await lookup(ids, meta(ids))
+        expect(__getLocalStorage().viewer_item_verdicts.t1_other).toEqual(entry)
+        expect(__getLocalStorage().viewer_thread_consecutive_failures).toBeUndefined()
+    })
+
     // What Reddit's JSON answers about a thread in a community that keeps its
     // reader out (bridge.ts MEMBERS_ONLY_ANSWER is a private one's), which says
     // nothing of the item, as that community's page doesn't

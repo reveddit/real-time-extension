@@ -100,14 +100,15 @@ export const isConfirmingRemoval = (entry: { v: string } | undefined, meta: Auth
     !!meta?.confirming && (entry?.v === 'removed' || entry?.v === 'held')
 
 // The items due in the order a check reads them, as it may not get to them all.
-// First those whose removal is being counted, then those with no answer that
+// First those whose removal is being counted, unless their pages say nothing, as
+// enough of those would hold up the rest for good. Then those with no answer that
 // still counts, newest first, then whichever has waited the most times over for
 // how long its answer counts. Newest first alone would leave the older ones of a
 // long list unread for good where checks are far apart, as the newer ones are due
 // again each time, and by the wait alone the newest's removals, which are the
 // most, would be told hours later. Posts still listed (isListed) have every third
 // turn. keptFor: how long an item's answer counts, 0 if it no longer does.
-export const inTurn = <E extends { t: number }>(
+export const inTurn = <E extends { t: number; h?: 1 | 2 } & Silence>(
     due: string[],
     cache: Record<string, E>,
     authItemsMeta: AuthItemsMeta,
@@ -115,7 +116,7 @@ export const inTurn = <E extends { t: number }>(
     now: number,
     isListed: (id: string) => boolean = () => false,
 ): string[] => {
-    const isCounted = (id: string) => !!authItemsMeta[id]?.confirming
+    const isCounted = (id: string) => !!authItemsMeta[id]?.confirming && !cache[id]?.h && !isSilent(cache[id])
     const waits = new Map(
         due.map(id => {
             const entry = cache[id]
@@ -538,14 +539,20 @@ export interface GateEnd {
     over?: 1
     again?: 1
 }
-// Marks the listed items' gated verdicts over. True when it marked any.
-export const endGates = (cache: Record<string, GateEnd>, listed: Iterable<string>): boolean => {
-    const ended = [...listed].filter(id => {
+// Marks the listed items' gated verdicts over, and ends their silence (Silence),
+// so one that goes missing later starts its count anew. True when it changed any.
+export const endGates = (cache: Record<string, GateEnd & Silence>, listed: Iterable<string>): boolean => {
+    let changed = false
+    for (const id of listed) {
         const entry = cache[id]
-        return entry?.h && !entry.l && !entry.over && !entry.again
-    })
-    for (const id of ended) cache[id] = { ...cache[id], over: 1 }
-    return ended.length > 0
+        if (!entry || entry.l) continue
+        const isOver = !!entry.h && !entry.over && !entry.again
+        if (!isOver && !entry.f) continue
+        const { f: _reads, s: _since, ...rest } = entry
+        cache[id] = { ...rest, ...(isOver && { over: 1 as const }) }
+        changed = true
+    }
+    return changed
 }
 // What a verdict that's gated keeps of the last one
 export const gatedAgain = (last: GateEnd | undefined, now: number): { again?: 1; t?: number } =>
@@ -558,6 +565,9 @@ export const noteListedAgain = async (listed: string[]): Promise<void> => {
     await browser.storage.local.set({ [ABSENT_VERDICT_CACHE_KEY]: cache }).catch(() => {})
 }
 
+// Reddit's answer that there's no such page, not its refusal to give it
+export const isNotFound = (err: unknown): boolean => [404, 410].includes(failedStatus(err))
+
 // An item's reads in a row that failed, or said nothing its removal couldn't be
 // behind (f), and since when it's been silent (isSilent) while others' pages
 // answered (s). Not a page Reddit puts in its place (h), a moderator's view of it
@@ -569,24 +579,28 @@ export interface Silence {
 // An answer counts for up to 6 hours (lookup-status.ts absentLiveTtl), so where
 // pages answer at all, some has within this
 const SOME_ANSWER_MS = 7 * 3600 * 1000
+// notFound: Reddit answered that there's no such page (isNotFound), as it does in
+// a banned community. That's about this page alone, so it needs no others' answers.
 export const countSilence = (
     entry: { v: string; t: number; h?: 1 | 2; q?: number; m?: 1 },
     last: ({ t: number } & Silence) | undefined,
     isUnseen: boolean,
     cache: Record<string, { v: string; t: number }>,
+    notFound = false,
 ): Silence => {
     if (entry.v !== 'unknown' || entry.m || entry.h === 2 || (isUnseen && (entry.h || entry.q))) return {}
     if (!last?.f) return { f: 1, s: entry.t }
-    const othersAnswer = Object.values(cache).some(({ v, t }) => v !== 'unknown' && t > last.t - SOME_ANSWER_MS)
-    return { f: last.f + 1, s: isSilent(last) && othersAnswer ? last.s : entry.t }
+    const answers = notFound || Object.values(cache).some(({ v, t }) => v !== 'unknown' && t > last.t - SOME_ANSWER_MS)
+    return { f: last.f + 1, s: isSilent(last) && answers ? last.s : entry.t }
 }
 // One such read is noise, and with many items some page fails at most checks. So
 // an item is silent from the fifth in a row, and then warned about whatever the
 // others' pages answer: those of items that are up answer all along.
 export const isSilent = (entry: Silence | undefined): boolean => (entry?.f || 0) >= STREAK_WARN_AT
-// After a day of it, while others' pages answered, its page is gone for a reason
-// of its own, such as its community's ban, and not refused. It's read every 6
-// hours then, like one Reddit puts in its place, and nothing warns of it.
+// After a day of it, while others' pages answered or its own wasn't found, its
+// page is gone for a reason of its own, such as its community's ban, and not
+// refused. It's read every 6 hours then, like one Reddit puts in its place, and
+// nothing warns of it.
 const GONE_AFTER_MS = 24 * 3600 * 1000
 export const isGone = (entry: ({ t: number } & Silence) | undefined): boolean =>
     !!entry && isSilent(entry) && entry.t - Number(entry.s) >= GONE_AFTER_MS
@@ -707,9 +721,11 @@ export const verifyFeedAbsentItems = async (
             dlog('verify', `[reveddit] absent item verification failed ${id}:`, String(err?.message || err))
             // Paced like an unreadable page. A wall on every route (the
             // captcha, the block page) must not be retried every cycle.
+            const notFound = isNotFound(err)
             cache[id] = { v: 'unknown', t: nowMs, ...classifierMark(id), ...(blanks > 0 && { q: blanks }) }
-            Object.assign(cache[id], countSilence(cache[id], last, isUnseen(id), cache))
-            if (isGone(cache[id])) gatedItems++
+            Object.assign(cache[id], countSilence(cache[id], last, isUnseen(id), cache, notFound))
+            // One not found, whose removal was told, says nothing of the channel
+            if (isGone(cache[id]) || (notFound && authItemsMeta[id]?.known_removed)) gatedItems++
             else counted++
             // One hit an item: a 429 on its partial has already started the
             // backoff, and two would double the wait

@@ -79,6 +79,7 @@ import {
     isAbsentUnverifiedUnknown,
     isConfirmingRemoval,
     isGone,
+    isNotFound,
     isLiveFromBeforeRemoval,
     isPastNotice,
     isSilent,
@@ -372,8 +373,9 @@ const CLOSED_REASONS = new Set(['private', 'gold_only', 'quarantined'])
 // or its own page while its JSON rests (pageItems), each with a cache of its
 // own. read gives a verdict, and with stop why no item should be read after
 // it this check, or 'limited' on a 429, which reads nothing; blank, that the
-// item's page loaded and said nothing, and what else it showed (visit). spent:
-// what the reads so far count against VIEWER_THREAD_READS_PER_CYCLE.
+// item's page loaded and said nothing; notFound, that Reddit said there's no such
+// page (isNotFound); and what else it showed (visit). spent: what the reads so far
+// count against VIEWER_THREAD_READS_PER_CYCLE.
 interface ItemReads {
     key: string
     what: string
@@ -381,7 +383,7 @@ interface ItemReads {
         id: string,
         postId: string,
         meta: AuthItemMeta,
-    ) => Promise<{ v: ViewerVerdict; stop?: string; blank?: true; visit?: PageVisit } | 'limited'>
+    ) => Promise<{ v: ViewerVerdict; stop?: string; blank?: true; notFound?: boolean; visit?: PageVisit } | 'limited'>
     spent: (read: number) => number
 }
 const jsonItems = (viewer: ViewerAccount): ItemReads => ({
@@ -401,7 +403,10 @@ const jsonItems = (viewer: ViewerAccount): ItemReads => ({
             return { v: 'unknown', stop: r.blocked ? 'a block page' : 'a page in place of JSON' }
         }
         if (CLOSED_REASONS.has(r.reason || '')) return { v: 'unknown', visit: { gate: 'a closed community' } }
-        return { v: viewerVerdictOf(id, postId, r.ok ? r.json : undefined) }
+        return {
+            v: viewerVerdictOf(id, postId, r.ok ? r.json : undefined),
+            notFound: isNotFound(`request failed: ${r.status}`),
+        }
     },
     spent: read => read,
 })
@@ -512,7 +517,7 @@ const readViewerThreads = async (
             read--
             break
         }
-        const { v, stop, blank, visit } = answer
+        const { v, stop, blank, notFound, visit } = answer
         said.push(v === 'reddit' ? 'removed' : v)
         const last = lastOf(id)
         const blanks = last?.q || 0
@@ -533,8 +538,9 @@ const readViewerThreads = async (
             ...(m && { m: 1 as const }),
             ...(v === 'unknown' && { by: me }),
         }
-        Object.assign(cache[id], countSilence(cache[id], last, unlisted(id), cache))
-        if (isGone(cache[id])) {
+        Object.assign(cache[id], countSilence(cache[id], last, unlisted(id), cache, notFound))
+        // One not found, whose removal was told, says nothing of the channel
+        if (isGone(cache[id]) || (notFound && authItemsMeta[id]?.known_removed)) {
             gatedIds.add(id)
             blankIds.add(id)
         }
@@ -754,7 +760,9 @@ const pageItems = async (viewer: ViewerAccount): Promise<ItemReads> => {
                     return 'limited'
                 }
                 const why = refusal()
-                return ITEM_STOPS.has(why) ? { v: 'unknown', stop: `a ${why}` } : { v: 'unknown' }
+                return ITEM_STOPS.has(why)
+                    ? { v: 'unknown', stop: `a ${why}` }
+                    : { v: 'unknown', notFound: isNotFound(err) }
             }
         },
         spent: () => reads(),
