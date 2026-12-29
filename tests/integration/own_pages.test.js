@@ -1143,6 +1143,54 @@ describe('removals found from the pages', () => {
         },
     )
 
+    // The page that sends a browser on from an old link names its reader too
+    const sentOnBy = (title, options) =>
+        page(
+            sentOn(`/r/pics/comments/5/${title}/`).replace(
+                /<html>.*?<shreddit-app[^>]*>/,
+                ownPage([], options).split('<shreddit-feed>')[0],
+            ),
+        )
+    // One check with a post of three days ago on the list, by the link it had
+    const checkOldLink = async readPage => {
+        const post = { created_utc: T0 / 1000 - 3 * 86400, permalink: '/r/pics/comments/5/a_title/' }
+        local()[LIST] = { id: ID, items: [kept('t1_a'), kept('t3_5', post)] }
+        reddit.ownPosts = () => page(ownPage([ownPost('t3_a')], { route: 'profile_posts', after: 't3_a' }))
+        const asked = []
+        reddit.ownItem = url => {
+            asked.push(/\/comments\/5\/(\w+)\/$/.exec(new URL(url).pathname)[1])
+            return readPage(asked.at(-1))
+        }
+        await checkAt(T0)
+        return { asked, post: remembered().items.find(item => item.name === 't3_5') }
+    }
+    it.each([...Object.entries(OTHERS), ['its author', BY_ID]])(
+        "an older post whose old link leads to another title, where its page names no author, read by %s: only its author's reading takes it off the list",
+        async (who, options) => {
+            const itsPage = postElement('t3_5', {
+                author: '[deleted]',
+                postTitle: 'A post',
+                banner: 'Sorry, this post has been removed by the moderators of r/pics.',
+            })
+            const { asked, post } = await checkOldLink(title =>
+                title === 'a_title'
+                    ? sentOnBy('another_title', options)
+                    : readBy(`<html><body>${itsPage}</body></html>`, options),
+            )
+            expect(asked).toEqual(['a_title', 'another_title'])
+            expect(!!post).toBe(who !== 'its author')
+            expect(post?.is_robot_indexable).toBeUndefined()
+        },
+    )
+    it.each([...Object.entries(OTHERS), ['its author', BY_ID]])(
+        "an older post whose old link leads to the moderators' stand-in, read by %s: removed, with one request",
+        async (_, options) => {
+            const { asked, post } = await checkOldLink(() => sentOnBy('removed_by_moderator', options))
+            expect(asked).toEqual(['a_title'])
+            expect(post).toMatchObject({ is_robot_indexable: false })
+        },
+    )
+
     it('an item being counted whose own page reads nothing is left out, its count as it was, and read again 10 minutes on', async () => {
         // Older, so its id is smaller than t1_a's, as Reddit's ids grow with time
         const old = 't1_5'
