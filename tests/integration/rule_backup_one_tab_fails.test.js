@@ -19,8 +19,8 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { blockPage, isAnswer, puzzlePage, res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, DAY, MIN, tearDown } from '../mocks/backup-checks.js'
+import { blockPage, isAnswer, page, puzzlePage, res } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, DAY, MIN, NO_TREE, tearDown } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 
@@ -208,6 +208,39 @@ describe('while one of the two tabs fails', () => {
         },
     )
 
+    // So is one behind a puzzle whose answer met an outage, or no connection.
+    // Taken for a refusal, that left it unread for 5 to 15 checks, with a warning
+    // (the review of 0.0.6.9).
+    const SAYS_NOTHING = {
+        'a 503': () => res(503, ''),
+        'no answer': () => {
+            throw new TypeError('Failed to fetch')
+        },
+    }
+    it.each(
+        [1, 5, 10, 30, 60, 240].flatMap(interval =>
+            TABS.flatMap(tab => Object.keys(SAYS_NOTHING).map(what => [interval, tab, what])),
+        ),
+    )(
+        "checks %i minutes apart, %s, whose puzzle's answer gets %s once: read again within two checks, and nothing warns",
+        async (interval, tab, what) => {
+            let failedAt
+            let readAt
+            const { warned } = await checked({ interval }, 24, (check, kind, url) => {
+                if (kind !== tab) return undefined
+                if (!isAnswer(url)) return puzzlePage()
+                if (check > 5 && failedAt === undefined) {
+                    failedAt = check
+                    return SAYS_NOTHING[what]()
+                }
+                if (failedAt !== undefined) readAt ??= check
+                return undefined
+            })
+            expect(readAt - failedAt).toBeLessThanOrEqual(2)
+            expect(warned).toEqual([])
+        },
+    )
+
     // Older posts, on the list and in others' listings, whose own pages alone say
     // one was removed
     it.each(TABS)('%s: older posts are still looked at two checks in three', async tab => {
@@ -276,16 +309,24 @@ describe('while the JSON says nothing', () => {
         'checks %i minutes apart: %s fails once while the other comes only after a puzzle, and is read again soon',
         async (interval, tab) => {
             const other = TABS.find(kind => kind !== tab)
-            for (const { puzzled, what, wrong, within, idle } of [
+            for (const { puzzled, what, wrong, toAnswer, within, idle } of [
                 { puzzled: [other], what: 'a 503', wrong: () => res(503, ''), within: 6, idle: 1 },
                 { puzzled: TABS, what: 'a 503', wrong: () => res(503, ''), within: 6, idle: 1 },
-                { puzzled: TABS, what: 'a second puzzle', wrong: puzzlePage, within: 10, idle: 5 },
+                {
+                    puzzled: TABS,
+                    what: 'a 503 to its answer',
+                    wrong: () => res(503, ''),
+                    toAnswer: true,
+                    within: 6,
+                    idle: 1,
+                },
+                { puzzled: TABS, what: 'a second puzzle', wrong: puzzlePage, toAnswer: true, within: 10, idle: 5 },
             ]) {
                 for (const from of [5, 6]) {
                     let failed = false
                     const { silent, told } = await checked({ interval, ...some, ...due }, 30, (check, kind, url) => {
                         if (kind === 'json') return res(503, '')
-                        if (kind === tab && check >= from && !failed && (isAnswer(url) || wrong !== puzzlePage)) {
+                        if (kind === tab && check >= from && !failed && (isAnswer(url) || !toAnswer)) {
                             failed = true
                             return wrong()
                         }
@@ -328,18 +369,27 @@ describe('while the JSON says nothing', () => {
 })
 
 describe('a tab whose puzzle Reddit takes no answer to', () => {
+    const INSTEAD = {
+        'a second puzzle': puzzlePage,
+        'its block page': blockPage,
+        'its login page': () => ({ ...page(''), redirected: true, url: 'https://www.reddit.com/login/' }),
+        'a page that shows nothing of theirs': () => page(NO_TREE),
+    }
     // It's sent one at every fifth try
     it.each([10, 30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
         'checks %i minutes apart, %s: adds a request at one try in five',
         async (interval, tab) => {
             const checks = (2 * DAY) / MIN / interval > 60 ? DAY / MIN / interval : 60
             const both = await checked({ interval, removed: [] }, checks, () => undefined)
-            const found = await checked({ interval, removed: [] }, checks, (_, kind) =>
-                kind === tab ? puzzlePage() : undefined,
-            )
-            const tries = found.asked.filter(made => made.includes(tab)).length
-            expect(found.silent).toEqual([])
-            expect(found.own - both.own).toBeLessThanOrEqual(Math.ceil(tries / 5) + 1)
+            for (const [what, instead] of Object.entries(INSTEAD)) {
+                const found = await checked({ interval, removed: [] }, checks, (_, kind, url) => {
+                    if (kind !== tab) return undefined
+                    return isAnswer(url) ? instead() : puzzlePage()
+                })
+                const tries = found.asked.filter(made => made.includes(tab)).length
+                expect(found.silent, what).toEqual([])
+                expect(found.own - both.own, what).toBeLessThanOrEqual(Math.ceil(tries / 5) + 1)
+            }
         },
     )
 })

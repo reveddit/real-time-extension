@@ -427,7 +427,7 @@ interface TabState {
     // and how many times in a row
     fails?: number
     // its first page last came with a puzzle (a challenge), which takes a second
-    // request to answer, or its answer didn't get the page either
+    // request to answer, or Reddit refused its answer too
     puzzle?: 'met' | 'refused'
     // while its batches fail, whichever is asked for: when the last one did, and
     // how many in a row
@@ -1308,7 +1308,11 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         if (own) {
             tabFailed[tab] = own
             const { puzzle: metBefore = 'met', ...rest } = tabs[tab]
-            const puzzle = answers > answersBefore ? 'refused' : asked.refusal() === 'challenge page' && metBefore
+            // An answer lost to an outage, or to no connection, wasn't refused, so
+            // the mark stays as it was
+            const answered = answers > answersBefore
+            const met = answered || asked.refusal() === 'challenge page'
+            const puzzle = answered && 'refused' in own ? 'refused' : met && metBefore
             tabs[tab] = { ...rest, failedReadAt: now, fails: (rest.fails || 0) + 1, ...(puzzle && { puzzle }) }
             if (ctx.test) {
                 failure = own
