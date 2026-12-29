@@ -751,12 +751,14 @@ export const verifyFeedAbsentItems = async (
     const silent = ids.some(id => !authItemsMeta[id]?.known_removed && isSilent(cache[id]) && !isGone(cache[id]))
     if (counted > 0) {
         await recordAbsentVerifyOutcome(freshDefinitive > 0 && !silent, silent)
-    } else if (gatedItems > 0 && gatedItems + Object.keys(verdicts).length === ids.length) {
+    } else if (gatedItems + Object.keys(verdicts).length === ids.length) {
         // Every item decided or gated: as with nothing absent (requests.ts),
         // nothing is left to warn about, so a streak of failed reads ends once
         // Reddit answers again, though only gated items are absent (review 4's
-        // M3). A blank load of a comment no view has listed counts as gated,
-        // from the first (review 5's N2); a listed one's never does (N1).
+        // M3), and once the item that failed is listed again or deleted, though
+        // the others' answers are kept. A blank load of a comment no view has
+        // listed counts as gated, from the first (review 5's N2); a listed one's
+        // never does (N1).
         await recordAbsentVerifyOutcome(true)
     }
     if (fetched > 0) {

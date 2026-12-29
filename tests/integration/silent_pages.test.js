@@ -178,6 +178,22 @@ describe.each(VIEWS)('read %s', (_, view) => {
         expect(warnedAt.at(-1)).toBeLessThan(270)
     }, 60000)
 
+    // The other's answer is kept then, so that check reads no page
+    it("one whose page fails till it's listed again: the warning goes at that check", async () => {
+        await begin(view, 2, { shown: m => m >= 240 })
+        goneAt(
+            m => m >= 60,
+            () => res(503, 'try later'),
+        )
+        const warnedAt = []
+        for (let m = 0; m <= 360; m += 5) {
+            await checkAt(m)
+            if (warned()) warnedAt.push(m)
+        }
+        expect(warnedAt[0]).toBeLessThan(230)
+        expect(warnedAt.at(-1)).toBe(235)
+    }, 60000)
+
     // Listed again in between, as once its community is back on the profile
     it('one whose page fails 4 times, twice, each time while missing: no warning', async () => {
         await begin(view, 12, { shown: m => m >= 180 && m < 400 })

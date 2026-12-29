@@ -394,6 +394,17 @@ describe('absent_verify_unavailable badge (F4)', () => {
         expect(read(61, 57)).toEqual([11, 37, true])
     })
 
+    it('a cycle whose items all have a kept answer ends the streak: the one that failed is no longer among them', async () => {
+        __getLocalStorage()[FAILURES_KEY] = 5
+        const failed = { v: 'unknown', t: Date.now(), f: 5, s: Date.now() }
+        __getLocalStorage()[CACHE_KEY] = { t1_a: { v: 'live', t: Date.now() }, t1_b: failed }
+        const verify = ids => verifyFeedAbsentItems(ids, meta(ids), async () => SHELL_HTML)
+        expect(await verify(['t1_a', 't1_b'])).toEqual({ t1_a: 'live' })
+        expect(__getLocalStorage()[FAILURES_KEY]).toBe(5)
+        expect(await verify(['t1_a'])).toEqual({ t1_a: 'live' })
+        expect(__getLocalStorage()[FAILURES_KEY]).toBeUndefined()
+    })
+
     it('cycles that fetch nothing are neutral', async () => {
         __getLocalStorage()[FAILURES_KEY] = 4
         __getLocalStorage()[CACHE_KEY] = { t1_a: { v: 'unknown', t: Date.now() } }
