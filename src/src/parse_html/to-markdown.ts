@@ -236,6 +236,8 @@ const blocksIn = (element: Element): Block[] => {
         run = { tag: '', attrs: '', inside: [] }
     }
     for (const node of element.inside) {
+        // Reddit's own line over a moderator's pinned comment: "Moderator Announcement Read More »"
+        if (element.tag === 'shreddit-mod-comment' && isElement(node) && node.tag === 'faceplate-tracker') continue
         // Words with no block among them, and what they're in, are one paragraph
         if (!isElement(node) || !(BLOCK_TAGS.has(node.tag) || holdsBlocks(node))) {
             run.inside.push(node)

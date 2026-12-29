@@ -113,6 +113,13 @@ describe('more than one paragraph', () => {
             '[b](https://i.example/a.png)',
         ],
         ['the box around them says nothing', '<div class="md"><div><p>a</p></div></div>', 'a'],
+        // On r/AskHistorians' pages, saved 2025-08 and 2026-12
+        [
+            'nor does Reddit’s line over a moderator’s pinned comment',
+            '<shreddit-mod-comment><faceplate-tracker action="click"><div>Moderator Announcement <a href="#">Read More »</a></div>' +
+                '</faceplate-tracker><span class="hidden"><div><p>a</p><p>b</p></div></span></shreddit-mod-comment>',
+            'a\n\nb',
+        ],
         ['empty lines around a paragraph', '<p> <br> <br>a<br> <br>b<br> </p>', 'a  \n  \nb'],
         ['nothing', '<div> </div>', ''],
     ])
