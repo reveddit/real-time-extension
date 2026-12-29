@@ -90,7 +90,8 @@ export const tabCookieHeaderFor = (url: string): string | null => {
 // changes; kept with a fingerprint of that cookie rather than the cookie. The
 // question in flight is kept too, so a page's reads at once ask it once, and so
 // is a miss reddit gave (a block page, an unsolved challenge, a 5xx), for 5
-// minutes, so a page's reads don't each ask again.
+// minutes, or until a web page names the login (noteTabLoginName), so a page's
+// reads don't each ask again.
 const NAME_TTL_MS = 30 * 60 * 1000
 const MISS_TTL_MS = 5 * 60 * 1000
 // For each of an ask's reads, two when reddit sends a challenge. Each caller
@@ -170,6 +171,13 @@ export const tabLoginName = async (tab: TabLogin, ms: number, onRequest: () => v
         known = entry
     }
     return within(known.answer, ms)
+}
+
+// The name a web page gave its reader, read with the store's login while me.json was
+// refused. login is that login's fingerprint, and the name holds as long as it does.
+export const noteTabLoginName = (tab: TabLogin, login: string, name: string) => {
+    if (names.get(tab.storeId)?.login !== login) return
+    names.set(tab.storeId, { login, t: Date.now(), ttl: Infinity, answer: Promise.resolve({ name, status: 200 }) })
 }
 
 // Tests: forget whose login each store holds

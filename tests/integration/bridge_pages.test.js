@@ -11,7 +11,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage, makeStorageArea } from '../mocks/webextension-polyfill.js'
 import { json, res, blockPage, puzzlePage, isAnswer, untilAborted } from '../mocks/responses.js'
-import { cookie, fill, cookiesApi } from '../mocks/cookies.js'
+import { cookie, fill, find, cookiesApi } from '../mocks/cookies.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { closedCommunityPage } from '../mocks/backup-checks.js'
 import { ANN, answerOf, BEN, itemsOf, READER, threadPage } from '../mocks/reddit-site.js'
@@ -35,7 +35,9 @@ import { _resetBridgePages } from '../../src/src/bridge-pages'
 import { _resetLoggedInFetchState } from '../../src/src/logged-in-fetch'
 import { CAPABILITY_REST_KEY, NEWS_CACHE_KEY } from '../../src/src/news'
 import { clearDiagLog } from '../../src/src/diaglog'
+import { PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status'
 import { getObjectNamesForThing } from '../../src/src/storage'
+import { _resetTabLogins } from '../../src/src/tab-login'
 
 const WWW = 'https://www.reddit.com'
 const MIN = 60 * 1000
@@ -584,6 +586,124 @@ describe('whose view it is', () => {
         reddit.page = () => res(200, page, 'text/html')
         const answer = await ask(MINE, { own: true })
         expect(JSON.stringify(answer.data)).not.toMatch(/reveddit_own_body/)
+    })
+})
+
+// A Firefox private window's account comes from its me.json (tab-login.ts), which
+// Reddit can refuse with the rest. New reddit's pages name whoever reads them.
+describe('a private window while Reddit refuses me.json too', () => {
+    const tab = { storeId: 'firefox-private' }
+    const signIn = value => fill([cookie('reddit_session', 'S'), cookie('reddit_session', value, tab)])
+    const ACCOUNTS = { anns: ANN.name, bens: BEN.name }
+    // A page as the login in the window's store gets it
+    const served = url => {
+        const { location, body, type } = answerOf(url, { items: reddit.items })
+        if (location) return { ...served(WWW + location), redirected: true, url: WWW + location }
+        const name = ACCOUNTS[find('reddit_session', tab.storeId).value]
+        const attrs = name ? `<shreddit-app-attrs logged-in-username="${name}"></shreddit-app-attrs>` : ''
+        return res(200, body.replace('<shreddit-app ', `${attrs}<shreddit-app `), type)
+    }
+    const meReads = () => asked(url => url.includes('/api/me.json')).length
+    const LIST = `${USER}/comments.json?limit=8`
+    const NOBODYS = { ok: false, status: 0, error: 'login_unconfirmed' }
+    const unverified = answer => children(answer).filter(item => item.reveddit_unverified).length
+    beforeEach(() => {
+        _resetTabLogins()
+        signIn('anns')
+        reddit.page = served
+    })
+
+    it('marks as their own what the account a page names wrote, and saves nothing', async () => {
+        const mine = await ask(LIST, {}, tab)
+        expect(mine).toMatchObject({ ok: true, from: 'pages' })
+        expect(unverified(mine)).toBe(8)
+        // No JSON but me.json, as it wouldn't say whose view it is
+        expect(paths().map(path => path.split('?')[0])).toEqual(['/api/me.json', `/user/${ANN.name}/comments/`])
+        // The account is known from then on, and its JSON tried again
+        const others = await ask(`${OTHER}/comments.json?limit=8`, {}, tab)
+        expect(others).toMatchObject({ ok: true, from: 'pages' })
+        expect(unverified(others)).toBe(0)
+        expect(paths(isJsonUrl).map(path => path.split('?')[0])).toEqual([
+            '/api/me.json',
+            `/user/${BEN.name}/comments.json`,
+        ])
+        expect(rests()).toEqual([])
+        expect(await log()).toBe('')
+    })
+
+    // As the JSON's way: monitoring's records are current for the stored account alone
+    it.each([
+        ['hides what monitoring knows removed where that’s the account it checks', ANN.name, '[removed]'],
+        ['leaves out its records of any other', READER.name, items[0].words],
+    ])('%s', async (_, last_logged_in_user, body) => {
+        const { removed } = getObjectNamesForThing(ANN.name, true)
+        __resetStorage({ options: {}, [removed]: { [items[0].id]: { c: 1 } } }, { last_logged_in_user })
+        expect(children(await ask(LIST, {}, tab))[0]).toMatchObject({ name: items[0].id, body })
+    })
+
+    it('answers 404 for the account’s own list while others can’t see it, but not to its owner', async () => {
+        const t = Date.now()
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { [ANN.name.toLowerCase()]: { t, since: t } }
+        expect(await ask(LIST, {}, tab)).toEqual({ ok: false, status: 404 })
+        expect(await ask(LIST, { own: true }, tab)).toMatchObject({ ok: true, from: 'pages' })
+    })
+
+    // The site takes a 403 or a 404 for the thread's or the community's
+    it('passes on nothing of a page that names nobody, with no status', async () => {
+        signIn('a login no page names')
+        for (const url of [LIST, `${USER}/about.json`, THREAD, `${WWW}/r/pics/hot.json?limit=2`]) {
+            expect(await ask(url, {}, tab), url).toEqual(NOBODYS)
+        }
+        // One read signed out is what others see
+        reddit.page = url => asResponse(answerOf(url, { items, signedIn: false }))
+        await vi.advanceTimersByTimeAsync(MIN)
+        expect(await ask(LIST, {}, tab)).toMatchObject({ ok: true, from: 'pages' })
+        expect(await ask(LIST, { own: true }, tab)).toMatchObject({ ok: false, error: 'not_logged_in' })
+    })
+
+    it('asks nothing for what no page has, or while pages are off', async () => {
+        const [url] = [`${USER}/moderated_subreddits.json`]
+        expect(await ask(url, {}, tab)).toEqual(NOBODYS)
+        __getLocalStorage().dev_bridge_pages = 'off'
+        expect(await ask(LIST, {}, tab)).toEqual(NOBODYS)
+        expect(paths().map(path => path.split('?')[0])).toEqual(['/api/me.json'])
+    })
+
+    it('gives a batch, which names nobody, only once a page has named the account, however long ago', async () => {
+        const batch = `${USER}/comments.json?after=${only('t1')[7].id}`
+        expect(await ask(batch, {}, tab)).toEqual(NOBODYS)
+        await ask(LIST, {}, tab)
+        await vi.advanceTimersByTimeAsync(45 * MIN)
+        forget()
+        const more = await ask(batch, {}, tab)
+        expect(unverified(more)).toBe(25)
+        expect(meReads()).toBe(0)
+    })
+
+    it('goes by the next account once the window’s login changes', async () => {
+        expect(unverified(await ask(LIST, {}, tab))).toBe(8)
+        signIn('bens')
+        const [anns, bens] = [await ask(LIST, {}, tab), await ask(`${OTHER}/comments.json?limit=8`, {}, tab)]
+        expect([unverified(anns), unverified(bens)]).toEqual([0, 8])
+        expect(meReads()).toBe(2)
+    })
+
+    it('goes by me.json again once Reddit serves it', async () => {
+        signIn('a login no page names')
+        expect(await ask(LIST, {}, tab)).toEqual(NOBODYS)
+        reddit.json = url =>
+            url.includes('/api/me.json') ? json(200, { kind: 't2', data: { name: ANN.name } }) : undefined
+        await vi.advanceTimersByTimeAsync(5 * MIN)
+        const answer = await ask(LIST, {}, tab)
+        expect(answer).not.toHaveProperty('from')
+        expect(unverified(answer)).toBe(8)
+    })
+
+    // Which pass by themselves: nothing says that the JSON is refused
+    it.each([429, 500])('reads no page after a %i', async status => {
+        reddit.json = () => res(status, '')
+        expect(await ask(LIST, {}, tab)).toEqual({ ok: false, status, error: 'login_unconfirmed' })
+        expect(asked(isPageUrl)).toEqual([])
     })
 })
 

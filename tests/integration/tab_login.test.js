@@ -200,23 +200,25 @@ describe("a private window's reads", () => {
         ])
     })
 
+    // For what no web page has: one can name the login instead (bridge_pages.test.js)
     it("keeps a login reddit won't confirm refused for 5 minutes, or until the login changes, asking nothing meanwhile", async () => {
+        const MODERATED = 'https://www.reddit.com/user/someone/moderated_subreddits.json'
         reddit.me = () => blockPage()
-        const refused = { ok: false, status: 403, error: 'login_unconfirmed' }
-        expect(await bridgeFrom(PRIVATE, COMMENTS)).toEqual(refused)
+        const refused = { ok: false, status: 0, error: 'login_unconfirmed' }
+        expect(await bridgeFrom(PRIVATE, MODERATED)).toEqual(refused)
         reddit.me = meJson
-        expect(await bridgeFrom(PRIVATE, COMMENTS)).toEqual(refused)
+        expect(await bridgeFrom(PRIVATE, MODERATED)).toEqual(refused)
         expect(sent.map(r => pathOf(r.url))).toEqual(['/api/me.json'])
         vi.setSystemTime(Date.now() + 5 * 60 * 1000)
-        expect(await bridgeFrom(PRIVATE, COMMENTS)).toMatchObject({ ok: true })
+        expect(await bridgeFrom(PRIVATE, MODERATED)).toMatchObject({ ok: true })
         expect(meReads()).toBe(2)
         // A new login is asked about at once
         reddit.me = () => blockPage()
         fill([MAIN, ...inStore('firefox-private', cookie('reddit_session', 'PRIV2'))])
-        expect(await bridgeFrom(PRIVATE, COMMENTS)).toEqual(refused)
+        expect(await bridgeFrom(PRIVATE, MODERATED)).toEqual(refused)
         reddit.me = meJson
         fill([MAIN, ...inStore('firefox-private', cookie('reddit_session', 'PRIV3'))])
-        expect(await bridgeFrom(PRIVATE, COMMENTS)).toMatchObject({ ok: true })
+        expect(await bridgeFrom(PRIVATE, MODERATED)).toMatchObject({ ok: true })
         expect(meReads()).toBe(4)
     })
 
@@ -318,7 +320,7 @@ describe("nothing a private window's read does is saved", () => {
         ],
         [
             'me.json refused',
-            { me: () => blockPage(), answer: { ok: false, status: 403, error: 'login_unconfirmed' }, logs: true },
+            { me: () => blockPage(), answer: { ok: false, status: 0, error: 'login_unconfirmed' }, logs: true },
         ],
         ['me.json answering a 429', { me: () => res(429, ''), answer: { ok: false, status: 429 }, logs: true }],
         ['me.json naming nobody', { me: () => json(200, {}), answer: { ok: false, error: 'not_logged_in' } }],

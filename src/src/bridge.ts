@@ -72,7 +72,8 @@
 // reopens it.
 //
 // A reveddit.com tab in a Firefox private window reads with its own login
-// instead (tab-login.ts), whose account, asked of reddit, is the user here.
+// instead (tab-login.ts), whose account, asked of reddit, is the user here. Where
+// reddit refuses to say, only its pages are read, and one names the account.
 // Nothing such a read does is saved: its log lines go to the console only, and
 // a 429 starts a backoff of its own, kept in memory. Container tabs are refused
 // (background.ts).
@@ -121,7 +122,7 @@ import {
     workerSession,
 } from './logged-in-fetch'
 import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext, inIncognitoCopy } from './viewer'
-import { fetchAsTab, loginFingerprint, tabLoginName, TabLogin, withoutTabMarker } from './tab-login'
+import { fetchAsTab, loginFingerprint, noteTabLoginName, tabLoginName, TabLogin, withoutTabMarker } from './tab-login'
 import { answerFromPages, isPagesMarker, PageAsk, pageAskOf, PagesAnswer } from './bridge-pages'
 import { pageFetcher, pagesMode, privateCommunitiesOf, REFUSED_STATUSES } from './own-pages'
 import { MECHANISM_BRIDGE_PAGES } from './news'
@@ -576,12 +577,18 @@ const busy = (retryAfterMs = BUSY_RETRY_AFTER_MS): BridgeResponse => ({
     error: 'busy',
     retryAfterMs,
 })
+// Neither me.json nor a page said whose login a private window holds. With no
+// status, as the site would take a 403 or a 404 for what it asked about.
+const LOGIN_UNCONFIRMED: BridgeResponse = { ok: false, status: 0, error: 'login_unconfirmed' }
 
 // The user's own listings and abouts, under /user/<name>
 const ownProfileUser = (url: string, me: string): boolean => {
     const name = new URL(url).pathname.match(USER_PATH)?.[1]
     return Boolean(me && name && name.toLowerCase() === me.toLowerCase())
 }
+// Those of an account that a check found hidden from others, whom Reddit answers 404
+const isHiddenFromOthers = async (url: string, me: string, asksAsOwner: boolean) =>
+    !asksAsOwner && ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))
 
 // The account a reveddit.com page may be told of: the one monitoring knows,
 // while the browser is signed in to reddit. The name stays stored after a
@@ -775,7 +782,9 @@ interface Asked {
     // Where a page has the same
     ask?: PageAsk
     tab?: TabLogin
-    // Whose login it reads with, and whether that's the account monitoring checks
+    // Whose login it reads with, and whether that's the account monitoring checks.
+    // '' for a tab's login that me.json was refused for: only a page is read then,
+    // as it names its reader.
     me: string
     current: boolean
     asksAsOwner: boolean
@@ -914,10 +923,11 @@ const readPages = async (
             ...((r.ok || REFUSED_STATUSES.has(status)) && { html: await r.text() }),
         }
     })
+    const login = await loginFingerprint(tab?.storeId)
     let said: PagesAnswer
     try {
         said = await answerFromPages(url, ask, {
-            login: await loginFingerprint(tab?.storeId),
+            login,
             me,
             hasTime: () => timeLeft() >= 2 * MIN_FETCH_MS,
             fetchPage: async (address, accept) => {
@@ -962,8 +972,15 @@ const readPages = async (
         }
     }
     const { shows, reader } = said
+    const { readerName } = reader
     // Signed out, a person's own list leaves out what was removed, as if nothing was
     if (asksAsOwner && reader.signedIn === false) return { ok: false, status: 0, error: 'not_logged_in' }
+    // Whoever reads a private window's page may have written what it shows, which
+    // nothing would mark
+    if (tab && !me) {
+        if (readerName) noteTabLoginName(tab, login, readerName)
+        else if (reader.signedIn !== false) return undefined
+    }
     // An account that hides its list, or is gone, can have a bare status and an
     // empty page: the JSON isn't closed for that. It is once the account's about,
     // which the site asks for first, is refused too.
@@ -975,7 +992,6 @@ const readPages = async (
         if (isKindRefused) await noteCapabilityRefused(ask.kind, json!.refused!)
         await noteCapabilityWorked('bridge_pages')
     }
-    const { readerName } = reader
     // New reddit's cards don't say which community is private, so toPublicView goes
     // by those the reader has written in, as far as the checks know
     if (ask.kind === 'bridge_lists') {
@@ -985,12 +1001,14 @@ const readPages = async (
         }
     }
     const isAnother = !!readerName && readerName.toLowerCase() !== me.toLowerCase()
-    const answer = await inPublicView(said.json, isAnother ? { ...asked, me: readerName, current: false } : asked)
+    if (isAnother && (await isHiddenFromOthers(url, readerName, asksAsOwner))) return { ok: false, status: 404 }
+    const current = isAnother && readerName.toLowerCase() === (await getLoggedInUser()).toLowerCase()
+    const answer = await inPublicView(said.json, isAnother ? { ...asked, me: readerName, current } : asked)
     return { ...answer, from: 'pages' }
 }
 
 const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeResponse> => {
-    const { url, ask, tab, timeLeft } = asked
+    const { url, ask, tab, me, timeLeft } = asked
     const fromJson = async () => {
         const json = await readJson(asked, signal)
         if (ask && json.answer.ok && !json.refused) {
@@ -1006,6 +1024,9 @@ const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeRes
     const canReadPages = mode !== 'off' && !(await isCapabilityResting('bridge_pages'))
     // The JSON has no such place in a list
     const isOnlyOnPages = isPagesMarker(url)
+    if (tab && !me) {
+        return (ask && canReadPages && (await readPages({ ...asked, ask }, undefined, signal))) || LOGIN_UNCONFIRMED
+    }
     if (!ask || !canReadPages) {
         return isOnlyOnPages ? { ok: false, status: 0, error: 'no_pages' } : (await fromJson()).answer
     }
@@ -1079,16 +1100,20 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         }
         if (who.name === undefined) {
             log('bridge', `[reveddit] bridge: a private window's login unconfirmed (me.json -> ${who.status})`)
-            return { ok: false, status: who.status, error: 'login_unconfirmed' }
+            // Refused, or a page in its place, as Reddit may do with all its JSON:
+            // the page that's read instead names the login (readPages)
+            if (who.status !== 200 && !REFUSED_STATUSES.has(who.status)) {
+                return { ok: false, status: who.status, error: 'login_unconfirmed' }
+            }
         }
-        if (!who.name) {
+        if (who.name === '') {
             return { ok: false, status: 0, error: 'not_logged_in' }
         }
-        current = who.name.toLowerCase() === me.toLowerCase()
-        me = who.name
+        current = who.name?.toLowerCase() === me.toLowerCase()
+        me = who.name || ''
     }
     const asksAsOwner = request?.own === true
-    if (!asksAsOwner && ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
+    if (await isHiddenFromOthers(url, me, asksAsOwner)) {
         return { ok: false, status: 404 }
     }
     // Its first request is counted as it arrives, any further one as it goes out
