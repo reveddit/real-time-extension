@@ -73,6 +73,7 @@ import {
     cancelViewerConnect,
     finishViewerConnect,
     recoverViewerConnect,
+    VIEWER_REST_KEY,
 } from '../../src/src/viewer'
 import { dropPrivateSnapshot, rehydrateStoredRedditCookies, storeRedditCookies } from '../../src/src/reddit-cookies'
 import { PAGE_LOGIN } from '../../src/src/common'
@@ -949,6 +950,8 @@ const BACKGROUND_ONLY = [
     'own_item_page_failures',
     'viewer_pages',
     'viewer_page_verdicts',
+    VIEWER_REST_KEY,
+    'account_suspension',
     LOGIN_SEEN_KEY,
     CHECK_REST_VIEWER_KEY,
     CHECK_REST_LOGIN_KEY,

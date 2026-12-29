@@ -374,6 +374,11 @@ describe('a tab whose puzzle Reddit takes no answer to', () => {
         'its block page': blockPage,
         'its login page': () => ({ ...page(''), redirected: true, url: 'https://www.reddit.com/login/' }),
         'a page that shows nothing of theirs': () => page(NO_TREE),
+        // An answer lost in between takes nothing back
+        'a second puzzle or, every other time, a 503': (() => {
+            let answers = 0
+            return () => (answers++ % 2 ? res(503, '') : puzzlePage())
+        })(),
     }
     // It's sent one at every fifth try
     it.each([10, 30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(

@@ -15,11 +15,11 @@
 import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { __getSyncStorage } from '../mocks/webextension-polyfill.js'
+import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
 import { checkAt, commentOf, MIN, tearDown, USER } from '../mocks/backup-checks.js'
 import { listOf, postOf, quickReads, setUpTabs, SMALL } from '../mocks/backup-tabs.js'
 import { APPROVED, LOCKED, REMOVED } from '../../src/src/common'
-import { ownListKey } from '../../src/src/own-pages'
+import { OWN_PAGES_KEY, ownListKey } from '../../src/src/own-pages'
 
 // A removal or lock is told at the third check that sees it: the number, 3 to
 // 5, is drawn as monitoring.ts loads
@@ -210,6 +210,24 @@ it.each(Object.keys(VIEWS))(
         expect(sync.changes_u_alice.map(({ g }) => g)).toEqual([REMOVED, APPROVED])
     },
 )
+
+// A comment's own page shows its author a removed one as any other, and none of
+// Reddit's mark, by which the other computer may have told its removal
+it('a comment’s own page, read as its removal is counted, doesn’t say it’s up again', async () => {
+    const id = 't1_gone'
+    const goneAfter = at => ({ shown: t => t < at, own: t => (t < at ? 'live' : 'removed') })
+    await setUpTabs({
+        interval: 1,
+        comments: T0 => [commentOf('t1_here', T0 - HOUR), commentOf(id, T0 - 2 * HOUR, goneAfter(T0 + 2 * MIN))],
+        posts: T0 => [postOf('t3_here', T0 - HOUR)],
+    })
+    const kept = () => __getLocalStorage()[ownListKey(USER)].items.find(({ name }) => name === id)
+    for (const check of [0, 1]) await checkAt(check)
+    const before = kept()
+    for (const check of [2, 3]) await checkAt(check)
+    expect(__getLocalStorage()[OWN_PAGES_KEY].seen).toHaveProperty(id)
+    expect(kept()).toEqual(before)
+})
 
 it('a post’s removal that this computer told from its author’s own view ends as soon as that view says so', async () => {
     const { told } = await play({ item: 'a post under two days old, still listed', json: true, by: 'moderator' })
