@@ -412,7 +412,11 @@ export interface ProfileWalk extends ViewerListing {
 // account's id (t2_…). The person's own pages (own-pages.ts) and the second
 // account's (viewer-lookup.ts) trust a page only read as that account.
 export type Reader = 'same' | 'another account' | 'signed out' | 'unknown'
-export const readerOf = (walk: ProfileWalk, name: string, id: string): Reader => {
+export const readerOf = (
+    walk: Pick<ProfileWalk, 'signedIn' | 'reader' | 'readerName'>,
+    name: string,
+    id: string,
+): Reader => {
     if (walk.signedIn === false) return 'signed out'
     if (walk.readerName) return walk.readerName.toLowerCase() === name.toLowerCase() ? 'same' : 'another account'
     if (walk.reader && id) return walk.reader === id ? 'same' : 'another account'

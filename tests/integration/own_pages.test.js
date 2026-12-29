@@ -1068,6 +1068,30 @@ describe('removals found from the pages', () => {
         ])
     })
 
+    // Its thread without it then says nothing of its author's deleting it
+    it.each([
+        ['another account', { reader: 't2_bob1', name: 'bob' }],
+        ['no one', { signedIn: false }],
+    ])(
+        'an older comment whose own page is read by %s: it stays on the list, and its removal is told',
+        async (_, reader) => {
+            const old = 't1_5'
+            local()[LIST] = { id: ID, items: [kept('t1_a'), kept(old, { created_utc: at(600) / 1000 })] }
+            local().items_u_alice = { t1_a: record('t1_a'), [old]: record(old, { r: 1, created: at(600) }) }
+            reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { after: 't1_a' }))
+            reddit.publicItem = () => res(200, commentsPage('', old))
+            const thread = (html, options) =>
+                page(html.replace('<html><body>', ownPage([], options).split('<shreddit-feed>')[0]))
+            reddit.ownItem = () => thread(commentsPage('', old), reader)
+            await checkAt(T0)
+            expect(remembered().items.map(item => item.name)).toEqual(['t1_a', old])
+            // Theirs again: its own page shows it to them
+            reddit.ownItem = () => thread(commentsPage(commentEl(old, USER), old))
+            for (let m = 1; m <= 14; m++) await checkAt(T0 + m * MIN)
+            expect(changes()).toEqual([[old, REMOVED]])
+        },
+    )
+
     it('an item being counted whose own page reads nothing is left out, its count as it was, and read again 10 minutes on', async () => {
         // Older, so its id is smaller than t1_a's, as Reddit's ids grow with time
         const old = 't1_5'

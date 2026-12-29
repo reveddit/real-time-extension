@@ -48,6 +48,7 @@ import {
     ProfileCard,
     ProfileWalk,
     readerOf,
+    readProfilePage,
     WalkFrom,
     walkProfilePages,
     wordsOnPage,
@@ -669,7 +670,12 @@ type AuthorPage =
     | 'failed'
     | 'unknown'
     | 'limited'
-const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: string): Promise<AuthorPage> => {
+const readAsAuthor = async (
+    fetchHtml: FetchHtml,
+    item: RememberedItem,
+    user: string,
+    id: string,
+): Promise<AuthorPage> => {
     const isPost = item.name.startsWith('t3_')
     const [post, , , subreddit = ''] = getFullIDsFromPath(item.permalink)
     const url = isPost ? buildPostThreadUrl(subreddit, item.name) : buildCommentThreadUrl(item.permalink, item.name)
@@ -685,8 +691,11 @@ const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: st
         if (solved) html = await fetchHtml(solved, served)
         const words = wordsOnPage(html, item.name)
         if (!isPost) {
-            // Live to its author, removed or not; [deleted], or its thread without it
+            // Live to its author, removed or not; [deleted], or its thread without
+            // it. To anyone else, and signed out, a removed one is as a deleted one.
             const read = readComment(html)
+            const who = readerOf(readProfilePage(html), user, id)
+            if (read !== 'live' && (who === 'another account' || who === 'signed out')) return 'unknown'
             return { served: read !== 'unknown', verdict: read === 'live' ? 'live' : 'deleted', words }
         }
         const asAuthor = subreddit.toLowerCase() === `u_${user.toLowerCase()}`
@@ -1381,7 +1390,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let itemsFailed = ''
     const readItem = async (item: RememberedItem) => {
         slots--
-        const page = await readAsAuthor(fetchHtml, item, user)
+        const page = await readAsAuthor(fetchHtml, item, user, before?.id || '')
         if (typeof page === 'object' && page.words) pageWords.set(item.name, page.words)
         if (page === 'gone' || (typeof page === 'object' && page.served)) itemAt = now
         return page
