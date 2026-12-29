@@ -4,7 +4,7 @@
 // of yarn publish:all), with nothing sent anywhere. Its tests are apart from
 // publish.test.mjs, the rest of the publish flow, so vitest runs the two side by
 // side. publish-harness.mjs has the scratch repo and the fakes they share.
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import { RELEASE_FILES } from '../settings.mjs'
@@ -161,6 +161,120 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.out).not.toContain('Pushing')
             expect(events().some(e => e.event === 'pushed')).toBe(false)
             expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+        })
+
+        // The same for any stores, so one case has them
+        describe.runIf(kase === CASES[0])('with the shared source beside the repo', () => {
+            const FILE = 'scripts/shared.txt'
+            const source = () => path.join(tmp, 'shared-source')
+            const sourceRemote = () => path.join(tmp, 'shared-source.git')
+            const sharedMain = () => gitIn(sourceRemote(), 'rev-parse', 'refs/heads/main')
+            // A commit there of the one file this repo takes, or of another module's
+            const share = (text, module = 'core') => {
+                const file = path.join(source(), 'modules', module, 'files', FILE)
+                fs.mkdirSync(path.dirname(file), { recursive: true })
+                fs.writeFileSync(file, text)
+                gitIn(source(), 'add', '-A')
+                gitIn(source(), 'commit', '-qm', `${module}: ${text}`)
+                return gitIn(source(), 'rev-parse', 'HEAD')
+            }
+            // What a sync writes here, committed
+            const take = text => {
+                write(FILE, text)
+                write('shared.lock.json', JSON.stringify({ modules: { core: { [FILE]: sha256(text) } } }))
+                commitAll(`Sync ${text}`)
+                return git('rev-parse', 'HEAD')
+            }
+
+            beforeEach(() => {
+                fs.mkdirSync(source())
+                gitIn(source(), 'init', '-q', '--template=', '--initial-branch=main')
+                fs.writeFileSync(path.join(source(), 'targets.json'), JSON.stringify({ targets: ['../another', '../repo'] }))
+                // Other projects', found first
+                for (const [name, targets] of [['a-project', 'all'], ['b-project', ['../another']]]) {
+                    fs.mkdirSync(path.join(tmp, name))
+                    fs.writeFileSync(path.join(tmp, name, 'targets.json'), JSON.stringify({ targets }))
+                }
+                share('one')
+                gitIn(tmp, 'clone', '-q', '--bare', '--template=', source(), sourceRemote())
+                gitIn(source(), 'remote', 'add', 'origin', sourceRemote())
+            })
+
+            it('pushes its commits up to the one this version has the files of, and no later one', SLOW, () => {
+                share('two')
+                const three = share('three')
+                const builtFrom = take('three')
+                share('elsewhere', 'reports')
+                share('four')
+                const r = run('publish-all.mjs')
+                expect(r.code).toBe(0)
+                expect(r.out).toContain(`Pushing ${short(three)}, which this version's shared files come from, to shared-source's main on GitHub: 2 commits GitHub doesn't have yet.`)
+                expect(sharedMain()).toBe(three)
+                expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false, target: builtFrom })
+                expect(events().filter(e => e.event === 'pushed')).toMatchObject([
+                    { commit: short(builtFrom), branch: 'main', commits: 1 },
+                    { commit: short(three), branch: "shared-source's main", commits: 2 },
+                ])
+                expect(run('publish-log.mjs').out).toContain("2 commits to shared-source's main")
+            })
+
+            it("goes on with the release when it can't read which files are shared", SLOW, () => {
+                write('shared.lock.json', '')
+                commitAll('no lock')
+                const r = run('publish-all.mjs')
+                expect(r.out).toContain("Couldn't tell which of the shared source's commits this version has")
+                expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+            })
+
+            it("goes on with the release when it can't push them, and says why", SLOW, () => {
+                take('two')
+                // The release waits: GitHub doesn't answer
+                expect(run('publish-all.mjs', { FAKE_GH_DOWN: '1' }).code).toBe(0)
+                const start = sharedMain()
+                const dry = () => {
+                    const r = run('publish-release.mjs', {}, ['--dry-run'])
+                    expect(r.code).toBe(0)
+                    expect(sharedMain()).toBe(start)
+                    return r.out
+                }
+                const kept = why => `shared-source's commits for this version weren't pushed: ${why}. The release goes on`
+                expect(dry()).toContain(kept("its main here has no commit with this version's shared files"))
+
+                const two = share('two')
+                expect(dry()).toContain(`would push ${short(two)}, which this version's shared files come from, to shared-source's main on GitHub: 1 commit GitHub doesn't have yet`)
+
+                gitIn(source(), 'remote', 'set-url', 'origin', path.join(tmp, 'gone.git'))
+                expect(dry()).toContain(kept("git couldn't read its repository on GitHub"))
+                gitIn(source(), 'remote', 'set-url', 'origin', sourceRemote())
+
+                // GitHub's main has a commit pushed from another computer's clone
+                const other = path.join(tmp, 'elsewhere', 'shared-source')
+                gitIn(tmp, 'clone', '-q', sourceRemote(), other)
+                gitIn(other, 'commit', '-q', '--allow-empty', '-m', 'elsewhere')
+                gitIn(other, 'push', '-q', 'origin', 'main')
+                const diverged = run('publish-release.mjs', {}, ['--dry-run'])
+                expect(diverged.out).toContain(kept("shared-source's main on GitHub has commits it doesn't build on, so pushing it wouldn't be a fast-forward"))
+                // There already, and then under another clone's commit
+                gitIn(sourceRemote(), 'fetch', '-q', source(), '+main:main')
+                expect(run('publish-release.mjs', {}, ['--dry-run']).out).not.toContain('shared-source')
+                gitIn(other, 'fetch', '-q')
+                gitIn(other, 'reset', '-q', '--hard', 'origin/main')
+                gitIn(other, 'commit', '-q', '--allow-empty', '-m', 'elsewhere again')
+                gitIn(other, 'push', '-q', 'origin', 'main')
+                expect(run('publish-release.mjs', {}, ['--dry-run']).out).not.toContain('shared-source')
+                gitIn(sourceRemote(), 'update-ref', 'refs/heads/main', start)
+
+                const hook = path.join(sourceRemote(), 'hooks', 'pre-receive')
+                fs.mkdirSync(path.dirname(hook), { recursive: true })
+                fs.writeFileSync(hook, '#!/bin/sh\necho "main is protected" >&2\nexit 1\n', { mode: 0o755 })
+                gitIn(sourceRemote(), 'config', 'core.hooksPath', path.dirname(hook))
+                const refused = run('publish-release.mjs')
+                expect(refused.code).toBe(0)
+                expect(refused.out).toContain('main is protected')
+                expect(refused.out).toContain(kept('the push failed (git says why above)'))
+                expect(sharedMain()).toBe(start)
+                expect(gh().releases[0]).toMatchObject({ tag: TAG, draft: false })
+            })
         })
 
         it('needs every store to have the version first', SLOW, () => {

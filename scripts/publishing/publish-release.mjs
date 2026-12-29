@@ -10,7 +10,8 @@
 // default branch. When that commit isn't there yet, it pushes it there first
 // (pushCommit): that commit alone, only as a fast-forward of GitHub's branch, and
 // only when your own branch of that name has it. Otherwise it stops, and the push is
-// yours. The release is made as a draft, its files checked on GitHub, then
+// yours. It pushes the shared source's commits this version's synced files come from
+// too (pushShared). The release is made as a draft, its files checked on GitHub, then
 // published, so the latest release always has every file. It's the latest at once,
 // while a store may still be reviewing the version: one a store refuses is pulled
 // back by hand, by making its release a pre-release, which GitHub never makes the
@@ -89,6 +90,31 @@ function originIsRepo() {
     return list.length > 0 && list.every(url => repoOf(url) === REPO.toLowerCase())
 }
 
+// Push one commit alone, never forced, from the repository in `folder` to `branch` at its
+// origin, which is at `tip` now. `what` and `where` name the commit and the branch, and
+// `logged` the branch in the log. Returns why it couldn't, if so. A dry run says what it
+// would push.
+function push(sha, { folder = ROOT, branch, tip, what, where, logged }) {
+    const here = (...args) => git('-C', folder, ...args)
+    if (!here('merge-base', '--is-ancestor', tip, sha).ok) {
+        return { why: `${where} has commits it doesn't build on, so pushing it wouldn't be a fast-forward` }
+    }
+    const count = Number(here('rev-list', '--count', `${tip}..${sha}`).out)
+    const said = `${short(sha)}, ${what}, to ${where}: ${commits(count)} GitHub doesn't have yet`
+    const args = ['push', '--no-follow-tags', 'origin', `${sha}:refs/heads/${branch}`]
+    if (DRY_RUN) {
+        console.log(c.dim(`  would push ${said}`))
+        console.log(c.dim(`  would run: git ${folder === ROOT ? '' : `-C ${path.relative(ROOT, folder)} `}${args.join(' ')}`))
+        return null
+    }
+    console.log(c.cyan(`⬆ Pushing ${said}.`))
+    const pushed = spawnSync('git', args, { cwd: folder, stdio: 'inherit' })
+    if (pushed.signal === 'SIGINT') process.exit(130)
+    if (pushed.status !== 0) return { why: 'the push failed (git says why above)', reason: 'push failed' }
+    logPublishEvent({ store: 'github', event: 'pushed', commit: short(sha), branch: logged, commits: count })
+    return null
+}
+
 // Push the commit the stores got to GitHub's default branch, where the release's
 // tag goes: that commit alone (never a branch's tip, never forced), and only when
 // origin is the release's repo, your own `branch` has the commit, and it's a
@@ -111,22 +137,9 @@ function pushCommit(commit, branch) {
     if (!tip) leave(`git couldn't read GitHub's ${branch} (${listed.ok ? 'no such branch' : listed.err.split('\n')[0] || 'no answer'})`)
     // There already, though GitHub's answer above didn't say so
     if (git('merge-base', '--is-ancestor', sha, tip).ok) return
-    if (!git('merge-base', '--is-ancestor', tip, sha).ok) {
-        leave(`GitHub's ${branch} has commits it doesn't build on, so pushing it wouldn't be a fast-forward`)
-    }
-    const count = Number(git('rev-list', '--count', `${tip}..${sha}`).out)
-    const what = `${short(sha)}, the commit the stores got, to GitHub's ${branch}: ${commits(count)} GitHub doesn't have yet`
-    const push = ['push', '--no-follow-tags', 'origin', `${sha}:refs/heads/${branch}`]
-    if (DRY_RUN) {
-        console.log(c.dim(`  would push ${what}`))
-        console.log(c.dim(`  would run: git ${push.join(' ')}`))
-        return
-    }
-    console.log(c.cyan(`⬆ Pushing ${what}.`))
-    const pushed = spawnSync('git', push, { cwd: ROOT, stdio: 'inherit' })
-    if (pushed.signal === 'SIGINT') process.exit(130)
-    if (pushed.status !== 0) leave('the push failed (git says why above)', 'push failed')
-    logPublishEvent({ store: 'github', event: 'pushed', commit: short(sha), branch, commits: count })
+    const kept = push(sha, { branch, tip, what: 'the commit the stores got', where: `GitHub's ${branch}`, logged: branch })
+    if (kept) leave(kept.why, kept.reason)
+    if (DRY_RUN) return
     if (!onGitHub(sha, branch)) {
         stop(
             `${short(sha)} was pushed, but GitHub doesn't show it on ${branch} yet.`,
@@ -135,6 +148,59 @@ function pushCommit(commit, branch) {
         )
     }
     console.log(c.green(`✔ GitHub's ${branch} is at ${short(sha)} now.`))
+}
+
+// The shared source, which the files in shared.lock.json are synced from: the folder
+// beside this repo (beside its main checkout, for a worktree) whose targets.json lists
+// it. There's none beside anyone else's clone.
+function sharedSource() {
+    const home = path.dirname(path.resolve(ROOT, git('rev-parse', '--git-common-dir').out))
+    const lists = folder => {
+        try {
+            return JSON.parse(fs.readFileSync(path.join(folder, 'targets.json'), 'utf8')).targets.some(target => path.resolve(folder, target) === home)
+        } catch {
+            return false // it has none, or it's another project's
+        }
+    }
+    const beside = path.dirname(home)
+    return fs.readdirSync(beside).map(folder => path.join(beside, folder)).find(lists)
+}
+
+// Each file's content in a commit, as git's id of it, which is the same in every repository
+const contents = (folder, commit) =>
+    new Map(git('-C', folder, 'ls-tree', '-r', commit).out.split('\n').map(line => line.split('\t')).map(([about, file]) => [file, about.split(' ')[2]]))
+
+// Push the shared source's commits that this version has, to its own GitHub repository:
+// up to the last one that changed the modules this repo takes and has their files as
+// they are at `commit`, never a later one. This doesn't hold up the release: what isn't
+// pushed goes with the next one.
+function pushShared(commit) {
+    const folder = sharedSource()
+    if (!folder) return
+    const called = path.basename(folder)
+    const there = (...args) => git('-C', folder, ...args)
+    const leave = why => console.log(c.yellow(`⚠ ${called}'s commits for this version weren't pushed: ${why}. The release goes on, and the next one tries again.`))
+
+    const { modules } = JSON.parse(git('show', `${commit}:shared.lock.json`).out)
+    const ours = contents(ROOT, commit)
+    const synced = Object.entries(modules).flatMap(([module, files]) => Object.keys(files).map(file => [`modules/${module}/files/${file}`, ours.get(file)]))
+    const isSource = other => {
+        const theirs = contents(folder, other)
+        return synced.every(([file, content]) => theirs.get(file) === content)
+    }
+    // Its default branch on GitHub, and the commit that's at
+    const [, branch, tip] = there('ls-remote', '--symref', 'origin', 'HEAD').out.match(/^ref: refs\/heads\/(\S+)\tHEAD\n(\w+)\tHEAD/) || []
+    if (!tip) return leave("git couldn't read its repository on GitHub")
+    // One pushed from another clone, which this one hasn't seen
+    if (!there('cat-file', '-e', tip).ok) there('fetch', '--quiet', '--no-tags', 'origin', branch)
+    const changes = there('rev-list', `refs/heads/${branch}`, '--', ...Object.keys(modules).map(module => `modules/${module}`)).out
+    const source = changes.split('\n').filter(Boolean).find(isSource)
+    if (!source) return leave(`its ${branch} here has no commit with this version's shared files`)
+    if (there('merge-base', '--is-ancestor', source, tip).ok) return
+    const where = `${called}'s ${branch}`
+    const kept = push(source, { folder, branch, tip, what: "which this version's shared files come from", where: `${where} on GitHub`, logged: where })
+    if (kept) return leave(kept.why)
+    if (!DRY_RUN) console.log(c.green(`✔ ${where} is at ${short(source)} on GitHub now.`))
 }
 
 // The package `store` took, as kept when it took it. When no copy is kept (the store
@@ -304,6 +370,11 @@ async function main() {
     // The commit the stores got, on GitHub's default branch: pushed there now when
     // it isn't yet
     if (!onGitHub(commit, branch)) pushCommit(commit, branch)
+    try {
+        pushShared(commit)
+    } catch (e) {
+        console.log(c.yellow(`⚠ Couldn't tell which of the shared source's commits this version has: ${e.message}. The release goes on.`))
+    }
     // A tag for this version must be that commit. One already there (pushed by
     // hand, say) is used as it is, naming no target: a target whose workflow files
     // differ from the default branch's makes GitHub want gh's workflow permission.
