@@ -5,7 +5,9 @@
 // was told at 784, with nothing up (round 7). So a warning says so (the owner,
 // 12-28): from the fifth check in a row that asked for some and got none, to the
 // first that gets one, only while a removal waits for one, never in place of a
-// warning that says more, and for no request more. Whole checks on
+// warning that says more, and for no request more. One item's page that fails
+// five times by itself brings it too, whatever the others' did, but for a day
+// alone, as that's then Reddit's answer for that item. Whole checks on
 // tests/mocks/backup-tabs.js's fake Reddit, signed out and with a second account.
 
 // Install chrome global BEFORE any source import
@@ -41,12 +43,12 @@ const each = (from, to, every = 1) =>
 
 // 30 comments and 30 posts, so many hours apart, more than a tab's first page
 // shows, the last of each past it. Others no longer see the removed ones from a
-// minute on.
+// minute on, or each from its own.
 const setUp = ({ removed = [LAST_COMMENT], removedAt = 60, apart = 1, ...context } = {}) => {
     const thirty = (make, last, after) => T0 =>
         each(1, 30).map(i => {
             const id = i === 30 ? last : `${last.slice(0, 3)}b${100 - i}`
-            const isLive = t => !removed.includes(id) || t < T0 + removedAt * MIN
+            const isLive = t => !removed.includes(id) || t < T0 + (removedAt[id] ?? removedAt) * MIN
             const own = t => (isLive(t) ? 'live' : 'removed')
             return make(id, T0 - (i * apart + after) * HOUR, { shown: isLive, own })
         })
@@ -117,17 +119,77 @@ describe("while Reddit refuses items' own pages alone", () => {
         60000,
     )
 
-    it('goes with the first of them that comes, though another still waits', async () => {
-        await setUp({ removed: [LAST_COMMENT, 't1_b71'] })
+    // The other's fails from minute 92 on, so for the fifth time at 132
+    it('goes with the first of them that comes, till another has failed five times in a row by itself', async () => {
+        const removedAt = { [LAST_COMMENT]: 60, t1_b71: 90 }
+        await setUp({ removed: Object.keys(removedAt), removedAt })
         const back = Date.now() + 115 * MIN
         answering((kind, url) =>
             isItem(kind) && (Date.now() < back || url.includes('/b71/')) ? blockPage() : undefined,
         )
-        const { asked, warned, told } = await checks(0, 140)
-        expect(asked).toEqual(each(62, 132, 10))
-        expect(warned).toEqual({ [WARNING]: each(102, 121) })
+        const { asked, warned, told } = await checks(0, 145)
+        expect(asked).toEqual(each(62, 142, 10))
+        expect(warned).toEqual({ [WARNING]: [...each(102, 121), ...each(132, 145)] })
         expect(Object.keys(told)).toEqual([LAST_COMMENT])
     })
+
+    // Older posts' come meanwhile, each read in its turn. It's removed once its
+    // batch was read, which would show it.
+    const later = interval => ({ interval, apart: 3, removedAt: Math.max(60, 4.5 * interval) })
+    // The minutes at which LAST_COMMENT's page is read from now on, and what each
+    // item's gives instead of itself, as answer(minute, whether it's that one) says
+    const itsReads = answer => {
+        const start = Date.now()
+        const readAt = []
+        answering((kind, url) => {
+            if (!isItem(kind)) return undefined
+            const isIts = url.includes(`/${LAST_COMMENT.slice(3)}`)
+            const minute = Math.round((Date.now() - start) / MIN)
+            if (isIts && readAt.at(-1) !== minute) readAt.push(minute)
+            return answer(minute, isIts)
+        })
+        return readAt
+    }
+    const ONE_FAILS = {
+        'a 503': () => res(503, 'try later'),
+        'a 451': () => res(451, 'unavailable for legal reasons'),
+    }
+    it.each(Object.keys(ONE_FAILS).flatMap(what => [10, 60, 240].map(interval => [what, interval])))(
+        "one item's fails for good, %s, checks %i minutes apart: warned of from its fifth on, for a day, and then it's read every 6 hours",
+        async (what, interval) => {
+            await setUp(later(interval))
+            const readAt = itsReads((_, isIts) => (isIts ? ONE_FAILS[what]() : undefined))
+            const DAY_OF = 24 * 60
+            const { warned, told } = await checks(0, 110 * 60, interval)
+            const until = readAt[4] + DAY_OF
+            expect(warned).toEqual({ [WARNING]: each(readAt[4], until - interval, interval) })
+            // The read a day after is the last that's asked for as often
+            const onceGone = readAt.slice(readAt.findIndex(m => m >= until))
+            expect(onceGone.length).toBeGreaterThanOrEqual(4)
+            const apart = onceGone.slice(1).map((m, i) => m - onceGone[i])
+            expect(Math.min(...apart)).toBeGreaterThanOrEqual(360)
+            expect(Math.max(...apart)).toBeLessThanOrEqual(360 + 2 * interval)
+            expect(told).toEqual({})
+            expect(count()).toBeUndefined()
+        },
+        60000,
+    )
+
+    // It isn't gone where none come, as while Reddit refuses them all
+    it.each([10, 60])(
+        'all of them fail for 40 hours, checks %i minutes apart: warned of till they come, and its own is read again within 10 minutes, or two checks',
+        async interval => {
+            const BACK = 40 * 60 + 5
+            await setUp(later(interval))
+            const readAt = itsReads(minute => (minute < BACK ? blockPage() : undefined))
+            const { warned, told } = await checks(0, 50 * 60, interval)
+            const came = readAt.find(m => m > BACK)
+            expect(came).toBeLessThanOrEqual(BACK + Math.max(10, 2 * interval))
+            expect(warned).toEqual({ [WARNING]: each(readAt[4], came - interval, interval) })
+            expect(told[LAST_COMMENT]).toBeLessThanOrEqual(came + 5 * interval)
+        },
+        60000,
+    )
 
     // Up to two are asked for in a check
     it('counts the checks that got none, not the pages, of many removed at once', async () => {

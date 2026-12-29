@@ -29,6 +29,15 @@ export const page = html => res(200, html, 'text/html; charset=utf-8')
 // that isn't JSON
 export const blockPage = () => res(403, 'network security', 'text/html; charset=utf-8')
 
+// The puzzle Reddit may put in a page's place (parse_html/new.ts solveChallenge),
+// and whether a request is the second one, with its answer
+export const puzzlePage = () =>
+    page(
+        '<html><script>await(async e=>e+e)("abc")</script><form><input name="jsc_token" value="t">' +
+            '<input name="jsc_orig_r" value=""></form>js_challenge</html>',
+    )
+export const isAnswer = url => /[?&]js_challenge=1(&|$)/.test(url)
+
 // A fetch whose requests reddit's edge turns away in one cache mode, or in every
 // one when none is named. The rest get answer(url).
 export const refusing =

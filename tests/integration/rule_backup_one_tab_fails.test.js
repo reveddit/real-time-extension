@@ -8,6 +8,9 @@
 // takes turns with what else waits (the owner, 12-28). It's asked for in one
 // cache mode a try, not in both, so the person's pages are asked for no more than
 // on a day with both working, but for the first refused read, which asks in both.
+// The review of 0.0.6.9's fixes found what that cost where a page fails in
+// another way: one that needs a puzzle answered was never read, one that came
+// back was asked for late or not at all, and older posts waited for a failing tab.
 // Whole checks on tests/mocks/backup-tabs.js's fake Reddit, signed out and with
 // a second account.
 
@@ -16,8 +19,8 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { blockPage, res } from '../mocks/responses.js'
-import { answering, checkAt, commentOf, MIN, tearDown } from '../mocks/backup-checks.js'
+import { blockPage, isAnswer, puzzlePage, res } from '../mocks/responses.js'
+import { answering, checkAt, commentOf, DAY, MIN, tearDown } from '../mocks/backup-checks.js'
 import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 
@@ -39,23 +42,36 @@ const setUp = ({ interval, count = 10, removed = REMOVED, removedAt = Infinity, 
     return setUpTabs({ interval, ...context, comments: items('t1', commentOf, 2), posts: items('t3', postOf, 9) })
 }
 
+// So many checks, with what Reddit answers at each: how many requests they made
+// with the person's login, and what for, which looked nothing up, the warnings
+// left up, and at which check each removal was told
+const checked = async (context, checks, answers) => {
+    await setUp(context)
+    let check = 0
+    answering((...read) => answers(check, ...read))
+    const found = { own: 0, asked: [], silent: [], warned: [], told: {} }
+    for (; check < checks; check++) {
+        const made = await checkAt(check * context.interval)
+        found.own += made.filter(isOwn).length
+        found.asked.push(made)
+        if (!made.some(isLookup)) found.silent.push(check)
+        const { error_status: warning } = __getLocalStorage()
+        if (warning && !found.warned.includes(warning)) found.warned.push(warning)
+        for (const { i } of __getSyncStorage().changes_u_alice || []) found.told[i] ??= check
+    }
+    return found
+}
 // Two hours of checks, 24 at least: a tab fails from a twelfth of them on, the
 // removals come at a third, and Reddit answers again at three quarters
 const run = async (context, failing, answer = blockPage) => {
     const checks = Math.max(24, 120 / context.interval)
     const back = (checks * 3) / 4
-    await setUp({ ...context, removedAt: checks / 3 })
-    let check = 0
-    answering(kind => (kind === failing && check >= checks / 12 && check < back ? answer() : undefined))
-    const found = { own: 0, silent: [], told: {} }
-    for (; check < checks; check++) {
-        const made = await checkAt(check * context.interval)
-        found.own += made.filter(isOwn).length
-        if (!made.some(isLookup)) found.silent.push(check)
-        if (check >= back && made.includes(failing)) found.readAfter ??= check - back
-        for (const { i } of __getSyncStorage().changes_u_alice || []) found.told[i] ??= check
-    }
-    return found
+    const fails = (check, kind) => kind === failing && check >= checks / 12 && check < back
+    const { own, asked, silent, told } = await checked({ ...context, removedAt: checks / 3 }, checks, (check, kind) =>
+        fails(check, kind) ? answer() : undefined,
+    )
+    const readAfter = asked.slice(back).findIndex(made => made.includes(failing))
+    return { own, silent, told, ...(readAfter >= 0 && { readAfter }) }
 }
 
 beforeEach(() => {
@@ -87,8 +103,8 @@ describe.each(Object.keys(VIEWS))('%s, while one of the two tabs fails', view =>
                 // At checks a minute apart, it's asked for at each until its
                 // warning is up
                 expect(found.own - both.own).toBeLessThanOrEqual(interval < 5 ? 5 : 1)
-                // It's read again by itself, at its next turn
-                expect(found.readAfter).toBeLessThanOrEqual(interval < 5 ? 5 : 1)
+                // It's read again by itself, at its next turn: every fourth check
+                expect(found.readAfter).toBeLessThanOrEqual(interval < 5 ? 5 : 3)
             }
         },
         120000,
@@ -139,26 +155,130 @@ describe('while one of the two tabs fails', () => {
     // Reddit has taken one cache mode alone from a browser (logged-in-fetch.ts).
     // Where that's so of every page, the other tab's reads find which.
     it.each(['no-store', 'no-cache'])(
-        'reads it again within 6 tries where Reddit gives it in the %s mode alone, and goes on in that one',
+        'reads it again within 2 tries where Reddit gives it in the %s mode alone, and goes on in that one',
         async mode => {
-            await setUp({ interval: 10 })
-            let check = 0
-            let modes = []
-            answering((kind, _, { cache }) => {
-                if (kind !== TABS[0]) return undefined
-                modes.push(cache)
-                return check < 6 || cache !== mode ? blockPage() : undefined
-            })
-            const isRead = () => __getLocalStorage().own_pages?.comments.at > 0
-            for (; check < 14 && !isRead(); check++) {
+            for (const back of [1, 2, 3, 4, 5, 6]) {
+                await setUp({ interval: 10 })
+                let check = 0
+                let modes = []
+                answering((kind, _, { cache }) => {
+                    if (kind !== TABS[0]) return undefined
+                    modes.push(cache)
+                    return check < back || cache !== mode ? blockPage() : undefined
+                })
+                const isRead = () => __getLocalStorage().own_pages?.comments.at > 0
+                let tries = 0
+                for (; check < back + 8 && !isRead(); check++) {
+                    modes = []
+                    await checkAt(check * 10)
+                    if (check) expect(modes.length).toBeLessThanOrEqual(1)
+                    if (check >= back) tries += modes.length
+                }
+                expect(isRead(), `after ${back} checks`).toBe(true)
+                expect(tries, `after ${back} checks`).toBeLessThanOrEqual(2)
                 modes = []
-                await checkAt(check * 10)
-                if (check) expect(modes.length).toBeLessThanOrEqual(1)
+                for (const last = check + 4; check < last; check++) await checkAt(check * 10)
+                expect(new Set(modes)).toEqual(new Set([mode]))
             }
-            expect(isRead()).toBe(true)
-            modes = []
-            for (const last = check + 4; check < last; check++) await checkAt(check * 10)
-            expect(new Set(modes)).toEqual(new Set([mode]))
+        },
+    )
+
+    // Most failures are one read's, or one mode's
+    const COMES_IN = {
+        'either mode': ['no-store', 'no-cache'],
+        'no-store alone': ['no-store'],
+        'no-cache alone': ['no-cache'],
+    }
+    it.each(
+        [10, 60, 240].flatMap(interval =>
+            TABS.flatMap(tab => Object.keys(COMES_IN).map(comesIn => [interval, tab, comesIn])),
+        ),
+    )(
+        'checks %i minutes apart, %s, refused once and then given in %s: read again within two checks, whatever else waits',
+        async (interval, tab, comesIn) => {
+            const FAILED = 6
+            let readAt
+            await checked({ interval }, FAILED + 6, (check, kind, _, { cache }) => {
+                if (kind !== tab || check < FAILED) return undefined
+                if (check === FAILED || !COMES_IN[comesIn].includes(cache)) return blockPage()
+                readAt ??= check
+                return undefined
+            })
+            expect(readAt - FAILED).toBeLessThanOrEqual(comesIn === 'either mode' ? 1 : 2)
+        },
+    )
+
+    // Older posts, on the list and in others' listings, whose own pages alone say
+    // one was removed
+    it.each(TABS)('%s: older posts are still looked at two checks in three', async tab => {
+        const checks = 60
+        const looks = ({ asked }) => asked.filter(made => made.includes('own:item')).length
+        const refused = (check, kind) => (kind === tab && check > 1 ? res(503, '') : undefined)
+        expect(looks(await checked({ interval: 240, removed: [] }, checks, refused))).toBeGreaterThanOrEqual(40)
+    })
+})
+
+// Reddit answers the JSON with nothing to go by, so it's due again and again.
+// Such a check, and one that stands in for it, has two requests in all, where a
+// puzzle takes both.
+describe('while the JSON says nothing', () => {
+    const due = { local: T0 => ({ [CAPABILITY_REST_KEY]: { own_json: { refusals: 1, until: T0 - MIN, since: T0 } } }) }
+    const isPuzzled = {
+        ...Object.fromEntries(TABS.map(tab => [tab, kind => kind === tab])),
+        'every page read with the login': isOwn,
+    }
+    it.each(Object.keys(isPuzzled).flatMap(what => [30, 45, 60, 240].map(interval => [what, interval])))(
+        '%s comes only after a puzzle, checks %i minutes apart: its removals are told, and nothing warns',
+        async (what, interval) => {
+            const { told, warned } = await checked({ interval, removedAt: 8, ...due }, 30, (_, kind, url) => {
+                if (kind === 'json') return res(503, '')
+                return isPuzzled[what](kind) && !isAnswer(url) ? puzzlePage() : undefined
+            })
+            expect({ told: Object.keys(told).sort(), warned }).toEqual({ told: REMOVED, warned: [] })
+        },
+    )
+
+    // Both fail, and then one alone: which was asked for last may be the other,
+    // with nothing else waiting to take its read
+    const some = { count: 4, removed: ['t1_c109', 't3_c109'], removedAt: 14 }
+    it.each([10, 30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
+        'checks %i minutes apart: once one of two failing tabs, not %s, comes again, checks look the items up',
+        async (interval, tab) => {
+            for (const [from, to] of [
+                [2, 3],
+                [2, 4],
+                [2, 5],
+                [2, 6],
+                [2, 7],
+                [2, 8],
+                [6, 7],
+            ]) {
+                const { silent, told } = await checked({ interval, ...some, ...due }, 24, (check, kind) => {
+                    if (kind === 'json') return res(503, '')
+                    const both = check >= from && check < to
+                    return (kind === tab && check > 1) || (both && TABS.includes(kind)) ? blockPage() : undefined
+                })
+                const idle = silent.filter(check => check >= to).length
+                expect(idle, `both from check ${from} to ${to}`).toBeLessThanOrEqual(1)
+                expect(Object.keys(told).sort()).toEqual(some.removed)
+            }
+        },
+    )
+})
+
+describe('a tab whose puzzle Reddit takes no answer to', () => {
+    // It's sent one at every fifth try
+    it.each([10, 30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
+        'checks %i minutes apart, %s: adds a request at one try in five',
+        async (interval, tab) => {
+            const checks = (2 * DAY) / MIN / interval > 60 ? DAY / MIN / interval : 60
+            const both = await checked({ interval, removed: [] }, checks, () => undefined)
+            const found = await checked({ interval, removed: [] }, checks, (_, kind) =>
+                kind === tab ? puzzlePage() : undefined,
+            )
+            const tries = found.asked.filter(made => made.includes(tab)).length
+            expect(found.silent).toEqual([])
+            expect(found.own - both.own).toBeLessThanOrEqual(Math.ceil(tries / 5) + 1)
         },
     )
 })

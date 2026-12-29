@@ -158,8 +158,9 @@ describe('the gaps new items leave under one first page after another', () => {
         await openGaps('comments', 7)
         await run(30)
         expect(listed()).toEqual(newest())
-        // The 100 but the 8 on the newest first page, 25 a batch
-        expect(batches).toBe(4)
+        // The 100 but the 8 on the newest first page, 25 a batch, and one read past
+        // them, as those that failed least go first
+        expect(batches).toBe(5)
         expect(tabOf('comments')).not.toHaveProperty('more')
     })
 
@@ -394,7 +395,7 @@ describe('signing in to another account with gaps open, and back', () => {
         expect(kept.own).toBeLessThanOrEqual(afresh.own)
     })
 
-    // Asked for once each time, so in one cache mode: every sixth time the other
+    // Asked for once each time, so in one cache mode: by turns with the other
     it.each(signedOut.filter(([, pace]) => PACES[pace][0] <= 15))(
         '%s, %s: a batch that Reddit gives in the other cache mode alone is read too',
         async (kind, pace) => {
@@ -425,6 +426,66 @@ describe('signing in to another account with gaps open, and back', () => {
         await run(60)
         expect(listed()).toEqual(newest())
     })
+
+    // At checks 10 minutes or more apart a batch takes its turn among what waits,
+    // not the first page's, which shows the newest: after a change of accounts, and
+    // back, a busy one's older comments took it for days
+    it.each([
+        ['an hour', 60, 12, 'answered'],
+        ['an hour', 60, 12, 'refused'],
+        ['4 hours', 240, 40, 'answered'],
+        ['4 hours', 240, 40, 'refused'],
+    ])(
+        'checks %s apart, a comment every %i/%i minutes, batches %s: removals are told as soon as with no change',
+        async (_, every, apart, batchesAre) => {
+            const CHECKS = 70
+            const removedAt = {}
+            const older = (make, prefix, count, hours, from) => T0 =>
+                Array.from({ length: count }, (_, i) => make(`${prefix}${900 - i}`, T0 - (from + i * hours) * HOUR))
+            // One in seven is removed 5 minutes after it's posted
+            const told = async isAway => {
+                interval = every
+                check = 0
+                setUpTabs({
+                    interval,
+                    firstPage: SMALL,
+                    posts: older(postOf, 't3_c', 4, 1, 60),
+                    comments: T0 => [
+                        ...Array.from({ length: Math.floor((CHECKS * every * 0.85) / apart) }, (_, i) => {
+                            const posted = T0 + ((i + 1) * apart + 0.5) * MIN
+                            const id = `t1_d${(20000 + i).toString(36)}`
+                            if (i % 7) return commentOf(id, posted, { posted })
+                            removedAt[id] = (posted - T0) / MIN + 5
+                            const isLive = t => t < posted + 5 * MIN
+                            return commentOf(id, posted, {
+                                posted,
+                                shown: isLive,
+                                own: t => (isLive(t) ? 'live' : 'removed'),
+                            })
+                        }).toReversed(),
+                        ...older(commentOf, 't1_c', 60, 3, 3)(T0),
+                    ],
+                })
+                if (batchesAre === 'refused') answering(read => (read === 'own:batch' ? res(503, '') : undefined))
+                const at = {}
+                for (; check < CHECKS; check++) {
+                    if (isAway && check === 2) signInAs(OTHER)
+                    if (isAway && check === 4) signInAs(USER)
+                    await checkAt(check * every)
+                    for (const [id] of changes()) at[id] ??= check * every
+                }
+                tearDown()
+                const waits = Object.entries(at).map(([id, m]) => m - removedAt[id])
+                return { count: waits.length, mean: waits.reduce((sum, m) => sum + m, 0) / waits.length / every }
+            }
+            const [stayed, away] = [await told(false), await told(true)]
+            expect(stayed.count).toBeGreaterThan(5)
+            // Refused, what was posted while they were away is past reach
+            expect(away.count).toBeGreaterThanOrEqual(stayed.count * (batchesAre === 'refused' ? 0.85 : 1))
+            expect(away.mean).toBeLessThanOrEqual(stayed.mean * 1.2)
+        },
+        60000,
+    )
 
     // The first page is read first, for what's new, then every other time
     it('new ones are found meanwhile', async () => {

@@ -363,6 +363,32 @@ describe('the switch to the pages', () => {
         expect(state().others[0].comments.more).toEqual({ ...place, instead: true })
     })
 
+    // An item's own page that said nothing for a day is asked for as seldom as
+    // one that's gone, but not for what it said the last time on the pages
+    it("counts items' own pages that say nothing anew", async () => {
+        refuseJson()
+        readyToTest(T0)
+        const old = 't1_5'
+        local()[LIST] = { id: ID, items: [kept('t1_a'), kept(old, { created_utc: at(600) / 1000 })] }
+        local().items_u_alice = { t1_a: record('t1_a'), [old]: record(old, { r: 2, created: at(600) }) }
+        const day = 24 * 60 * MIN
+        const before = T0 - 5 * day
+        local()[OWN_PAGES_KEY] = {
+            user: USER,
+            comments: { at: before },
+            submitted: { at: before },
+            itemAt: before,
+            tried: { [old]: before },
+            silent: { [old]: { since: before - 2 * day, fails: 40 } },
+        }
+        reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { after: 't1_a' }))
+        reddit.ownItem = () => res(503, '')
+        const read = []
+        for (let m = 0; m <= 21; m++) if ((await checkAt(T0 + m * MIN)).includes('own:item')) read.push(m)
+        expect(read.slice(1)).toEqual([read[0] + 10, read[0] + 20].filter(m => m <= 21))
+        expect(state().silent[old].fails).toBe(read.length)
+    })
+
     it('needs the login cookie: without it, the JSON check says so, as before', async () => {
         refuseJson()
         fill([])
@@ -805,7 +831,12 @@ describe('back to the JSON', () => {
     it.each([
         ['none more for one Reddit blocks', { ownPosts: blockPage }, ['own:comments', 'own:submitted']],
         ['nor to answer a challenge', { ownPosts: () => page(CHALLENGE) }, ['own:comments', 'own:submitted']],
-        ['no page where the first one took two', { ownComments: solved }, ['own:comments', 'own:comments']],
+        [
+            'no page where the first one took two',
+            { ownComments: solved, ownPosts: solved },
+            ['own:submitted', 'own:submitted'],
+        ],
+        ['nor the one whose challenge would take two', { ownComments: solved }, ['own:submitted']],
         ['nor where Reddit blocked it first', { ownComments: blockedFirst }, ['own:comments', 'own:comments']],
     ])('the page read in place of a try takes one request, as that does: %s', async (_name, answers, made) => {
         __getSyncStorage().options.interval = 30
@@ -1911,10 +1942,12 @@ describe("review 2's mediums", () => {
             __getSyncStorage().options.interval = 5
             reddit.ownPosts = blockPage
             const comments = []
-            for (let i = 0; i < 12; i++) {
+            for (let i = 0; i < 13; i++) {
                 if ((await checkAt(T0 + i * 5 * MIN)).includes('own:comments')) comments.push(i)
             }
-            expect(comments).toEqual([0, 1, 3, 5, 7, 9, 11])
+            // Every other check, once the posts tab was asked for again at the two
+            // after it failed
+            expect(comments).toEqual([0, 1, 3, 4, 6, 8, 10, 12])
             expect(remembered().items.map(item => item.name)).toEqual(names)
         })
     })

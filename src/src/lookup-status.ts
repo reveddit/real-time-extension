@@ -781,12 +781,14 @@ const OWN_TAB_FAILING = {
 // The two warnings, for the screens: under either, new ones of a kind aren't picked up
 export const OWN_TAB_WARNINGS = new Set<string>(Object.values(OWN_TAB_FAILING).map(tab => tab.warning))
 
-// failed and over: what the log says of failures in a row, and of their end
+// failed and over: what the log says of failures in a row, and of their end.
+// atLeast: as recordStreak takes it
 const recordOwnPageOutcome = async (
     { key, warning }: { key: string; warning: string },
     ok: boolean,
     failed: (n: number) => string,
     over: (n: number) => string,
+    atLeast = 1,
 ) => {
     const before = ok ? Number(await readLocal(key, 0)) : 0
     await recordStreak(
@@ -797,6 +799,8 @@ const recordOwnPageOutcome = async (
         async () => {
             if (!(await readLocal('error_status', ''))) setWarningBadge(warning)
         },
+        false,
+        atLeast,
     )
     if (before) dlog('feed', `[reveddit] own pages: ${over(before)}`)
 }
@@ -820,14 +824,17 @@ export const ownTabWarned = (tab: 'comments' | 'submitted'): Promise<boolean> =>
 // refuses those pages, its removal waits. The checks in a row that asked for
 // some and got none, ended by the first that gets one, or once no item waits for
 // its own, so the warning is up only while a removal does (the owner, 12-28).
+// silent: one item's own has failed that often by itself, whatever the others'
+// did, so the warning comes at once.
 const OWN_ITEM_PAGES_FAILING = { key: 'own_item_page_failures', warning: 'own_item_pages_failing' }
 
-export const recordOwnItemPagesOutcome = (ok: boolean, why = '') =>
+export const recordOwnItemPagesOutcome = (ok: boolean, why = '', silent = false) =>
     recordOwnPageOutcome(
         OWN_ITEM_PAGES_FAILING,
         ok,
         n => `the own pages of items others no longer see failed (${why}); checks in a row that got none: ${n}`,
         n => `an item's own page came, or none is waited for any more, after ${n} checks in a row that got none`,
+        silent ? STREAK_WARN_AT : 1,
     )
 
 // Back on the JSON, what these counted says nothing
