@@ -41,6 +41,7 @@ import {
     profileComment,
     profileFeed,
     profilePost,
+    sentOn,
 } from '../reddit-markup.js'
 
 const USER = 'alice'
@@ -128,7 +129,10 @@ const answerReddit = () =>
             if (kind === 'own:comments') return reddit.ownComments(url)
             if (kind === 'own:submitted') return reddit.ownPosts(url)
             if (kind === 'own:batch') return reddit.ownBatch(url)
-            if (kind === 'own:item') return reddit.ownItem(url)
+            // A post's address without its title gets no post (reddit.md, Item pages)
+            if (kind === 'own:item') {
+                return /\/comments\/\w+\/$/.test(new URL(url).pathname) ? page('<p>Sent on</p>') : reddit.ownItem(url)
+            }
             if (kind === 'public:comments') return res(200, reddit.publicComments)
             if (kind === 'public:submitted') return res(200, reddit.publicPosts)
             return reddit.publicItem(url)
@@ -1306,6 +1310,43 @@ describe('older batches and older posts', () => {
         const later = [...ownOf(await checkAt(T0 + 62 * MIN)), ...ownOf(await checkAt(T0 + 63 * MIN))]
         expect(later.filter(kind => kind === 'own:item')).toEqual(['own:item'])
         expect(remembered().items.map(item => item.name)).not.toContain('t3_b1')
+    })
+
+    // As where an older post's link has changed since, and a fetch isn't sent on
+    it("goes on to where Reddit sends a browser from an older post's link, but not in the place of a try of the JSON", async () => {
+        const days = Math.floor((T0 - 3 * 86400 * 1000) / 1000)
+        const older = (id, n) =>
+            kept(id, { created_utc: days - n, permalink: `/r/pics/comments/${id.slice(3)}/a_title/` })
+        local()[LIST] = { id: ID, items: [kept('t1_a'), older('t3_b2', 0), older('t3_b1', 1)] }
+        reddit.ownPosts = () =>
+            page(
+                ownPage(
+                    ['t3_b2', 't3_b1'].map((id, n) => ownPost(id, { created: (days - n) * 1000 })),
+                    { route: 'profile_posts' },
+                ),
+            )
+        const asked = []
+        reddit.ownItem = url => {
+            const [, id, title] = /\/comments\/(\w+)\/(\w+)\/$/.exec(new URL(url).pathname)
+            asked.push(`${id}/${title}`)
+            if (title === 'a_title') return page(sentOn(`/r/pics/comments/${id}/another_title/`))
+            return page(
+                `<html><body><shreddit-post id="t3_${id}" author="${USER}" post-title="Another title">` +
+                    '<div slot="post-removed-banner"><span>Post is awaiting moderator approval.</span></div></shreddit-post></body></html>',
+            )
+        }
+        await checkAt(T0)
+        expect(asked).toEqual(['b2/a_title', 'b2/another_title'])
+        expect(remembered().items.find(item => item.name === 't3_b2')).toMatchObject({ is_robot_indexable: false })
+        // Where a try is due and waits, one request, as the try would take
+        __getSyncStorage().options.interval = 30
+        onPagesSince(T0)
+        reddit.list = () => res(503, '')
+        asked.length = 0
+        expect(await checkAt(T0 + 60 * MIN)).toContain('json')
+        const made = await nextCheck(30)
+        expect(made.filter(kind => !kind.startsWith('public:'))).toEqual(['own:comments', 'own:item'])
+        expect(asked).toEqual(['b1/a_title'])
     })
 
     it('tells a collapsed comment found before, a lock still unconfirmed holding nothing back', async () => {

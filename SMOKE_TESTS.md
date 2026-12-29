@@ -167,6 +167,7 @@ The site reaches Reddit through the extension's bridge, using your Reddit login.
 - [ ] A check's reads come from the extension's background (about:debugging, Inspect, Network), with no Cookie header and no `rv_public` in the address, never through an open Reddit tab
 - [ ] A thread in a private or 18+ community: the copies stay marked removed or deleted, Reddit's page didn't say, and nothing there is read again for a day
 - [ ] A single comment's page opened from a notification, with context: only that comment's missing replies get copies, not its parent's other replies
+- [ ] A post you read a few hours ago that its community's new posts no longer list (r/AskHistorians/new): its copy shows among them where its time puts it, with a grey "Removed or deleted" label, and a few seconds later its own page says which: the label turns to a red "Removed by moderators", or the copy goes, for one its author deleted. If every such copy ends up with "Reddit's page didn't say which.", Reddit gives the extension no page at a post's address any more
 
 ---
 

@@ -248,7 +248,7 @@ describe('what a person’s tab no longer lists (profileGaps)', () => {
 let pages, requests
 const pageIdOf = url => {
     const comment = String(url).match(/\/comment\/([a-z0-9]+)\//)
-    return comment ? `t1_${comment[1]}` : `t3_${(String(url).match(/\/comments\/([a-z0-9]+)\//) || [])[1]}`
+    return comment ? `t1_${comment[1]}` : `t3_${(String(url).match(/\/comments\/([a-z0-9]+)\/the_post_t3_\1\//) || [])[1]}`
 }
 const answer = url => {
     requests.push(pageIdOf(url))

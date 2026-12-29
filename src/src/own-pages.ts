@@ -32,17 +32,19 @@ import {
 import { isLoginWallPage, loginWallLanding } from './login-wall-config'
 import {
     buildCommentThreadUrl,
-    buildPostThreadUrl,
     classifyCommentPage,
     FetchHtml,
+    fetchItemPage,
     fullnameValue,
     isCaptchaPage,
     isOldPostPage,
     isSolvedChallengeUrl,
     postPageServed,
     readOwnPostPage,
+    sitePermalink,
     solveChallenge,
 } from './parse_html/new'
+import { newReddit } from './parse_html/common'
 import {
     oldPageShows,
     ProfileCard,
@@ -669,20 +671,24 @@ type AuthorPage =
     | 'failed'
     | 'unknown'
     | 'limited'
-const readAsAuthor = async (fetchHtml: FetchHtml, item: RememberedItem, user: string): Promise<AuthorPage> => {
+const readAsAuthor = async (
+    fetchHtml: FetchHtml,
+    item: RememberedItem,
+    user: string,
+    mayFollow: () => boolean,
+): Promise<AuthorPage> => {
     const isPost = item.name.startsWith('t3_')
     const [post, , , subreddit = ''] = getFullIDsFromPath(item.permalink)
-    const url = isPost ? buildPostThreadUrl(subreddit, item.name) : buildCommentThreadUrl(item.permalink, item.name)
-    if (!url || (!isPost && !post)) return 'unknown'
+    // A post's whole link, as a fetch of the address without its title gets no post (reddit.md)
+    const url = isPost ? newReddit + sitePermalink(item.permalink) : buildCommentThreadUrl(item.permalink, item.name)
+    if (!url || !post || (isPost && post !== item.name)) return 'unknown'
     const readComment = (html: string) =>
         oldPageShows(html, item.name, user) ? 'live' : classifyCommentPage(html, item.name, 'removed')
     const served = isPost
         ? (html: string) => postPageServed(html, item.name)
         : (html: string) => readComment(html) !== 'unknown'
     try {
-        let html = await fetchHtml(url, served)
-        const solved = served(html) ? null : solveChallenge(html, url)
-        if (solved) html = await fetchHtml(solved, served)
+        const html = await fetchItemPage(fetchHtml, url, served, mayFollow)
         const words = wordsOnPage(html, item.name)
         if (!isPost) {
             // Live to its author, removed or not; [deleted], or its thread without it
@@ -1381,7 +1387,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let itemsFailed = ''
     const readItem = async (item: RememberedItem) => {
         slots--
-        const page = await readAsAuthor(fetchHtml, item, user)
+        const page = await readAsAuthor(fetchHtml, item, user, () => !isInItsPlace())
         if (typeof page === 'object' && page.words) pageWords.set(item.name, page.words)
         if (page === 'gone' || (typeof page === 'object' && page.served)) itemAt = now
         return page

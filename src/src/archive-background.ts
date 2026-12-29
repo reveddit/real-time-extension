@@ -1954,7 +1954,7 @@ const checkListedPosts = async (
     const reading = records.slice(0, granted)
     const read: Awaited<ReturnType<typeof readOwnPages>> = reading.length
         ? await readOwnPages(
-              reading.map(post => ({ id: post.id, post: post.id, subreddit: post.subreddit, watched: post.watched })),
+              reading.map(({ id, subreddit, title, watched }) => ({ id, post: id, subreddit, title, watched })),
               stillWanted,
               !asked,
           )
@@ -2046,7 +2046,14 @@ export const checkWatched = async (
                 subreddit,
                 ...(watched && { watched }),
             })),
-            ...posts.map(({ id, subreddit, watched }) => ({ id, post: id, subreddit, ...(watched && { watched }) })),
+            ...posts.map(({ id, subreddit, title, watched, removedAt, byReddit }) => ({
+                id,
+                post: id,
+                subreddit,
+                // As a known removal's link has it now, so its page takes one request
+                title: removedAt ? `Removed by ${byReddit ? 'Reddit' : 'moderator'}` : title,
+                ...(watched && { watched }),
+            })),
         ],
         going,
         true,

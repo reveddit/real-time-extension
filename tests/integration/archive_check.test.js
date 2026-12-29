@@ -26,6 +26,7 @@ import {
     oldComment,
     oldPost,
     oldThread,
+    sentOn,
     WORD_FORMS,
 } from '../reddit-markup.js'
 import { cookie, fill } from '../mocks/cookies.js'
@@ -60,6 +61,7 @@ import {
     keepPosts,
     keptOfPost,
     keptRemovals,
+    markWatched,
     showPost,
     clearArchive,
     closeArchiveStore,
@@ -306,6 +308,22 @@ describe("a post's own page", () => {
         expect(postPageServed(commentPage('t1_a'), POST)).toBe(true)
     })
 
+    // As the link a post had before its removal is answered (2026-12-29)
+    it.each([
+        ['its link under the moderators’ title', '/r/pics/comments/abc123/removed_by_moderator/', 'removed'],
+        ['the same on a profile', '/user/Some-One/comments/abc123/removed_by_moderator/?x=1', 'removed'],
+        ['another post’s', '/r/pics/comments/def456/removed_by_moderator/', 'unknown'],
+        ['its link under a title of its own', '/r/pics/comments/abc123/why_was_it_removed_by_moderator/', 'unknown'],
+        ['its link under Reddit’s title, of which its page says more', '/r/pics/comments/abc123/removed_by_reddit/', 'unknown'],
+        ['a comment’s', '/r/pics/comments/abc123/comment/removed_by_moderator/', 'unknown'],
+    ])('reads a page that only sends a browser on to %s', (_, link, verdict) => {
+        expect(readOwnPost(sentOn(link), POST)).toBe(verdict)
+        expect(postPageServed(sentOn(link), POST)).toBe(verdict === 'removed')
+        // For a copy marked watched its page says whether its author is gone
+        expect(readOwnPost(sentOn(link), POST, true)).toBe('unknown')
+        expect(postPageServed(sentOn(link), POST, true)).toBe(false)
+    })
+
     it('reads the banner only as the post’s own child, never one a comment below it draws', () => {
         const below = `${page()}<div slot="post-removed-banner"></div>`
         expect(readOwnPost(below, POST)).toBe('live')
@@ -496,10 +514,31 @@ describe("a post's own page", () => {
         })
     })
 
-    it('reads its own www thread page, the form the site links to, and builds none for a bad name', () => {
-        expect(buildPostThreadUrl('pics', POST)).toBe(`https://www.reddit.com/r/pics/comments/${POST.slice(3)}/`)
-        expect(buildPostThreadUrl('a b', POST)).toBeNull()
-        expect(buildPostThreadUrl('pics', 't1_abc')).toBeNull()
+    it.each([
+        ['A title', 'a_title'],
+        ['Its  title,\tin 2 – or 3 – words', 'its_title_in_2_or_3_words'],
+        ['“Quoted” isn’t it? 9-year-old’s U.S. trip_2', 'quoted_isnt_it_9yearolds_us_trip_2'],
+        ['_Under_ __scores__', 'under_scores'],
+        // Letters of any alphabet
+        ['Où est Łódź? Где?', 'où_est_łódź_где'],
+        ['É'.repeat(60), 'é'.repeat(50)],
+        [`x${'𝒜'.repeat(60)}`, `x${'𝒜'.repeat(49)}`],
+        // 50 characters at most, the last word in them left out, cut or whole
+        ['Which of the older bridges in this town was the first to close?', 'which_of_the_older_bridges_in_this_town_was_the'],
+        [`Which of the older bridges in this town is open ${'x'.repeat(9)}`, 'which_of_the_older_bridges_in_this_town_is_open'],
+        ['x'.repeat(60), 'x'.repeat(50)],
+        ['¿…?', '_'],
+    ])('reads its own www page at the link Reddit gives it, by its title: %s', (title, inLink) => {
+        const url = `https://www.reddit.com/r/pics/comments/abc123/${encodeURIComponent(inLink)}/`
+        expect(buildPostThreadUrl('pics', POST, title)).toBe(url)
+    })
+
+    it('reads a post of a profile’s own under /user/, and builds no address for a bad name', () => {
+        expect(buildPostThreadUrl('u_Some-One', POST, 'A title')).toBe(
+            'https://www.reddit.com/user/Some-One/comments/abc123/a_title/',
+        )
+        expect(buildPostThreadUrl('a b', POST, 'A title')).toBeNull()
+        expect(buildPostThreadUrl('pics', 't1_abc', 'A title')).toBeNull()
     })
 })
 
@@ -509,6 +548,10 @@ const fromThread = {
     tab: { id: 5, url: WWW + THREAD, incognito: false, cookieStoreId: 'firefox-default' },
     frameId: 0,
     url: WWW + THREAD,
+}
+const fromRemovals = {
+    tab: { id: 8, url: 'chrome-extension://fakeid/src/removals.html', incognito: false, cookieStoreId: 'firefox-default' },
+    url: 'chrome-extension://fakeid/src/removals.html',
 }
 const record = (id, changes = {}) => ({
     id,
@@ -615,10 +658,6 @@ describe('the background’s check', () => {
     // check, named by the copy's id alone, read as a thread page's button
     // reads it, and only of a copy the page lists grey
     it('checks a grey copy the removals page names by its id, a comment or a post, and no copy that isn’t grey', async () => {
-        const fromRemovals = {
-            tab: { id: 8, url: 'chrome-extension://fakeid/src/removals.html', incognito: false, cookieStoreId: 'firefox-default' },
-            url: 'chrome-extension://fakeid/src/removals.html',
-        }
         const checkHere = id => background.send({ action: 'archive-removals-check', id }, fromRemovals)
         await keepComments([record('t1_gone'), record('t1_del'), record('t1_known'), record('t1_listed')])
         await keepPosts(
@@ -662,7 +701,7 @@ describe('the background’s check', () => {
         expect(requests.map(r => r.url.replace(/\?.*$/, ''))).toEqual([
             `${WWW}/r/pics/comments/abc123/comment/gone/`,
             `${WWW}/r/pics/comments/abc123/comment/del/`,
-            expect.stringContaining(`${WWW}/r/pics/comments/abc123/`),
+            `${WWW}/r/pics/comments/abc123/a_title/`,
         ])
         const after = await keptRemovals('', 0, 50)
         expect(Object.fromEntries(after.copies.map(copy => [copy.id, copy.how]))).toEqual({
@@ -1425,6 +1464,62 @@ describe('the background’s check', () => {
                 ['viewer', 't1_a'],
             ])
             expect(requests[1].url).toMatch(/solution=abab&js_challenge=1&jsc_token=tok1&jsc_orig_r=&rv_viewer=/)
+        })
+
+        // A post's link ends with the title Reddit shows, so its removal moves
+        // it, and only a browser is sent on from the one it was kept with
+        describe('of a post removed since, by the link it was kept with', () => {
+            const MODERATORS = '[ Removed by moderator ]'
+            const link = title => `/r/pics/comments/${POST.slice(3)}/${title}/`
+            // now: the post's page, at the link its title gives it (inLink)
+            const checked = async (now, inLink, { watched = false } = {}) => {
+                await keepPosts(
+                    [{ id: POST, subreddit: 'pics', author: 'op', created: Date.now() - DAY, title: 'A title', html: '', seen: Date.now() - 1000 }],
+                    'thread',
+                )
+                if (watched) await markWatched('op')
+                await showPost(POST, false, Date.now())
+                globalThis.fetch = vi.fn(async (url, init) => {
+                    requests.push({ url: String(url), credentials: init?.credentials })
+                    const { pathname, search } = new URL(url)
+                    const html = pathname === link(inLink) ? postElement(POST, now) : sentOn(link(inLink) + search)
+                    return res(200, html, 'text/html; charset=utf-8')
+                })
+                return background.send({ action: 'archive-removals-check', id: POST }, fromRemovals)
+            }
+            const asked = () => requests.map(r => [as(r), new URL(r.url).pathname])
+            const kept = async () => (await keptRemovals('', 0, 50)).copies
+
+            it.each([
+                ['the second account', 'viewer', async () => (await connect(), signIn())],
+                ['the person’s login', 'login', signIn],
+                ['no account', 'signed out', () => {}],
+            ])('takes the title in its new link for the answer, as %s, in one request', async (_, account, setUp) => {
+                await setUp()
+                const answer = await checked({ author: 'op', postTitle: MODERATORS }, 'removed_by_moderator')
+                expect(answer).toMatchObject({ ok: true, verdicts: { [POST]: 'removed' } })
+                expect(asked()).toEqual([[account, link('a_title')]])
+                expect(await kept()).toEqual([
+                    expect.objectContaining({ id: POST, title: 'A title', removedAt: expect.any(Number) }),
+                ])
+            })
+
+            // As it also says whether its author is gone
+            it.each([
+                ['removed by Reddit itself', { author: 'op', postTitle: '[ Removed by Reddit ]' }, 'removed_by_reddit', false, 'reddit'],
+                ['of a person watched', { author: 'op', postTitle: MODERATORS }, 'removed_by_moderator', true, 'removed'],
+                ['of a person watched, who deleted it', { author: '[deleted]', postTitle: MODERATORS }, 'removed_by_moderator', true, 'deleted'],
+            ])('reads the page of one %s too, as the same account', async (_, now, inLink, watched, verdict) => {
+                await connect()
+                expect(await checked(now, inLink, { watched })).toMatchObject({ ok: true, verdicts: { [POST]: verdict } })
+                expect(asked()).toEqual([
+                    ['viewer', link('a_title')],
+                    ['viewer', link(inLink)],
+                ])
+                // With its marker once, as on the first
+                expect(new URL(requests[1].url).search).toBe(new URL(requests[0].url).search)
+                expect(await kept()).toHaveLength(verdict === 'deleted' ? 0 : 1)
+            })
         })
 
         it('reads a private community’s own 403 to the second account as its gate: no retry, no rest, and the person’s login reads it, never more pages than comments', async () => {

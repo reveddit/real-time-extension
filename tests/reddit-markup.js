@@ -667,3 +667,13 @@ export const oldPageFor = (name, main = '') =>
         : `Want to join?&#32;<a href="https://www.reddit.com/login" class="login-required login-link">Log in</a>&#32;or&#32;` +
           `<a href="https://www.reddit.com/login" class="login-required">sign up</a>&#32;in seconds.`) +
     `</span></div></div><div class="content" role="main">${main}</div></body></html>`
+// The page for an address with a name in other letters than its own, a post's
+// without its title, or a removed post's with the title it had, which sends only a
+// browser on, by script (four pages of 2026-12-29, trimmed)
+export const sentOn = path =>
+    `<html><head><title>Reddit - The heart of the internet</title></head><body>` +
+    `<shreddit-app user-logged-in="true" logged-in-user-id="t2_abc123"><div><ac-dispatch detail="{&quot;value&quot;:` +
+    `&quot;https://www.reddit.com${path.split('?')[0]}&quot;}" event-name="canonical-url-updated" trigger="init">` +
+    `</ac-dispatch>     </div>   <div id="shreddit-redirect">     <ac-call nonce="N_0" delay="0" ` +
+    `method="location.replace(&quot;${path.replaceAll('&', '&amp;')}&quot;)" target="window" trigger="init"></ac-call>` +
+    `   </div></shreddit-app></body></html>`

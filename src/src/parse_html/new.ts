@@ -256,9 +256,11 @@ export const pageCursor = (html: string): string | null => {
 // public feed. The post's own logged-out page tells the truth via banner text
 // inside the <shreddit-post> element (reddit.md, Logged-out views and Item pages).
 //
-// Only the requested post's own element decides. Reddit has served its front
-// page in place of a permalink, and its feed items would read as 'live'. Thread
-// pages carry no canonical link to compare, so the element's id is the check.
+// Only the requested post's own element decides, or with none, the post's link
+// that the page sends a browser on to (isSentOnAsRemoved). Reddit has served its
+// front page in place of a permalink, and its feed items would read as 'live'.
+// Thread pages carry no canonical link to compare, so the element's id is the
+// check.
 // ---------------------------------------------------------------------------
 
 export type PostPageStatus = 'live' | 'held' | 'removed' | 'unknown'
@@ -287,7 +289,7 @@ export const classifyPostPage = (html: string, postId: string): PostPageResult =
     const { postIdAttributes } = getMarkupConfig()
     const postTag = [...html.matchAll(POST_TAG_REGEX)].find(m => hasId(parseAttrs(m[1]), postIdAttributes, postId))
     if (!postTag) {
-        return { status: 'unknown' }
+        return { status: isSentOnAsRemoved(html, postId) ? 'removed' : 'unknown' }
     }
     const attrs = parseAttrs(postTag[1])
     const createdMs = attrs['created-timestamp'] ? Date.parse(attrs['created-timestamp']) : NaN
@@ -813,13 +815,32 @@ export const isParentRemoved = (html: string, postId: string, parentId: string):
     isTreeOf(html, postId, parentId) &&
     (ownCommentVerdict(html, parentId) === 'removed' || isTakenDownPage(html, parentId))
 
+// The end of a post's link, which Reddit makes from the title it shows: the
+// letters and digits of any alphabet in it, an underscore for each space, and no
+// more than 50 characters, a word cut there left out. As for all 186 posts on the
+// pages and lists saved by 2026-12-29, one with a letter beyond a to z.
+const titleInLink = (title: string): string => {
+    const words = title
+        .replace(/\s+/g, '_')
+        .replace(/[^\p{L}\p{N}_]/gu, '')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '')
+        .toLowerCase()
+    const [start] = /^.{0,50}/u.exec(words)!
+    return (start === words ? words : start.replace(/(.)_[^_]*$/, '$1')) || '_'
+}
+
 // A post's own page, for the personal archive's check of a post a community's
 // new posts no longer list (Step 3 of SUBREDDIT-REMOVALS-PLAN-2026-12.md), in
-// the form the site links to: on a profile's post, the /user/ form
+// the form the site links to: on a profile's post, the /user/ form. With its
+// title, as a fetch of the address without it gets no post, only a script that
+// sends a browser on (reddit.md, Item pages, 2026-12-29).
 const COMMUNITY_NAME_REGEX = /^[\w-]{1,32}$/
-export const buildPostThreadUrl = (subreddit: string, postId: string): string | null =>
+export const buildPostThreadUrl = (subreddit: string, postId: string, title: string): string | null =>
     COMMUNITY_NAME_REGEX.test(subreddit) && POST_FULLNAME_REGEX.test(postId)
-        ? newReddit + sitePermalink(`/r/${subreddit}/comments/${postId.replace(/^t3_/, '')}/`)
+        ? newReddit +
+          sitePermalink(`/r/${subreddit}/comments/${postId.replace(/^t3_/, '')}/`) +
+          `${encodeURIComponent(titleInLink(title))}/`
         : null
 
 // What a post's own page says of it, by the thread page's rule
@@ -975,8 +996,11 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
     return undefined
 }
 const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
-// Whether a page was served for the post: its own element is on it
-export const postPageServed = (html: string, postId: string): boolean => !!ownPostOf(html, postId)
+// Whether a page was served for the post: its own element is on it, or, but for a
+// copy marked watched, whose author's deletion only the element shows, the link it
+// sends a browser on to says enough
+export const postPageServed = (html: string, postId: string, watched = false): boolean =>
+    !!ownPostOf(html, postId) || (!watched && isSentOnAsRemoved(html, postId))
 // Whether the post's page came in old reddit's markup, which www sends an
 // account set to old reddit and which shows an author their own removed post
 // as any other (own-pages.ts, review 2's M3)
@@ -993,7 +1017,7 @@ export interface OwnPostPage {
 // moderator's view says nothing of the post and the author's rule applies
 export const readOwnPostPage = (html: string, postId: string, watched = false, asAuthor = false): OwnPostPage => {
     const read = ownPostOf(html, postId)
-    if (!read) return { verdict: 'unknown' }
+    if (!read) return { verdict: !watched && isSentOnAsRemoved(html, postId) ? 'removed' : 'unknown' }
     if (watched && read.goneMark) return { verdict: 'deleted' }
     if (asAuthor || !isModeratorView(html)) {
         return read.verdict === 'reddit'
@@ -1066,6 +1090,59 @@ export const solveChallenge = (html: string, originalUrl: string): string | null
         solved += `&jsc_orig_r=${encodeURIComponent(origR)}`
     }
     return solved
+}
+
+// Where a page that only sends a browser on by script points it, which a fetch
+// doesn't follow, as it does a 301. Reddit answers so for an address with a name
+// in other letters than its own, a post's without its title, and a removed post's
+// with the title it had (reddit.md, Item pages, 2026-12-29).
+const SCRIPT_REDIRECT_REGEX = /\bid="shreddit-redirect"[\s\S]{0,500}?\blocation\.replace\((&quot;[^"]*?&quot;)\)/
+const scriptTarget = (html: string): URL | null => {
+    const [, quoted] = SCRIPT_REDIRECT_REGEX.exec(html) || []
+    try {
+        return quoted ? new URL(JSON.parse(decodeEntities(quoted)), newReddit) : null
+    } catch {
+        return null
+    }
+}
+// Only for the same thing: the address asked for, in any letters, with its
+// community before it, for a post asked for by its id, or its title after it, or
+// another title
+export const scriptRedirect = (html: string, url: string): string | null => {
+    const target = scriptTarget(html)
+    const asked = new URL(url)
+    const thing = asked.pathname.replace(/(\/comments\/\w+\/)[^/]+\/$/, '$1').toLowerCase()
+    const isSame =
+        target?.origin === asked.origin && target.pathname.toLowerCase().includes(thing) && target.href !== asked.href
+    return isSame ? target.href : null
+}
+// Whether it's the post's link with the moderators' title stand-in, which says of
+// the post what its own page would (readOwnPostPage), with no second request
+const isSentOnAsRemoved = (html: string, postId: string): boolean => {
+    const [, id, title = ''] = /\/comments\/(\w+)\/(\w+)\/$/.exec(scriptTarget(html)?.pathname || '') || []
+    return `t3_${id}` === postId && isModeratorTitleStandIn(`[ ${title.replace(/_/g, ' ')} ]`)
+}
+
+// An item's own page, past what Reddit may send a fetch in its place: a challenge,
+// solved once at an address, and a page that only sends a browser on, followed once
+// where mayFollow says so. served: whether a page is the item's. Gives the last page
+// that came, for its reader to judge.
+export const fetchItemPage = async (
+    fetchHtml: FetchHtml,
+    url: string,
+    served: (html: string) => boolean,
+    mayFollow = () => true,
+): Promise<string> => {
+    const readable = (html: string) => served(html) || scriptRedirect(html, url) !== null
+    const pageAt = async (address: string) => {
+        const html = await fetchHtml(address, readable)
+        const solved = readable(html) ? null : solveChallenge(html, address)
+        return solved ? fetchHtml(solved, readable) : html
+    }
+    const html = await pageAt(url)
+    const target = served(html) ? null : scriptRedirect(html, url)
+    // Without the solution its address may still carry, as a challenge there is a new one
+    return target && mayFollow() ? pageAt(target.replace(/\?.*$/, '')) : html
 }
 
 // Compact page-shape line for the diagnostic log: enough to tell a challenge
