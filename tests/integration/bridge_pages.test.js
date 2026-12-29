@@ -440,6 +440,31 @@ describe('a user’s list', () => {
         expect(marked).toMatchObject([{ name: pinned.id, stickied: true }])
     })
 
+    // Old reddit's page has them all above the rest, in the order they were pinned
+    it.each([[[9]], [[2, 9]], [[9, 2]], [[7, 11, 1, 10]], [[11, 9, 3, 8, 0, 5]]])(
+        'tells several of them by their place alone, those numbered %j',
+        async numbers => {
+            const pins = numbers.map(number => only('t3')[number])
+            reddit.isOld = true
+            reddit.items = [...pins, ...items]
+            const list = children(await ask(LIST))
+            const inOrder = reddit.items.slice(0, Math.max(20, list.length))
+            expect(list.map(({ name }) => name)).toEqual(inOrder.map(({ id }) => id))
+            expect(list.map(({ pinned }) => !!pinned)).toEqual(inOrder.map((_, i) => i < pins.length))
+        },
+    )
+
+    it('takes no post for pinned because one further down is out of its place', async () => {
+        const posts = only('t3')
+        const [late] = posts.splice(8, 1)
+        posts.splice(10, 0, late)
+        reddit.isOld = true
+        reddit.items = [...only('t1'), ...posts]
+        const list = children(await ask(LIST))
+        expect(list.filter(({ pinned, stickied }) => pinned || stickied)).toEqual([])
+        expect(list.slice(0, 20).map(({ name }) => name)).toEqual(items.slice(0, 20).map(({ id }) => id))
+    })
+
     // Reddit orders these lists by more than a card shows, so comments and posts
     // go in turn, and an ask can end with the comments' page
     it.each(['hot', 'controversial'])(

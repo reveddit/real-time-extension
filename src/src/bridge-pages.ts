@@ -380,9 +380,13 @@ const readMore = async (ask: ListAsk, state: TabState, { readPage, isOld, isName
 }
 
 // How many of the posts tab's first items are pinned to the profile: those lead
-// it whatever their age, and the rest go newest first
+// it whatever their age, and the rest go newest first. A profile has only a few,
+// and a post out of its place further down says nothing about those above it.
+const MAX_PINS = 6
 const countPins = (items: Thing[]) =>
-    items.reduce((pins, { data }, i) => (i && data.created_utc > items[i - 1].data.created_utc ? i : pins), 0)
+    items
+        .slice(0, MAX_PINS + 1)
+        .reduce((pins, { data }, i, all) => (i && data.created_utc > all[i - 1].data.created_utc ? i : pins), 0)
 
 const listFromPages = async (ask: ListAsk, source: PageSource): Promise<PagesAnswer> => {
     const states = statesOf(ask)
