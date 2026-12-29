@@ -305,9 +305,11 @@ describe('classifyPostPage', () => {
     // As the link in the JSON of a post removed since is answered (2026-12-29)
     it('reads a page that only sends a browser on to its link as a removed post as removed, and any other as unknown', () => {
         const link = '/r/CantSayAnything/comments/1ukv6vb/'
-        expect(classifyPostPage(sentOn(`${link}removed_by_moderator/`), POST)).toEqual({ status: 'removed' })
-        expect(classifyPostPage(sentOn(`${link}removed_by_moderator/`), 't3_other1').status).toBe('unknown')
-        for (const title of ['testtest', 'removed_by_reddit', 'not_removed_by_moderator', 'comment/removed_by_moderator']) {
+        for (const title of ['removed_by_moderator', 'removed_by_reddit']) {
+            expect(classifyPostPage(sentOn(`${link}${title}/`), POST)).toEqual({ status: 'removed' })
+            expect(classifyPostPage(sentOn(`${link}${title}/`), 't3_other1').status).toBe('unknown')
+        }
+        for (const title of ['testtest', 'removed_by_reddit_why', 'not_removed_by_moderator', 'comment/removed_by_moderator']) {
             expect(classifyPostPage(sentOn(`${link}${title}/`), POST).status, title).toBe('unknown')
         }
     })

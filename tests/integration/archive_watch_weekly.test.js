@@ -571,10 +571,10 @@ describe('a weekly read’s verdict', () => {
         const was = await stored('posts', 't3_p1')
         pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })
         await watchRound()
-        // From the moderators' link on to Reddit's
+        // The moderators' link leads to Reddit's, which says enough
         const asked = () => requests.map(url => new URL(url).pathname)
         const [theirs, reddits] = ['moderator', 'reddit'].map(by => `/r/pics/comments/p1/removed_by_${by}/`)
-        expect(asked()).toEqual([theirs, reddits])
+        expect(asked()).toEqual([theirs])
         expect(await stored('posts', 't3_p1')).toMatchObject({
             removedAt: found,
             how: 'thread',

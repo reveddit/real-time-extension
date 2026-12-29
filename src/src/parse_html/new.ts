@@ -260,7 +260,7 @@ export const pageCursor = (html: string): string | null => {
 // inside the <shreddit-post> element (reddit.md, Logged-out views and Item pages).
 //
 // Only the requested post's own element decides, or with none, the post's link
-// that the page sends a browser on to (isSentOnAsRemoved). Reddit has served its
+// that the page sends a browser on to (removalInLink). Reddit has served its
 // front page in place of a permalink, and its feed items would read as 'live'.
 // Thread pages carry no canonical link to compare, so the element's id is the
 // check.
@@ -292,7 +292,7 @@ export const classifyPostPage = (html: string, postId: string): PostPageResult =
     const { postIdAttributes } = getMarkupConfig()
     const postTag = [...html.matchAll(POST_TAG_REGEX)].find(m => hasId(parseAttrs(m[1]), postIdAttributes, postId))
     if (!postTag) {
-        return { status: isSentOnAsRemoved(html, postId) ? 'removed' : 'unknown' }
+        return { status: removalInLink(html, postId) ? 'removed' : 'unknown' }
     }
     const attrs = parseAttrs(postTag[1])
     const createdMs = attrs['created-timestamp'] ? Date.parse(attrs['created-timestamp']) : NaN
@@ -1007,11 +1007,10 @@ const oldRedditOwnPost = (html: string, postId: string): OwnPostRead | undefined
     return undefined
 }
 const ownPostOf = (html: string, postId: string) => newRedditOwnPost(html, postId) ?? oldRedditOwnPost(html, postId)
-// Whether a page was served for the post: its own element is on it, or, but for a
-// copy marked watched, whose author's deletion only the element shows, the link it
-// sends a browser on to says enough
-export const postPageServed = (html: string, postId: string, watched = false): boolean =>
-    !!ownPostOf(html, postId) || (!watched && isSentOnAsRemoved(html, postId))
+// Whether a page answers for the post: its own element is on it, or the post's link
+// that it sends a browser on to says the post was removed
+export const postPageServed = (html: string, postId: string): boolean =>
+    !!ownPostOf(html, postId) || !!removalInLink(html, postId)
 // Whether the post's page came in old reddit's markup, which www sends an
 // account set to old reddit and which shows an author their own removed post
 // as any other (own-pages.ts, review 2's M3)
@@ -1028,7 +1027,12 @@ export interface OwnPostPage {
 // moderator's view says nothing of the post and the author's rule applies
 export const readOwnPostPage = (html: string, postId: string, watched = false, asAuthor = false): OwnPostPage => {
     const read = ownPostOf(html, postId)
-    if (!read) return { verdict: !watched && isSentOnAsRemoved(html, postId) ? 'removed' : 'unknown' }
+    if (!read) {
+        const inLink = removalInLink(html, postId)
+        // As new reddit's page has it under Reddit's title, with no edit shown
+        if (inLink === 'reddit') return { verdict: inLink, edited: EDIT_UNSHOWN, titled: true }
+        return { verdict: inLink || 'unknown' }
+    }
     if (watched && read.goneMark) return { verdict: 'deleted' }
     if (asAuthor || !isModeratorView(html)) {
         return read.verdict === 'reddit'
@@ -1127,11 +1131,17 @@ export const scriptRedirect = (html: string, url: string): string | null => {
         target?.origin === asked.origin && target.pathname.toLowerCase().includes(thing) && target.href !== asked.href
     return isSame ? target.href : null
 }
-// Whether it's the post's link with the moderators' title stand-in, which says of
-// the post what its own page would (readOwnPostPage), with no second request
-const isSentOnAsRemoved = (html: string, postId: string): boolean => {
-    const [, id, title = ''] = /\/comments\/(\w+)\/(\w+)\/$/.exec(scriptTarget(html)?.pathname || '') || []
-    return `t3_${id}` === postId && isModeratorTitleStandIn(`[ ${title.replace(/_/g, ' ')} ]`)
+// Whose removal the post's link there tells of, by the title it ends with: the
+// moderators' stand-in or Reddit's, whole, as people's titles can begin so too.
+// It's the whole answer. Only the post's page would say whether its author deleted
+// it as well, and nothing is asked of Reddit to learn that (the owner, 12-29).
+const REMOVALS_IN_LINKS = new Map<string | undefined, 'removed' | 'reddit'>([
+    ['removed_by_moderator', 'removed'],
+    ['removed_by_reddit', 'reddit'],
+])
+const removalInLink = (html: string, postId: string): 'removed' | 'reddit' | undefined => {
+    const [, id, title] = /\/comments\/(\w+)\/(\w+)\/$/.exec(scriptTarget(html)?.pathname || '') || []
+    return `t3_${id}` === postId ? REMOVALS_IN_LINKS.get(title) : undefined
 }
 
 // An item's own page, past what Reddit may send a fetch in its place: a challenge,

@@ -134,7 +134,7 @@ const readOwnPage = async (
         : buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
     if (!url) return { verdict: 'unknown' }
     const servedFor = isPost
-        ? (html: string) => postPageServed(html, id, watched)
+        ? (html: string) => postPageServed(html, id)
         : (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
     const html = await fetchItemPage(fetchHtml, url, servedFor)
     return isPost ? readOwnPostPage(html, id, watched) : readOwnComment(html, id)

@@ -314,14 +314,14 @@ describe("a post's own page", () => {
         ['the same on a profile', '/user/Some-One/comments/abc123/removed_by_moderator/?x=1', 'removed'],
         ['another post’s', '/r/pics/comments/def456/removed_by_moderator/', 'unknown'],
         ['its link under a title of its own', '/r/pics/comments/abc123/why_was_it_removed_by_moderator/', 'unknown'],
-        ['its link under Reddit’s title, of which its page says more', '/r/pics/comments/abc123/removed_by_reddit/', 'unknown'],
+        ['its link under Reddit’s title', '/r/pics/comments/abc123/removed_by_reddit/', 'reddit'],
+        ['its link under a title that begins so', '/r/pics/comments/abc123/removed_by_reddit_admins_why/', 'unknown'],
+        ['its link under a word every object knows', '/r/pics/comments/abc123/constructor/', 'unknown'],
         ['a comment’s', '/r/pics/comments/abc123/comment/removed_by_moderator/', 'unknown'],
-    ])('reads a page that only sends a browser on to %s', (_, link, verdict) => {
+    ])('reads a page that only sends a browser on to %s, the same for a copy marked watched', (_, link, verdict) => {
         expect(readOwnPost(sentOn(link), POST)).toBe(verdict)
-        expect(postPageServed(sentOn(link), POST)).toBe(verdict === 'removed')
-        // For a copy marked watched its page says whether its author is gone
-        expect(readOwnPost(sentOn(link), POST, true)).toBe('unknown')
-        expect(postPageServed(sentOn(link), POST, true)).toBe(false)
+        expect(readOwnPost(sentOn(link), POST, true)).toBe(verdict)
+        expect(postPageServed(sentOn(link), POST)).toBe(verdict !== 'unknown')
     })
 
     it('reads the banner only as the post’s own child, never one a comment below it draws', () => {
@@ -1469,7 +1469,7 @@ describe('the background’s check', () => {
         // A post's link ends with the title Reddit shows, so its removal moves
         // it, and only a browser is sent on from the one it was kept with
         describe('of a post removed since, by the link it was kept with', () => {
-            const MODERATORS = '[ Removed by moderator ]'
+            const [MODERATORS, REDDITS] = ['[ Removed by moderator ]', '[ Removed by Reddit ]']
             const link = title => `/r/pics/comments/${POST.slice(3)}/${title}/`
             // now: the post's page, at the link its title gives it (inLink)
             const checked = async (now, inLink, { watched = false } = {}) => {
@@ -1504,21 +1504,35 @@ describe('the background’s check', () => {
                 ])
             })
 
-            // As it also says whether its author is gone
+            // Only its page would say that its author deleted it too, which
+            // is never asked for (the owner, 12-29)
             it.each([
-                ['removed by Reddit itself', { author: 'op', postTitle: '[ Removed by Reddit ]' }, 'removed_by_reddit', false, 'reddit'],
-                ['of a person watched', { author: 'op', postTitle: MODERATORS }, 'removed_by_moderator', true, 'removed'],
-                ['of a person watched, who deleted it', { author: '[deleted]', postTitle: MODERATORS }, 'removed_by_moderator', true, 'deleted'],
-            ])('reads the page of one %s too, as the same account', async (_, now, inLink, watched, verdict) => {
+                ['removed by Reddit itself', { author: 'op', postTitle: REDDITS }, false],
+                ['removed by Reddit itself, its author gone', { author: '[deleted]', postTitle: REDDITS }, false],
+                ['of a person watched', { author: 'op', postTitle: MODERATORS }, true],
+                ['of a person watched, who deleted it since', { author: '[deleted]', postTitle: MODERATORS }, true],
+                ['of a person watched, removed by Reddit itself', { author: 'op', postTitle: REDDITS }, true],
+            ])('takes it for one %s too, in one request, and keeps the copy', async (_, now, watched) => {
+                const [inLink, verdict] = now.postTitle === REDDITS ? ['removed_by_reddit', 'reddit'] : ['removed_by_moderator', 'removed']
                 await connect()
                 expect(await checked(now, inLink, { watched })).toMatchObject({ ok: true, verdicts: { [POST]: verdict } })
+                expect(asked()).toEqual([['viewer', link('a_title')]])
+                const [copy] = await kept()
+                expect(copy).toMatchObject({ id: POST, removedAt: expect.any(Number) })
+                expect(copy.byReddit).toBe(verdict === 'reddit' || undefined)
+            })
+
+            // As where Reddit makes a link of the title in a way titleInLink doesn't
+            it('goes on to a link that says nothing of a removal, as the same account', async () => {
+                await connect()
+                const answer = await checked({ author: 'op', postTitle: 'A title' }, 'a_title_of_its_own')
+                expect(answer).toMatchObject({ ok: true, verdicts: { [POST]: 'live' } })
                 expect(asked()).toEqual([
                     ['viewer', link('a_title')],
-                    ['viewer', link(inLink)],
+                    ['viewer', link('a_title_of_its_own')],
                 ])
                 // With its marker once, as on the first
                 expect(new URL(requests[1].url).search).toBe(new URL(requests[0].url).search)
-                expect(await kept()).toHaveLength(verdict === 'deleted' ? 0 : 1)
             })
         })
 
