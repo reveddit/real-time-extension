@@ -368,6 +368,33 @@ describe('while the screens are open', () => {
         expect(section()).not.toContain(THROUGH_IT)
     })
 
+    // Reddit calls the person's account suspended, as it also does of one it only
+    // asks to verify, and the second account gets no profile. The logged-out view
+    // checks in its place then, for as long as that lasts, and none of its lookups
+    // fails (viewer-lookup.ts viewerRest).
+    it("the second account's chip and section say no more than that it's connected while it's left out of the checks", async () => {
+        const left = { token: TOKEN, t: NOW - MINUTE, left: 'someone' }
+        const { chips, section, storageChanged } = await openOptions({ ...stored('', READ_THEM), viewer_rest: left })
+        expect(chips()).toEqual([expect.stringMatching(ON_PAGES[0]), 'Connected'])
+        expect(section()).not.toContain(THROUGH_IT)
+        for (const rest of [
+            // It has read the profile since
+            { ...left, over: true },
+            // Left out of another person's checks, or by the account connected before it
+            { ...left, left: 'another' },
+            { ...left, token: 'old' },
+            // One that's no more than half an hour's pause
+            { token: TOKEN, t: NOW - MINUTE },
+            undefined,
+        ]) {
+            storageChanged({ viewer_rest: { newValue: rest } }, 'local')
+            await vi.waitFor(() => expect(chips()).toEqual(expectedChips('', false)))
+            expect(section()).toContain(THROUGH_IT)
+            storageChanged({ viewer_rest: { newValue: left } }, 'local')
+            await vi.waitFor(() => expect(chips()[1]).toBe('Connected'))
+        }
+    })
+
     it("the second account's chip says it's signed out as its section does, whatever warning is up", async () => {
         const signedOut = { token: TOKEN, result: 'signed_out', t: NOW }
         for (const status of ['', 'needs_user', 'viewer_signed_out']) {

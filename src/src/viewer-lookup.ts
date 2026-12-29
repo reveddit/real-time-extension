@@ -7,6 +7,7 @@ import {
     hasViewerLoginCookie,
     isViewerRequestUrl,
     viewerAccountId,
+    VIEWER_REST_KEY,
 } from './viewer'
 import { dlog, dlogSummary } from './diaglog'
 import { fullnameValue } from './parse_html/new'
@@ -275,8 +276,6 @@ interface ViewerEntry extends GateEnd, Silence {
 // in its place (requests.ts lookupItemsByID), and those checks count as failed
 // lookups of the second account, so its warning comes up as before. Kept per
 // connected account (its token).
-const VIEWER_REST_KEY = 'viewer_rest'
-
 export const VIEWER_BLOCK_REST_MS = 30 * 60 * 1000
 
 interface StoredRest {

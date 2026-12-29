@@ -31,6 +31,7 @@ import { DEV_OWN_LIST_PAGES_KEY, DEV_VIEWER_PAGES_KEY, OWN_PAGES_ON_KEY, pagesMo
 import { MECHANISM_OWN_LIST_PAGES, MECHANISM_VIEWER_PAGES } from './news'
 import { haveChecksStopped, OWN_TAB_WARNINGS, VIEWER_SIGNED_OUT, VIEWER_UNAVAILABLE } from './lookup-status'
 import {
+  isLeftOutFor,
   isViewerSignedOut,
   isViewerWarning,
   SECOND_ACCOUNT_NEW,
@@ -38,6 +39,7 @@ import {
   VIEWER_FAILURES_KEY,
   VIEWER_IDENTITY_KEY,
   VIEWER_KEY,
+  VIEWER_REST_KEY,
 } from './viewer'
 import { setAlarm } from './common'
 import { mountPage, setThemeMode, THEME_STORAGE_KEY, ThemeMode } from './ui/global'
@@ -293,12 +295,13 @@ function OptionsPage() {
   const [viewerPages, setViewerPages] = useState<ViewerPagesState>(null)
   // What says whether the checks go on at all: the warning that's up, the last
   // check of the person's items, who the second account last was, whether its
-  // last lookup failed, as each does while it rests, and whether one is signing
-  // in, which stops them with no warning up
+  // last lookup failed, as each does while it rests, that rest, and whether one is
+  // signing in, which stops them with no warning up
   const [warning, setWarning] = useState('')
   const [itemsCheck, setItemsCheck] = useState<unknown>(null)
   const [viewerIdentity, setViewerIdentity] = useState<unknown>(null)
   const [viewerFailing, setViewerFailing] = useState(false)
+  const [viewerRest, setViewerRest] = useState<unknown>(null)
   const [signingIn, setSigningIn] = useState(false)
   const [intervalText, setIntervalText] = useState('')
   const [intervalError, setIntervalError] = useState('')
@@ -342,6 +345,7 @@ function OptionsPage() {
           OWN_ITEMS_CHECK_KEY,
           VIEWER_IDENTITY_KEY,
           VIEWER_FAILURES_KEY,
+          VIEWER_REST_KEY,
           VIEWER_CONNECT_KEY,
         ],
         res => {
@@ -354,6 +358,7 @@ function OptionsPage() {
           setItemsCheck(res?.[OWN_ITEMS_CHECK_KEY])
           setViewerIdentity(res?.[VIEWER_IDENTITY_KEY])
           setViewerFailing(!!res?.[VIEWER_FAILURES_KEY])
+          setViewerRest(res?.[VIEWER_REST_KEY])
           setSigningIn(!!res?.[VIEWER_CONNECT_KEY])
         },
       )
@@ -386,6 +391,7 @@ function OptionsPage() {
       if (changes[OWN_ITEMS_CHECK_KEY]) setItemsCheck(changes[OWN_ITEMS_CHECK_KEY].newValue)
       if (changes[VIEWER_IDENTITY_KEY]) setViewerIdentity(changes[VIEWER_IDENTITY_KEY].newValue)
       if (changes[VIEWER_FAILURES_KEY]) setViewerFailing(!!changes[VIEWER_FAILURES_KEY].newValue)
+      if (changes[VIEWER_REST_KEY]) setViewerRest(changes[VIEWER_REST_KEY].newValue)
       if (changes[VIEWER_CONNECT_KEY]) setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
     }
     chrome.storage.onChanged.addListener(onStorageChanged)
@@ -507,13 +513,14 @@ function OptionsPage() {
   // failing, or while reading the person's own pages is paused
   const noPace = stopped || pauses.ownPages || OWN_TAB_WARNINGS.has(warning)
   const viewerSignedOut = warning === VIEWER_SIGNED_OUT || isViewerSignedOut({ token: viewerToken }, viewerIdentity)
+  const viewerLeftOut = isLeftOutFor(viewerRest, viewerToken, account)
   const viewerNotRead = !viewerToken
     ? 'Not connected'
     : viewerSignedOut
       ? 'Signed out of Reddit'
       : warning === VIEWER_UNAVAILABLE || (viewerFailing && !stopped)
         ? 'Not answered right now'
-        : (stopped || warning === SECOND_ACCOUNT_NEW) && 'Connected'
+        : (stopped || viewerLeftOut || warning === SECOND_ACCOUNT_NEW) && 'Connected'
 
   const changeTheme = (mode: ThemeMode) => {
     setTheme(mode)

@@ -573,6 +573,14 @@ export const disconnectViewer = async () => {
 // connecting it again (popup-notices.tsx), which Options offers then.
 export const VIEWER_FAILURES_KEY = 'viewer_lookup_consecutive_failures'
 export const isViewerWarning = (status: unknown): boolean => String(status).startsWith('viewer_')
+
+// Its latest rest (viewer-lookup.ts viewerRest). Where that names whose checks
+// it's left out of, it checks nothing of theirs until it's over, though none of
+// its lookups fails, so Options says no more than that it's connected.
+export const VIEWER_REST_KEY = 'viewer_rest'
+export const isLeftOutFor = (rest: any, token: string, username: string): boolean =>
+    !!rest?.left && !rest.over && rest.token === token && rest.left === username.toLowerCase()
+
 // The logged-out view's warnings that advise connecting one (popup-notices.tsx
 // CONNECT_SECOND). Once one connects that's done, so they go too.
 const ADVISE_CONNECTING = [
