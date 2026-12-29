@@ -44,7 +44,7 @@ import {
   NewsMessage,
   PendingUpdate,
 } from './news'
-import { isBesideNormalWindows, LOG_IN_ELSEWHERE, VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
+import { inIncognitoCopy, isBesideNormalWindows, LOG_IN_ELSEWHERE, VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
 import {
   haveChecksStopped,
   hiddenAccountOf,
@@ -436,8 +436,12 @@ function Popup() {
       // undefined when the query fails, which must still answer the notices
       const tabs = found || []
       const supported = tabs.filter(isSupportedRedditTab)
-      // Only a tab www-fetcher.ts can read through counts. A supported tab's address parses.
-      setWwwTabOpen(supported.some(tab => new URL(tab.url!).hostname === 'www.reddit.com' && canTabAnswer(tab)))
+      // Only a tab www-fetcher.ts can read through counts, so none in Chrome's and Edge's
+      // second copy, which sees private tabs only. A supported tab's address parses.
+      setWwwTabOpen(
+        !inIncognitoCopy() &&
+          supported.some(tab => new URL(tab.url!).hostname === 'www.reddit.com' && canTabAnswer(tab)),
+      )
     })
 
     loadAccounts()

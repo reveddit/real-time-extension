@@ -410,6 +410,11 @@ type Warning = {
   lasting?: Warning
 }
 const OPEN_WWW: Action = ['Open www.reddit.com', openWww]
+// The tab a warning asks for. In a private window, Chrome's and Edge's second copy
+// would open it there, where no check can read through it, so it names a normal window
+// and has no button (the user, 12-29). Firefox's one background finds a private tab too.
+const aTab = (open = '') =>
+  inIncognitoCopy() ? `www.reddit.com${open} in a normal window` : `a www.reddit.com tab${open}`
 const CONNECT_SECOND: Action = ['Connect a second account', openSecondAccount]
 
 // The failed checks in a row a www.reddit.com tab gets to clear the public
@@ -437,7 +442,7 @@ const tabUnreadable = (what: string, other: string): Warning => ({
     `can't be checked right now. Your ${other} are still checked. ` +
     (tabOpen
       ? 'If it keeps up with your www.reddit.com tab open, connect a second Reddit account.'
-      : 'Opening a www.reddit.com tab sometimes gets past this. If it keeps up, connect a second Reddit account.'),
+      : `Opening ${aTab()} sometimes gets past this. If it keeps up, connect a second Reddit account.`),
   button: OPEN_WWW,
   fallback: CONNECT_SECOND,
   restChecked: true,
@@ -460,7 +465,7 @@ const WARNINGS: Record<string, Warning> = {
   reddit_blocked: {
     text: tabOpen =>
       "⚠ Reddit blocked the extension's last request. The extension keeps retrying" +
-      (tabOpen ? '.' : ', and opening a www.reddit.com tab usually clears this.'),
+      (tabOpen ? '.' : `, and opening ${aTab()} usually clears this.`),
   },
   checks_failing: {
     text: "⚠ Your posts and comments aren't being checked right now. Reddit or your connection may be down. The extension keeps trying.",
@@ -517,7 +522,7 @@ const WARNINGS: Record<string, Warning> = {
       "⚠ Removal monitoring is paused because Reddit's public view isn't loading. " +
       (tabOpen
         ? 'Keeping your www.reddit.com tab open usually restores it within a few checks.'
-        : 'Opening a www.reddit.com tab usually restores it. If it keeps up, connect a second Reddit account.'),
+        : `Opening ${aTab()} usually restores it. If it keeps up, connect a second Reddit account.`),
     button: OPEN_WWW,
     fallback: CONNECT_SECOND,
     lasting: {
@@ -538,7 +543,7 @@ const WARNINGS: Record<string, Warning> = {
       "⚠ Removal monitoring is paused: Reddit is sending pages this version can't read in place of your profile. " +
       (tabOpen
         ? 'Keeping your www.reddit.com tab open sometimes gets past this within a few checks.'
-        : 'Opening a www.reddit.com tab sometimes gets past this. If it keeps up, connect a second Reddit account.'),
+        : `Opening ${aTab()} sometimes gets past this. If it keeps up, connect a second Reddit account.`),
     button: OPEN_WWW,
     fallback: CONNECT_SECOND,
     lasting: {
@@ -564,7 +569,7 @@ const WARNINGS: Record<string, Warning> = {
   absent_verify_unavailable: {
     text: tabOpen =>
       "⚠ Reddit isn't letting the extension confirm whether missing content was removed, so some removals can't be detected. " +
-      (tabOpen ? '' : 'Keeping a www.reddit.com tab open usually restores this. ') +
+      (tabOpen ? '' : `Keeping ${aTab(' open')} usually restores this. `) +
       'If it keeps up, use “report a problem” below.',
     button: OPEN_WWW,
   },
@@ -575,7 +580,7 @@ const WARNINGS: Record<string, Warning> = {
       "⚠ Reddit isn't letting the extension read the older pages of your public profile, so removals of your older posts and comments can't be checked right now. " +
       (tabOpen
         ? 'If it keeps up with your www.reddit.com tab open, connect a second Reddit account.'
-        : 'Opening a www.reddit.com tab sometimes restores this. If it keeps up, connect a second Reddit account.'),
+        : `Opening ${aTab()} sometimes restores this. If it keeps up, connect a second Reddit account.`),
     button: OPEN_WWW,
     fallback: CONNECT_SECOND,
   },
@@ -711,7 +716,7 @@ export function ErrorNotice({
   const lasting = wwwTabOpen && wwwTabFailures >= CHECKS_FOR_A_TAB
   const chosen = (lasting && warning.lasting) || warning
   // With a tab open, there's none to open
-  const offered = (action?: Action) => (wwwTabOpen && action === OPEN_WWW ? undefined : action)
+  const offered = (action?: Action) => ((wwwTabOpen || inIncognitoCopy()) && action === OPEN_WWW ? undefined : action)
   const button = offered(chosen.button)
   const fallback = offered(chosen.fallback)
   return (
