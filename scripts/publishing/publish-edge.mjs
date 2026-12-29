@@ -6,7 +6,7 @@
 // version's review first (reviews.mjs), and `--dry-run` stops before the upload.
 import fs from 'fs'
 import {
-    ARTIFACTS, DRY_RUN, RENEW_EDGE_KEY, SETTINGS, c, getManifest, assertArgs, assertPublishable, assertSettings, assertStore,
+    ARTIFACTS, DRY_RUN, RENEW_EDGE_KEY, SETTINGS, STUCK, c, getManifest, assertArgs, assertPublishable, assertSettings, assertStore,
     assertVersionInDescription, startRun, stop, buildFresh, markPublished,
 } from './common.mjs'
 import { assertAnswers, compareListing, setListing } from './listing.mjs'
@@ -109,6 +109,7 @@ async function main() {
             `Edge ${op.timedOut ? 'is still processing the package' : 'refused the package'} (operation ${operationId}):\n  ${describeOperation(op)}`,
             '',
             op.timedOut ? 'package still processing' : 'package refused',
+            op.timedOut ? STUCK : 1,
         )
     }
     console.log(c.green('✔ Package uploaded and processed'))
@@ -153,8 +154,9 @@ async function main() {
         return
     }
     if (op.status !== 'Succeeded') {
-        const hint = op.errorCode === 'InProgressSubmission' ? `Another version is in review there. Run this again once that's over, or with ${c.bold('--cancel-review')} to cancel it.` : ''
-        stop(`Edge didn't accept the submission (operation ${operationId}):\n  ${describeOperation(op)}`, hint, 'submission refused')
+        const isWaiting = op.errorCode === 'InProgressSubmission'
+        const hint = isWaiting ? `Another version is in review there. Run this again once that's over, or with ${c.bold('--cancel-review')} to cancel it.` : ''
+        stop(`Edge didn't accept the submission (operation ${operationId}):\n  ${describeOperation(op)}`, hint, 'submission refused', isWaiting ? STUCK : 1)
     }
     console.log(c.green('✔ Submitted for certification. It goes live once Microsoft certifies it, which can take days.'))
     markPublished('edge', commit, zip)

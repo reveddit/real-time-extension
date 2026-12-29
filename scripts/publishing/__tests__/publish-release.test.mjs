@@ -50,8 +50,9 @@ describe.each(CASES)('publishing with $name', kase => {
             // Only the store that was missing built: the release rebuilt nothing
             expect(built(r.calls)).toEqual([stores[0]])
             expect(release.notes).toContain(`A note for ${VERSION}.`)
-            expect(release.notes).toContain(builtFrom)
+            expect(release.notes).toContain(`The files the stores got, built from ${builtFrom}.`)
             expect(status().release).toMatchObject({ tag: TAG, commit: builtFrom })
+            expect(status().release).not.toHaveProperty('without')
 
             const again = run('publish-release.mjs')
             expect(again.code).toBe(0)
@@ -168,6 +169,121 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(r.code).toBe(1)
             expect(r.out).toContain(`got ${VERSION} yet`)
             expect(r.calls).toEqual([])
+        })
+
+        // Chrome or Edge, with nothing against the package
+        describe.runIf(stores.includes('firefox') && zipStores.length)('with a store stuck', () => {
+            const inReview = { FAKE_IN_REVIEW: JSON.stringify(Object.fromEntries(zipStores.map(store => [store, '1.2.2']))) }
+            const named = (at, word) => at.map(store => NAMES[store]).join(` ${word} `)
+            const command = at => ['yarn publish:release', ...at.map(store => `--without-${store}`)].join(' ')
+            // The release has every file, the ones for these stores built from the same code
+            const releasedWithout = (at, builtFrom = git('rev-parse', 'HEAD')) => {
+                const [release] = gh().releases
+                expect(release).toMatchObject({ tag: TAG, draft: false, latest: true, target: builtFrom })
+                expect(release.assets.map(a => a.name).sort()).toEqual(stores.map(s => RELEASE_FILES[s]).sort())
+                expect(release.notes).toContain(`The files for each browser, built from ${builtFrom}.`)
+                expect(status().release).toMatchObject({ tag: TAG, commit: builtFrom, without: at })
+                expect(events().at(-1)).toMatchObject({ store: 'github', event: 'released', without: at })
+            }
+
+            it('is made without it, and stays as it is once that store has the version', SLOW, () => {
+                const r = run('publish-all.mjs', inReview)
+                expect(r.code).toBe(1)
+                expect(published()).toEqual(['firefox'])
+                expect(built(r.calls)).toEqual(['firefox', ...zipStores])
+                for (const store of zipStores) expect(r.out).toContain(`${NAMES[store]} hasn't got ${VERSION}, so its package is built from the same code`)
+                expect(r.out).toContain(`✔ Released ${TAG} without ${named(zipStores, 'and')}`)
+                expect(r.out).not.toContain('The GitHub release waits')
+                releasedWithout(zipStores)
+                expect(run('publish-log.mjs').out).toContain(`without ${zipStores.join(', ')}`)
+
+                const before = gh()
+                const over = run('publish-all.mjs')
+                expect(over.code).toBe(0)
+                expect(published()).toEqual(sorted(stores))
+                expect(over.calls.filter(line => line.startsWith('gh '))).toEqual([])
+                expect(gh()).toEqual(before)
+            })
+
+            const WAYS = [
+                ['whose review of an older version stays, though canceled', zipStores, { ...inReview, FAKE_CANCEL: 'refused' }, ['--cancel-review']],
+                ["that doesn't get done with the package", ['chrome'], { FAKE_CHROME: 'stuck', CHROME_POLL_TIMEOUT_MS: '60' }],
+                ["that doesn't get done with the package", ['edge'], { FAKE_EDGE: 'slow-package' }],
+                ["that doesn't get done with the submission", ['edge'], { FAKE_EDGE: 'slow' }],
+                ['that has another submission in review', ['edge'], { FAKE_EDGE: 'refuse-submit' }],
+            ]
+            const ways = WAYS.filter(([, at]) => at.every(store => stores.includes(store))).map(([way, at, ...rest]) => [`${named(at, 'and')}, ${way}`, at, ...rest])
+            it.each(ways)('is made without %s', SLOW, (_, at, extra, args = []) => {
+                expect(run('publish-all.mjs', extra, args).code).toBe(1)
+                expect(published()).toEqual(sorted(stores.filter(store => !at.includes(store))))
+                releasedWithout(at)
+            })
+
+            const HOLDS = [
+                ['chrome', 'refuses the package', { FAKE_CHROME_UPLOAD: '400' }],
+                ['chrome', "doesn't take the submission", { FAKE_CHROME: 'fail' }],
+                ['edge', 'refuses the package', { FAKE_EDGE: 'refuse-package' }],
+                ['edge', 'no longer takes the key', { FAKE_EDGE: 'unauthorized' }],
+                ['firefox', "doesn't answer", { FAKE_AMO: 'fail' }],
+            ]
+            const holds = HOLDS.filter(([store]) => stores.includes(store)).map(([store, how, extra]) => [NAMES[store], how, store, extra])
+            it.each(holds)('waits for %s when it %s, whichever store is stuck', SLOW, (name, _, store, extra) => {
+                const stuck = zipStores.filter(other => other !== store).map(other => [other, '1.2.2'])
+                const r = run('publish-all.mjs', { ...extra, FAKE_IN_REVIEW: JSON.stringify(Object.fromEntries(stuck)) })
+                expect(r.code).toBe(1)
+                expect(r.out).toContain(`The GitHub release waits for ${name}.`)
+                expect(r.calls.filter(line => line.startsWith('gh '))).toEqual([])
+                expect(status().release).toBeUndefined()
+            })
+
+            it('is finished on a rerun, though every store left is stuck', SLOW, () => {
+                const first = run('publish-all.mjs', { ...inReview, FAKE_GH_FAIL: 'upload' })
+                // Both what the release says and what publish:all says of it name the command
+                expect(first.out.split(command(zipStores))).toHaveLength(3)
+                expect(gh().releases[0]).toMatchObject({ draft: true, assets: [] })
+                expect(status().release).toBeUndefined()
+
+                const again = run('publish-all.mjs', inReview)
+                expect(again.code).toBe(1)
+                expect(again.out).toContain(`Nothing was published to ${named(zipStores, 'or')}.`)
+                // With the packages the first run built
+                expect(built(again.calls)).toEqual([])
+                expect(gh().releases).toHaveLength(1)
+                expect(gh().releases[0]).toMatchObject({ draft: false, latest: true })
+                expect(status().release.without).toEqual(zipStores)
+            })
+
+            it('is made by hand without a store you name, but never without Firefox or before any store has the version', SLOW, () => {
+                const flags = command(zipStores).split(' ').slice(2)
+                const none = run('publish-release.mjs', {}, flags)
+                expect(none.code).toBe(1)
+                const others = stores.slice(0, -1).map(store => NAMES[store]).join(', ')
+                expect(none.out).toContain(`${others} and ${NAMES[stores.at(-1)]} haven't got ${VERSION} yet`)
+                expect(none.out).not.toContain('--without-')
+                expect(none.calls).toEqual([])
+
+                const [store] = zipStores
+                expect(run(`publish-${store}.mjs`).code).toBe(0)
+                const noFirefox = run('publish-release.mjs', {}, ['--without-firefox'])
+                expect(noFirefox.code).toBe(1)
+                expect(noFirefox.out).toContain('--without-firefox')
+                expect(run('publish-release.mjs').out).not.toContain('--without-')
+
+                expect(run('publish-firefox.mjs').code).toBe(0)
+                const rest = zipStores.slice(1)
+                if (rest.length) {
+                    const refused = run('publish-release.mjs')
+                    expect(refused.code).toBe(1)
+                    expect(refused.out).toContain(command(rest))
+                    expect(refused.calls).toEqual([])
+                }
+                // One that has the version isn't left out, though you name it
+                const r = run('publish-release.mjs', {}, flags)
+                expect(r.code).toBe(0)
+                expect(built(r.calls)).toEqual(rest)
+                if (rest.length) releasedWithout(rest)
+                else expect(status().release).not.toHaveProperty('without')
+            })
         })
 
         it.runIf(stores.includes('firefox'))("waits for Mozilla's signature, and leaves the release to a rerun when it doesn't come", SLOW, () => {

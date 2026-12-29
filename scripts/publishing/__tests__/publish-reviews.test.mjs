@@ -30,20 +30,20 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
                 expect(r.out).toContain(`${NAMES[store]} is left out`)
             }
             expect(canceled(r)).toEqual([])
-            expect(built(r.calls)).toEqual(others)
+            expect(uploaded(r)).toEqual([])
             expect(published()).toEqual(others)
             expect(r.out).toContain(`Not published, with another version in review: ${names(listing)}`)
             expect(r.out).toMatch(/To finish, run .*yarn publish:all.* again once that's over, or with .*--cancel-review/)
             expect(r.out).not.toContain('✖')
-            const finished = events().at(-1)
-            expect(finished).toMatchObject({ event: 'publish:all finished', published: others, waiting: listing })
+            const finished = events().find(e => e.event === 'publish:all finished')
+            expect(finished).toMatchObject({ published: others, waiting: listing })
             expect(finished).not.toHaveProperty('failed')
             expect(run('publish-log.mjs').out).toContain(`another version in review: ${listing.join(', ')}`)
 
             // With no store left to publish to, it stops before the checks
             const only = run('publish-all.mjs', inReview(listing))
             expect(only.code).toBe(1)
-            expect(only.out).toContain('Nothing was published.')
+            expect(only.out).toContain(`Nothing was published to ${names(listing).replace(', ', ' or ')}.`)
             expect(only.calls.some(line => line.startsWith('yarn'))).toBe(false)
             expect(events().at(-1)).toMatchObject({ event: 'publish:all stopped', reason: 'another version is in review' })
 
@@ -176,7 +176,8 @@ describe.each(CASES.filter(kase => kase.settings.stores.some(store => store !== 
             for (const extra of blind[store]) {
                 for (const args of [[], [FLAG]]) {
                     const r = run(script, { ...inReview([store]), ...extra }, args)
-                    expect(r.code).toBe(1)
+                    // Edge names what's in the way at the submit, and Google doesn't
+                    expect(r.code).toBe(store === 'edge' ? 2 : 1)
                     expect(r.out).toContain(`Can't tell whether ${NAMES[store]} has a version in review`)
                     expect(uploaded(r)).toEqual([store])
                     expect(canceled(r)).toEqual([])

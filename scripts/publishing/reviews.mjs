@@ -5,7 +5,7 @@
 // it's built and right before its upload: with --cancel-review, or your yes at the
 // terminal. Google does it at once, and Microsoft in 5 to 10 minutes. Firefox takes a
 // version while another waits, so there's nothing to cancel there.
-import { CANCEL_REVIEW, DRY_RUN, c, getManifest, isInteractive, isOlder, logPublishEvent, prompt, stop } from './common.mjs'
+import { CANCEL_REVIEW, DRY_RUN, STUCK, c, getManifest, isInteractive, isOlder, logPublishEvent, prompt, stop } from './common.mjs'
 import { STORE_NAMES } from './settings.mjs'
 import * as chromeApi from './chrome-api.mjs'
 import { atDashboard } from './listing.mjs'
@@ -69,7 +69,7 @@ export async function endReview(store) {
         })
     } catch (error) {
         if (!canceling) return cantTell(store, error) // the upload or the submit will
-        stop(`${name}'s review of ${canceling} wasn't canceled: ${error.message}\nNothing was uploaded.`, 'Cancel it in the dashboard, then run this again.', 'review not canceled')
+        stop(`${name}'s review of ${canceling} wasn't canceled: ${error.message}\nNothing was uploaded.`, 'Cancel it in the dashboard, then run this again.', 'review not canceled', STUCK)
     }
     if (!canceling) return
     logPublishEvent({ store, event: 'review canceled', note: `of ${canceling}` })

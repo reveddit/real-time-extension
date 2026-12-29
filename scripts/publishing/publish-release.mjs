@@ -4,18 +4,20 @@
 // install it from outside the stores: the packages Chrome and Edge took, kept in
 // release-files/ when each store took them, and the Firefox package Mozilla
 // signed, downloaded from AMO once it's signed and checked against AMO's hash. It
-// waits until every store has the version, and tags the commit they got on
-// GitHub's default branch. When that commit isn't there yet, it pushes it there
-// first (pushCommit): that commit alone, only as a fast-forward of GitHub's
-// branch, and only when your own branch of that name has it. Otherwise it stops,
-// and the push is yours. The release is made as a draft, its files checked on
-// GitHub, then published, so the latest release always has every file. It's the
-// latest at once, while a store may still be reviewing the version: one a store
-// refuses is pulled back by hand, by making its release a pre-release, which
-// GitHub never makes the latest, or deleting it. publish:all runs it last.
-// `--dry-run` makes every check and prints the release and the push, but changes
-// nothing on GitHub. Through the gh CLI, signed in to an account that can write
-// to the repo, and git, which pushes to origin.
+// waits until every store has the version. `--without-edge` goes ahead without Edge,
+// with a package built from the same code: publish:all does that by itself when Edge
+// is stuck, and the same for Chrome. It tags the commit the stores got on GitHub's
+// default branch. When that commit isn't there yet, it pushes it there first
+// (pushCommit): that commit alone, only as a fast-forward of GitHub's branch, and
+// only when your own branch of that name has it. Otherwise it stops, and the push is
+// yours. The release is made as a draft, its files checked on GitHub, then
+// published, so the latest release always has every file. It's the latest at once,
+// while a store may still be reviewing the version: one a store refuses is pulled
+// back by hand, by making its release a pre-release, which GitHub never makes the
+// latest, or deleting it. publish:all runs it last. `--dry-run` makes every check
+// and prints the release and the push, but changes nothing on GitHub. Through the gh
+// CLI, signed in to an account that can write to the repo, and git, which pushes to
+// origin.
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -25,7 +27,7 @@ import {
     writePublishStatus, extensionChangedSince, buildFresh, releaseFile, sha256, amoAddonId, amoJwt, setupAbortHandler, startRun,
     finishRun, logPublishEvent, stop, DRY_RUN,
 } from './common.mjs'
-import { STORE_NAMES, RELEASE_FILES, releaseNote, compareVersions } from './settings.mjs'
+import { STORE_NAMES, RELEASE_FILES, listStores, releaseNote, compareVersions } from './settings.mjs'
 
 // How long to wait for Mozilla to sign the version, asking AMO this often. The
 // tests shorten both.
@@ -34,6 +36,11 @@ const AMO_POLL_MS = Number(process.env.RELEASE_AMO_POLL_MS ?? 30 * 1000)
 const REPO = SETTINGS.githubRelease
 const short = commit => String(commit).slice(0, 7)
 const name = store => STORE_NAMES[store]
+// The stores it can go ahead without. Not Firefox: its file is the one Mozilla signed.
+const flagFor = store => `--without-${store}`
+const OPTIONAL = SETTINGS.stores.filter(store => store !== 'firefox')
+// This command, as it was run
+const COMMAND = c.bold(['yarn publish:release', ...process.argv.slice(2).filter(arg => arg.startsWith('--without-'))].join(' '))
 const commits = n => `${n} commit${n === 1 ? '' : 's'}`
 
 // gh's answer. Without gh there's no release, so the run stops.
@@ -62,8 +69,8 @@ function ghWrite(args, what, pushTag) {
     if (r.ok) return
     const hint = /workflow/i.test(r.err)
         ? `GitHub wants gh's workflow permission to tag a commit whose workflow files differ from the default branch's. ` +
-          `Push the tag with ${c.bold(pushTag)}, then run ${c.bold('yarn publish:release')} again.`
-        : `Run ${c.bold('yarn publish:release')} again: it finishes the draft.`
+          `Push the tag with ${c.bold(pushTag)}, then run ${COMMAND} again.`
+        : `Run ${COMMAND} again: it finishes the draft.`
     stop(`${what}: ${r.err || r.out}`, hint, what)
 }
 
@@ -91,7 +98,7 @@ function pushCommit(commit, branch) {
     const leave = (why, reason = `commit not on GitHub: ${why}`) =>
         stop(
             `${short(commit)}, the commit the stores got, isn't on GitHub's ${branch} yet. It wasn't pushed: ${why}.`,
-            `Push it, then run ${c.bold('yarn publish:release')}.`,
+            `Push it, then run ${COMMAND}.`,
             reason,
         )
     const sha = git('rev-parse', '--verify', '--quiet', `${commit}^{commit}`).out
@@ -123,16 +130,16 @@ function pushCommit(commit, branch) {
     if (!onGitHub(sha, branch)) {
         stop(
             `${short(sha)} was pushed, but GitHub doesn't show it on ${branch} yet.`,
-            `Run ${c.bold('yarn publish:release')} again in a minute.`,
+            `Run ${COMMAND} again in a minute.`,
             'pushed commit not on GitHub yet',
         )
     }
     console.log(c.green(`✔ GitHub's ${branch} is at ${short(sha)} now.`))
 }
 
-// The package `store` took, as kept when it took it. When no copy is kept (a
-// version published before copies were kept, say) and the extension's code is
-// still what the stores got, a fresh build of it.
+// The package `store` took, as kept when it took it. When no copy is kept (the store
+// hasn't taken it, say) and the extension's code is still what the stores got, a fresh
+// build of it.
 async function storePackage(store, status, commit) {
     const file = releaseFile(status.version, store)
     const kept = status.uploads?.[store]
@@ -149,13 +156,14 @@ async function storePackage(store, status, commit) {
     }
     if (extensionChangedSince(commit)) {
         stop(
-            `No copy of the package ${name(store)} got is kept in ${RELEASE_DIR}/${status.version}/, ` +
+            `No copy of ${name(store)}'s package is kept in ${RELEASE_DIR}/${status.version}/, ` +
                 `and the extension's files have changed since ${short(commit)}, so it can't be rebuilt here.`,
-            `Check out ${short(commit)} and run ${c.bold('yarn publish:release')} there.`,
+            `Check out ${short(commit)} and run ${COMMAND} there.`,
             'kept package missing',
         )
     }
-    console.log(c.yellow(`No copy of ${name(store)}'s package is kept here, so it's rebuilt from the same code (${short(commit)}).`))
+    const why = status.published[store] ? `No copy of ${name(store)}'s package is kept here, so it's rebuilt` : `${name(store)} hasn't got ${status.version}, so its package is built`
+    console.log(c.yellow(`${why} from the same code (${short(commit)}).`))
     await buildFresh(store)
     const bytes = fs.readFileSync(ARTIFACTS[store])
     fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -200,7 +208,7 @@ async function signedPackage(version) {
     if (amo.status !== 'public') {
         stop(
             `Mozilla hasn't signed ${version} yet (AMO: ${amo.status}).`,
-            `Run ${c.bold('yarn publish:release')} again once it has: AMO usually signs a version within minutes.`,
+            `Run ${COMMAND} again once it has: AMO usually signs a version within minutes.`,
             'not signed yet',
         )
     }
@@ -218,7 +226,7 @@ async function signedPackage(version) {
 }
 
 // The release's text: the version's note as the stores got it, then the files
-function releaseText(note, files, commit, branch) {
+function releaseText(note, files, commit, branch, without) {
     const forWhom = {
         chrome: SETTINGS.stores.includes('edge') ? 'Chrome and other Chromium browsers' : 'Chrome, Edge and other Chromium browsers',
         edge: 'Edge',
@@ -227,7 +235,7 @@ function releaseText(note, files, commit, branch) {
     return [
         note,
         '',
-        `The files the stores got, built from ${commit}. [How to install or update](https://github.com/${REPO}/blob/${branch}/INSTALL.md)`,
+        `The files ${without.length ? 'for each browser' : 'the stores got'}, built from ${commit}. [How to install or update](https://github.com/${REPO}/blob/${branch}/INSTALL.md)`,
         '',
         '| File | For | SHA-256 |',
         '| --- | --- | --- |',
@@ -243,7 +251,7 @@ function assertReleaseFiles(tag, files) {
     for (const [file, bytes] of want) {
         const asset = held.find(a => a.name === file)
         const same = asset && asset.size === bytes.length && (!asset.digest || asset.digest === `sha256:${sha256(bytes)}`)
-        if (!same) stop(`GitHub's ${tag} release doesn't hold ${file} as it is here.`, `Run ${c.bold('yarn publish:release')} again.`, 'release files differ')
+        if (!same) stop(`GitHub's ${tag} release doesn't hold ${file} as it is here.`, `Run ${COMMAND} again.`, 'release files differ')
     }
     const others = held.filter(a => !want.has(a.name)).map(a => a.name)
     if (others.length) stop(`GitHub's ${tag} release holds files this one doesn't: ${others.join(', ')}.`, 'Remove them there, then run it again.', 'release has other files')
@@ -261,14 +269,17 @@ function writableRepo() {
 }
 
 async function main() {
-    assertArgs()
+    assertArgs(OPTIONAL.map(flagFor))
     setupAbortHandler()
     const { version } = getManifest()
     const tag = `v${version}`
     const status = readPublishStatus()
     console.log(c.cyan(`🚀 GitHub release ${tag} in ${REPO}${DRY_RUN ? ' (dry run: nothing changes on GitHub)' : ''}`))
 
-    const missing = SETTINGS.stores.filter(store => !status.published[store])
+    const lacking = SETTINGS.stores.filter(store => !status.published[store])
+    const isBegun = lacking.length < SETTINGS.stores.length
+    const without = isBegun ? lacking.filter(store => process.argv.includes(flagFor(store))) : []
+    const missing = lacking.filter(store => !without.includes(store))
     // The end of publish:all's dry run, with no release to make: whether gh could make one
     if (DRY_RUN && process.env.PUBLISH_ALL && (missing.length || status.release)) {
         writableRepo()
@@ -276,10 +287,9 @@ async function main() {
         return
     }
     if (missing.length) {
-        stop(
-            `${missing.map(name).join(', ')} ${missing.length > 1 ? "haven't" : "hasn't"} got ${version} yet, and the release holds what every store got.`,
-            `Run ${c.bold('yarn publish:all')} first.`,
-        )
+        const flags = isBegun && missing.every(store => OPTIONAL.includes(store)) ? lacking.map(flagFor) : []
+        const goesOn = flags.length ? `, or ${c.bold(`yarn publish:release ${flags.join(' ')}`)} to release it without ${listStores(lacking)}` : ''
+        stop(`${listStores(missing)} ${missing.length > 1 ? "haven't" : "hasn't"} got ${version} yet.`, `Run ${c.bold('yarn publish:all')} first${goesOn}.`)
     }
     if (status.release) {
         console.log(c.green(`✔ ${version} is already released: ${status.release.url}`))
@@ -317,7 +327,7 @@ async function main() {
     if (existing && !existing.isDraft) {
         // Made by hand, or by a run that stopped before recording it
         assertReleaseFiles(tag, files)
-        if (!DRY_RUN) record(tag, existing.url, commit)
+        if (!DRY_RUN) record(tag, existing.url, commit, without)
         console.log(c.green(`✔ GitHub already has ${tag} with these files: ${existing.url}`))
         return
     }
@@ -327,7 +337,7 @@ async function main() {
     // else as the commit the stores got had it
     const noteIn = text => releaseNote(text, version, SETTINGS.versionLine)
     const note = noteIn(readDescription()) || noteIn(git('show', `${commit}:${DESCRIPTION}`).out)
-    const text = releaseText(note, files, commit, branch)
+    const text = releaseText(note, files, commit, branch, without)
     const releases = ghJson(
         ['release', 'list', '--repo', REPO, '--json', 'tagName,isDraft,isPrerelease', '--limit', '100'],
         `Can't list ${REPO}'s releases`,
@@ -361,8 +371,8 @@ async function main() {
     const made = ghJson(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft,url'], `Can't read the ${tag} release`)
     const at = gh(['api', `repos/${REPO}/commits/${tag}`, '--jq', '.sha']).out
     if (made.isDraft || at !== commit) stop(`GitHub's ${tag} release isn't published at ${short(commit)}: check ${made.url}.`, '', 'release not published')
-    record(tag, made.url, commit)
-    console.log('\n' + c.green(`✔ Released ${tag}: ${made.url}`))
+    record(tag, made.url, commit, without)
+    console.log('\n' + c.green(`✔ Released ${tag}${without.length ? ` without ${listStores(without)}` : ''}: ${made.url}`))
 }
 
 function git(...args) {
@@ -370,11 +380,12 @@ function git(...args) {
     return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }
 }
 
-function record(tag, url, commit) {
+function record(tag, url, commit, without) {
+    const lacked = without.length ? { without } : {}
     const status = readPublishStatus()
-    status.release = { tag, url, commit, at: new Date().toISOString() }
+    status.release = { tag, url, commit, at: new Date().toISOString(), ...lacked }
     writePublishStatus(status)
-    finishRun('github', 'released', { url })
+    finishRun('github', 'released', { url, ...lacked })
 }
 
 main().catch(e => stop(`GitHub release failed: ${e.message || e}`, '', String(e.message || e).slice(0, 200)))

@@ -292,6 +292,12 @@ describe.each(CASES)('publishing with $name', kase => {
             expect(run(`publish-${stores[0]}.mjs`).code).toBe(0)
             expect(status()).toMatchObject({ version: '1.2.5', published: { [stores[0]]: expect.any(String) } })
 
+            // Out, but for a stuck store its release was made without. What a rehearsal
+            // writes is the checks it remembers.
+            const others = Object.fromEntries(Object.entries(everywhere.published).slice(1))
+            rehearse({ ...everywhere, published: others, release: { ...release, without: [stores[0]] } })
+            expect(status().version).toBe(checks.some(check => check.remember !== false) ? '1.2.5' : '1.2.4')
+
             // Out everywhere
             rehearse({ ...everywhere, release })
             counted(run('publish-all.mjs'))
@@ -661,7 +667,7 @@ describe.each(CASES)('publishing with $name', kase => {
             const all = run('publish-all.mjs', { FAKE_EDGE: 'slow' })
             expect(all.code).toBe(1)
             expect(all.out).toContain('Not confirmed by the store: Edge')
-            expect(events().at(-1)).toMatchObject({ event: 'publish:all finished', unconfirmed: ['edge'] })
+            expect(events().find(e => e.event === 'publish:all finished')).toMatchObject({ unconfirmed: ['edge'] })
         })
     })
 
