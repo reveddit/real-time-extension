@@ -645,10 +645,15 @@ export const subscribeUser = (
     )
 }
 
+// How long a start waits to be told of an install (background.ts setUpInstall)
+export const HELD_BACK_INSTALL_WAIT_MS = 3000
+
+// The defaults, where no options are stored. What's there stays, as checks may have
+// left their time before anything was set up.
 export const initStorage = (callback: () => void) => {
     chrome.storage.sync.get(undefined as any, storage => {
-        if (Object.keys(storage).length === 0) {
-            chrome.storage.sync.set(getStorageInit(), callback)
+        if (storage && !storage.options) {
+            chrome.storage.sync.set({ ...getStorageInit(), ...storage }, callback)
         } else {
             callback()
         }

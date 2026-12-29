@@ -23,6 +23,7 @@ import {
 } from './src/lookup-status'
 import { getLoginWallLine, messageRedditTabs } from './src/www-fetcher'
 import {
+    HELD_BACK_INSTALL_WAIT_MS,
     initStorage,
     INTERVAL_DEFAULT,
     setAlarmFromOptions,
@@ -755,6 +756,19 @@ chrome.runtime.onMessageExternal.addListener(function (message, sender, sendResp
 const setUninstallSurvey = () =>
     chrome.runtime.setUninstallURL?.(feedbackFormLink(chrome.runtime.getManifest().version))
 
+// What an install sets up: the stored options, the alarm of the checks, and the
+// account of whoever is logged in, or the page that asks for a login
+const setUpInstall = () => {
+    // Nothing is new to someone who has just come
+    markReleaseSeen(chrome.runtime.getManifest().version)
+    initStorage(() => {
+        setAlarm(INTERVAL_DEFAULT)
+        setBacklogSummaryInstalledAt(Date.now())
+        subscribeToLoggedInUser_or_promptForUser()
+        updateBadgeUnseenCount()
+    })
+}
+
 chrome.runtime.onInstalled.addListener(function (details) {
     try {
         dlog('cycle', `[reveddit] onInstalled (${details.reason}) — version ${chrome.runtime.getManifest().version}`)
@@ -766,14 +780,7 @@ chrome.runtime.onInstalled.addListener(function (details) {
     injectContentScriptIntoExistingRedditTabs()
     setUninstallSurvey()
     if (details.reason == 'install') {
-        // Nothing is new to someone who has just come
-        markReleaseSeen(chrome.runtime.getManifest().version)
-        initStorage(() => {
-            setAlarm(INTERVAL_DEFAULT)
-            setBacklogSummaryInstalledAt(Date.now())
-            subscribeToLoggedInUser_or_promptForUser()
-            updateBadgeUnseenCount()
-        })
+        setUpInstall()
     } else if (details.reason == 'update') {
         updateBadgeUnseenCount()
         markBacklogSummarySent()
@@ -823,6 +830,25 @@ chrome.runtime.onInstalled.addListener(function (details) {
         }
     }
 })
+
+// A Firefox set to never remember history starts an extension only once it's allowed
+// in private windows, and tells it of no install then. Firefox 128 asked about private
+// windows only after the install, so nothing was ever set up for anyone who had that
+// setting on. A start that finds no stored options sets it up. The wait leaves an
+// install Firefox does tell of to the listener above.
+if (__BUILT_FOR__ === 'firefox') {
+    setTimeout(() => {
+        browser.storage.sync
+            .get(['options'])
+            .then(({ options }: any) => {
+                if (options) return
+                dlog('cycle', '[reveddit] no stored options: setting up what the install did not')
+                setUninstallSurvey()
+                setUpInstall()
+            })
+            .catch(() => {})
+    }, HELD_BACK_INSTALL_WAIT_MS)
+}
 
 // Inject the content script into reddit tabs that predate this install/reload.
 // Manifest content scripts only auto-run on navigation, so already-open tabs have

@@ -74,7 +74,18 @@ export const loadBackground = async ({ allPrivate = false } = {}) => {
     // Nothing the script sends goes out, at load or in any test that doesn't stub
     // fetch itself. Not stubGlobal, which the config undoes before every test.
     globalThis.fetch = () => new Promise(() => {})
-    await import('../../src/background.ts')
+    // The set-up a start makes when Firefox told it of no install waits for a test to
+    // ask for it, or it would come in the middle of one that stores no options
+    const { HELD_BACK_INSTALL_WAIT_MS } = await import('../../src/src/storage')
+    const { setTimeout: realSetTimeout } = globalThis
+    let heldBackInstall
+    globalThis.setTimeout = (fn, ms, ...args) =>
+        ms === HELD_BACK_INSTALL_WAIT_MS ? void (heldBackInstall = fn) : realSetTimeout(fn, ms, ...args)
+    try {
+        await import('../../src/background.ts')
+    } finally {
+        globalThis.setTimeout = realSetTimeout
+    }
     // The fakes report no answers to webRequest, so a fetch doesn't wait for
     // its answer's cookies; a test that reports answers sets this back
     const { _publicCookieTiming } = await import('../../src/src/public-cookies')
@@ -97,6 +108,8 @@ export const loadBackground = async ({ allPrivate = false } = {}) => {
         alarms,
         alarm: name => alarmListeners.forEach(listener => listener({ name })),
         install: details => installs.forEach(listener => listener(details)),
+        // The end of the wait for an install, at the background's start
+        heldBackInstall,
         startUp: () => startups.forEach(listener => listener()),
         // What the browser reports: a cookie set or removed, a storage write and
         // a page that finished loading in a tab (the fakes report none themselves)

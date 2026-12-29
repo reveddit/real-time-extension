@@ -131,6 +131,24 @@ describe('initStorage', () => {
         expect(storage.user_subscriptions).toEqual({ bob: true })
         expect(storage.options.interval).toBe(5)
     })
+
+    // Checks ran, or someone pressed Connect, before anything was set up
+    it('adds the defaults to what is stored without options', async () => {
+        __resetStorage({ user_subscriptions: { bob: true }, last_check: 1700000000 })
+        await initStorageP()
+        const storage = __getSyncStorage()
+        expect(storage.options.interval).toBe(INTERVAL_DEFAULT)
+        expect(storage.other_subscriptions).toEqual({})
+        expect(storage.user_subscriptions).toEqual({ bob: true })
+        expect(storage.last_check).toBe(1700000000)
+    })
+
+    it('writes nothing over storage it could not read', async () => {
+        __resetStorage({ user_subscriptions: { bob: true } })
+        vi.spyOn(chrome.storage.sync, 'get').mockImplementationOnce((keys, callback) => callback(undefined))
+        await initStorageP()
+        expect(__getSyncStorage()).toEqual({ user_subscriptions: { bob: true } })
+    })
 })
 
 describe('subscribeUser', () => {
