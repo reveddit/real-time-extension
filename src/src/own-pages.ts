@@ -1436,8 +1436,13 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             }
             readOne = itemCame = true
             delete triedNow[id]
-            if (theirs) seen[id] = now
-            else {
+            if (theirs) {
+                seen[id] = now
+                // A post it shows as any other is up again, as at the hourly
+                // read, but not one its card marked, which a later card takes back
+                const isUp = id.startsWith('t3_') && page.verdict === 'live' && !page.old
+                if (isUp && !known.get(id)?.cardMark) changes.removals.set(id, false)
+            } else {
                 changes.gone.add(id)
                 dlogSummary(
                     'feed',

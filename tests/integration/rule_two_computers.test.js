@@ -16,9 +16,10 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getSyncStorage } from '../mocks/webextension-polyfill.js'
-import { checkAt, commentOf, MIN, tearDown } from '../mocks/backup-checks.js'
-import { postOf, quickReads, setUpTabs } from '../mocks/backup-tabs.js'
+import { checkAt, commentOf, MIN, tearDown, USER } from '../mocks/backup-checks.js'
+import { listOf, postOf, quickReads, setUpTabs, SMALL } from '../mocks/backup-tabs.js'
 import { APPROVED, LOCKED, REMOVED } from '../../src/src/common'
+import { ownListKey } from '../../src/src/own-pages'
 
 // A removal or lock is told at the third check that sees it: the number, 3 to
 // 5, is drawn as monitoring.ts loads
@@ -123,6 +124,48 @@ describe('a removal the other computer recorded', () => {
         ])
     })
 })
+
+// A post marked removed on this computer's list stays so till a page of theirs
+// says otherwise, at worst its own page in the older posts' turn, days later.
+// The other computer told it approved meanwhile, and this one, its own count
+// begun before, told it removed again, every two hours for as long as the mark
+// stood (max review of 0.0.6.9). Now its own page, read as the count goes on,
+// takes the mark off.
+it.each(Object.keys(VIEWS))(
+    'a post the other computer told approved, marked removed here: told no more, %s',
+    async view => {
+        const id = 't3_gone'
+        // Newer ones, so its card isn't on the first page
+        const posts = T0 => [
+            ...[4, 3, 2, 1].map(n => postOf(`t3_new${n}`, T0 - (5 - n) * HOUR)),
+            postOf(id, T0 - 60 * HOUR),
+        ]
+        const comments = T0 => [commentOf('t1_here', T0 - HOUR)]
+        await setUpTabs({
+            interval: 1,
+            viewer: VIEWS[view],
+            firstPage: SMALL,
+            comments,
+            posts,
+            local: T0 => {
+                const lists = listOf({ comments, posts }, T0)
+                const marked = lists[ownListKey(USER)].items.find(item => item.name === id)
+                Object.assign(marked, { is_robot_indexable: false, removed_by_category: 'moderator' })
+                const record = { t: 'A post', o: 1, c: marked.created_utc, n: 0, r: 2, s: 'pics' }
+                return { ...lists, items_u_alice: { [id]: record } }
+            },
+        })
+        const sync = __getSyncStorage()
+        const now = Date.now() / 1000
+        sync.approved_u_alice[id] = { c: now - 60 * 3600, u: true }
+        sync.changes_u_alice.push(
+            { i: id, o: now - 7200, g: REMOVED, n: null },
+            { i: id, o: now - 60, g: APPROVED, n: 2 },
+        )
+        for (let check = 0; check <= 150; check++) await checkAt(check)
+        expect(sync.changes_u_alice.map(({ g }) => g)).toEqual([REMOVED, APPROVED])
+    },
+)
 
 it('a post’s removal that this computer told from its author’s own view ends as soon as that view says so', async () => {
     const { told } = await play({ item: 'a post under two days old, still listed', json: true, by: 'moderator' })

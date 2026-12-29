@@ -2961,6 +2961,45 @@ describe("review 3's findings on the person's own pages", () => {
             expect(listed(P)).not.toHaveProperty('cardMark')
         })
 
+        // The hour's read of a post has gone to another, so what's read of its own
+        // page is what its count takes
+        const byJson = { is_robot_indexable: false, removed_by_category: 'moderator' }
+        const byCard = { is_robot_indexable: false, cardMark: true }
+        const oldPage = id =>
+            page(oldThread([], { post: id, postThing: oldPost(id, { author: USER, authorId: ID, title: 'A post' }) }))
+        it.each([
+            ['by the JSON, approved since, as its own page shows: not told', byJson, T0 + 15 * MIN, livePost, []],
+            [
+                "by the JSON, still removed, its own page in old Reddit's markup, which shows it as any other: told",
+                byJson,
+                Infinity,
+                oldPage,
+                [[P, REMOVED]],
+            ],
+            [
+                'by its card, still removed, its own page saying nothing of it: told',
+                byCard,
+                Infinity,
+                livePost,
+                [[P, REMOVED]],
+            ],
+        ])(
+            'its removal seen twice before the computer slept, marked %s',
+            async (_, marks, approved, itsPage, expected) => {
+                approveAt = approved
+                const created_utc = Math.floor(postedAt[P] / 1000)
+                local()[LIST].items.unshift(
+                    kept(P, { created_utc, permalink: '/r/pics/comments/p100/a_title/', ...marks }),
+                )
+                local().items_u_alice[P] = { t: 'A post', o: 1, c: created_utc, n: 0, r: 2, s: 'pics' }
+                local()[OWN_PAGES_KEY] = { user: USER, comments: {}, submitted: {}, seen: {}, postAt: T0 + 30 * MIN }
+                reddit.ownItem = url => itsPage(idOf(url))
+                // As many as the longest count still takes
+                for (let m = 40; m <= 42; m++) await checkAt(T0 + m * MIN)
+                expect(changes()).toEqual(expected)
+            },
+        )
+
         it('takes turns with the posts older than two days, each in turn', async () => {
             olderPosts = ['t3_k2', 't3_k1']
             local()[LIST].items.push(
