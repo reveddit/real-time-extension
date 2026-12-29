@@ -6,7 +6,7 @@ import { tokens } from './ui/tokens'
 import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
 import { LOGIN_WALL_INFO_URL, SHADOWBAN_INFO_URL, releaseUrl } from './report'
-import { isSignedInViewer, inIncognitoContext } from './viewer'
+import { isSignedInViewer, inIncognitoContext, inIncognitoCopy } from './viewer'
 import { NewsMessage, LatestRelease, linksWhatsNew, whatsNewUrl } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
@@ -684,12 +684,18 @@ export function ErrorNotice({
               ? "⚠ Reddit isn't accepting your login, so your posts and comments aren't being checked."
               : "⚠ You don't seem to be logged in to Reddit, so your posts and comments aren't being checked."}
         </MessageBanner>
-        <ActionBtn onClick={() => chrome.tabs.create({ url: 'https://www.reddit.com/login', active: true })}>
-          Log in to Reddit
-        </ActionBtn>
-        <SecondaryActionBtn onClick={onReconnect} disabled={reconnecting}>
-          {reconnecting ? 'Checking...' : 'Check again'}
-        </SecondaryActionBtn>
+        {/* Neither would end this in Chrome's and Edge's private windows, whose login is never
+            checked with */}
+        {!inIncognitoCopy() && (
+          <>
+            <ActionBtn onClick={() => chrome.tabs.create({ url: 'https://www.reddit.com/login', active: true })}>
+              Log in to Reddit
+            </ActionBtn>
+            <SecondaryActionBtn onClick={onReconnect} disabled={reconnecting}>
+              {reconnecting ? 'Checking...' : 'Check again'}
+            </SecondaryActionBtn>
+          </>
+        )}
       </Notice>
     )
   }

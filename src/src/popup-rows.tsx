@@ -5,6 +5,7 @@ import { tokens } from './ui/tokens'
 import {
   markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor,
 } from './storage'
+import { inIncognitoCopy } from './viewer'
 
 const SubRow = styled.a`
   display: flex;
@@ -263,10 +264,14 @@ export function CurrentUserSection({ currentUser, users, historyUrl, connectResu
           </MessageBanner>
           {/* Connect is tab-independent (direct cookie-authenticated fetch),
               so always offer it — the old tab gate left users with no
-              button and no path forward when no Reddit tab was open. */}
-          <ActionBtn onClick={onConnect} disabled={connecting}>
-            {connecting ? 'Connecting...' : 'Connect'}
-          </ActionBtn>
+              button and no path forward when no Reddit tab was open.
+              Except in Chrome's and Edge's private windows, whose
+              login is never checked with (background.ts). */}
+          {!inIncognitoCopy() && (
+            <ActionBtn onClick={onConnect} disabled={connecting}>
+              {connecting ? 'Connecting...' : 'Connect'}
+            </ActionBtn>
+          )}
         </>
       )}
     </div>

@@ -68,6 +68,7 @@ import {
     disconnectViewer,
     installViewerHeaderRule,
     inIncognitoContext,
+    inIncognitoCopy,
     isViewerConnecting,
     hasViewerConnectedSince,
     isLoginTab,
@@ -619,6 +620,12 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         sendResponse({ started: true })
         return true
     } else if (request.action === 'try-reconnect') {
+        // Nor does the incognito copy connect anyone: that would store the name, and
+        // sync it, with no check to follow
+        if (inIncognitoCopy()) {
+            sendResponse({ success: false, private: true })
+            return true
+        }
         // Not while a second account signs in: the browser's login is its
         isViewerConnecting().then(connecting => {
             if (connecting) {

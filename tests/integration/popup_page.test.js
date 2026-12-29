@@ -1085,6 +1085,51 @@ describe('a warning about checks', () => {
     })
 })
 
+// Chrome's and Edge's private windows have a login of their own, which their copy of
+// the extension never stores or checks with (page_login.test.js)
+describe('the ways to be checked, over a private window', () => {
+    const waysIn = document =>
+        Array.from(document.querySelectorAll('button'))
+            .map(button => button.textContent)
+            .filter(text => ['Connect', 'Log in to Reddit', 'Check again'].includes(text))
+    const over = (built, local) =>
+        openPopup({
+            local,
+            fakes: () => {
+                vi.stubGlobal('__BUILT_FOR__', built)
+                chrome.extension = { inIncognitoContext: true }
+            },
+        })
+    const states = [
+        ['no one known', {}, 'Want to know when your own posts and comments', ['Connect']],
+        [
+            'no one signed in',
+            { last_logged_in_user: 'alice', error_status: 'needs_user' },
+            "⚠ You don't seem to be logged in to Reddit",
+            ['Log in to Reddit', 'Check again'],
+        ],
+        [
+            'a login Reddit refuses',
+            { last_logged_in_user: 'alice', error_status: 'logged_in_view_unavailable' },
+            "⚠ Reddit isn't accepting your login",
+            ['Log in to Reddit', 'Check again'],
+        ],
+    ]
+
+    it.each(states)('are not offered in Chrome or Edge, with %s', async (_, local, says) => {
+        const { document } = await over('chrome', local)
+        await vi.waitFor(() => expect(document.body.textContent).toContain(says))
+        expect(waysIn(document)).toEqual([])
+    })
+
+    it.each(states)('are in Firefox, whose popup asks the normal windows’ background, with %s', async (...state) => {
+        const [, local, says, ways] = state
+        const { document } = await over('firefox', local)
+        await vi.waitFor(() => expect(document.body.textContent).toContain(says))
+        expect(waysIn(document)).toEqual(ways)
+    })
+})
+
 // The personal archive is off until the person turns it on: the popup asks
 // once, with one click to turn it on, until it's on, the invite is dismissed,
 // or it was turned off again

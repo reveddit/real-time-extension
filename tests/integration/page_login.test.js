@@ -318,6 +318,35 @@ describe('a page is heard only where it can say', () => {
         await vi.waitFor(() => expect(asked).toContain('/user/me.json'))
     })
 
+    // Connecting would sync the name too, and say "Connected" with no check to follow
+    it.each([
+        ['the popup’s "Connect" and "Check again"', {}],
+        ['the welcome page’s looks for a login', { quiet: true }],
+    ])('nor by %s there, which ask Reddit nothing and store nothing', async (_, message) => {
+        const kept = () => JSON.stringify([__getLocalStorage(), __getSyncStorage()])
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
+        chrome.extension.inIncognitoContext = true
+        fill([cookie('reddit_session', 'carols')])
+        const before = kept()
+        expect(await background.send({ action: 'try-reconnect', ...message })).toEqual({
+            success: false,
+            private: true,
+        })
+        await settle()
+        expect(asked).toEqual([])
+        expect(kept()).toBe(before)
+    })
+
+    // Set to keep no history, Firefox counts its one background as private too
+    it('but by "Connect" in a Firefox whose windows are all private', async () => {
+        chrome.extension.inIncognitoContext = true
+        expect(await background.send({ action: 'try-reconnect' })).toEqual({ success: true, user: 'Bob' })
+        expect(stored()).toBe('Bob')
+        // The check it starts ends before the next test
+        await vi.waitFor(() => expect(__getSyncStorage().last_check).toBeDefined(), { interval: 5 })
+        await settle()
+    })
+
     it.each([
         ['new', newPageFor],
         ['old', oldPageFor],

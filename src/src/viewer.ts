@@ -213,6 +213,9 @@ export const inIncognitoContext = (): boolean => {
         return false
     }
 }
+// Whether this is that second copy. Firefox has none: its popup over a private window
+// asks the one background, which has the normal windows' login.
+export const inIncognitoCopy = (): boolean => inIncognitoContext() && __BUILT_FOR__ !== 'firefox'
 
 // The browser's reddit cookies, or another cookie store's (storeId: a Firefox
 // private window's or container's, tab-login.ts)
