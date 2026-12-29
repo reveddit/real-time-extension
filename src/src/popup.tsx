@@ -21,6 +21,7 @@ import {
   getObjectNamesForThing,
   historyUrlFor,
   inHistoryOrder,
+  warnsWithoutAccount,
 } from './storage'
 import { OWN_PAGES_ON_KEY } from './own-pages'
 import {
@@ -803,26 +804,23 @@ function Popup() {
           knows whether a tab is open, rather than offer one and take it back.
           While a second account signs in, that's what stops them */}
       {signingIn && <SigningInNotice unsure={unsure} />}
-      {errorStatus &&
-        !signingIn &&
-        wwwTabOpen !== null &&
-        (currentUser || errorStatus === 'logged_in_view_unavailable' || errorStatus === 'checks_failing') && (
-          <ErrorNotice
-            errorStatus={errorStatus}
-            checksStopped={checksStopped}
-            viewerName={viewerName}
-            currentUser={currentUser}
-            wwwTabOpen={wwwTabOpen}
-            wwwTabFailures={wwwTabFailures}
-            isHidden={!!hiddenAccount}
-            isSuspended={!!hiddenAccount?.suspended}
-            isUnsure={!!hiddenAccount?.unsure}
-            hiddenSince={hiddenAccount?.since}
-            reconnectSuccess={reconnectSuccess}
-            reconnecting={reconnecting}
-            onReconnect={handleReconnect}
-          />
-        )}
+      {errorStatus && !signingIn && wwwTabOpen !== null && (currentUser || warnsWithoutAccount(errorStatus)) && (
+        <ErrorNotice
+          errorStatus={errorStatus}
+          checksStopped={checksStopped}
+          viewerName={viewerName}
+          currentUser={currentUser}
+          wwwTabOpen={wwwTabOpen}
+          wwwTabFailures={wwwTabFailures}
+          isHidden={!!hiddenAccount}
+          isSuspended={!!hiddenAccount?.suspended}
+          isUnsure={!!hiddenAccount?.unsure}
+          hiddenSince={hiddenAccount?.since}
+          reconnectSuccess={reconnectSuccess}
+          reconnecting={reconnecting}
+          onReconnect={handleReconnect}
+        />
+      )}
 
       {/* Quiet lines, not warnings: how the checks go on while Reddit refuses
           its usual answers, after any warning, unless it says they've stopped */}

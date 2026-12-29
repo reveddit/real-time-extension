@@ -24,6 +24,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] "Turn it on" gives way to "✓ It's on." and the icon's yellow "!" goes. It stays with copies off, for someone who follows a post or comment, and for someone who was logged in before
 - [ ] Log in to Reddit in another tab: the welcome page says who you are, subscribes you and moves on to the history page, with no click
 - [ ] The popup, never logged in: the offer of copies, and below it "Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser." with "Connect"
+- [ ] History, never logged in: the same sentence at the top, no "⚠", and nothing about monitoring or scanning. The offer of copies is below it with copies off, and gone with copies on
 
 ---
 

@@ -3,8 +3,10 @@ import styled from '@emotion/styled'
 import {
   getAllChanges,
   getNotificationLog,
+  LOGIN_ADDS_TEXT,
   NotificationLogEntry,
   OWN_ITEMS_CHECK_KEY,
+  warnsWithoutAccount,
 } from './storage'
 import { ChangeForStorage } from './common'
 import { mountPage } from './ui/global'
@@ -16,7 +18,7 @@ import { redditItemUrl } from './ui/links'
 import { isViewerConnecting, VIEWER_CONNECT_KEY } from './viewer'
 import { ChangeRow, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
 import { HistoryControls } from './history-controls'
-import { FullWelcomeBanner, SlimWelcomeBanner } from './history-welcome'
+import { CopiesBanner, FullWelcomeBanner, SlimWelcomeBanner, useCopiesOffer } from './history-welcome'
 import { NotificationLog } from './history-log'
 
 const searchParams = new URLSearchParams(window.location.search)
@@ -78,31 +80,30 @@ function History() {
   const logSectionRef = useRef<HTMLDivElement>(null)
   // A warning stands (error_status), or a second account is signing in, which stops
   // the checks with none up: they may have stopped
-  const [errorStatus, setErrorStatus] = useState(false)
+  const [errorStatus, setErrorStatus] = useState<string | null>(null)
   const [signingIn, setSigningIn] = useState(false)
-  const warning = errorStatus || signingIn
+  const warning = !!errorStatus || signingIn
+  // No account is known here, so nothing of theirs is checked: the page says what
+  // a login adds, as the popup does, and nothing of monitoring (the user, 12-29)
+  const neverLoggedIn = !currentUser && !warnsWithoutAccount(errorStatus)
+  const offersCopies = useCopiesOffer()
   const diagStatus = useDiagStatus()
 
   // The first scan is done once a check has read the user's items, not those of
-  // an account signed in before, or, with nobody signed in to Reddit, once a
-  // check has run: a check whose lookup failed still ends, so the last check
-  // alone would say so too soon
+  // an account signed in before. A check whose lookup failed still ends, so the
+  // last check alone would say so too soon. With no account known, there's none.
   const refreshScanDone = useCallback(() => {
     chrome.storage.local.get([OWN_ITEMS_CHECK_KEY, 'last_logged_in_user'], local => {
-      chrome.storage.sync.get(['last_check'], sync => {
-        const { ok, user } = local?.[OWN_ITEMS_CHECK_KEY] || {}
-        const me = local?.last_logged_in_user
-        setInitialScanDone(
-          me ? !!ok && String(user).toLowerCase() === String(me).toLowerCase() : !!ok || sync?.last_check != null,
-        )
-      })
+      const { ok, user } = local?.[OWN_ITEMS_CHECK_KEY] || {}
+      const me = local?.last_logged_in_user
+      setInitialScanDone(!me || (!!ok && String(user).toLowerCase() === String(me).toLowerCase()))
     })
   }, [])
 
   const loadData = useCallback(() => {
     chrome.storage.local.get(['last_logged_in_user', 'error_status', VIEWER_CONNECT_KEY], result => {
       setCurrentUser(result?.last_logged_in_user || null)
-      setErrorStatus(!!result?.error_status)
+      setErrorStatus(result?.error_status || null)
       setSigningIn(!!result?.[VIEWER_CONNECT_KEY])
     })
     refreshScanDone()
@@ -140,7 +141,7 @@ function History() {
       } else if (area === 'local' && keys.some(k => k.startsWith('items_'))) {
         debouncedLoad()
       }
-      if ((area === 'sync' && changes.last_check) || (area === 'local' && changes[OWN_ITEMS_CHECK_KEY])) {
+      if (area === 'local' && changes[OWN_ITEMS_CHECK_KEY]) {
         refreshScanDone()
       }
       if (area === 'local' && changes.last_logged_in_user) {
@@ -151,7 +152,7 @@ function History() {
         setNotifLog(changes.notification_log.newValue || [])
       }
       if (area === 'local' && changes.error_status) {
-        setErrorStatus(!!changes.error_status.newValue)
+        setErrorStatus(changes.error_status.newValue || null)
       }
       if (area === 'local' && changes[VIEWER_CONNECT_KEY]) {
         setSigningIn(!!changes[VIEWER_CONNECT_KEY].newValue)
@@ -235,25 +236,34 @@ function History() {
   }, [loaded])
 
   const showFullBanner = !bannerDismissed
-  const showSlimBanner = bannerDismissed && changes.length === 0 && loaded
+  const showSlimBanner = bannerDismissed && changes.length === 0 && loaded && !neverLoggedIn
 
   if (!loaded) return null
 
   return (
     <Page>
-      {/* What the toolbar icon's ! says. The popup says why. */}
-      {warning && (
-        <MessageBanner variant="warning">
-          ⚠ Your posts and comments may not be checked right now. Click the extension&apos;s icon in your toolbar to
-          see why.
+      {/* What the toolbar icon's ! says. The popup says why. Not a login to
+          someone whose second account is signing in, which would be taken for it */}
+      {neverLoggedIn && !signingIn ? (
+        <MessageBanner variant="info" style={{ marginBottom: tokens.space.lg }}>
+          {LOGIN_ADDS_TEXT}
         </MessageBanner>
-      )}
-      {showFullBanner ? (
-        <FullWelcomeBanner currentUser={currentUser} warning={warning} onDismiss={dismissBanner} />
       ) : (
+        warning && (
+          <MessageBanner variant="warning">
+            ⚠ Your posts and comments may not be checked right now. Click the extension&apos;s icon in your toolbar to
+            see why.
+          </MessageBanner>
+        )
+      )}
+      {neverLoggedIn && !offersCopies ? null : !showFullBanner ? (
         <ShowWelcomeLink onClick={() => { localStorage.removeItem('history_banner_dismissed'); setBannerDismissed(false) }}>
           show welcome message
         </ShowWelcomeLink>
+      ) : neverLoggedIn ? (
+        <CopiesBanner onDismiss={dismissBanner} />
+      ) : (
+        <FullWelcomeBanner currentUser={currentUser} warning={warning} onDismiss={dismissBanner} />
       )}
 
       <TitleBar>

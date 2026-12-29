@@ -1241,6 +1241,15 @@ it('says what a login is for to someone who never signed in here, below the offe
     expect(document.body.textContent).not.toContain('⚠')
 })
 
+// They may be logged in all the same: Reddit doesn't accept the login, or doesn't answer
+it.each([
+    ['logged_in_view_unavailable', "⚠ Reddit isn't accepting your login"],
+    ['checks_failing', "⚠ Your posts and comments aren't being checked right now"],
+])('warns of %s with no account known here', async (error_status, words) => {
+    const { document } = await openPopup({ local: { error_status } })
+    await vi.waitFor(() => expect(document.body.textContent).toContain(words))
+})
+
 // The What's new page is reached from the release card alone, and opening the
 // popup takes the icon's NEW off: an update opens no tab (the user, 12-05)
 describe("the way to the What's new page", () => {

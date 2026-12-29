@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import styled from '@emotion/styled'
 import { Card, BlueLink, Button } from './ui/components'
 import { tokens } from './ui/tokens'
@@ -26,11 +27,13 @@ const WelcomeBanner = styled(Card)`
 `
 
 // The personal archive's invite, for a new install (the user, 12-03), apart
-// from what monitoring does
+// from what monitoring does, where the banner says that
 const ArchivePart = styled.div`
-  margin-top: ${tokens.space.md};
-  padding-top: ${tokens.space.md};
-  border-top: 1px solid var(--border);
+  * + & {
+    margin-top: ${tokens.space.md};
+    padding-top: ${tokens.space.md};
+    border-top: 1px solid var(--border);
+  }
   & h3 {
     margin: 0 0 ${tokens.space.xs} 0;
     font-size: 1em;
@@ -69,6 +72,35 @@ const getPinInstructions = (): string => {
   if (navigator.userAgent.includes('Edg/'))
     return 'Click the extensions icon in the toolbar, then pin reveddit real-time.'
   return 'Click the puzzle piece icon in the toolbar, then pin reveddit real-time.'
+}
+
+const GotIt = ({ onDismiss }: { onDismiss: () => void }) => (
+  <BannerActions>
+    <Button variant="secondary" onClick={onDismiss}>
+      Got it
+    </Button>
+  </BannerActions>
+)
+
+// Whether there's anything to offer someone no account is known for: not in a
+// private window, nor once copies were on as the page opened
+export function useCopiesOffer(): boolean {
+  const on = useArchiveOn()
+  const [wasOff, setWasOff] = useState(false)
+  useEffect(() => {
+    if (on === false) setWasOff(true)
+  }, [on])
+  return wasOff && !inIncognitoContext()
+}
+
+// Their banner: copies need no login, and nothing of theirs is monitored (history.tsx)
+export function CopiesBanner({ onDismiss }: { onDismiss: () => void }) {
+  return (
+    <WelcomeBanner>
+      <ArchiveInvite />
+      <GotIt onDismiss={onDismiss} />
+    </WelcomeBanner>
+  )
 }
 
 // "Active" only while no warning stands, as checks may have stopped
@@ -111,11 +143,7 @@ export function FullWelcomeBanner({
         </p>
       )}
       <ArchiveInvite />
-      <BannerActions>
-        <Button variant="secondary" onClick={onDismiss}>
-          Got it
-        </Button>
-      </BannerActions>
+      <GotIt onDismiss={onDismiss} />
     </WelcomeBanner>
   )
 }

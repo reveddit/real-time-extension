@@ -58,9 +58,11 @@ describe("the history page's first scan", () => {
         await vi.waitFor(() => expect(other.document.body.textContent).toContain(SCANNING))
     })
 
-    it('with nobody signed in to Reddit, a check that has run is enough', async () => {
-        const { document } = await openHistory({ sync: { last_check: 1700000000 }, banner: true })
+    it.each([null, 'logged_in_view_unavailable'])('is none with no account known, with %s up', async error_status => {
+        const { document } = await openHistory({ local: { error_status }, banner: true })
         await vi.waitFor(() => expect(document.body.textContent).toContain(NONE))
+        await lastEffects()
+        expect(document.body.textContent).not.toContain(SCANNING)
     })
 })
 
@@ -417,7 +419,9 @@ describe("the history page opened at an account's change", () => {
 // The post-install landing page (?welcome=1) offers the personal archive too
 // (the user, 12-03), with one click to turn it on
 describe('the welcome banner', () => {
-    const openWelcome = () => openHistory({ search: '?welcome=1', banner: true })
+    // That address is opened once the account is known (background.ts, welcome.tsx)
+    const openWelcome = () =>
+        openHistory({ local: { last_logged_in_user: 'alice' }, search: '?welcome=1', banner: true })
     const invite = document => document.querySelector('.archive-invite')
 
     // The archive's invite names moderators or Reddit, from Reddit's own notices on what people read
@@ -485,10 +489,16 @@ describe('a warning about checks', () => {
         await vi.waitFor(() => expect(heading(page.document)).toBe('Monitoring u/alice'))
     })
 
-    it('with nobody signed in, the welcome says what it monitors', async () => {
-        const { document } = await openWith({ error_status: 'checks_failing' })
-        await vi.waitFor(() => expect(heading(document)).toBe('Monitoring your posts and comments'))
-    })
+    // They may be logged in all the same, which the popup's warning says more of
+    it.each(['checks_failing', 'logged_in_view_unavailable'])(
+        'stands with %s up and no account known yet, and the welcome says what it monitors',
+        async error_status => {
+            const { document } = await openWith({ error_status })
+            await vi.waitFor(() => expect(heading(document)).toBe('Monitoring your posts and comments'))
+            expect(document.body.textContent).toContain(WARNING_LINE)
+            expect(document.body.textContent).not.toContain('Log in to Reddit')
+        },
+    )
 
     // The status line's own words (diag-status.ts): "last check", with a ⚠
     // while checks read none of the person's items (the owner, 12-19), and
@@ -543,5 +553,99 @@ describe('a warning about checks', () => {
         const { document } = await openWith({ last_logged_in_user: 'alice', own_list_on_pages: { since: 1 } })
         await vi.waitFor(() => expect(heading(document)).toBe('Monitoring is active for u/alice'))
         expect(document.body.textContent).not.toContain(WARNING_LINE)
+    })
+})
+
+// Nothing of theirs is checked, so the page says what a login adds, as the popup
+// does (popup_page.test.js), and nothing of monitoring (the user, 12-29)
+describe('someone no account is known for', () => {
+    const LOGIN_ADDS =
+        'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'
+    const NONE = 'No actions observed since extension installation.'
+    const OFFER = 'Keep a private copy of posts and comments you read?'
+    const CHECKS = /not be checked|monitoring|now watching|be notified|scanning/i
+    const open = ({ local, ...more } = {}) =>
+        openHistory({ local: { error_status: 'needs_user', ...local }, banner: true, ...more })
+    const words = ({ document }) => document.getElementById('root').textContent
+    const buttons = ({ document }) => [...document.querySelectorAll('button')].map(b => b.textContent.trim())
+    const press = ({ document }, name) =>
+        [...document.querySelectorAll('button')].find(b => b.textContent.trim() === name).click()
+
+    it.each([
+        ['new to the page', true],
+        ['who dismissed its welcome', false],
+    ])('reads only that at its top, keeping copies, %s', async (_, banner) => {
+        const page = await open({ local: { personal_archive: { on: true } }, banner })
+        await vi.waitFor(() => expect(words(page)).toContain(NONE))
+        await lastEffects()
+        expect(words(page).split('History')[0]).toBe(LOGIN_ADDS)
+        expect(words(page)).not.toMatch(CHECKS)
+    })
+
+    it('is offered copies below it, and may dismiss that and have it back', async () => {
+        const page = await open()
+        await vi.waitFor(() => expect(words(page)).toContain(OFFER))
+        expect(words(page).startsWith(LOGIN_ADDS + OFFER)).toBe(true)
+        expect(words(page)).not.toMatch(CHECKS)
+        press(page, 'Turn it on')
+        await vi.waitFor(() => expect(page.__getLocalStorage().personal_archive).toMatchObject({ on: true }))
+        page.storageChanged({ personal_archive: { newValue: page.__getLocalStorage().personal_archive } }, 'local')
+        await vi.waitFor(() => expect(words(page)).toContain("It's on."))
+        press(page, 'Got it')
+        await vi.waitFor(() => expect(words(page).split('History')[0]).toBe(`${LOGIN_ADDS}show welcome message`))
+        expect(words(page)).toContain(NONE)
+        expect(words(page)).not.toMatch(CHECKS)
+        press(page, 'show welcome message')
+        await vi.waitFor(() => expect(words(page)).toContain(OFFER))
+    })
+
+    // Copies are never kept there, so there's nothing to offer or bring back
+    it.each([true, false])('is offered nothing in a private window, its welcome up: %s', async banner => {
+        const prepare = () => (chrome.extension = { inIncognitoContext: true })
+        const page = await open({ banner, prepare })
+        await vi.waitFor(() => expect(words(page)).toContain(NONE))
+        await lastEffects()
+        expect(words(page).split('History')[0]).toBe(LOGIN_ADDS)
+    })
+
+    it('sees the changes that another computer of theirs synced', async () => {
+        const o = Math.floor(Date.now() / 1000)
+        const page = await open({
+            sync: { user_subscriptions: { alice: true }, changes_u_alice: [{ i: 't1_a', o, g: 1, n: 0 }] },
+        })
+        await vi.waitFor(() => expect(words(page)).toContain('u/alice'))
+        expect(words(page).startsWith(LOGIN_ADDS)).toBe(true)
+        expect(words(page)).not.toContain(NONE)
+    })
+
+    it('reads of monitoring once their login is seen', async () => {
+        const page = await open()
+        await vi.waitFor(() => expect(words(page)).toContain(LOGIN_ADDS))
+        page.storageChanged({ last_logged_in_user: { newValue: 'alice' } }, 'local')
+        page.storageChanged({ error_status: { oldValue: 'needs_user' } }, 'local')
+        await vi.waitFor(() =>
+            expect(page.document.querySelector('h2')?.textContent).toBe('Monitoring is active for u/alice'),
+        )
+        expect(words(page)).not.toContain(LOGIN_ADDS)
+    })
+
+    // That login would be taken for the second account
+    it("isn't told to log in while a second account signs in", async () => {
+        const viewer_connect = { started: Date.now(), mainUser: '', main: [] }
+        const page = await open({ local: { viewer_connect } })
+        await vi.waitFor(() => expect(words(page)).toContain('may not be checked right now'))
+        expect(words(page)).not.toContain('Log in to Reddit')
+        expect(words(page)).not.toMatch(/monitoring|now watching/i)
+        page.storageChanged({ viewer_connect: { oldValue: viewer_connect } }, 'local')
+        await vi.waitFor(() => expect(words(page).startsWith(LOGIN_ADDS)).toBe(true))
+        expect(words(page)).not.toMatch(CHECKS)
+    })
+
+    it('is warned as before if they were logged in here once', async () => {
+        const page = await open({ local: { last_logged_in_user: 'alice' } })
+        await vi.waitFor(() => expect(page.document.querySelector('h2')?.textContent).toBe('Monitoring u/alice'))
+        expect(words(page)).toContain('may not be checked right now')
+        expect(words(page)).not.toContain('Log in to Reddit')
+        expect(buttons(page)).toContain('Got it')
     })
 })

@@ -3,7 +3,7 @@ import styled from '@emotion/styled'
 import { ActionBtn, MessageBanner } from './ui/components'
 import { tokens } from './ui/tokens'
 import {
-  markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor,
+  markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor, LOGIN_ADDS_TEXT,
 } from './storage'
 import { inIncognitoCopy } from './viewer'
 
@@ -259,8 +259,7 @@ export function CurrentUserSection({ currentUser, users, historyUrl, connectResu
       ) : (
         <>
           <MessageBanner variant="info">
-            {connectMessage ||
-              'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'}
+            {connectMessage || LOGIN_ADDS_TEXT}
           </MessageBanner>
           {/* Connect is tab-independent (direct cookie-authenticated fetch),
               so always offer it — the old tab gate left users with no
