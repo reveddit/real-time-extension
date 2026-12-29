@@ -18,7 +18,7 @@ import { loadBackground } from '../mocks/background.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import { blockPage, json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { commentPage, oldPost, oldThread, postElement } from '../reddit-markup.js'
+import { commentPage, oldPost, oldThread, postElement, sentOn } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
@@ -547,9 +547,13 @@ describe('a check’s verdict', () => {
         requests = []
     }
 
-    it('marks a post under Reddit’s title Reddit’s removal, deleting its text on new reddit’s markup as its copy is marked watched, and tells Reddit tabs', async () => {
+    // As of 2026-12-29 Reddit answers with the link alone
+    it.each([
+        ['title', () => postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })],
+        ['link', () => sentOn('/r/pics/comments/p1/removed_by_reddit/')],
+    ])('marks a post under Reddit’s %s Reddit’s removal, deleting its text on new reddit’s markup as its copy is marked watched, and tells Reddit tabs', async (_, itsPage) => {
         await keepTheirPost()
-        pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })
+        pages.t3_p1 = itsPage()
         await watchRound()
         expect(reads()).toEqual(['t3_p1'])
         expect(await stored('posts', 't3_p1')).toMatchObject({

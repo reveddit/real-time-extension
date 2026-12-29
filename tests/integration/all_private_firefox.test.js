@@ -277,6 +277,7 @@ describe('a Firefox whose windows are all private', () => {
     })
 
     it('saves no login', async () => {
+        vi.spyOn(chrome.cookies, 'getAll').mockImplementation((query, callback) => cookiesApi.getAll(query).then(callback))
         openRedditTab(TAB)
         background.alarm(ALARM_NAME)
         await checked()
