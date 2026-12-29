@@ -194,7 +194,12 @@ function Welcome() {
       <Header>
         <Logo src="/icons/icon.svg" alt="Reveddit" />
         <Title>Welcome to reveddit real-time</Title>
-        <Subtitle>See what gets removed on Reddit: what you read, and what you post.</Subtitle>
+        <Subtitle>
+          {/* No copies are kept in a private window (Copies) */}
+          {inIncognitoContext()
+            ? 'See which of your posts and comments get removed on Reddit.'
+            : 'See what gets removed on Reddit: what you read, and what you post.'}
+        </Subtitle>
       </Header>
 
       <Copies on={copiesOn} />

@@ -180,8 +180,8 @@ function injectOwnFilterBar(isNewReddit: boolean, hasRemoved: boolean, hasLocked
         const text = document.createElement('span')
         text.textContent =
             'Reddit never tells you when moderators remove your comments: they still look normal to you. To see ' +
-            'what everyone else sees, open one in a private/incognito window or while logged in as another ' +
-            'account. Removed posts can show a notice, even to you.'
+            "what everyone else sees, open one in a private or incognito window where you're logged out, or while " +
+            'logged in as another account. Removed posts can show a notice, even to you.'
         note.appendChild(text)
     }
 
