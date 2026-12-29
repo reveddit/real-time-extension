@@ -368,18 +368,21 @@ describe('an update', () => {
 })
 
 // Someone with nobody signed in to Reddit turned copies on, from the welcome
-// page, the popup or a thread: the icon's ! goes at once, not at the next check
-it("takes the icon's ! off as copies are turned on, and puts it back as they're turned off", async () => {
+// page, the popup or a thread: the icon's ! goes at once, not at the next check.
+// Watching someone needs a login, so it's there while they do.
+it("takes the icon's ! off as copies are turned on, and puts it back as someone is watched or they're turned off", async () => {
     __resetStorage({ options: {}, user_subscriptions: {}, other_subscriptions: {} }, { error_status: 'needs_user' })
     const badge = vi.spyOn(chrome.action, 'setBadgeText')
-    const turn = async on => {
-        const oldValue = __getLocalStorage().personal_archive
-        __getLocalStorage().personal_archive = { ...oldValue, on }
+    const after = async (key, newValue) => {
+        const oldValue = __getLocalStorage()[key]
+        __getLocalStorage()[key] = newValue
         badge.mockClear()
-        background.storageChanged({ personal_archive: { oldValue, newValue: { ...oldValue, on } } }, 'local')
+        background.storageChanged({ [key]: { oldValue, newValue } }, 'local')
         await vi.waitFor(() => expect(badge).toHaveBeenCalled())
         return badge.mock.calls.at(-1)[0].text
     }
-    expect(await turn(true)).toBe('')
-    expect(await turn(false)).toBe('!')
+    expect(await after('personal_archive', { on: true })).toBe('')
+    expect(await after('archive_watched', [{ name: 'someone_a', since: 1 }])).toBe('!')
+    expect(await after('archive_watched', [])).toBe('')
+    expect(await after('personal_archive', { on: false })).toBe('!')
 })

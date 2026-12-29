@@ -11,6 +11,7 @@ import {
     PRODUCT_NAME,
 } from './common'
 import { oneAtATime, afterWrites } from './one-at-a-time'
+import { WATCHED_KEY, watchedOf } from './archive-messages'
 import browser from 'webextension-polyfill'
 
 export const INTERVAL_DEFAULT = 1
@@ -1075,15 +1076,16 @@ const badgeTitle = (total: number, warning: boolean) => {
 
 // Whether a warning marks the icon. Not one that nobody is signed in to Reddit,
 // for someone who never has been here, keeps copies of what they read, which need
-// no login, and follows nothing, which does: nothing of theirs has stopped. The
-// popup says what a login adds.
+// no login, and follows nothing and watches nobody, which do: nothing of theirs
+// has stopped. The popup says what a login adds.
 const marksIcon = (local: Record<string, any>, sync: Record<string, any>) =>
     !!local.error_status &&
     !(
         local.error_status === 'needs_user' &&
         !local.last_logged_in_user &&
         archiveSettingsOf(local[ARCHIVE_SETTINGS_KEY]).on &&
-        !Object.keys(sync.other_subscriptions || {}).length
+        !Object.keys(sync.other_subscriptions || {}).length &&
+        !watchedOf(local[WATCHED_KEY]).length
     )
 
 // Every check ends here, so a warning still standing keeps its mark. Ends once
@@ -1098,7 +1100,7 @@ export const updateBadgeUnseenCount = () =>
         // A failed read counts nothing, and a warning still shows
         getSubscribedUsers_withSeenAndUnseenIDs((users, sync) => {
             const total = Object.values(users).reduce((sum, { unseen }) => sum + unseen.length, 0)
-            const keys = ['error_status', NEW_BADGE, 'last_logged_in_user', ARCHIVE_SETTINGS_KEY]
+            const keys = ['error_status', NEW_BADGE, 'last_logged_in_user', ARCHIVE_SETTINGS_KEY, WATCHED_KEY]
             chrome.storage.local.get(keys, local => {
                 const warning = marksIcon(local || {}, sync)
                 const { text, color } = badgeOf(total, warning, !!local?.[NEW_BADGE])

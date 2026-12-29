@@ -623,15 +623,18 @@ describe('updateBadgeUnseenCount', () => {
             expect([last(spies.text), last(spies.color), last(spies.title)]).toEqual([text, color, title])
         })
 
-        // Copies of what they read need no login. What they follow does, and so
-        // do checks of their own, which have stopped for someone signed in before.
+        // Copies of what they read need no login. What they follow and who they
+        // watch do, and so do checks of their own, which have stopped for someone
+        // signed in before.
         describe('that nobody is signed in', () => {
             const NOBODY = { error_status: 'needs_user', last_logged_in_user: undefined }
             const COPIES = { personal_archive: { on: true } }
+            const WATCHING = { archive_watched: [{ name: 'someone_a', since: 1 }] }
             it.each([
                 ['no mark to someone who never was here and keeps copies', { ...NOBODY, ...COPIES }, {}, ''],
                 ['a ! to them with copies off', NOBODY, {}, '!'],
                 ['a ! to them while they follow something', { ...NOBODY, ...COPIES }, { t3_a: { t: 1 } }, '!'],
+                ['a ! to them while they watch someone', { ...NOBODY, ...COPIES, ...WATCHING }, {}, '!'],
                 ['a ! to someone who was', { error_status: 'needs_user', ...COPIES }, {}, '!'],
                 ['a ! for any other warning', { ...NOBODY, ...COPIES, error_status: 'checks_failing' }, {}, '!'],
             ])('gives %s', async (_, local, other_subscriptions, text) => {
