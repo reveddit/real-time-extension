@@ -1182,10 +1182,14 @@ describe('removals found from the pages', () => {
             expect(post?.is_robot_indexable).toBeUndefined()
         },
     )
-    it.each([...Object.entries(OTHERS), ['its author', BY_ID]])(
-        "an older post whose old link leads to the moderators' stand-in, read by %s: removed, with one request",
-        async (_, options) => {
-            const { asked, post } = await checkOldLink(() => sentOnBy('removed_by_moderator', options))
+    it.each(
+        [...Object.entries(OTHERS), ['its author', BY_ID]].flatMap(([who, options]) =>
+            ['removed_by_moderator', 'removed_by_reddit'].map(title => [title, who, options]),
+        ),
+    )(
+        'an older post whose old link leads to the stand-in %s, read by %s: removed, with one request',
+        async (title, _, options) => {
+            const { asked, post } = await checkOldLink(() => sentOnBy(title, options))
             expect(asked).toEqual(['a_title'])
             expect(post).toMatchObject({ is_robot_indexable: false })
         },
