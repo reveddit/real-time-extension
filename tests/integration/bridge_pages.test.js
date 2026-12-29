@@ -411,7 +411,12 @@ describe('a user’s list', () => {
         expect(asked()).toEqual([])
     })
 
-    it('leads with a pinned post once, whatever its age', async () => {
+    // No saved page shows whether the card of one pinned from an ordinary community
+    // says so
+    it.each([
+        ['marked', 'stickied '],
+        ['unmarked', ''],
+    ])('leads with a post pinned to the profile once, whatever its age, its card %s', async (_, mark) => {
         const pinned = only('t3')[9]
         reddit.page = url =>
             url.includes('/submitted/?')
@@ -421,7 +426,7 @@ describe('a user’s list', () => {
                       body: answerOf(url, { items }).body.replace(
                           '<shreddit-feed>',
                           `<shreddit-feed><article><shreddit-post id="${pinned.id}" author="${ANN.name}" post-title="Pinned" ` +
-                              `permalink="/r/pics/comments/${pinned.id.slice(3)}/a_title/" subreddit-name="pics" stickied ` +
+                              `permalink="/r/pics/comments/${pinned.id.slice(3)}/a_title/" subreddit-name="pics" ${mark}` +
                               `created-timestamp="2026-11-29T01:00:00.000000+0000"></shreddit-post></article>`,
                       ),
                   })
@@ -430,6 +435,9 @@ describe('a user’s list', () => {
         expect(first[0]).toBe(pinned.id)
         // Its own place in time comes round too, as it does in the JSON
         expect([...first.slice(1), ...rest.flat()]).toEqual(items.map(({ id }) => id))
+        // And it's said to be pinned to the profile, not in its community
+        const marked = children(await ask(LIST)).filter(item => item.pinned)
+        expect(marked).toMatchObject([{ name: pinned.id, stickied: true }])
     })
 
     // Reddit orders these lists by more than a card shows, so comments and posts

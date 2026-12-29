@@ -379,6 +379,11 @@ const readMore = async (ask: ListAsk, state: TabState, { readPage, isOld, isName
     return read
 }
 
+// How many of the posts tab's first items are pinned to the profile: those lead
+// it whatever their age, and the rest go newest first
+const countPins = (items: Thing[]) =>
+    items.reduce((pins, { data }, i) => (i && data.created_utc > items[i - 1].data.created_utc ? i : pins), 0)
+
 const listFromPages = async (ask: ListAsk, source: PageSource): Promise<PagesAnswer> => {
     const states = statesOf(ask)
     if (!states) return { failed: "no page starts at the JSON's place in both tabs" }
@@ -437,7 +442,15 @@ const listFromPages = async (ask: ListAsk, source: PageSource): Promise<PagesAns
         }
         reads++
         if (isTop && state.tab === 'submitted') {
-            // Those pinned to the profile lead the list, once, whatever their age
+            // Those pinned to the profile lead the list, once, whatever their age,
+            // marked as the JSON marks them. A card may not say it's pinned, but by
+            // date it's out of its place then.
+            if (sort === 'new') {
+                for (const { data } of state.waiting.slice(0, countPins(state.waiting))) {
+                    data.stickied = true
+                    data.pinned = true
+                }
+            }
             if (isFirstRead) pinned = state.waiting.filter(({ data }) => data.stickied)
             state.waiting = state.waiting.filter(({ data }) => !data.stickied)
         }
