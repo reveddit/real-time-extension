@@ -26,8 +26,9 @@ import { postElement, profileBatch, profileComment, profilePost } from '../reddi
 // What the person has on Reddit now, newest first. A test deletes an item by
 // taking it off its list, pins a post to the profile, above the others on the
 // first page alone, by setting its pinned, has an item's JSON say something else
-// by its fields, or only the second account's by its seenFields, and has Reddit
-// refuse the JSON by clearing json.
+// by its fields, or only the second account's by its seenFields, has a post's
+// card say it's NSFW by its nsfw, and whether it's removed by its marked, and
+// has Reddit refuse the JSON by clearing json.
 export const theirs = { comments: [], posts: [], json: false, viewerJson: false }
 
 // A post of theirs, as commentOf makes a comment
@@ -81,7 +82,8 @@ const cardOf = (item, reader) =>
               author: USER,
               subreddit: item.subreddit,
               created: iso(item.created),
-              attributes: `author-id="${USER_ID}" user-id="${reader}"${item.pinned ? ' stickied' : ''}`,
+              attributes: `author-id="${USER_ID}" user-id="${reader}"${item.pinned ? ' stickied' : ''}${item.nsfw ? ' nsfw' : ''}`,
+              ...(item.marked && { menu: `author-id="${USER_ID}"${item.marked() ? ' has-post-removal' : ''}` }),
           })
         : profileComment(item.id, {
               author: USER,

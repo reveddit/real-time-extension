@@ -48,14 +48,21 @@ describe('readLookupResult', () => {
         expect(readLookupResult(synthetic('t3_p'), authItem, KNOWN)).toBe('skip')
     })
 
-    it('on their profile pages, which can’t show Reddit’s mark on a comment, that view doesn’t end one it told', () => {
+    it('on their profile pages, which may not show a removal that stands, only what those have shown since it was told ends it', () => {
+        const TOLD = 1000
+        const read = (name, known, onPages, upAt) =>
+            readLookupResult(synthetic(name), { name, over_18: true, upAt }, known, onPages, TOLD)
+        // No card shows Reddit's mark on a comment
         const byMark = { ...KNOWN_FROM_AUTHOR_VIEW, m: 1 }
-        const read = (name, known, onPages) =>
-            readLookupResult(synthetic(name), { name, over_18: true }, known, onPages)
         expect(read('t1_a', byMark, true)).toBe('skip')
         expect(read('t1_a', byMark, false)).toBe('unchecked')
-        // A post's card shows its removal
-        expect(read('t3_p', KNOWN_FROM_AUTHOR_VIEW, true)).toBe('unchecked')
+        // Nor may a post's own card or page show what the JSON told another computer
+        for (const known of [KNOWN, KNOWN_FROM_AUTHOR_VIEW]) {
+            expect(read('t3_p', known, true)).toBe('skip')
+            expect(read('t3_p', known, true, (TOLD - 1) * 1000)).toBe('skip')
+            expect(read('t3_p', known, true, (TOLD + 1) * 1000)).toBe('unchecked')
+        }
+        expect(read('t3_p', undefined, true)).toBe('unchecked')
     })
 
     it('is_robot_indexable alone does not make an NSFW post removed', () => {

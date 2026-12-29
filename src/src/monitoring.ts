@@ -969,17 +969,21 @@ const notePubliclyLive = async (user: string, ids: string[]) => {
 // recorded, which stays as recorded until they can be checked again ('skip')
 // rather than reading as approved. An item's own author view is that check
 // when it showed the removal (authMarksRemoved, marked a: 1 in the entry):
-// once it stops showing it, the item counts as approved again. Not on their
-// profile pages (onPages) one told by Reddit's mark on a comment (m), which
-// those can't show. Results from any other view are read as they are.
+// once it stops showing it, the item counts as approved again. Their profile
+// pages (onPages) may not show a removal that stands: another computer told
+// it, or it's a comment's, by Reddit's mark. So there it ends only once they've
+// shown the post up (upAt, own-pages.ts) since it was told (toldAt). Results
+// from any other view are read as they are.
 export const readLookupResult = (
     item: any,
     authItem: any,
     knownRemoved: { a?: number; m?: number } | undefined,
     onPages = false,
+    toldAt = 0,
 ): 'removed' | 'approved' | 'unchecked' | 'skip' => {
     if (item._public_view && authItem && publicViewUncheckedReason(item.name, authItem)) {
-        return knownRemoved && (!knownRemoved.a || (onPages && knownRemoved.m)) ? 'skip' : 'unchecked'
+        const isOver = onPages ? authItem.upAt > toldAt * 1000 : knownRemoved?.a
+        return knownRemoved && !isOver ? 'skip' : 'unchecked'
     }
     return isRemovedItem(item) ? 'removed' : 'approved'
 }
@@ -1247,6 +1251,7 @@ const checkForChanges_thing_byId = async (
             const known_collapsed = (isUser && storage[keys['collapsed']]) || {}
             const known_orphaned = (isUser && storage[keys['orphaned']]) || {}
             const changes = storage[keys['changes']] || []
+            const removedAt = lastRemovals(changes)
             if (!isUser) {
                 itemLookup = {}
             }
@@ -1263,7 +1268,8 @@ const checkForChanges_thing_byId = async (
                     itemLookup[item.name] = item
                 }
                 const authItem = isUser ? itemLookup[item.name] : null
-                const reading = readLookupResult(item, authItem, known_removed[item.name], onPages)
+                const toldAt = removedAt.get(item.name)
+                const reading = readLookupResult(item, authItem, known_removed[item.name], onPages, toldAt)
                 if (reading === 'removed') {
                     removed.push(item.name)
                     if (item._taken_down) takenDown.add(item.name)

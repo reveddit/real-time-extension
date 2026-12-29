@@ -197,7 +197,9 @@ export const OWN_LIST_MAX = 100
 // cardMark: out of search only because a post card's removal mark said so,
 // which a later card can take back (listedCard). pinned: known only from its
 // card pinned above the others, so its neighbors by age may not be. listedOut,
-// listedBy: an outside view has listed or shown it (noteListed)
+// listedBy: an outside view has listed or shown it (noteListed). upAt: when a
+// post's own page last said it's up, or a card first lacked the removal mark an
+// earlier one had, which ends a removal others can't check (readLookupResult)
 export interface RememberedItem {
     name: string
     created_utc: number
@@ -214,6 +216,7 @@ export interface RememberedItem {
     fromPage?: true
     listedOut?: true
     listedBy?: string
+    upAt?: number
 }
 
 export interface RememberedList {
@@ -746,6 +749,7 @@ interface Shown {
 const listedCard = (card: ProfileCard, before: RememberedItem | undefined): RememberedItem => {
     const kept = before?.is_robot_indexable === false && !before.cardMark
     const marked = card.is_robot_indexable === false || (!card.overflowMenu && !!before?.cardMark)
+    const upAt = marked ? undefined : before?.cardMark ? Date.now() : before?.upAt
     return {
         name: card.name,
         created_utc: card.created_utc || before?.created_utc || 0,
@@ -762,6 +766,7 @@ const listedCard = (card: ProfileCard, before: RememberedItem | undefined): Reme
         ...((before ? before.fromPage : true) && { fromPage: true as const }),
         ...(before?.listedOut && { listedOut: true as const }),
         ...(before?.listedBy && { listedBy: before.listedBy }),
+        ...(upAt && { upAt }),
     }
 }
 
@@ -799,7 +804,7 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
             // stays the card's to take back too, as Reddit takes the card's
             // mark off once the post is approved (review 2's M1); its own page
             // read hourly for it (review 3's F5) doesn't change that.
-            const { is_robot_indexable: _out, removed_by_category: _by, cardMark: _card, ...rest } = item
+            const { is_robot_indexable: _out, removed_by_category: _by, cardMark: _card, upAt: _up, ...rest } = item
             items.set(
                 name,
                 removed
@@ -809,7 +814,7 @@ const updateOwnList = async (user: string, changes: ListChanges): Promise<Rememb
                           is_robot_indexable: false as const,
                           ...(_card && { cardMark: true as const }),
                       }
-                    : rest,
+                    : { ...rest, upAt: Date.now() },
             )
         }
         return {

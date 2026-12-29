@@ -114,6 +114,50 @@ describe('a removal the other computer recorded', () => {
         ])
     })
 
+    // Of a post others never see, only the person's own view can say that its
+    // removal is over. The other computer's JSON showed the removal (a: 1), and
+    // this one's profile pages may not: its card may lack the mark, and its own
+    // page may have been read before. This one told it approved two checks later,
+    // and the two went on contradicting each other (max review of 0.0.6.9).
+    const cards = { 'shows the removal': true, 'doesn’t': false }
+    const nsfw = Object.keys(cards).flatMap(card => Object.keys(VIEWS).map(view => [card, view]))
+    it.each(nsfw)(
+        'an NSFW post whose card on their profile pages %s, %s: stands till those show it up',
+        async (card, view) => {
+            const id = 't3_gone'
+            for (const back of [Infinity, BACK]) {
+                let T0
+                const taken = () => Date.now() >= T0 + TAKEN * MIN && Date.now() < T0 + back * MIN
+                await setUpTabs({
+                    interval: EVERY,
+                    viewer: VIEWS[view],
+                    comments: start => [commentOf('t1_here', (T0 = start) - HOUR)],
+                    posts: () => {
+                        const post = postOf(id, T0 - 60 * HOUR, {
+                            shown: false,
+                            own: () => (taken() ? 'removed' : 'live'),
+                        })
+                        return [Object.assign(post, { nsfw: true, marked: () => cards[card] && taken() })]
+                    },
+                })
+                const sync = __getSyncStorage()
+                for (let check = 0; check <= LAST; check += EVERY) {
+                    if (check === RECORDED) {
+                        sync.removed_u_alice[id] = { ...sync.approved_u_alice[id], u: true, a: 1 }
+                        delete sync.approved_u_alice[id]
+                        sync.changes_u_alice.push({ i: id, o: (T0 + check * MIN) / 1000, g: REMOVED, n: null })
+                    }
+                    await checkAt(check)
+                }
+                const told = sync.changes_u_alice.map(({ g, o }) => [g, Math.floor((o - T0 / 1000) / 60)])
+                // Its card is read at every check here, and its own page once an hour,
+                // a check after BACK
+                const read = BACK + (cards[card] ? 0 : EVERY)
+                expect(told).toEqual([[REMOVED, RECORDED], ...(back === BACK ? [[APPROVED, read + EVERY]] : [])])
+            }
+        },
+    )
+
     it.each(Object.keys(VIEWS))('stands as this one tells a later lock of the comment, %s', async view => {
         const it = { item: 'a comment hidden on the profile', json: true, viewer: VIEWS[view], other: true }
         const { reads, told } = await play({ ...it, locks: true })
