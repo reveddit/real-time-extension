@@ -8,6 +8,7 @@ import { LOCKED, REMOVED } from '../../src/src/common'
 import { WWW_DETECT_FAILURES_KEY, WWW_TAB_FAILURES_KEY } from '../../src/src/lookup-status'
 import { releaseUrl } from '../../src/src/report'
 import { WHATS_NEW_RELEASE } from '../../src/src/news'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { openPage } from '../mocks/extension-page.js'
 
 const POST_URL = 'https://www.reddit.com/r/pics/comments/abc123/a_title/'
@@ -1090,6 +1091,9 @@ describe('a warning about checks', () => {
 // and Edge's copy of the extension for those windows checks nothing (page_login.test.js),
 // while Firefox's popup asks the normal windows' background
 describe('the ways to be checked, over a private window', () => {
+    // Firefox gives a page in a private window beside normal ones no background
+    const PRIVATE = { inIncognitoContext: true, getBackgroundPage: () => null }
+    const NORMAL = { inIncognitoContext: false }
     const LOG_IN = 'Log in to Reddit in a normal window, not a private or incognito one.'
     const LOGGED_OUT = { last_logged_in_user: 'alice', error_status: 'needs_user' }
     const reads = ({ document }, text) => [...document.querySelectorAll('div')].some(div => div.textContent === text)
@@ -1097,12 +1101,12 @@ describe('the ways to be checked, over a private window', () => {
         Array.from(document.querySelectorAll('button'))
             .map(button => button.textContent)
             .filter(text => ['Connect', 'Log in to Reddit', 'Check again'].includes(text))
-    const over = (built, local, isPrivate = true) =>
+    const over = (built, local, extension = PRIVATE) =>
         openPopup({
             local,
             fakes: () => {
                 vi.stubGlobal('__BUILT_FOR__', built)
-                chrome.extension = { inIncognitoContext: isPrivate }
+                chrome.extension = { ...extension }
             },
         })
     const states = [
@@ -1140,11 +1144,21 @@ describe('the ways to be checked, over a private window', () => {
 
     it.each(states)('are all offered in a normal one, which isn’t named, with %s', async (_, local, says, ways) => {
         for (const built of ['chrome', 'firefox']) {
-            const page = await over(built, local, false)
+            const page = await over(built, local, NORMAL)
             await vi.waitFor(() => expect(page.document.body.textContent).toContain(says))
             expect(page.document.body.textContent).not.toContain('normal window')
             expect(waysIn(page)).toEqual(ways[0] === 'Connect' ? ways : ['Log in to Reddit', ...ways])
         }
+    })
+
+    // Set to never remember history, Firefox has no other windows, and its background
+    // is private with them, so checks go by their login. Nobody is watched there.
+    it.each(states)('are all offered where every window is private, with %s', async (_, local, says, ways) => {
+        const page = await over('firefox', local, ALL_PRIVATE)
+        const words = says.replace(', or ones by people you watch?', '? Log in to Reddit in this browser.')
+        await vi.waitFor(() => expect(page.document.body.textContent).toContain(words))
+        expect(page.document.body.textContent).not.toMatch(/normal window|people you watch/)
+        expect(waysIn(page)).toEqual(ways[0] === 'Connect' ? ways : ['Log in to Reddit', ...ways])
     })
 
     // Nobody is signed in to Reddit in the normal windows, whatever a private one has
@@ -1152,8 +1166,8 @@ describe('the ways to be checked, over a private window', () => {
         ['Connect', {}, 'Could not detect user.', 'Could not detect user. Make sure you are logged in to Reddit.'],
         ['Check again', LOGGED_OUT, "⚠ Reddit still isn't showing you as logged in."],
     ])('are named once more in Firefox when a click on %s finds nobody', async (way, local, says, normally = says) => {
-        for (const [isPrivate, answer] of [[true, `${says} ${LOG_IN}`], [false, normally]]) {
-            const page = await over('firefox', local, isPrivate)
+        for (const [extension, answer] of [[PRIVATE, `${says} ${LOG_IN}`], [NORMAL, normally], [ALL_PRIVATE, normally]]) {
+            const page = await over('firefox', local, extension)
             const button = () => [...page.document.querySelectorAll('button')].find(b => b.textContent === way)
             await vi.waitFor(() => expect(button()).toBeTruthy())
             expect(reads(page, answer)).toBe(false)

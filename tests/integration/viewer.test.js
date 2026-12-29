@@ -56,6 +56,7 @@ import {
 } from '../../src/src/lookup-status'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getUserInit } from '../../src/src/storage'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { json, res, untilAborted, blockPage, refusing } from '../mocks/responses.js'
 import { cookie, jar, cookieKey as key, fill, cookiesApi } from '../mocks/cookies.js'
 import { thingIdEl, emptyStatePage, commentsPage, commentEl } from '../mocks/public-profile.js'
@@ -508,6 +509,66 @@ describe('connecting a second account', () => {
         } finally {
             globalThis.chrome.extension = saved
         }
+    })
+
+    // Every window is private there, so the user's login is one of a private window,
+    // which is never saved: Firefox forgets it as it closes
+    describe('in a Firefox whose windows are all private', () => {
+        const saved = globalThis.chrome.extension
+        const onDisk = () => JSON.stringify([__getLocalStorage(), __getSyncStorage()])
+        const USERS_LOGIN = 'csrf_token=A-CSRF; reddit_session=A-SESSION; token_v2=A-TOKEN'
+        beforeEach(() => {
+            vi.stubGlobal('__BUILT_FOR__', 'firefox')
+            globalThis.chrome.extension = { ...ALL_PRIVATE }
+        })
+        afterEach(() => {
+            globalThis.chrome.extension = saved
+        })
+
+        it.each([
+            ['connects', () => finishViewerConnect(async () => 'bob'), { ok: true }],
+            ['is cancelled', () => cancelViewerConnect('cancelled'), { ok: false, error: 'cancelled' }],
+            [
+                'loses its tab',
+                () => {
+                    fill([])
+                    browserMock.tabs.get = vi.fn(async () => {
+                        throw new Error('No tab with id: 42')
+                    })
+                    return recoverViewerConnect(async () => null)
+                },
+                { ok: false, error: 'not_signed_in' },
+            ],
+        ])("puts the user's login back when one %s, and never saves it", async (_, end, result) => {
+            expect(await startViewerConnect('alice')).toEqual({ ok: true })
+            expect(jar.size).toBe(0)
+            expect(await isViewerConnecting()).toBe(true)
+            signInAs(SECOND)
+            expect(onDisk()).not.toMatch(/A-SESSION|A-TOKEN|A-CSRF/)
+            await end()
+            expect(await isViewerConnecting()).toBe(false)
+            expect(jarValues()).toBe(USERS_LOGIN)
+            expect(__getLocalStorage()[VIEWER_CONNECT_RESULT_KEY]).toMatchObject(result)
+            expect(__getLocalStorage()[VIEWER_KEY]?.name).toBe(result.ok ? 'bob' : undefined)
+            expect(onDisk()).not.toMatch(/A-SESSION|A-TOKEN|A-CSRF/)
+        })
+
+        // Every login goes as Firefox closes, while the sign-in stays on disk. Its tab's
+        // number may be another tab's by then, and whoever logs in next is the user.
+        it('is over at the next start when Firefox closed during one, whoever is logged in by then', async () => {
+            await startViewerConnect('alice')
+            const left = structuredClone(__getLocalStorage()[VIEWER_CONNECT_KEY])
+            await cancelViewerConnect('cancelled')
+            __getLocalStorage()[VIEWER_CONNECT_KEY] = left
+            fill([cookie('reddit_session', 'SINCE')])
+            const whoAmI = vi.fn(async () => 'carol')
+            await recoverViewerConnect(whoAmI)
+            expect(await isViewerConnecting()).toBe(false)
+            expect(__getLocalStorage()[VIEWER_CONNECT_RESULT_KEY]).toMatchObject({ ok: false, error: 'not_signed_in' })
+            expect(jarValues()).toBe('reddit_session=SINCE')
+            expect(__getLocalStorage()).not.toHaveProperty(VIEWER_KEY)
+            expect(whoAmI).not.toHaveBeenCalled()
+        })
     })
 
     it("keeps the stored-cookie snapshot and monitoring still while it's under way", async () => {

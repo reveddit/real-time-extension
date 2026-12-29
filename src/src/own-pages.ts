@@ -20,7 +20,7 @@ import {
     postponeCapabilityRest,
     readLocal,
 } from './request-gates'
-import { hasRedditLoginCookie, inIncognitoContext } from './viewer'
+import { hasRedditLoginCookie, inIncognitoCopy } from './viewer'
 import { CAPABILITY_REST_KEY, getRemoteMechanism, MECHANISM_OWN_LIST_PAGES } from './news'
 import {
     fetchLoggedIn,
@@ -1410,7 +1410,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // checks go on as that one, from its own pages, and nothing of this
     // check's is told under the name before. Not as one a private window alone is
     // signed in to, whose name is never kept (background.ts)
-    if (result.otherAccount && REDDIT_NAME.test(result.otherAccount) && !inIncognitoContext()) {
+    if (result.otherAccount && REDDIT_NAME.test(result.otherAccount) && !inIncognitoCopy()) {
         await browser.storage.local.set({ last_logged_in_user: result.otherAccount }).catch(() => {})
         dlogSummary(
             'auth',

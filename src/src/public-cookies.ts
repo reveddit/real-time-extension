@@ -54,7 +54,8 @@ import {
     isMarkedUrl,
     isMarkerToken,
     newMarkerToken,
-    inIncognitoContext,
+    inIncognitoCopy,
+    isBesideNormalWindows,
     installMarkerCookieRule,
 } from './viewer'
 
@@ -351,7 +352,7 @@ const takeAnswer = async (details: {
 // requests: every other request the user's reddit tabs make passes it by.
 export const installPublicCookies = () => {
     const webRequest = (browser as any).webRequest
-    if (inIncognitoContext() || !webRequest?.onHeadersReceived) {
+    if (inIncognitoCopy() || !webRequest?.onHeadersReceived) {
         return
     }
     holder = true
@@ -495,7 +496,7 @@ export const endPublicViewLoginWall = async () => {
 export const publicJarSince = async (): Promise<number> => {
     try {
         const on = (await getRemoteMechanism(MECHANISM_PUBLIC_COOKIES).catch(() => 'auto')) !== 'off'
-        if (inIncognitoContext() || !on) {
+        if (isBesideNormalWindows() || !on) {
             return 0
         }
         const current = holder ? await load().then(() => jar) : readJar(await readLocal<any>(PUBLIC_COOKIES_KEY, null))
@@ -514,7 +515,7 @@ export const publicJarSince = async (): Promise<number> => {
 // rule, and the marker is the jar's as each request goes out.
 export const publicViewMarking = async (): Promise<(url: string) => string> => {
     const unmarked = (url: string) => url
-    if (inIncognitoContext()) {
+    if (isBesideNormalWindows()) {
         return unmarked
     }
     const on = (await getRemoteMechanism(MECHANISM_PUBLIC_COOKIES).catch(() => 'auto')) !== 'off'

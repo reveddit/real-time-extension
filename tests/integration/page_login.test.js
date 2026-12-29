@@ -291,6 +291,7 @@ describe('a page is heard only where it can say', () => {
     })
 
     it('not in Chrome’s incognito copy, which shares the storage and has a login of its own', async () => {
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         fill([cookie('reddit_session', 'carols')])
         await load(newPageFor('Carol'))
@@ -304,6 +305,7 @@ describe('a page is heard only where it can say', () => {
     // Its check would keep the name, and start watching that account
     it('nor by "Check now" there, which asks Reddit nothing and stores nothing', async () => {
         const kept = () => JSON.stringify([__getLocalStorage(), __getSyncStorage()])
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         fill([cookie('reddit_session', 'carols')])
         const before = kept()
@@ -427,7 +429,14 @@ describe('the account an old reddit page subscribes', () => {
     it.each([
         ['in a Firefox private window', { incognito: true, cookieStoreId: 'firefox-private' }],
         ['in a Firefox container', { cookieStoreId: 'firefox-container-2' }],
-        ['in Chrome’s incognito copy', { incognito: true }, () => (chrome.extension.inIncognitoContext = true)],
+        [
+            'in Chrome’s incognito copy',
+            { incognito: true },
+            () => {
+                vi.stubGlobal('__BUILT_FOR__', 'chrome')
+                chrome.extension.inIncognitoContext = true
+            },
+        ],
         [
             'as a second account signs in',
             {},
@@ -558,6 +567,7 @@ describe('a sign-in after a check found nobody signed in', () => {
         // It asks at most every 30 seconds
         vi.useFakeTimers({ toFake: ['Date'] })
         vi.setSystemTime(Date.now() + 60 * 1000)
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         signIn('bobs')
         background.pageLoaded(TAB.id, TAB.url)

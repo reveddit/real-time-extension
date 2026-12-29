@@ -6,7 +6,13 @@ import { tokens } from './ui/tokens'
 import { markdownToHTML, soleLink } from './ui/markdown'
 import { NewsLink } from './ui/news-link'
 import { LOGIN_WALL_INFO_URL, SHADOWBAN_INFO_URL, releaseUrl } from './report'
-import { isSignedInViewer, inIncognitoContext, inIncognitoCopy, LOG_IN_ELSEWHERE } from './viewer'
+import {
+  isSignedInViewer,
+  inIncognitoContext,
+  inIncognitoCopy,
+  isBesideNormalWindows,
+  LOG_IN_ELSEWHERE,
+} from './viewer'
 import { NewsMessage, LatestRelease, linksWhatsNew, whatsNewUrl } from './news'
 import { getArchiveSettings, setArchiveSettings } from './storage'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
@@ -683,10 +689,10 @@ export function ErrorNotice({
             : errorStatus === 'logged_in_view_unavailable'
               ? "⚠ Reddit isn't accepting your login, so your posts and comments aren't being checked."
               : "⚠ You don't seem to be logged in to Reddit, so your posts and comments aren't being checked."}
-          {inIncognitoContext() && ` ${LOG_IN_ELSEWHERE}`}
+          {isBesideNormalWindows() && ` ${LOG_IN_ELSEWHERE}`}
         </MessageBanner>
         {/* It would open in the private window, whose login no check goes by */}
-        {!inIncognitoContext() && (
+        {!isBesideNormalWindows() && (
           <ActionBtn onClick={() => chrome.tabs.create({ url: 'https://www.reddit.com/login', active: true })}>
             Log in to Reddit
           </ActionBtn>

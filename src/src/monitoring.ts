@@ -32,7 +32,13 @@ import { isRateLimitedNow, flagIfRateLimited, noteCycleDone, isFresh } from './r
 import { FOLLOWED_POST_IDS_KEY } from './followed-lookup'
 import { withTimeout, canTabAnswer, isSupportedRedditTab } from './www-fetcher'
 import { dlog } from './diaglog'
-import { hasViewerConnectedSince, isViewerConnecting, recoverViewerConnect, hasRedditLoginCookie } from './viewer'
+import {
+    hasMainLogin,
+    hasRedditLoginCookie,
+    hasViewerConnectedSince,
+    isViewerConnecting,
+    recoverViewerConnect,
+} from './viewer'
 import {
     addLocalStorageItems,
     getLocalStorageItems,
@@ -103,7 +109,6 @@ import {
     LocalStorageItem,
     ChangeForStorage,
     getFullIDsFromURL,
-    isOtherIdentity,
     PRODUCT_NAME,
     andList,
 } from './common'
@@ -636,7 +641,7 @@ const checkForChanges_loggedInUser = async (
                         return
                     }
 
-                    const supportedTabs = tabs.filter(tab => isSupportedRedditTab(tab) && !isOtherIdentity(tab))
+                    const supportedTabs = tabs.filter(tab => isSupportedRedditTab(tab) && hasMainLogin(tab))
 
                     if (supportedTabs.length === 0) {
                         dlog('cycle', 'No supported Reddit subdomains found (www.reddit.com or old.reddit.com)')

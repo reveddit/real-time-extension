@@ -56,6 +56,7 @@ describe('when the options change while it runs, as the browser syncs them from 
     })
 
     it("sets none in Chrome's incognito copy, which has no checks", async () => {
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         globalThis.chrome.extension.inIncognitoContext = true
         try {
             expect(await change({ interval: 5 }, { interval: 15 })).toEqual(alarm)

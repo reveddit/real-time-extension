@@ -2304,6 +2304,8 @@ const openRemovals = async (tab: chrome.tabs.Tab & { id: number }, community: un
 // since the log goes into public issues; a removal over its share counts
 // with those over the cap.
 export const pruneArchiveDaily = async (now = Date.now()) => {
+    // Where every window is private (viewer.ts isAllPrivate) none are kept
+    if (chrome.extension?.inIncognitoContext) return
     const { on, days, resetAt } = await currentSettings()
     // Never turned on: nothing to prune, and no database to make
     if (!on && !resetAt) return

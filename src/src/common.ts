@@ -82,7 +82,8 @@ export const actionApi = (): typeof chrome.action =>
 // carry the default container's cookies: a private window or a container tab
 // would get another identity's logged-in view. The bridge reads for a private
 // window's tab with its own cookies (tab-login.ts) and refuses a container tab,
-// and monitoring leaves such tabs out. (Chrome and Edge run incognito tabs in
+// and monitoring leaves such tabs out, but for the private ones of a Firefox that
+// has no others (viewer.ts hasMainLogin). (Chrome and Edge run incognito tabs in
 // their own instance.)
 export const isOtherIdentity = (tab?: chrome.tabs.Tab): boolean => {
     const cookieStoreId = (tab as any)?.cookieStoreId

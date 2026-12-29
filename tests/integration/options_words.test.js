@@ -4,6 +4,7 @@
 // drawn, its tooltips and what a screen reader says for a control included.
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { lastEffects, openPage } from '../mocks/extension-page.js'
 
 afterEach(lastEffects)
@@ -108,6 +109,13 @@ const breaks = document => {
     const term = words.match(TECHNICAL)
     if (term) found.push(`"${term[0]}": ${around(words, term.index)}`)
     return found
+}
+
+// Set to never remember history, Firefox has no other windows
+const inAllPrivateFirefox = () => {
+    answering(ANSWERS)()
+    vi.stubGlobal('__BUILT_FOR__', 'firefox')
+    chrome.extension = { ...ALL_PRIVATE }
 }
 
 // Each state, and words it shows, so the test knows the state was drawn
@@ -221,6 +229,11 @@ const STATES = [
         },
         'Private and incognito windows keep no copies',
     ],
+    [
+        'a Firefox whose windows are all private',
+        { load: () => inAllPrivateFirefox() },
+        'Private and incognito windows keep no copies',
+    ],
 ]
 
 // Someone with no login of their own had none to put back
@@ -263,6 +276,20 @@ it('before a second account signs in, it says what becomes of the login the brow
     button('Connect a second account').click()
     await vi.waitFor(() => expect(asked()).toContain(WITH))
     expect(asked()).not.toContain(WITHOUT)
+})
+
+// A second account signs in from a normal window only, and no copies are kept in a
+// private one, so the page sends people to a normal window, where there are any
+it.each([
+    ['a private window', () => (chrome.extension = { inIncognitoContext: true }), true],
+    ['a Firefox whose windows are all private', inAllPrivateFirefox, false],
+])('in %s, it names a normal window only where there is one', async (_, load, named) => {
+    const { document, shows, button } = await open({ load })
+    await shows('Private and incognito windows keep no copies of the posts and comments you read.')
+    const says = document.body.textContent
+    expect(says.includes('Change this from a normal window.')).toBe(named)
+    expect(says.includes('open these options in a normal window')).toBe(named)
+    expect(!!button('Connect a second account')).toBe(!named)
 })
 
 describe("the options page's words", () => {

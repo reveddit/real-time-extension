@@ -11,13 +11,14 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
-import { loadBackground } from '../mocks/background.js'
+import { ALL_PRIVATE, loadBackground } from '../mocks/background.js'
 import { res } from '../mocks/responses.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import {
     parseSetCookie,
     withSetCookies,
     setCookieLines,
+    publicJarSince,
     publicViewMarking,
     publicCookiesSettled,
     publicCookieHeaderFor,
@@ -843,5 +844,22 @@ describe('the logged-out reads’ cookies', () => {
         _resetPublicCookies(false)
         expect((await publicViewMarking())(PAGE_URL)).toBe(PAGE_URL)
         expect(stored()).toBeUndefined()
+    })
+
+    // Its one background keeps the jar, as in any Firefox, and its popup marks by it
+    it('a Firefox whose windows are all private marks its logged-out reads', async () => {
+        keepJar([kept('token_v2', 'T1')], OLD_ENOUGH)
+        chrome.extension = { ...ALL_PRIVATE }
+        try {
+            for (const holdsJar of [true, false]) {
+                _resetPublicCookies(holdsJar)
+                expect((await publicViewMarking())('https://www.reddit.com/x')).toBe(
+                    `https://www.reddit.com/x?rv_public=${TOKEN}`,
+                )
+                expect(await publicJarSince()).toBeGreaterThan(0)
+            }
+        } finally {
+            chrome.extension = { inIncognitoContext: false }
+        }
     })
 })

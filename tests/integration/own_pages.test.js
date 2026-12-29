@@ -16,6 +16,7 @@ import { json, res, blockPage } from '../mocks/responses.js'
 import { cookie, fill, cookiesApi } from '../mocks/cookies.js'
 import { thingIdEl, emptyStatePage, commentsPage, commentEl, FRONT_PAGE } from '../mocks/public-profile.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { checkForChanges } from '../../src/src/monitoring'
 import { getUserInit, OWN_ITEMS_CHECK_KEY } from '../../src/src/storage'
 import { getItemsCheckStatus, lookupWarningToKeep, viewerCheckedLast } from '../../src/src/lookup-status'
@@ -1534,6 +1535,18 @@ describe('who reads the pages', () => {
         reddit.ownComments = read
         expect(ownOf(await checkAt(T0 + 5 * MIN))).toContain('own:comments')
         expect(state()).toMatchObject({ user: USER, comments: { at: around(T0 + 5 * MIN) } })
+    })
+
+    it('a check in a Firefox whose windows are all private keeps that account’s name, as any Firefox does', async () => {
+        vi.stubGlobal('__BUILT_FOR__', 'firefox')
+        chrome.extension = { ...ALL_PRIVATE }
+        try {
+            reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { reader: 't2_bob1', name: 'bob' }))
+            await checkAt(T0)
+            expect(local().last_logged_in_user).toBe('bob')
+        } finally {
+            delete chrome.extension
+        }
     })
 
     // A batch doesn't name its reader, as a first page does

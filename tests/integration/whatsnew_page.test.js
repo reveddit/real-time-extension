@@ -9,6 +9,7 @@ import '../mocks/chrome-api.js'
 
 import fs from 'fs'
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { lastEffects, openPage } from '../mocks/extension-page.js'
 
 const HISTORY = [
@@ -22,12 +23,13 @@ const HISTORY = [
 
 // version: the release installed. since: the one they last looked at, as the
 // popup's link says it.
-const openWhatsNew = async ({ local = {}, incognito = false, version = '0.0.6.3', since } = {}) => {
+const openWhatsNew = async ({ local = {}, incognito = false, allPrivate, version = '0.0.6.3', since } = {}) => {
     const page = await openPage(
         () => {
             chrome.runtime.getManifest = () => ({ version })
             chrome.runtime.openOptionsPage = vi.fn()
-            chrome.extension = { ...chrome.extension, inIncognitoContext: incognito }
+            chrome.extension = { ...chrome.extension, inIncognitoContext: incognito, ...(allPrivate && ALL_PRIVATE) }
+            if (allPrivate) vi.stubGlobal('__BUILT_FOR__', 'firefox')
             vi.stubGlobal('location', { protocol: 'chrome-extension:', search: since ? `?since=${since}` : '' })
             vi.stubGlobal('__RELEASE_HISTORY__', HISTORY.slice(HISTORY.findIndex(r => r.version === version)))
             return import('../../src/src/whatsnew.tsx')
@@ -376,5 +378,12 @@ describe("the What's new page's offer of private copies", () => {
         expect(offered(document)).toBe(true)
         expect(document.body.textContent).toContain('Private windows keep no copies. Turn it on from a normal window.')
         expect(buttonNamed(document, 'Turn it on')).toBeUndefined()
+    })
+
+    // Set to never remember history, Firefox has no normal window to turn them on from
+    it('isn’t there where every window is private', async () => {
+        const { document } = await openWhatsNew({ allPrivate: true })
+        expect(offered(document)).toBe(false)
+        expect(document.body.textContent).not.toContain('normal window')
     })
 })

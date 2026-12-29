@@ -8,7 +8,7 @@ import {
   ViewerConnectResult,
   isSignedInViewer,
   isViewerSignedOut,
-  inIncognitoContext,
+  isBesideNormalWindows,
   hasOwnLogin,
 } from './viewer'
 import { LOGIN_WALL_INFO_URL } from './report'
@@ -92,7 +92,7 @@ export function SecondAccount({ readThrough, again }: { readThrough: boolean; ag
       lead="When Reddit asks for a login before it shows profiles, the extension can check your posts and comments through a second Reddit account you connect, the way other people see them. That account is only used to read: the extension never posts, votes or joins anything with it, and its own posts and comments aren't checked."
     >
       <Card>
-        {inIncognitoContext() ? (
+        {isBesideNormalWindows() ? (
           // Only the normal windows' copy of the extension signs in (viewer.ts)
           <Note>
             {viewer ? `Connected: u/${viewer.name}. ` : ''}To connect or change the second account, open these options

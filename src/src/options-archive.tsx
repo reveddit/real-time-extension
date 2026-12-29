@@ -9,7 +9,7 @@ import {
   setArchiveSettings,
 } from './storage'
 import { ARCHIVE_USAGE, ARCHIVE_CLEAR } from './archive-messages'
-import { inIncognitoContext } from './viewer'
+import { inIncognitoContext, isBesideNormalWindows } from './viewer'
 import {
   Actions,
   ActionNote,
@@ -116,8 +116,8 @@ export function PersonalArchive({
       {inIncognitoContext() ? (
         <Card>
           <Note>
-            Private and incognito windows keep no copies of the posts and comments you read. Change this from a normal
-            window.
+            Private and incognito windows keep no copies of the posts and comments you read.
+            {isBesideNormalWindows() && ' Change this from a normal window.'}
           </Note>
         </Card>
       ) : (

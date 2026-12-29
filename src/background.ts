@@ -67,7 +67,7 @@ import {
     recoverViewerConnect,
     disconnectViewer,
     installViewerHeaderRule,
-    inIncognitoContext,
+    hasMainLogin,
     inIncognitoCopy,
     isViewerConnecting,
     hasViewerConnectedSince,
@@ -162,7 +162,7 @@ const clearWarningALoginSettles = (then: () => void = () => {}) =>
 async function recoverIfDegraded() {
     // Chrome's incognito copy would ask with a login of its own, while the name and
     // the warning are about the normal windows'
-    if (inIncognitoContext()) return
+    if (inIncognitoCopy()) return
     const now = Date.now()
     if (recoveringMe) return
     if (now - lastMeRecoverTs < ME_RECOVER_MIN_INTERVAL_MS) return
@@ -207,7 +207,7 @@ async function recoverIfDegraded() {
 // none of those count.
 const PAGE_LOGIN_KEY = 'page_login'
 const isOfMainLogin = async (tab?: chrome.tabs.Tab): Promise<boolean> =>
-    !inIncognitoContext() && !isOtherIdentity(tab) && !(await isViewerConnecting())
+    !inIncognitoCopy() && hasMainLogin(tab) && !(await isViewerConnecting())
 const notePageLogin = async (user: unknown, tab?: chrome.tabs.Tab) => {
     if (!isRedditName(user) || !(await isOfMainLogin(tab))) return
     const login = await loginFingerprint()
@@ -230,7 +230,7 @@ const notePageLogin = async (user: unknown, tab?: chrome.tabs.Tab) => {
 // that's settled, so no page left from the account before is heard. Nor does the
 // last check's word on that account's profile say anything of this one's.
 const noteNewAccount = async (user: string) => {
-    if (inIncognitoContext()) return
+    if (inIncognitoCopy()) return
     await oneAtATime(PAGE_LOGIN_KEY, async () =>
         browser.storage.local.set({ [PAGE_LOGIN_KEY]: { login: await loginFingerprint(), settled: true } }),
     )
@@ -309,7 +309,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         updateBadgeUnseenCount()
     }
     // The time between checks, changed here or on another computer
-    if (area === 'sync' && 'options' in changes && !chrome.extension.inIncognitoContext) {
+    if (area === 'sync' && 'options' in changes && !inIncognitoCopy()) {
         restoreCheckAlarm().catch(() => {})
     }
     const changed = (key: string) =>
@@ -465,8 +465,8 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         return true
     } else if (request.action === PAGE_WRITE) {
         // A Firefox private window's page marks nothing seen: nothing a private
-        // window's read does is saved (tab-login.ts)
-        if (request.write === 'markIDsAsSeenIfSubscribed' && tabLoginOf(sender?.tab)) {
+        // window's read does is saved (tab-login.ts), unless checks go by its login
+        if (request.write === 'markIDsAsSeenIfSubscribed' && tabLoginOf(sender?.tab) && !hasMainLogin(sender?.tab)) {
             sendResponse({ ok: true, answer: false })
             return true
         }
@@ -608,7 +608,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     } else if (request.action === 'run-check-now') {
         // Chrome's incognito copy has no checks: one would store the name of the
         // account that only a private window is signed in to
-        if (inIncognitoContext()) {
+        if (inIncognitoCopy()) {
             sendResponse({ private: true })
             return true
         }
@@ -1025,7 +1025,9 @@ const forgetOldReport = () =>
 
 let lastAlarm = 0
 
-if (!chrome.extension.inIncognitoContext) {
+// Not Chrome's incognito copy, so that one copy checks. Firefox's only one always does,
+// though it's private too where Firefox never remembers history (viewer.ts isAllPrivate).
+if (!inIncognitoCopy()) {
     // A monitoring alarm the browser dropped, as Chrome does when it updates the
     // extension, made again at once (storage.ts restoreCheckAlarm)
     restoreCheckAlarm().catch(() => {})

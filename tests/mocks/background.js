@@ -1,7 +1,9 @@
 // The background script as built for Firefox, over the extension API fakes.
 // It returns what the script listens to, so a test can send it messages, click
 // its notifications and install or update it. Call it once per file, before
-// anything imports the script.
+// anything imports the script. allPrivate: in a Firefox set to never remember
+// history, whose one background is private as all its windows are. A page there
+// gets that background, as the background itself does.
 import browserMock from './webextension-polyfill.js'
 import { cookiesApi } from './cookies.js'
 
@@ -15,9 +17,12 @@ export const loadedAhead = (url, onScreen = 'https://www.reddit.com/r/pics/') =>
     tab: { id: 9, url: onScreen, incognito: false, cookieStoreId: 'firefox-default' },
 })
 
+// What chrome.extension says in that Firefox
+export const ALL_PRIVATE = { inIncognitoContext: true, getBackgroundPage: () => globalThis }
+
 const event = listeners => ({ addListener: fn => listeners?.push(fn), removeListener() {}, hasListener: () => false })
 
-export const loadBackground = async () => {
+export const loadBackground = async ({ allPrivate = false } = {}) => {
     globalThis.__BUILT_FOR__ = 'firefox'
     globalThis.__STORE__ = 'firefox'
     const c = globalThis.chrome
@@ -52,7 +57,7 @@ export const loadBackground = async () => {
         getAll: (query, callback) => callback([]),
         get: (query, callback) => callback(null),
     }
-    c.extension = { inIncognitoContext: false }
+    c.extension = allPrivate ? { ...ALL_PRIVATE } : { inIncognitoContext: false }
     c.notifications.onClicked = event(clicks)
     for (const name of ['onClosed', 'onButtonClicked']) c.notifications[name] = event()
     c.notifications.clear = () => {}

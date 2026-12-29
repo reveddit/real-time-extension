@@ -5,6 +5,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { APPROVED, COLLAPSED, LOCKED, PARENT_REMOVED, REMOVED, UNLOCKED } from '../../src/src/common'
+import { ALL_PRIVATE } from '../mocks/background.js'
 import { lastEffects, openHistory } from '../mocks/extension-page.js'
 
 afterEach(lastEffects)
@@ -609,6 +610,19 @@ describe('someone no account is known for', () => {
         expect(words(page).split('History')[0]).toBe(
             LOGIN_ADDS.replace('in this browser.', 'in a normal window, not a private or incognito one.'),
         )
+    })
+
+    // Set to never remember history, Firefox has no normal window to send them to, and
+    // checks go by the private ones' login. Watching needs copies, which aren't kept.
+    it.each([true, false])('reads of what works where every window is private, its welcome up: %s', async banner => {
+        const prepare = () => {
+            vi.stubGlobal('__BUILT_FOR__', 'firefox')
+            chrome.extension = { ...ALL_PRIVATE }
+        }
+        const page = await open({ banner, prepare })
+        await vi.waitFor(() => expect(words(page)).toContain(NONE))
+        await lastEffects()
+        expect(words(page).split('History')[0]).toBe(LOGIN_ADDS.replace(', or ones by people you watch?', '?'))
     })
 
     it('sees the changes that another computer of theirs synced', async () => {

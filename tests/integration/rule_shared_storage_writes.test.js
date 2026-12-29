@@ -1039,6 +1039,7 @@ describe('objects only one context writes', () => {
     it("the incognito copy doesn't start, end, finish or recover a sign-in", async () => {
         const pending = { started: Date.now() - 20 * 60 * 1000, mainUser: USER, main: [], tabId: 7 }
         __resetStorage(SYNC, { [VIEWER_CONNECT_KEY]: pending })
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         expect(await startViewerConnect(USER)).toEqual({ ok: false, error: 'incognito' })
         await cancelViewerConnect('cancelled')
@@ -1052,6 +1053,7 @@ describe('objects only one context writes', () => {
     it("the incognito copy doesn't save its windows' login, put the saved one back or end the warning", async () => {
         const kept = { stored_reddit_cookie_objects: [cookie('reddit_session', 'S1')], error_status: 'needs_user' }
         __resetStorage(SYNC, kept)
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         const reddit = vi.fn(async () => json(200, { data: { name: 'carol' } }))
         vi.stubGlobal('fetch', reddit)

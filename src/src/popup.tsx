@@ -44,7 +44,7 @@ import {
   NewsMessage,
   PendingUpdate,
 } from './news'
-import { inIncognitoContext, LOG_IN_ELSEWHERE, VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
+import { isBesideNormalWindows, LOG_IN_ELSEWHERE, VIEWER_CONNECT_KEY, VIEWER_KEY } from './viewer'
 import {
   haveChecksStopped,
   hiddenAccountOf,
@@ -612,7 +612,7 @@ function Popup() {
               ? `Couldn't confirm your Reddit login${response.reason ? ` (${response.reason})` : ''}. ` +
                   "If you're already logged in, open www.reddit.com in a tab and try again."
               : 'Could not detect user. ' +
-                  (inIncognitoContext() ? LOG_IN_ELSEWHERE : 'Make sure you are logged in to Reddit.'),
+                  (isBesideNormalWindows() ? LOG_IN_ELSEWHERE : 'Make sure you are logged in to Reddit.'),
           )
         }
       },

@@ -12,7 +12,7 @@ import { setArchiveSettings } from './storage'
 import { useArchiveOn } from './archive-on'
 import { ARCHIVE_INVITE_TEXT } from './archive-messages'
 import { goToOptions, PRODUCT_NAME } from './common'
-import { inIncognitoContext } from './viewer'
+import { inIncognitoContext, isAllPrivate } from './viewer'
 import { WHATS_NEW_RELEASE, compareVersions, isNewSince, markReleaseSeen, seenInUrl } from './news'
 import { Card, Button, BlueLink } from './ui/components'
 import { tokens } from './ui/tokens'
@@ -312,10 +312,11 @@ const Footer = styled.div`
 `
 
 // The invite, as the popup words it, for people whose copies were off as the
-// page opened. It stays to say they're on. A private window keeps none.
+// page opened. It stays to say they're on. A private window keeps none, and there may
+// be no other kind to turn them on from.
 function CopiesOffer({ on }: { on: boolean }) {
   const [wasOff] = useState(!on)
-  if (!wasOff) return null
+  if (!wasOff || isAllPrivate()) return null
   return (
     <Offer>
       <h2>Keep a private copy of posts and comments you read?</h2>

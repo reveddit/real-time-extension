@@ -22,6 +22,7 @@
 //
 // No username or cookie value goes into the diagnostic log from here.
 import browser from 'webextension-polyfill'
+import { isOtherIdentity } from './common'
 import { dlogSummary } from './diaglog'
 import {
     fetchLoggedIn,
@@ -217,6 +218,25 @@ export const inIncognitoContext = (): boolean => {
 // asks the one background, which has the normal windows' login.
 export const inIncognitoCopy = (): boolean => inIncognitoContext() && __BUILT_FOR__ !== 'firefox'
 
+// Whether this browser has private windows only: a Firefox set to never remember
+// history. Its one background is private with them, so it checks by their login. A
+// page there can reach that background. From a private window beside normal ones,
+// Firefox answers null, as Chrome does everywhere: it has no background page.
+export const isAllPrivate = (): boolean => {
+    if (!inIncognitoContext()) return false
+    try {
+        return !!(globalThis as any).chrome.extension.getBackgroundPage?.()
+    } catch {
+        return false
+    }
+}
+// Whether this is a private window beside normal ones, whose login checks go by
+export const isBesideNormalWindows = (): boolean => inIncognitoContext() && !isAllPrivate()
+// Whether a tab holds the login checks go by. In Firefox another container's doesn't,
+// nor a private window's, unless the background is private too (isAllPrivate).
+export const hasMainLogin = (tab?: chrome.tabs.Tab): boolean =>
+    !isOtherIdentity(tab) || (!!tab?.incognito && inIncognitoContext())
+
 // Checks go by the normal windows' login only, in Firefox too, so a private window's
 // popup and History name those, in the options page's words (the user, 12-29)
 export const LOG_IN_ELSEWHERE = 'Log in to Reddit in a normal window, not a private or incognito one.'
@@ -224,10 +244,12 @@ export const LOG_IN_ELSEWHERE = 'Log in to Reddit in a normal window, not a priv
 // What the popup and History say to someone no account is known for here, in place
 // of a warning: nothing of theirs is checked, so nothing has stopped (the user,
 // 12-29). It names whatever else needs a login, as the icon's ! stands for those
-// (storage.ts marksIcon).
+// (storage.ts marksIcon). Where every window is private nobody is watched, as that
+// needs copies (archive-watch.ts).
 export const loginAddsText = (): string =>
-    'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? ' +
-    (inIncognitoContext() ? LOG_IN_ELSEWHERE : 'Log in to Reddit in this browser.')
+    'Want to know when your own posts and comments are removed, or ones you follow' +
+    (isAllPrivate() ? '? ' : ', or ones by people you watch? ') +
+    (isBesideNormalWindows() ? LOG_IN_ELSEWHERE : 'Log in to Reddit in this browser.')
 
 // The browser's reddit cookies, or another cookie store's (storeId: a Firefox
 // private window's or container's, tab-login.ts)
@@ -285,6 +307,7 @@ const setResult = async (result: Omit<ViewerConnectResult, 't'>) => {
             [VIEWER_CONNECT_RESULT_KEY]: { ...result, t: Date.now() },
         })
     } finally {
+        heldLogin = null
         await browser.storage.local.remove(VIEWER_CONNECT_KEY)
     }
 }
@@ -302,8 +325,19 @@ const leaveLoginTab = async (tabId: number | undefined) => {
     }
 }
 
+// The login a sign-in sets aside where every window is private (isAllPrivate). It's
+// kept here only, as a private window's login is never saved (reddit-cookies.ts).
+// Firefox's background runs until Firefox closes, and that login goes then anyway.
+let heldLogin: { started: number; main: StoredCookie[] } | null = null
+// What to put back once a sign-in is over: unknown where Firefox closed meanwhile, or
+// the extension started anew
+const loginSetAside = (pending: ViewerConnect): StoredCookie[] | undefined => {
+    if (!inIncognitoContext()) return pending.main
+    return heldLogin?.started === pending.started ? heldLogin.main : undefined
+}
+
 export const startViewerConnect = async (mainUser: string): Promise<{ ok: boolean; error?: string }> => {
-    if (inIncognitoContext()) {
+    if (inIncognitoCopy()) {
         return { ok: false, error: 'incognito' }
     }
     if (await readConnect()) {
@@ -311,9 +345,12 @@ export const startViewerConnect = async (mainUser: string): Promise<{ ok: boolea
     }
     const main = (await redditCookies()).map(toStoredCookie)
     // Saved before anything leaves the browser, so a worker that stops halfway
-    // can put the user's login back (recoverViewerConnect)
+    // can put the user's login back (recoverViewerConnect). Of a private window's,
+    // only that there was one (hasOwnLogin).
     const started = Date.now()
-    await browser.storage.local.set({ [VIEWER_CONNECT_KEY]: { started, mainUser, main } })
+    heldLogin = inIncognitoContext() ? { started, main } : null
+    const saved = heldLogin ? main.map(c => ({ ...c, value: '' })) : main
+    await browser.storage.local.set({ [VIEWER_CONNECT_KEY]: { started, mainUser, main: saved } })
     await browser.storage.local.remove(VIEWER_CONNECT_RESULT_KEY)
     try {
         // A little past the timeout, so recoverViewerConnect finds it over
@@ -365,15 +402,23 @@ const inTurn = (run: () => Promise<void>): Promise<void> => {
 // more of it, for the log)
 export const cancelViewerConnect = (why: string): Promise<void> => inTurn(() => endConnect(why))
 const endConnect = async (why: string, detail = '') => {
-    const pending = inIncognitoContext() ? null : await readConnect()
+    const pending = inIncognitoCopy() ? null : await readConnect()
     if (!pending) {
         return
     }
-    await clearRedditCookies()
-    await restoreCookies(pending.main)
+    const main = loginSetAside(pending)
+    // With nothing to put back, a login made since stays
+    if (main) {
+        await clearRedditCookies()
+        await restoreCookies(main)
+    }
     await setResult({ ok: false, error: why })
     const told = detail ? `${why}: ${detail}` : why
-    dlogSummary('ui', `[reveddit] second account: sign-in ended without connecting (${told}); the main login is back`)
+    dlogSummary(
+        'ui',
+        `[reveddit] second account: sign-in ended without connecting (${told})` +
+            (main ? '; the main login is back' : ''),
+    )
     await leaveLoginTab(pending.tabId)
 }
 
@@ -473,7 +518,7 @@ export const finishViewerConnect = (
     whoAmI: () => Promise<string | null>,
     orCancel: string | false = false,
 ): Promise<void> => {
-    if (inIncognitoContext()) {
+    if (inIncognitoCopy()) {
         return Promise.resolve()
     }
     if (!orCancel && finishing) {
@@ -516,7 +561,7 @@ export const finishViewerConnect = (
         // A rest of the last account's JSON says nothing of this one's
         await forgetCapabilityRest('viewer_json')
         await clearRedditCookies()
-        await restoreCookies(pending.main)
+        await restoreCookies(loginSetAside(pending) || [])
         await setResult({ ok: true })
         dlogSummary(
             'ui',
@@ -550,8 +595,14 @@ const isAskDue = ({ unsureSince = 0, askedAt = 0 }: ViewerConnect) =>
 // signed in where reddit last didn't say, as the browser may have no more to
 // tell of it (askAgain), if there's a main account whose page can say.
 export const recoverViewerConnect = async (whoAmI: () => Promise<string | null>, askAgain = true) => {
-    const pending = inIncognitoContext() ? null : await readConnect()
+    const pending = inIncognitoCopy() ? null : await readConnect()
     if (!pending) {
+        return
+    }
+    // One from before Firefox closed, where every window is private: its login went
+    // then, so whoever is logged in now isn't its second account
+    if (!loginSetAside(pending)) {
+        await cancelViewerConnect('not_signed_in')
         return
     }
     if (Date.now() - pending.started > VIEWER_CONNECT_TIMEOUT_MS) {
