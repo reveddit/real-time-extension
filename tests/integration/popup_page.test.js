@@ -279,6 +279,62 @@ describe('a warning that a www.reddit.com tab usually clears', () => {
         )
     })
 
+    // In a private window, Chrome's and Edge's second copy would open the tab there,
+    // where no check can read through it, nor through a private tab that's open (the
+    // user, 12-29). Firefox's one background finds a private tab as any other.
+    describe('over a private window', () => {
+        const over = async (built, error_status, tabs) => {
+            const { document } = await openPopup({
+                local: local(error_status, { tabFailures: TAB_CHECKS - 1 }),
+                tabs,
+                fakes: () => {
+                    vi.stubGlobal('__BUILT_FOR__', built)
+                    chrome.extension = { inIncognitoContext: true, getBackgroundPage: () => null }
+                },
+            })
+            return document
+        }
+        const expectWarning = async (document, says, buttons) => {
+            await vi.waitFor(async () => expect((await warningIn(document)).text).toContain(says))
+            expect((await warningIn(document)).buttons).toEqual(buttons)
+        }
+        const SECOND = ['Connect a second account', 'secondary']
+        const GETS_PAST = `Opening www.reddit.com in a normal window sometimes gets past this. If it keeps up, ${CONNECT}.`
+
+        it.each([
+            ['reddit_blocked', 'and opening www.reddit.com in a normal window usually clears this.', []],
+            [
+                'public_view_unavailable',
+                `Opening www.reddit.com in a normal window usually restores it. If it keeps up, ${CONNECT}.`,
+                [SECOND],
+            ],
+            ['public_view_unreadable', GETS_PAST, [SECOND]],
+            ['profile_posts_unreadable', GETS_PAST, [SECOND]],
+            ['absent_verify_unavailable', 'Keeping www.reddit.com open in a normal window usually restores this.', []],
+            [
+                'profile_pagination_unavailable',
+                `Opening www.reddit.com in a normal window sometimes restores this. If it keeps up, ${CONNECT}.`,
+                [SECOND],
+            ],
+        ])('%s names a normal one in Chrome and Edge, and offers no tab', async (status, says, buttons) => {
+            for (const tabs of [[], [WWW_TAB]]) {
+                await expectWarning(await over('chrome', status, tabs), says, buttons)
+            }
+        })
+
+        it('offers a tab in Firefox, whose checks read through a private one too', async () => {
+            await expectWarning(await over('firefox', 'public_view_unavailable', []), OPEN_TAB, [
+                ['Open www.reddit.com', 'primary'],
+                SECOND,
+            ])
+            await expectWarning(
+                await over('firefox', 'public_view_unavailable', [{ ...WWW_TAB, incognito: true }]),
+                'Keeping your www.reddit.com tab open usually restores it within a few checks.',
+                [SECOND],
+            )
+        })
+    })
+
     it('holds a notice with no word of a tab until the tab query answers too', async () => {
         let answer
         const document = await warning('checks_failing', { tabs: new Promise(resolve => (answer = resolve)) })
