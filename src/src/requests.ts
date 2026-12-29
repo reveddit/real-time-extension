@@ -48,7 +48,7 @@ import {
 } from './page-verify'
 import { lookupOtherItemsByID_authed } from './followed-lookup'
 import { lookupItemsByID_fromViewer, viewerRest, VIEWER_BLOCK_REST_MS } from './viewer-lookup'
-import { noteListed } from './own-pages'
+import { noteListed, noteOpened } from './own-pages'
 import { readSuspension } from './reddit-auth'
 
 const PROFILE_CONTROL_KEY = 'public_profile_control'
@@ -325,6 +325,12 @@ export const lookupItemsByID_fromPublicProfile = async (
         if (marked.has(id)) withMarks[id] = { ...authItemsMeta[id], was_listed: true }
     }
     await noteListedAgain(ids.filter(id => profile.items.has(id)))
+    // On the person's profile pages, a private community is one the JSON last
+    // called so, a while ago. One this view lists an item of has opened since.
+    if (login === 'never') {
+        const isOpen = (id: string) => authItemsMeta[id]?.subreddit_type === 'private' && profile.items.has(id)
+        await noteOpened(username, ids.filter(isOpen))
+    }
     const absentVerdicts =
         absentToVerify.length && !rateLimited
             ? await verifyFeedAbsentItems(

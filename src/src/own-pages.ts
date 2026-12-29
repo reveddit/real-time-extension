@@ -192,7 +192,8 @@ export const OWN_LIST_MAX = 100
 // One item, in the JSON's own words, with its marks only where they're set:
 // NSFW, quarantined, in a private community, locked, removed as the author's
 // own view says, a comment's by Reddit itself (removal_reason), and out of
-// search, which says removed too. fromPage: first
+// search, which says removed too. opened: in a community that isn't private any
+// more, by what others' view listed since (noteOpened). fromPage: first
 // read on a profile page, where these marks don't all show (readOwnPages).
 // cardMark: out of search only because a post card's removal mark said so,
 // which a later card can take back (listedCard). pinned: known only from its
@@ -207,6 +208,7 @@ export interface RememberedItem {
     over_18?: true
     quarantine?: true
     subreddit_type?: 'private'
+    opened?: true
     locked?: true
     removed_by_category?: string
     removal_reason?: string
@@ -743,10 +745,11 @@ interface Shown {
 // without one says nothing, decision 6), NSFW, quarantine, a private
 // community, and a removal, until what gave it says otherwise: the JSON, or for
 // a post its own page too (removed_by_category, removal_reason,
-// is_robot_indexable). A card's removal mark (has-post-removal) says removed,
-// never whose removal it was, and is the card's own (cardMark): a later card of
-// the post with its overflow menu and no mark takes it back, as Reddit does once
-// the post is approved (review 2's M1). A card without the menu says nothing.
+// is_robot_indexable), or for a private community others' view (noteOpened). A
+// card's removal mark (has-post-removal) says removed, never whose removal it
+// was, and is the card's own (cardMark): a later card of the post with its
+// overflow menu and no mark takes it back, as Reddit does once the post is
+// approved (review 2's M1). A card without the menu says nothing.
 const listedCard = (card: ProfileCard, before: RememberedItem | undefined): RememberedItem => {
     const kept = before?.is_robot_indexable === false && !before.cardMark
     const marked = card.is_robot_indexable === false || (!card.overflowMenu && !!before?.cardMark)
@@ -758,6 +761,7 @@ const listedCard = (card: ProfileCard, before: RememberedItem | undefined): Reme
         ...((before?.over_18 || card.over_18) && { over_18: true as const }),
         ...(before?.quarantine && { quarantine: true as const }),
         ...((before?.subreddit_type || card.subreddit_type) === 'private' && { subreddit_type: 'private' as const }),
+        ...(before?.opened && { opened: true as const }),
         ...((before?.locked || card.locked) && { locked: true as const }),
         ...(before?.removed_by_category && { removed_by_category: before.removed_by_category }),
         ...(before?.removal_reason && { removal_reason: before.removal_reason }),
@@ -871,11 +875,37 @@ export const noteListed = async (user: string, shown: string[], token = ''): Pro
     )
 }
 
+// A community that was private when Reddit began to refuse the JSON may open
+// again while Reddit refuses it. No page of the person's says so, and the mark
+// would leave their items there unchecked, new ones too (the max review of
+// 0.0.6.9). An outside view that lists one of them shows it, so the mark goes
+// from all of them (opened). Whether others can see them isn't certain from then
+// on, as the community may close once more, or that view be a second account
+// that's one of its members: they count as of unknown class (jsonItem).
+// listed: the items marked private that a view lists in this check.
+export const noteOpened = async (user: string, listed: string[]): Promise<void> => {
+    if (!listed.length) return
+    const key = ownListKey(user)
+    const communityOf = (item: RememberedItem) => getFullIDsFromPath(item.permalink)[3]?.toLowerCase()
+    await oneAtATime(key, async () => {
+        const kept = await readLocal<RememberedList | null>(key, null)
+        if (!kept || !Array.isArray(kept.items)) return
+        const open = new Set(kept.items.filter(item => listed.includes(item.name)).map(communityOf))
+        const items = kept.items.map(item => {
+            if (!item.subreddit_type || !open.has(communityOf(item))) return item
+            const { subreddit_type: _type, ...rest } = item
+            return { ...rest, opened: true as const }
+        })
+        await browser.storage.local.set({ [key]: { ...kept, items } })
+    }).catch(() => null)
+}
+
 // The marks the list knows for items first read on a page, whose own marks a
 // card doesn't show (plan item 8): by community, only what holds for the
-// whole community, quarantined or private; NSFW only by thread, from the post
-// or another comment of the same thread, as one NSFW-tagged thread says
-// nothing of the rest of its community (review 2's M4). Each errs towards an
+// whole community, quarantined, private or private once (opened); NSFW only by
+// thread, from the post or another comment of the same thread, as one
+// NSFW-tagged thread says nothing of the rest of its community (review 2's
+// M4). Each errs towards an
 // item the logged-out view leaves unjudged, never towards one it takes for
 // removed. The communities with NSFW threads on the list are a hint, not a
 // class: a comment there may be behind Reddit's over-18 gate signed out
@@ -889,11 +919,12 @@ const pageMarks = (list: RememberedList) => {
         const thread = item.name.startsWith('t3_') ? item.name : post
         if (item.over_18 && thread) nsfwThreads.add(thread)
         if (item.over_18 && sub) nsfwCommunities.add(sub.toLowerCase())
-        if (!sub || !(item.quarantine || item.subreddit_type)) continue
+        if (!sub || !(item.quarantine || item.subreddit_type || item.opened)) continue
         communities.set(sub.toLowerCase(), {
             ...communities.get(sub.toLowerCase()),
             ...(item.quarantine && { quarantine: true as const }),
             ...(item.subreddit_type && { subreddit_type: item.subreddit_type }),
+            ...(item.opened && { opened: true as const }),
         })
     }
     return { communities, nsfwThreads, nsfwCommunities }
@@ -907,7 +938,8 @@ const pageMarks = (list: RememberedList) => {
 // first read on a page with no mark of NSFW, quarantine or a private
 // community may still be any of those, as its card shows none of them, where
 // a post's card shows NSFW (_class_unknown): it's left out of telling a
-// profile empty to others from a shadowban (requests.ts, review 2's M8). One
+// profile empty to others from a shadowban (requests.ts, review 2's M8). So is
+// anything in a community that was private once (opened). A comment first read
 // in a community with NSFW threads on the list may be behind the over-18 gate
 // signed out (_nsfw_community): its own page there saying nothing is no
 // failure, and its absence alone no removal (page-verify.ts, review 3's F4).
@@ -927,12 +959,15 @@ const jsonItem = (
         ...known.communities.get(subreddit.toLowerCase()),
         ...(thread && known.nsfwThreads.has(thread) && { over_18: true as const }),
     }
-    const classed = { ...fromList, ...marks }
-    const unclassed = fromPage && name.startsWith('t1_') && !publiclyInvisibleReason(classed)
+    const { opened, ...classed } = { ...fromList, ...marks }
+    const pageComment = fromPage && name.startsWith('t1_')
+    const unclassed = (pageComment || opened) && !publiclyInvisibleReason(classed)
     const base = {
         ...classed,
         ...(unclassed && { _class_unknown: true }),
-        ...(unclassed && known.nsfwCommunities.has(subreddit.toLowerCase()) && { _nsfw_community: true }),
+        ...(unclassed &&
+            pageComment &&
+            known.nsfwCommunities.has(subreddit.toLowerCase()) && { _nsfw_community: true }),
         name,
         author: user,
         created_utc,

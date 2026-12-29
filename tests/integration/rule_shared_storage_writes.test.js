@@ -91,6 +91,7 @@ import {
     OWN_PAGES_ON_KEY,
     noteOwnListAnswer,
     noteListed,
+    noteOpened,
     ownListKey,
     readOwnPages,
     rememberOwnList,
@@ -804,6 +805,32 @@ const overlaps = [
             ).toEqual([
                 ['t1_c', true, false],
                 ['t1_b', true, true],
+            ]),
+    },
+    // Whether a community is private no more, written by a lookup too
+    // (own-pages.ts noteOpened)
+    {
+        name: 'the own list keeps that a community has opened while an overlapping check marks what it lists',
+        local: {
+            last_logged_in_user: USER,
+            [ownListKey(USER)]: {
+                id: '',
+                items: [
+                    {
+                        name: 't1_b',
+                        created_utc: Math.floor(Date.parse('2026-12-01') / 1000),
+                        permalink: '/r/pics/comments/abc123/a_title/b/',
+                        subreddit_type: 'private',
+                    },
+                ],
+            },
+        },
+        keys: ownListKey(USER),
+        first: () => noteOpened(USER, ['t1_b']),
+        second: () => noteListed(USER, ['t1_b']),
+        expect: () =>
+            expect(__getLocalStorage()[ownListKey(USER)].items).toEqual([
+                expect.objectContaining({ name: 't1_b', opened: true, listedOut: true }),
             ]),
     },
 

@@ -15,7 +15,7 @@ import { ProfileWalk, readerOf, WalkFrom, walkProfilePages } from './parse_html/
 import { isBlockPageByWords } from './logged-in-fetch'
 import { readSuspension } from './reddit-auth'
 import { CAPABILITY_REST_KEY, MECHANISM_VIEWER_PAGES } from './news'
-import { DEV_VIEWER_PAGES_KEY, noteListed, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
+import { DEV_VIEWER_PAGES_KEY, noteListed, noteOpened, pageFetcher, pagesMode, UNCLEAR_TRY_AGAIN_MS } from './own-pages'
 import { checksOlderToo, OLDER_TOO_KEY, VIEWER_PAGES_KEY } from './own-pages-pace'
 import { OLDER_PAGES_MS } from './read-pace'
 import { oneAtATime } from './one-at-a-time'
@@ -1247,6 +1247,13 @@ export const lookupItemsByID_fromViewer = async (
         }
     }
     const meta = (id: string) => authItemsMeta[id] || {}
+    // As the logged-out view does (requests.ts), or this account is a member of it
+    if (login === 'never') {
+        await noteOpened(
+            username,
+            ids.filter(id => meta(id).subreddit_type === 'private' && listed.has(id)),
+        )
+    }
     const covered = reading.covers
     const authSaysRemoved = (id: string) => authSaysItemRemoved(id, meta(id))
     const young = (id: string) => isYoungPost(meta(id))
