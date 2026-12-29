@@ -870,13 +870,17 @@ export const setAlarmFromOptions = (): Promise<void> =>
 // build was reloaded (2026-12-14). So each start of the background makes a
 // missing alarm again, and one at another interval than the chosen one, which
 // another computer may have changed: the browser syncs the number, not the
-// alarm. One already right keeps its time, as does any while no number is read.
+// alarm. So too one that waits longer than its interval: it was set before the
+// clock went back, and Chrome, which keeps its time through a restart, would run
+// no check until the clock got there again. One already right keeps its time, as
+// does any while no number is read.
 export const restoreCheckAlarm = async (): Promise<void> => {
     const alarm: any = await new Promise(resolve => chrome.alarms.get(ALARM_NAME, resolve))
     if (!alarm) return setAlarmFromOptions()
+    const isTooFar = alarm.scheduledTime - Date.now() > alarm.periodInMinutes * 60 * 1000
     await getOptions(options => {
         const interval = chosenInterval(options)
-        if (interval && interval !== alarm.periodInMinutes) setAlarm(interval)
+        if (interval && (isTooFar || interval !== alarm.periodInMinutes)) setAlarm(interval)
     })
 }
 

@@ -78,6 +78,20 @@ describe('restoreCheckAlarm', () => {
         expect(background.alarms.get(ALARM_NAME)).toEqual(alarm)
     })
 
+    // Chrome keeps an alarm's time through a restart and fires it only once the clock
+    // gets there, so one set before the clock went back held up every check
+    it('makes one again that waits longer than the interval, as one set before the clock went back does', async () => {
+        __resetStorage({ options: { interval: 5 } }, {})
+        const inMinutes = minutes => Date.now() + minutes * 60 * 1000
+        const alarm = { name: ALARM_NAME, periodInMinutes: 5, scheduledTime: inMinutes(4.9) }
+        background.alarms.set(ALARM_NAME, alarm)
+        await restoreCheckAlarm()
+        expect(background.alarms.get(ALARM_NAME)).toEqual(alarm)
+        background.alarms.set(ALARM_NAME, { ...alarm, scheduledTime: inMinutes(5 * 60) })
+        await restoreCheckAlarm()
+        expect(background.alarms.get(ALARM_NAME)).toEqual({ name: ALARM_NAME, delayInMinutes: 1, periodInMinutes: 5 })
+    })
+
     it("makes one at another interval than the chosen one again, as this computer's is once the number was changed on another", async () => {
         __resetStorage({ options: { interval: 5 } }, {})
         background.alarms.set(ALARM_NAME, { name: ALARM_NAME, periodInMinutes: 30, scheduledTime: 1234 })
