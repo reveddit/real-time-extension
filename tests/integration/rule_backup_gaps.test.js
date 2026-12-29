@@ -286,6 +286,40 @@ describe('a gap whose batch keeps failing', () => {
 // The checks go on as whichever account the person is signed in to. The max
 // review of 0.0.6.4 found that a change of accounts, and back, forgot the gaps
 // of the first, for as long as Reddit refused the JSON.
+// A removal is told once an own page shows the item is still there, so not deleted
+// by its author, and the older batch that fills a gap may be that page
+it.each(Object.keys(PACES))('%s: one whose own page fails is told once a batch shows it', async pace => {
+    await openGaps('comments', 1, pace)
+    const item = theirs.comments.find(({ id }) => id === 't1_c102')
+    Object.assign(item, { shown: false, own: 'removed' })
+    let asked = 0
+    answering((read, url) => {
+        if (read === 'own:item' && url.includes('/c102/')) asked++
+        return read === 'own:item' || (read === 'own:batch' && asked < 2) ? res(503, '') : undefined
+    })
+    await run(Math.max(60, 400 / interval))
+    expect(asked).toBeGreaterThan(1)
+    expect(changes()).toContainEqual([item.id, REMOVED])
+})
+
+// Each has failures of its own, so asked for one after another they'd cost as many
+// reads as they are
+it.each(signedOut.filter(([, pace]) => PACES[pace][0] >= 15))(
+    '%s, %s: three gaps whose batches all fail cost no more reads than one',
+    async (kind, pace) => {
+        const asked = async count => {
+            await openGaps(kind, count, pace)
+            answering(read => (read === 'own:batch' ? res(503, '') : undefined))
+            await run(40)
+            return batches
+        }
+        const one = await asked(1)
+        expect(one).toBeGreaterThan(5)
+        tearDown()
+        expect(await asked(3)).toBeLessThanOrEqual(one)
+    },
+)
+
 describe('signing in to another account with gaps open, and back', () => {
     // Another burst comes while they're away
     const away = async (kind, n = 2) => {

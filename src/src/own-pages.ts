@@ -1251,12 +1251,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     // Where one of them alone may get its page, as a check that tries the JSON or
     // stands in for one has requests for one puzzle, or where both have failed,
     // the tab asked longer ago goes first, or it might never be read. So does one
-    // that fails, on its turn, where it needs its puzzle answered.
+    // that fails, on its turn, where either's puzzle would take both requests.
     const isShort = ctx.reads > 0 || forTry
     const oneGetsIt = TABS.some(tab => tabs[tab].puzzle) || TABS.every(tab => tabs[tab].failedReadAt)
     const askedLast: Tab = askedAt('comments') > askedAt('submitted') ? 'comments' : 'submitted'
     const last = behind || waits || (isShort && oneGetsIt ? askedLast : 'submitted')
-    const answersFirst = forTry && itsTurn && !!tabs[last].puzzle && mayAnswer(tabs[last])
+    const answersFirst = forTry && itsTurn && TABS.some(tab => tabs[tab].puzzle)
     for (const tab of answersFirst ? [last, other(last)] : [other(last), last]) {
         // The one that waits is read after all where the other just failed and
         // its own list no longer serves
@@ -1468,6 +1468,12 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
         const left = slots
         await waiting[WAITING[at]]()
         if (slots < left) turn = at + 1
+    }
+    // An older batch shows them as the first pages do
+    for (const id of ctx.counting) {
+        if (!cards.has(id)) continue
+        seen[id] = now
+        delete triedNow[id]
     }
 
     noteLimited()

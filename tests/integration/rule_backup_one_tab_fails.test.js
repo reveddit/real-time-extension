@@ -266,9 +266,42 @@ describe('while the JSON says nothing', () => {
         },
     )
 
+    const some = { count: 4, removed: ['t1_c109', 't3_c109'], removedAt: 14 }
+
+    // The other tab's puzzle took both requests at each such check, so the one
+    // that failed had none left, and was never read again. No warning said so,
+    // as those come after five failures. A puzzle in return for its answer is
+    // asked for again more seldom.
+    it.each([30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
+        'checks %i minutes apart: %s fails once while the other comes only after a puzzle, and is read again soon',
+        async (interval, tab) => {
+            const other = TABS.find(kind => kind !== tab)
+            for (const { puzzled, what, wrong, within, idle } of [
+                { puzzled: [other], what: 'a 503', wrong: () => res(503, ''), within: 6, idle: 1 },
+                { puzzled: TABS, what: 'a 503', wrong: () => res(503, ''), within: 6, idle: 1 },
+                { puzzled: TABS, what: 'a second puzzle', wrong: puzzlePage, within: 10, idle: 5 },
+            ]) {
+                for (const from of [5, 6]) {
+                    let failed = false
+                    const { silent, told } = await checked({ interval, ...some, ...due }, 30, (check, kind, url) => {
+                        if (kind === 'json') return res(503, '')
+                        if (kind === tab && check >= from && !failed && (isAnswer(url) || wrong !== puzzlePage)) {
+                            failed = true
+                            return wrong()
+                        }
+                        return puzzled.includes(kind) && !isAnswer(url) ? puzzlePage() : undefined
+                    })
+                    const story = `${what} at check ${from}, a puzzle on ${puzzled.join(' and ')}`
+                    expect(Object.keys(told).sort(), story).toEqual(some.removed)
+                    expect(Math.max(...Object.values(told)), story).toBeLessThanOrEqual(some.removedAt + within)
+                    expect(silent.length, `${story}: checks that looked nothing up`).toBeLessThanOrEqual(idle)
+                }
+            }
+        },
+    )
+
     // Both fail, and then one alone: which was asked for last may be the other,
     // with nothing else waiting to take its read
-    const some = { count: 4, removed: ['t1_c109', 't3_c109'], removedAt: 14 }
     it.each([10, 30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
         'checks %i minutes apart: once one of two failing tabs, not %s, comes again, checks look the items up',
         async (interval, tab) => {
