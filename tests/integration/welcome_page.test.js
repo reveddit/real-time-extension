@@ -113,11 +113,15 @@ describe('the welcome page', () => {
         const on = await openWith([NOBODY], { local: { personal_archive: { on: true } } })
         expect(on.document.body.textContent).toContain("✓ It's on.")
         expect(buttons(on.document)).toEqual(['Open Reddit'])
+        expect(on.document.querySelector('p').textContent).toContain('what you read')
         await lastEffects()
 
         const isPrivate = await openWith([NOBODY], { isPrivate: true })
         expect(headings(isPrivate.document)).toEqual([OWN])
         expect(buttons(isPrivate.document)).toEqual(['Open Reddit'])
+        expect(isPrivate.document.querySelector('p').textContent).toBe(
+            'See which of your posts and comments get removed on Reddit.',
+        )
     })
 
     // It isn't waiting for anything: copies work with nobody signed in
