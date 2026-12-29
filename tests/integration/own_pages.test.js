@@ -1420,6 +1420,21 @@ describe('who reads the pages', () => {
         expect(asked.slice(0, 2)).toEqual(['/user/bob/comments/', '/user/bob/submitted/'])
     })
 
+    // Chrome's copy of the extension in a private window shares its storage, and
+    // reads with that window's login
+    it("a check in a private window reads as its account, whose name isn't kept", async () => {
+        chrome.extension = { inIncognitoContext: true }
+        const read = reddit.ownComments
+        reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { reader: 't2_bob1', name: 'bob' }))
+        await checkAt(T0)
+        expect(JSON.stringify([local(), __getSyncStorage()])).not.toContain('bob')
+        expect(local().last_logged_in_user).toBe('alice')
+        delete chrome.extension
+        reddit.ownComments = read
+        expect(ownOf(await checkAt(T0 + 5 * MIN))).toContain('own:comments')
+        expect(state()).toMatchObject({ user: USER, comments: { at: around(T0 + 5 * MIN) } })
+    })
+
     // A batch doesn't name its reader, as a first page does
     it('a batch in place of a first page read as another account: the next check asks the first page who it is', async () => {
         const reader = { reader: 't2_bob1', name: 'bob' }
