@@ -34,6 +34,9 @@ https://www.reveddit.com/about/donate
 
 VERSION HISTORY:
 
+2026/12/28 - 0.0.6.10
+- reveddit.com's user pages and threads keep loading when Reddit refuses the site's requests
+
 2026/12/27 - 0.0.6.9
 - private copies keep what you read right up to when you leave a page
 
