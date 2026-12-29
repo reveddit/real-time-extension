@@ -15,6 +15,7 @@ import '../mocks/chrome-api.js'
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { __getLocalStorage, __getSyncStorage, __resetStorage } from '../mocks/webextension-polyfill.js'
+import { commentsPage } from '../mocks/public-profile.js'
 import { blockPage, page, res } from '../mocks/responses.js'
 import { getDiagEntries } from '../mocks/diag-entries.js'
 import {
@@ -25,11 +26,14 @@ import {
     MIN,
     NO_TREE,
     refuse,
+    tabPage,
     tearDown,
+    USER,
 } from '../mocks/backup-checks.js'
 import { LAST_COMMENT, LAST_POST, postOf, quickReads, setUpTabs, SMALL, theirs } from '../mocks/backup-tabs.js'
 import { lookupWarningToKeep, recordOwnItemPagesOutcome, viewerCheckedLast } from '../../src/src/lookup-status'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
+import { ownListKey } from '../../src/src/own-pages'
 import { WARNING_STATUSES } from '../../src/src/popup-notices'
 
 const HOUR = 60 * MIN
@@ -37,6 +41,7 @@ const WARNING = 'own_item_pages_failing'
 const warning = () => __getLocalStorage().error_status
 const count = () => __getLocalStorage().own_item_page_failures
 const isItem = kind => kind === 'own:item'
+const theirsOnList = () => __getLocalStorage()[ownListKey(USER)].items.map(({ name }) => name)
 // Every so many minutes from one to another, that one too
 const each = (from, to, every = 1) =>
     Array.from({ length: Math.floor((to - from) / every) + 1 }, (_, i) => from + i * every)
@@ -133,6 +138,33 @@ describe("while Reddit refuses items' own pages alone", () => {
         expect(Object.keys(told)).toEqual([LAST_COMMENT])
     })
 
+    // As in the minutes after a switch of accounts that no page has told of: a
+    // comment's thread without it, as anyone but its author sees it, and a closed
+    // community's notice, signed out, aren't theirs come
+    const asCarol = () => {
+        const frame = tabPage([], { reader: 't2_carol1', name: 'carol' }).split('<shreddit-feed>')[0]
+        return page(commentsPage('', LAST_COMMENT).replace('<html><body>', frame))
+    }
+    it.each([
+        ['another account reads a comment', LAST_COMMENT, asCarol],
+        ['no one reads a post', LAST_POST, () => page(closedCommunityPage('pics'))],
+    ])("stays while %s's own page once, and says no more or less of the ones after", async (_, name, others) => {
+        await setUp({ removed: [name] })
+        const start = Date.now()
+        const minutes = new Set()
+        answering(kind => {
+            if (!isItem(kind)) return undefined
+            minutes.add(Math.round((Date.now() - start) / MIN))
+            return minutes.size === 6 ? others() : blockPage()
+        })
+        const { asked, warned, told } = await checks(0, 145)
+        expect(asked).toEqual(each(asked[0], 145, 10))
+        expect(asked.length).toBeGreaterThan(7)
+        expect(warned).toEqual({ [WARNING]: each(asked[4], 145) })
+        expect(told).toEqual({})
+        expect(theirsOnList()).toContain(name)
+    })
+
     // Older posts' come meanwhile, each read in its turn. It's removed once its
     // batch was read, which would show it.
     const later = interval => ({ interval, apart: 3, removedAt: Math.max(60, 4.5 * interval) })
@@ -153,12 +185,13 @@ describe("while Reddit refuses items' own pages alone", () => {
     const ONE_FAILS = {
         'a 503': () => res(503, 'try later'),
         'a 451': () => res(451, 'unavailable for legal reasons'),
+        'a 503 five times and then as another account reads it': n => (n > 5 ? asCarol() : res(503, 'try later')),
     }
     it.each(Object.keys(ONE_FAILS).flatMap(what => [10, 60, 240].map(interval => [what, interval])))(
         "one item's fails for good, %s, checks %i minutes apart: warned of from its fifth on, for a day, and then it's read every 6 hours",
         async (what, interval) => {
             await setUp(later(interval))
-            const readAt = itsReads((_, isIts) => (isIts ? ONE_FAILS[what]() : undefined))
+            const readAt = itsReads((_, isIts) => (isIts ? ONE_FAILS[what](readAt.length) : undefined))
             const DAY_OF = 24 * 60
             const { warned, told } = await checks(0, 110 * 60, interval)
             const until = readAt[4] + DAY_OF
@@ -174,6 +207,17 @@ describe("while Reddit refuses items' own pages alone", () => {
         },
         60000,
     )
+
+    // The one read as another account has still failed five times
+    it("stays as another's comes, the page of one that failed five times read as another account since", async () => {
+        const removedAt = { [LAST_COMMENT]: 60, t1_b75: 125 }
+        await setUp({ removed: Object.keys(removedAt), removedAt })
+        const readAt = itsReads((minute, isIts) => (!isIts ? undefined : minute === 112 ? asCarol() : blockPage()))
+        const { warned, told } = await checks(0, 145)
+        expect(readAt).toEqual(each(62, 142, 10))
+        expect(warned).toEqual({ [WARNING]: each(102, 145) })
+        expect(Object.keys(told)).toEqual(['t1_b75'])
+    })
 
     // It isn't gone where none come, as while Reddit refuses them all
     it.each([10, 60])(

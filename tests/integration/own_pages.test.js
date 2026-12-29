@@ -37,6 +37,7 @@ import {
     oldPost,
     oldProfilePage,
     oldThread,
+    postElement,
     profileBatch,
     profileComment,
     profileFeed,
@@ -1068,27 +1069,72 @@ describe('removals found from the pages', () => {
         ])
     })
 
+    // An item's own page in the frame of who reads it, which names a reader by
+    // the account's id alone, as every thread saved signed in does, or by name too
+    const readBy = (html, options) =>
+        page(html.replace('<html><body>', ownPage([], options).split('<shreddit-feed>')[0]))
+    const BY_ID = { name: '' }
+    const OTHERS = {
+        'another account': { reader: 't2_bob1', name: 'bob' },
+        'another account, named by its id alone': { reader: 't2_bob1', ...BY_ID },
+        'no one': { signedIn: false },
+    }
+    // An older comment past the first page, its removal being counted, on a list
+    // that knows the account's id, or not yet
+    const old = 't1_5'
+    const counted = ({ id } = { id: ID }) => {
+        local()[LIST] = { ...(id && { id }), items: [kept('t1_a'), kept(old, { created_utc: at(600) / 1000 })] }
+        local().items_u_alice = { t1_a: record('t1_a'), [old]: record(old, { r: 1, created: at(600) }) }
+        reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { after: 't1_a' }))
+        reddit.publicItem = () => res(200, commentsPage('', old))
+    }
     // Its thread without it then says nothing of its author's deleting it
-    it.each([
-        ['another account', { reader: 't2_bob1', name: 'bob' }],
-        ['no one', { signedIn: false }],
-    ])(
-        'an older comment whose own page is read by %s: it stays on the list, and its removal is told',
-        async (_, reader) => {
-            const old = 't1_5'
-            local()[LIST] = { id: ID, items: [kept('t1_a'), kept(old, { created_utc: at(600) / 1000 })] }
-            local().items_u_alice = { t1_a: record('t1_a'), [old]: record(old, { r: 1, created: at(600) }) }
-            reddit.ownComments = () => page(ownPage([ownComment('t1_a')], { after: 't1_a' }))
-            reddit.publicItem = () => res(200, commentsPage('', old))
-            const thread = (html, options) =>
-                page(html.replace('<html><body>', ownPage([], options).split('<shreddit-feed>')[0]))
-            reddit.ownItem = () => thread(commentsPage('', old), reader)
+    it.each(Object.keys(OTHERS).flatMap(who => [ID, undefined].map(id => [who, id])))(
+        'an older comment whose own page is read by %s, the list knowing the account as %s: it stays there, and its removal is told',
+        async (who, id) => {
+            counted({ id })
+            reddit.ownItem = () => readBy(commentsPage('', old), OTHERS[who])
             await checkAt(T0)
             expect(remembered().items.map(item => item.name)).toEqual(['t1_a', old])
             // Theirs again: its own page shows it to them
-            reddit.ownItem = () => thread(commentsPage(commentEl(old, USER), old))
+            reddit.ownItem = () => readBy(commentsPage(commentEl(old, USER), old), BY_ID)
             for (let m = 1; m <= 14; m++) await checkAt(T0 + m * MIN)
             expect(changes()).toEqual([[old, REMOVED]])
+        },
+    )
+
+    it.each([
+        ['name', {}],
+        ['id alone', BY_ID],
+    ])(
+        'an older comment gone from its own page as its author, named by %s, reads it leaves the list, untold',
+        async (_, options) => {
+            counted()
+            reddit.ownItem = () => readBy(commentsPage('', old), options)
+            for (let m = 0; m <= 14; m++) await checkAt(T0 + m * MIN)
+            expect(remembered().items.map(item => item.name)).toEqual(['t1_a'])
+            expect(changes()).toEqual([])
+        },
+    )
+
+    it.each([...Object.entries(OTHERS), ['its author', BY_ID]])(
+        "an older post whose own page has a banner and names no author, as a save of a removed one does, read by %s: only its author's reading takes it off the list",
+        async (who, options) => {
+            const days = Math.floor((T0 - 3 * 86400 * 1000) / 1000)
+            const post = kept('t3_5', { created_utc: days, permalink: '/r/pics/comments/5/a_title/' })
+            local()[LIST] = { id: ID, items: [kept('t1_a'), post] }
+            reddit.ownPosts = () => page(ownPage([ownPost('t3_a')], { route: 'profile_posts', after: 't3_a' }))
+            const itsPage = postElement('t3_5', {
+                author: '[deleted]',
+                postTitle: 'A post',
+                banner: 'Sorry, this post has been removed by the moderators of r/pics.',
+            })
+            reddit.ownItem = () => readBy(`<html><body>${itsPage}</body></html>`, options)
+            const asked = []
+            for (let m = 0; m <= 3; m++) asked.push(...ownOf(await checkAt(T0 + m * MIN)))
+            expect(asked.filter(kind => kind === 'own:item')).toHaveLength(1)
+            const names = remembered().items.map(item => item.name)
+            expect(names.includes('t3_5')).toBe(who !== 'its author')
         },
     )
 

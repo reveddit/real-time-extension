@@ -663,12 +663,16 @@ const REDDIT_NAME = /^[A-Za-z0-9_-]{3,20}$/
 // shows an author their removed post as any other (review 2's M3). Of a
 // comment's page in that markup only one that shows it, as theirs, counts:
 // it's live to its author, removed or not (round 7's M4). words: its card,
-// with what it says there, if the page shows it.
+// with what it says there, if the page shows it. Not theirs: read as another
+// account, or signed out (a switch of accounts no page has told of), where it
+// doesn't show the item, or as deleted, as it does a removed one to anyone but its
+// author.
 type AuthorPage =
     | { served: boolean; verdict: CheckVerdict; old?: true; words?: Partial<ProfileCard> }
     | 'gone'
     | 'failed'
     | 'unknown'
+    | 'not theirs'
     | 'limited'
 const readAsAuthor = async (
     fetchHtml: FetchHtml,
@@ -689,21 +693,24 @@ const readAsAuthor = async (
         let html = await fetchHtml(url, served)
         const solved = served(html) ? null : solveChallenge(html, url)
         if (solved) html = await fetchHtml(solved, served)
-        const words = wordsOnPage(html, item.name)
-        if (!isPost) {
-            // Live to its author, removed or not; [deleted], or its thread without
-            // it. To anyone else, and signed out, a removed one is as a deleted one.
-            const read = readComment(html)
-            const who = readerOf(readProfilePage(html), user, id)
-            if (read !== 'live' && (who === 'another account' || who === 'signed out')) return 'unknown'
-            return { served: read !== 'unknown', verdict: read === 'live' ? 'live' : 'deleted', words }
-        }
         const asAuthor = subreddit.toLowerCase() === `u_${user.toLowerCase()}`
+        // A comment is live to its author, removed or not; [deleted], or its
+        // thread without it
+        const verdict = isPost
+            ? readOwnPostPage(html, item.name, false, asAuthor).verdict
+            : readComment(html) === 'live'
+              ? 'live'
+              : 'deleted'
+        const isServed = served(html)
+        if (verdict === 'deleted' || !isServed) {
+            const who = readerOf(readProfilePage(html), user, id)
+            if (who === 'another account' || who === 'signed out') return 'not theirs'
+        }
         return {
-            served: served(html),
-            verdict: readOwnPostPage(html, item.name, false, asAuthor).verdict,
-            ...(isOldPostPage(html, item.name) && { old: true as const }),
-            words,
+            served: isServed,
+            verdict,
+            ...(isPost && isOldPostPage(html, item.name) && { old: true as const }),
+            words: wordsOnPage(html, item.name),
         }
     } catch (err) {
         const status = failedStatus(err)
@@ -1390,7 +1397,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let itemsFailed = ''
     const readItem = async (item: RememberedItem) => {
         slots--
-        const page = await readAsAuthor(fetchHtml, item, user, before?.id || '')
+        const page = await readAsAuthor(fetchHtml, item, user, before?.id || changes.id || '')
         if (typeof page === 'object' && page.words) pageWords.set(item.name, page.words)
         if (page === 'gone' || (typeof page === 'object' && page.served)) itemAt = now
         return page
@@ -1410,14 +1417,17 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
             }
             // Still theirs: its page shows it, as anything but deleted
             const theirs = typeof page === 'object' && page.served && page.verdict !== 'deleted'
-            if (page === 'unknown' || page === 'failed' || (typeof page === 'object' && !page.served)) {
+            if (page !== 'gone' && (typeof page === 'string' || !page.served)) {
                 const { since = now, fails: failed = 0 } = silent[id] || {}
-                const fails = page === 'failed' ? failed + 1 : 0
+                // One that's not theirs says nothing of how theirs come
+                const fails = page === 'failed' ? failed + 1 : page === 'not theirs' ? failed : 0
                 const othersCame = itemAt > (tried[id] || now) - SOME_PAGE_MS
-                silent[id] = { since: othersCame && fails !== STREAK_WARN_AT ? since : now, fails }
+                const isFifth = page === 'failed' && fails === STREAK_WARN_AT
+                silent[id] = { since: othersCame && !isFifth ? since : now, fails }
                 triedNow[id] = now
-                if (page !== 'failed') itemCame = true
-                else if (!isGone(id)) itemsFailed ||= refusal() || 'no answer'
+                if (page === 'failed') {
+                    if (!isGone(id)) itemsFailed ||= refusal() || 'no answer'
+                } else if (page !== 'not theirs') itemCame = true
                 continue
             }
             readOne = itemCame = true
