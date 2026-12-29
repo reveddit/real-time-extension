@@ -33,6 +33,7 @@ import { WATCH_ALARM } from '../../src/src/archive-watch'
 import { WATCH_CHECKS_KEY } from '../../src/src/archive-messages'
 import { CAPABILITY_REST_KEY } from '../../src/src/news'
 import { OWN_PAGES_KEY } from '../../src/src/own-pages'
+import { readSuspension } from '../../src/src/reddit-auth'
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i
 const isReddit = url => {
@@ -237,6 +238,14 @@ const ROWS = [
         name: "the welcome page's poll of Connect",
         drive: () => background.send({ action: 'try-reconnect', quiet: true }),
         check: connectSaysWhy,
+    },
+    {
+        // In the middle of a check that found the profile missing, which left out
+        // its login check
+        name: 'the question whether Reddit suspended the account',
+        drive: () => readSuspension(USER, 'skipped'),
+        // Not answered, so nothing is claimed of it
+        check: answer => expect(answer).toEqual({ suspended: false, asked: true, unsure: true }),
     },
     {
         name: "the cookie listener, as the sign-in takes the user's login out of the browser",

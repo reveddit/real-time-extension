@@ -2,7 +2,7 @@ import { noteLoginAsked } from './collapse-check'
 import { dlog } from './diaglog'
 import { OWN_LISTING_QUERY } from './common'
 import { setWarningBadge } from './storage'
-import { hasRedditLoginCookie } from './viewer'
+import { hasRedditLoginCookie, isViewerConnecting } from './viewer'
 import { MECHANISM_ME_CHALLENGE } from './news'
 import { solveChallenge } from './parse_html/new'
 import {
@@ -266,9 +266,10 @@ export const readSuspension = async (username: string, login: LoginCheck): Promi
     const asksNow = login === 'skipped' ? await isFirst() : login === 'never' && (await isSuspensionAskDue(username))
     let unsure = login === 'unanswered'
     if (asksNow) {
-        const { user, suspended } = await getLoggedinUserDetailed()
-        unsure = user?.toLowerCase() !== username.toLowerCase()
-        if (!unsure) await noteSuspension(username, suspended)
+        // Not while a second account signs in, which Reddit would name instead
+        const answer = (await isViewerConnecting()) ? undefined : await getLoggedinUserDetailed()
+        unsure = answer?.user?.toLowerCase() !== username.toLowerCase()
+        if (!unsure) await noteSuspension(username, answer?.suspended)
         if (!unsure && login === 'skipped') await noteLoginAsked(username, true)
     }
     const asked = asksNow || login === 'answered' || login === 'unanswered'
