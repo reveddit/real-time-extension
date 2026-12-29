@@ -14,7 +14,10 @@ const installWarned = worker =>
 test.describe('Popup page', () => {
     // Playwright loads the extension unpacked, so this is a copy loaded from a
     // folder: management.getSelf, which needs no permission, says 'development'
-    test('tells a copy loaded from a folder of a newer version, with the GitHub release', async ({ worker, openPage }) => {
+    test('tells a copy loaded from a folder of a newer version, with the GitHub release', async ({
+        worker,
+        openPage,
+    }) => {
         await worker.evaluate(cache => chrome.storage.local.set({ news_cache: cache }), {
             feed: { messages: [], latest_version: '9.9.9.9', latest_version_published_utc: Date.now() },
             lastFetched: Date.now(),
@@ -298,17 +301,27 @@ test.describe('Options page: second account', () => {
         await expect(page.getByRole('heading', { name: 'Second account' })).toBeVisible()
         await expect(page.getByRole('button', { name: 'connect a second account' })).toBeVisible()
 
-        // Connecting first says the user is signed out for a moment; cancel starts nothing
-        await page.getByRole('button', { name: 'connect a second account' }).click()
+        // Connecting first says what becomes of the login the browser holds; cancel starts nothing
         const dialog = page.getByRole('dialog', { name: 'Connect a second account' })
-        await expect(dialog).toBeVisible()
-        await expect(dialog).toContainText(
+        const saysThenCancels = async words => {
+            await page.getByRole('button', { name: 'connect a second account' }).click()
+            await expect(dialog).toBeVisible()
+            await expect(dialog).toContainText(words)
+            await dialog.getByRole('button', { name: 'cancel' }).click()
+            await expect(dialog).toBeHidden()
+        }
+        await saysThenCancels(
+            "You'll sign in to it on Reddit's own page. When you finish, you'll be signed out of Reddit again, as you are now.",
+        )
+        await worker.evaluate(() =>
+            chrome.cookies.set({ url: 'https://www.reddit.com/', name: 'reddit_session', value: 'test' }),
+        )
+        await saysThenCancels(
             "You'll be briefly signed out of Reddit while you sign in to the second account. But you'll be signed back in",
         )
-        await dialog.getByRole('button', { name: 'cancel' }).click()
-        await expect(dialog).toBeHidden()
         expect(await worker.evaluate(() => chrome.storage.local.get('viewer_connect'))).toEqual({})
         await page.getByRole('button', { name: 'connect a second account' }).click()
+        await expect(dialog).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(dialog).toBeHidden()
 
@@ -446,7 +459,11 @@ test.describe('Options page', () => {
     const stored = (worker, key) =>
         worker.evaluate(key => chrome.storage.sync.get('options').then(r => r.options[key]), key)
 
-    test('shows its groups beside a sidebar, and saves each change at once', async ({ worker, openPage, installed }) => {
+    test('shows its groups beside a sidebar, and saves each change at once', async ({
+        worker,
+        openPage,
+        installed,
+    }) => {
         await installed()
         const page = await openPage('options.html')
         await expect(page.getByRole('heading', { name: 'Reveddit Real-Time options' })).toBeVisible({ timeout: 10000 })
