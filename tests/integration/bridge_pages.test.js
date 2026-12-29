@@ -754,6 +754,27 @@ describe('an account', () => {
         })
         expect(rests()).not.toContain('bridge_pages')
     })
+    // Whose lists the JSON refuses with a bare 403, once its about has said why. The
+    // site keeps that for a day, and asks for the list alone.
+    it('takes no page for the list of one the JSON says is suspended', async () => {
+        reddit.json = url =>
+            url.includes('/about.json')
+                ? json(200, { kind: 't2', data: { name: ANN.name, is_suspended: true } })
+                : bare(403)()
+        expect((await ask(`${USER}/about.json`)).data.data.is_suspended).toBe(true)
+        for (const wait of [0, 11 * MIN, 20 * 60 * MIN]) {
+            await vi.advanceTimersByTimeAsync(wait)
+            restartWorker()
+            forget()
+            expect(await ask(`${USER}/.json?sort=new`)).toEqual({ ok: false, status: 403, data: null })
+            expect(paths()).toEqual([`/user/${ANN.name}.json?sort=new`])
+        }
+        // Another's can be the JSON's own refusal, and so can its own a day later
+        expect((await ask(`${OTHER}/.json?sort=new`)).from).toBe('pages')
+        expect(rests()).toEqual([])
+        await vi.advanceTimersByTimeAsync(4 * 60 * MIN)
+        expect((await ask(`${USER}/.json?sort=new`)).from).toBe('pages')
+    })
     it('is gone only where the page and the JSON both answer 404', async () => {
         const gone = { ok: false, status: 404, data: null, from: 'pages', gone: true }
         reddit.json = bare(404)

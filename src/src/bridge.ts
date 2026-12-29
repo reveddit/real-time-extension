@@ -727,8 +727,8 @@ const loadRefusals = () =>
             .catch(() => undefined)
         Object.assign(refusals, stored?.[REFUSALS_KEY])
     })())
-const refusalKey = ({ kind }: PageAsk, tab?: TabLogin) => (tab ? `${kind} ${tab.storeId}` : kind)
-const setRefusal = async (ask: PageAsk, tab: TabLogin | undefined, refusal?: Refusal) => {
+const refusalKey = ({ kind }: { kind: string }, tab?: TabLogin) => (tab ? `${kind} ${tab.storeId}` : kind)
+const setRefusal = async (ask: { kind: string }, tab: TabLogin | undefined, refusal?: Refusal) => {
     const key = refusalKey(ask, tab)
     if (refusal) refusals[key] = refusal
     else if (refusals[key]) delete refusals[key]
@@ -765,6 +765,17 @@ const notePageShown = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => 
     if (!refusal) return false
     await setRefusal(ask, tab, { ...refusal, shown: true })
     return !!refusal.othersShown
+}
+// The account the JSON last said is suspended, kept beside the refusals. Reddit
+// refuses its lists with a bare 403, which the site explains by its about, so no
+// page is read for them. (An account only asked to show it's human says the same,
+// though its page still has its items.) For a day, as long as the site keeps an about.
+const SUSPENDED = { kind: 'suspended' }
+const SUSPENDED_MS = 24 * 60 * 60 * 1000
+const isKnownSuspended = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => {
+    await loadRefusals()
+    const last = refusals[refusalKey(SUSPENDED, tab)]
+    return ask.kind === 'bridge_lists' && last?.thing === thingOf(ask) && isFresh(last.t, SUSPENDED_MS, Date.now())
 }
 export const _resetBridgeRefusals = () => {
     Object.keys(refusals).forEach(key => delete refusals[key])
@@ -1014,8 +1025,12 @@ const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeRes
         if (ask && json.answer.ok && !json.refused) {
             await loadRefusals()
             await setRefusal(ask, tab)
+            const { status, data } = json.answer
+            if (data?.data?.is_suspended)
+                await setRefusal(SUSPENDED, tab, { thing: thingOf(ask), t: Date.now(), status })
             if (!tab) await noteCapabilityWorked(ask.kind)
         } else if (ask && json.refused) {
+            if (json.isBare && (await isKnownSuspended(ask, tab))) return { answer: json.answer }
             await noteJsonRefused(ask, tab, json.answer.status)
         }
         return json
