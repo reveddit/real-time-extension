@@ -1088,6 +1088,17 @@ describe('what it keeps', () => {
         expect(lines.join('\n')).not.toMatch(/Ann_B/i)
     })
 
+    it('gives a private window no page that was read with the normal windows’ login', async () => {
+        __getLocalStorage().dev_bridge_pages = 'on'
+        fill([cookie('reddit_session', 'S'), cookie('reddit_session', 'P', { storeId: 'firefox-private' })])
+        reddit.json = url =>
+            url.includes('/api/me.json') ? json(200, { kind: 't2', data: { name: 'tabuser' } }) : undefined
+        await ask(`${USER}/about.json`)
+        forget()
+        await ask(`${USER}/about.json`, {}, { storeId: 'firefox-private', name: 'alice' })
+        expect(asked(isPageUrl)).toHaveLength(1)
+    })
+
     it('keeps no rest for a private window, whose asks go to the pages for 10 minutes', async () => {
         const tab = { storeId: 'firefox-private', name: 'alice' }
         fill([cookie('reddit_session', 'P', { storeId: 'firefox-private' })])
