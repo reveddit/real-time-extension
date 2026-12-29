@@ -185,13 +185,22 @@ describe('an item both tracks are watching', () => {
     it.each([USER, OTHER])(
         'writes nothing for %s when a recorded removal and lock read the same again, and counts nothing',
         async thing => {
-            seed(['removed', 'locked'], { ...STORED_ITEM, r: 7, lr: 4 }, thing)
+            const record = { ...STORED_ITEM, lr: 4, ...(thing === OTHER && { r: 7 }) }
+            seed(['removed', 'locked'], record, thing)
             const set = vi.spyOn(browserMock.storage.local, 'set')
             for (let i = 0; i < 3; i++) await check({ removed: true, locked: true }, thing)
             expect(set.mock.calls.filter(([items]) => localKey(thing) in items)).toEqual([])
-            expect(__getLocalStorage()[localKey(thing)][ID]).toEqual({ ...STORED_ITEM, r: 7, lr: 4 })
+            expect(__getLocalStorage()[localKey(thing)][ID]).toEqual(record)
         },
     )
+
+    it("writes once where another computer told one's own item's removal as it was being counted here, to start that count over", async () => {
+        seed(['removed', 'locked'], { ...STORED_ITEM, r: 2, lr: 4 })
+        const set = vi.spyOn(browserMock.storage.local, 'set')
+        for (let i = 0; i < 3; i++) await check({ removed: true, locked: true })
+        expect(set.mock.calls.filter(([items]) => localKey(USER) in items)).toHaveLength(1)
+        expect(__getLocalStorage()[localKey(USER)][ID]).toEqual({ ...STORED_ITEM, lr: 4 })
+    })
 })
 
 describe('a followed item', () => {
