@@ -238,6 +238,34 @@ describe('while the JSON says nothing', () => {
         },
     )
 
+    // After failures the working tab is read each time, which leaves the other
+    // one request, never enough for its puzzle: asked for with it, it would use
+    // up its turns, and never be read again
+    it.each([30, 60, 240].flatMap(interval => TABS.map(tab => [interval, tab])))(
+        'checks %i minutes apart: %s, which comes only after a puzzle, is read again once Reddit stops refusing it',
+        async (interval, tab) => {
+            for (const [from, to] of [
+                [4, 8],
+                [5, 9],
+                [4, 10],
+            ]) {
+                const readAt = []
+                await checked({ interval, count: 4, removed: [], ...due }, to + 8, (check, kind, url) => {
+                    if (kind === 'json') return res(503, '')
+                    if (kind !== tab) return undefined
+                    if (check >= from && check < to) return blockPage()
+                    if (!isAnswer(url)) return puzzlePage()
+                    readAt.push(check)
+                    return undefined
+                })
+                expect(
+                    readAt.some(check => check >= to),
+                    `refused from check ${from} to ${to}`,
+                ).toBe(true)
+            }
+        },
+    )
+
     // Both fail, and then one alone: which was asked for last may be the other,
     // with nothing else waiting to take its read
     const some = { count: 4, removed: ['t1_c109', 't3_c109'], removedAt: 14 }
