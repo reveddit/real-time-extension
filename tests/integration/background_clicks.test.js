@@ -323,6 +323,17 @@ describe('an update', () => {
         expect(Object.keys(__getLocalStorage().capability_rest)).toEqual(['legacy'])
     })
 
+    // Chrome names a private window's cookie store 1, and the normal windows' 0
+    it.each([
+        ['drops the login of a private window', '1', undefined],
+        ['keeps the login of the normal windows', '0', [cookie('reddit_session', 'S1')]],
+    ])('from 0.0.6.8 or earlier %s, where that was the last saved', async (_, storeId, left) => {
+        __getLocalStorage().stored_reddit_cookie_objects = [cookie('reddit_session', 'S1', { storeId })]
+        background.install({ reason: 'update', previousVersion: '0.0.6.8' })
+        await settle()
+        expect(__getLocalStorage().stored_reddit_cookie_objects).toEqual(left)
+    })
+
     // An account named other has the name followed items once had
     it("from a version that wrote none keeps u/other's pending notification", async () => {
         __getLocalStorage().pending_notifications = { other: { count: 1 }, someuser: { count: 1 } }

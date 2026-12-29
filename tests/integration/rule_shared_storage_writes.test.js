@@ -74,7 +74,7 @@ import {
     finishViewerConnect,
     recoverViewerConnect,
 } from '../../src/src/viewer'
-import { storeRedditCookies } from '../../src/src/reddit-cookies'
+import { dropPrivateSnapshot, rehydrateStoredRedditCookies, storeRedditCookies } from '../../src/src/reddit-cookies'
 import { PAGE_LOGIN } from '../../src/src/common'
 import {
     getWwwHtmlFetcher,
@@ -136,6 +136,13 @@ const logEntry = id => ({ ts: Date.now(), id, title: id, message: 'Your comment 
 const record = t => ({ t, c: NOW - 600, p: 't3_post', o: NOW - 300, n: 0, r: 0 })
 const rest = () => ({ refusals: 1, until: Date.now() + 3600 * 1000, since: Date.now() })
 const callback = run => () => new Promise(resolve => run(resolve))
+// A tab of www.reddit.com and the browser's cookies for it, which a save reads
+const REDDIT_TAB = { id: 3, url: 'https://www.reddit.com/' }
+const openRedditTab = cookies => {
+    fill(cookies)
+    vi.spyOn(chrome.tabs, 'query').mockImplementation((query, done) => done([REDDIT_TAB]))
+    vi.spyOn(chrome.cookies, 'getAll').mockImplementation((query, done) => done([...jar.values()]))
+}
 
 // An item as reddit shows it removed, and as its author still sees it
 const removedView = name => ({
@@ -527,13 +534,7 @@ const overlaps = [
     // The cookie snapshot (reddit-cookies.ts's save queue)
     {
         name: "the cookie snapshot ends with the jar's last cookies when two saves overlap",
-        setup: () => {
-            fill([cookie('reddit_session', 'S1')])
-            vi.spyOn(chrome.tabs, 'query').mockImplementation((query, done) =>
-                done([{ id: 3, url: 'https://www.reddit.com/' }]),
-            )
-            vi.spyOn(chrome.cookies, 'getAll').mockImplementation((query, done) => done([...jar.values()]))
-        },
+        setup: () => openRedditTab([cookie('reddit_session', 'S1')]),
         keys: 'stored_reddit_cookie_objects',
         first: () => storeRedditCookies(),
         second: () => {
@@ -541,6 +542,15 @@ const overlaps = [
             return storeRedditCookies()
         },
         expect: () => expect(__getLocalStorage().stored_reddit_cookie_objects.map(c => c.value)).toEqual(['S2']),
+    },
+    {
+        name: "a save stays, made while an update drops a private window's login from before it",
+        local: { stored_reddit_cookie_objects: [cookie('reddit_session', 'P1', { storeId: '1' })] },
+        setup: () => openRedditTab([cookie('reddit_session', 'S1')]),
+        keys: 'stored_reddit_cookie_objects',
+        first: () => dropPrivateSnapshot(),
+        second: () => storeRedditCookies(),
+        expect: () => expect(__getLocalStorage().stored_reddit_cookie_objects.map(c => c.value)).toEqual(['S1']),
     },
 
     // viewer_connect: a sign-in starts, saves its tab, and ends (viewer.ts)
@@ -1005,6 +1015,30 @@ describe('objects only one context writes', () => {
         await finishViewerConnect(async () => 'helper', 'not_signed_in')
         await recoverViewerConnect(async () => 'helper')
         expect(__getLocalStorage()[VIEWER_CONNECT_KEY]).toEqual(pending)
+    })
+
+    // The login saved is the normal windows' too, and so is a warning that no one is
+    // signed in (reddit-cookies.ts, background.ts recoverIfDegraded)
+    it("the incognito copy doesn't save its windows' login, put the saved one back or end the warning", async () => {
+        const kept = { stored_reddit_cookie_objects: [cookie('reddit_session', 'S1')], error_status: 'needs_user' }
+        __resetStorage(SYNC, kept)
+        chrome.extension.inIncognitoContext = true
+        const reddit = vi.fn(async () => json(200, { data: { name: 'carol' } }))
+        vi.stubGlobal('fetch', reddit)
+        const written = keysWritten([...SYNC_AREAS(), ...LOCAL_AREAS()])
+        const login = cookie('reddit_session', 'P1')
+        for (const cookies of [[login], []]) {
+            openRedditTab(cookies)
+            background.pageLoaded(REDDIT_TAB.id, REDDIT_TAB.url)
+            background.cookieChanged({ removed: !cookies.length, cause: 'explicit', cookie: login })
+            await background.send({ action: 'store-reddit-cookies' })
+            await rehydrateStoredRedditCookies()
+            await turns()
+            expect([...jar.values()]).toEqual(cookies)
+        }
+        expect([...written]).toEqual([])
+        expect(__getLocalStorage()).toMatchObject(kept)
+        expect(reddit).not.toHaveBeenCalled()
     })
 })
 

@@ -1,4 +1,11 @@
-import { StoredCookie, isViewerConnecting, toStoredCookie, isExpired, restoreCookies } from './viewer'
+import {
+    StoredCookie,
+    inIncognitoContext,
+    isViewerConnecting,
+    toStoredCookie,
+    isExpired,
+    restoreCookies,
+} from './viewer'
 import { isSupportedRedditTab } from './www-fetcher'
 import { countCookieSave } from './activity-counts'
 import browser from 'webextension-polyfill'
@@ -37,7 +44,8 @@ const isOldDomainCopy = (c: { domain: string }) => /^\.[^.]+\.reddit\.com$/.test
 
 // Store Reddit cookies for later use when no tabs are open. Not while a second
 // account signs in (viewer.ts): the browser holds that account's cookies then,
-// which must never be saved as the user's.
+// which must never be saved as the user's. Nor in a private window: its login goes
+// when it closes, and would be kept in place of the normal windows' own.
 //
 // Asked for at each check and Reddit page load, at each change to a login
 // cookie and whenever a cookie goes (background.ts). Not at Reddit's other
@@ -52,6 +60,7 @@ let latestSave: Promise<unknown> = Promise.resolve()
 let queuedSave: Promise<unknown> | undefined
 
 export const storeRedditCookies = (): Promise<unknown> => {
+    if (inIncognitoContext()) return Promise.resolve(false)
     if (!queuedSave) {
         const save = () => {
             queuedSave = undefined
@@ -65,6 +74,21 @@ export const storeRedditCookies = (): Promise<unknown> => {
 const SNAPSHOT_KEY = 'stored_reddit_cookie_objects'
 const readSnapshot = (): Promise<unknown> =>
     new Promise(resolve => chrome.storage.local.get([SNAPSHOT_KEY], result => resolve(result?.[SNAPSHOT_KEY])))
+// The cookie store of private windows in Chrome and Edge, where the normal windows' is
+// 0, and in a Firefox whose windows are all private
+const PRIVATE_STORES = ['1', 'firefox-private']
+// Drops a snapshot that 0.0.6.8 or earlier saved from a private window. In the saves'
+// turn, so a normal window's save made just before stays.
+export const dropPrivateSnapshot = (): Promise<unknown> => {
+    const drop = async () => {
+        const stored = await readSnapshot()
+        if (Array.isArray(stored) && stored.some(c => PRIVATE_STORES.includes(c?.storeId))) {
+            await browser.storage.local.remove(SNAPSHOT_KEY)
+        }
+    }
+    latestSave = latestSave.then(drop, drop)
+    return latestSave
+}
 // By content: storage needn't hand a cookie's fields back in the order they were saved
 const snapshotText = (cookies: any[]) => JSON.stringify(cookies.map(c => Object.entries(c ?? {}).sort()))
 
@@ -132,10 +156,13 @@ const repairLogins = async (logins: StoredCookie[]) => {
 // Rehydrate stored cookies back into the browser's cookie jar for reddit.com:
 // only those the browser no longer holds. One it holds is as new or newer
 // (reddit refreshes them), and may be another account's the user switched to.
-// Not while a second account signs in (viewer.ts), which owns the jar then.
+// Not while a second account signs in (viewer.ts), which owns the jar then, nor
+// in a private window, which has a login of its own or none.
 // Resolves whether it put any back.
 export const rehydrateStoredRedditCookies = (): Promise<unknown> =>
-    isViewerConnecting().then(connecting => (connecting ? false : rehydrateStoredRedditCookiesNow()))
+    inIncognitoContext()
+        ? Promise.resolve(false)
+        : isViewerConnecting().then(connecting => (connecting ? false : rehydrateStoredRedditCookiesNow()))
 
 // Saved before 0.0.5.30: cookies.set details, with no expiry or host-only flag
 const fromSnapshot = (c: any): StoredCookie =>

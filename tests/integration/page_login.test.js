@@ -553,15 +553,24 @@ describe('a sign-in after a check found nobody signed in', () => {
         expect(await whosePage('bob')).toBe('yes')
     })
 
-    it('but not what Chrome’s incognito copy hears of the login it holds', async () => {
+    // Nor is the warning over: it's about the normal windows' login
+    it('but not who Chrome’s incognito copy holds a login of, which it doesn’t ask', async () => {
         // It asks at most every 30 seconds
         vi.useFakeTimers({ toFake: ['Date'] })
         vi.setSystemTime(Date.now() + 60 * 1000)
         chrome.extension.inIncognitoContext = true
         signIn('bobs')
-        await vi.waitFor(() => expect(asked).toEqual(['/api/me.json']))
+        background.pageLoaded(TAB.id, TAB.url)
         await settle()
+        expect(asked).toEqual([])
         expect(stored()).toBe('Alice')
+        expect(__getLocalStorage().error_status).toBe('needs_user')
+        // The normal one asks at once
+        chrome.extension.inIncognitoContext = false
+        signIn('bobs')
+        await vi.waitFor(() => expect(__getLocalStorage().error_status).toBeUndefined())
+        expect(asked).toEqual(['/api/me.json'])
+        expect(stored()).toBe('Bob')
     })
 })
 

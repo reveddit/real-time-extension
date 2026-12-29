@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { cookie, jar, fill, find, cookiesApi, COOKIE_EXPIRES as EXPIRES } from '../mocks/cookies.js'
 
-import { storeRedditCookies, rehydrateStoredRedditCookies } from '../../src/src/reddit-cookies'
+import { dropPrivateSnapshot, storeRedditCookies, rehydrateStoredRedditCookies } from '../../src/src/reddit-cookies'
 import { getLoggedinUser } from '../../src/src/reddit-auth'
 import { VIEWER_CONNECT_KEY } from '../../src/src/viewer'
 
@@ -152,6 +152,49 @@ describe('the cookie snapshot', () => {
         })
         expect(await rehydrateStoredRedditCookies()).toBe(false)
         expect(jar.size).toBe(0)
+    })
+
+    // Chrome's and Edge's copy of the extension for private windows shares this storage,
+    // and holds those windows' cookies, which are in store 1. A login from there took the
+    // normal windows' place, and stayed once the window had closed (0.0.6.8 and earlier).
+    describe('with private windows', () => {
+        const snapshot = () => structuredClone(__getLocalStorage().stored_reddit_cookie_objects)
+        const PRIVATE = [cookie('reddit_session', 'P1', { storeId: '1' }), cookie('token_v2', 'P2', { storeId: '1' })]
+        beforeEach(() => storeRedditCookies())
+        afterEach(() => delete globalThis.chrome.extension)
+
+        it.each([
+            ['signed in', PRIVATE],
+            ['signed out', PRIVATE.slice(1)],
+        ])('keeps the normal windows’ login while a private one is %s', async (_, cookies) => {
+            const before = snapshot()
+            globalThis.chrome.extension = { inIncognitoContext: true }
+            fill(cookies)
+            expect(await storeRedditCookies()).toBe(false)
+            expect(snapshot()).toEqual(before)
+        })
+
+        it('is put back by the normal windows’ copy, and never by the private ones’', async () => {
+            globalThis.chrome.extension = { inIncognitoContext: true }
+            jar.clear()
+            expect(await rehydrateStoredRedditCookies()).toBe(false)
+            expect(jar.size).toBe(0)
+            globalThis.chrome.extension = { inIncognitoContext: false }
+            expect(await rehydrateStoredRedditCookies()).toBe(true)
+            expect(find('reddit_session').value).toBe('S1')
+        })
+
+        it.each([
+            ['stays, saved from a normal window', '0', true],
+            ['stays, saved in Firefox', 'firefox-default', true],
+            ['goes, saved from a private window', '1', false],
+            ['goes, saved in a Firefox whose windows are all private', 'firefox-private', false],
+        ])('at an update %s', async (_, storeId, stays) => {
+            const saved = [cookie('reddit_session', 'S1', { storeId }), cookie('token_v2', 'T1', { storeId })]
+            __resetStorage({}, { stored_reddit_cookie_objects: saved })
+            await dropPrivateSnapshot()
+            expect(snapshot()).toEqual(stays ? saved : undefined)
+        })
     })
 
     it('saves nothing, and says so, where the save cannot run or has nothing to save', async () => {

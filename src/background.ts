@@ -11,7 +11,7 @@ import {
 } from './src/common'
 import { checkForChanges, setCurrentStateForIdHere } from './src/monitoring'
 import { getLoggedinUser, getLoggedinUserDetailed, isSettledByLogin, whoIsSignedIn } from './src/reddit-auth'
-import { storeRedditCookies } from './src/reddit-cookies'
+import { dropPrivateSnapshot, storeRedditCookies } from './src/reddit-cookies'
 import { countCookieChange, countStorageWrites } from './src/activity-counts'
 import { isFresh } from './src/logged-in-fetch'
 import {
@@ -160,6 +160,9 @@ const clearWarningALoginSettles = (then: () => void = () => {}) =>
     })
 
 async function recoverIfDegraded() {
+    // Chrome's incognito copy would ask with a login of its own, while the name and
+    // the warning are about the normal windows'
+    if (inIncognitoContext()) return
     const now = Date.now()
     if (recoveringMe) return
     if (now - lastMeRecoverTs < ME_RECOVER_MIN_INTERVAL_MS) return
@@ -177,8 +180,8 @@ async function recoverIfDegraded() {
         .then(async user => {
             if (!user || (await hasViewerConnectedSince(askedAt))) return
             // Reddit has just said who it is, so the name needn't wait for the
-            // next check. Chrome's incognito copy asks with a login of its own.
-            if (!inIncognitoContext()) chrome.storage.local.set({ last_logged_in_user: user })
+            // next check.
+            chrome.storage.local.set({ last_logged_in_user: user })
             clearWarningALoginSettles()
         })
         .finally(() => {
@@ -811,6 +814,10 @@ chrome.runtime.onInstalled.addListener(function (details) {
                 /* ignored */
             }
             dropRetiredRests()
+        }
+        // The login of a private window, which 0.0.6.8 and earlier saved too
+        if (details.previousVersion && compareVersions(details.previousVersion, '0.0.6.8') <= 0) {
+            dropPrivateSnapshot().catch(() => {})
         }
     }
 })
