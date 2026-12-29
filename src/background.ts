@@ -664,7 +664,9 @@ function tryReconnect(sendResponse: (response: any) => void, quiet: boolean) {
             } else {
                 // indeterminate: reddit did not answer the probe (challenge,
                 // block, 429), which is not the same as being logged out.
-                sendResponse({ success: false, indeterminate: detail.indeterminate, reason: detail.reason })
+                // unasked: it wasn't asked, as there's no login to ask about.
+                const { indeterminate, reason, unasked } = detail
+                sendResponse({ success: false, indeterminate, reason, unasked })
             }
         })
         .catch(err => {

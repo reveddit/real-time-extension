@@ -188,10 +188,12 @@ describe('a Connect', () => {
             reason: 'a second account is signing in',
         })
         delete __getLocalStorage().viewer_connect
-        // No login cookie, so nobody, without asking reddit
+        // No login cookie, so nobody, without asking reddit, which the welcome
+        // page's pace goes by
         expect(await background.send({ action: 'try-reconnect', quiet: true })).toEqual({
             success: false,
             indeterminate: false,
+            unasked: true,
         })
         expect(fetch).not.toHaveBeenCalled()
     })

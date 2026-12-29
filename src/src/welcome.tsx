@@ -83,10 +83,12 @@ const Footer = styled.div`
 
 // What a look at who's signed in finds. indeterminate: Reddit gave no clear
 // answer (challenge page, block, 429, no connection), which isn't nobody. The
-// saved log has the reason, from each check's own look.
+// saved log has the reason, from each check's own look. unasked: with no login in
+// the browser, Reddit wasn't asked.
 interface Look {
   user?: string
   indeterminate?: boolean
+  unasked?: boolean
 }
 
 // The popup's Connect, which the background runs with its own request headers:
@@ -136,10 +138,13 @@ function Welcome() {
   // While a look the person asked for is on its way
   const [checking, setChecking] = useState(false)
   const inFlight = useRef(false)
+  // When it last looked, and whether that asked Reddit
+  const last = useRef({ at: 0, asked: false })
 
   const look = useCallback(() => {
     if (inFlight.current) return
     inFlight.current = true
+    last.current.at = performance.now()
     connect()
       .catch(err => {
         console.log('Error checking connection:', err)
@@ -147,6 +152,7 @@ function Welcome() {
       })
       .then(found => {
         inFlight.current = false
+        last.current.asked = !found?.unasked
         setChecking(false)
         setFound(found || {})
       })
@@ -160,13 +166,24 @@ function Welcome() {
       return () => clearTimeout(timer)
     }
     look()
-    const startedAt = Date.now()
-    // Every 2 s for a minute, then every 4
+    const startedAt = performance.now()
+    // Every 2 s for a minute, then every 4, or once a minute where each look asks
+    // Reddit. By the time since the last one, less a second as a timer isn't exact:
+    // a browser may run a hidden page's only once a minute.
     const timer = window.setInterval(() => {
-      const elapsed = Date.now() - startedAt
-      if (elapsed < 60000 || Math.floor(elapsed / 2000) % 2 === 0) look()
+      const now = performance.now()
+      const wait = last.current.asked ? 60000 : 4000
+      if (now - startedAt < 60000 || now - last.current.at > wait - 1000) look()
     }, 2000)
-    return () => window.clearInterval(timer)
+    // And as the person comes back to it, as from logging in in another tab
+    const onShown = () => {
+      if (document.visibilityState === 'visible') look()
+    }
+    document.addEventListener('visibilitychange', onShown)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onShown)
+    }
   }, [look, user])
 
   // Until it's known whether copies are on, so nothing moves once it is

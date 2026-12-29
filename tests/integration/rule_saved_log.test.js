@@ -113,7 +113,7 @@ const CHALLENGE_HTML =
 const quietMisses = [
     [
         "there's no login cookie",
-        { setup: () => fill([]), answer: { success: false, indeterminate: false }, console: [] },
+        { setup: () => fill([]), answer: { success: false, indeterminate: false, unasked: true }, console: [] },
     ],
     ['reddit refuses me.json on both hosts with 403s', { answer: unsure('status 403'), console: missed('status 403') }],
     [

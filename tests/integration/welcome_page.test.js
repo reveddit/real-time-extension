@@ -154,4 +154,72 @@ describe('the welcome page', () => {
         await vi.waitFor(() => expect(colorOf(document, MOVES_ON)).toBe('var(--text-secondary)'))
         expect(buttons(document)).toEqual(['Turn it on', 'Open Reddit'])
     })
+
+    // With a login in the browser, each look asks Reddit whose it is, up to four
+    // times: 900 to 3,600 requests an hour (max review of 0.0.6.9). With none it
+    // asks nothing, and can go on looking for one.
+    describe('how often it looks', () => {
+        let seconds
+        let looked
+        afterEach(() => vi.restoreAllMocks())
+        // Opened at second 0, with the same answer to every look
+        const openAnswering = async answer => {
+            seconds = 0
+            looked = []
+            vi.spyOn(performance, 'now').mockImplementation(() => seconds * 1000)
+            const page = await openWith({ shift: () => looked.push(seconds) && answer })
+            // The page's timer going off, every so many seconds
+            const play = async (every, from, to) => {
+                for (seconds = from; seconds <= to; seconds += every) {
+                    page.poll()
+                    for (let turn = 0; turn < 5; turn++) await Promise.resolve()
+                }
+            }
+            return { ...page, play }
+        }
+        const gapsAfter = start => [...new Set(looked.slice(1).map((at, i) => at - Math.max(looked[i], start)))]
+
+        it.each([
+            ['every 4 seconds while no login is there to ask about', { ...NOBODY, unasked: true }, 4],
+            ['once a minute while Reddit names nobody', NOBODY, 60],
+            ["once a minute while it doesn't say", UNCLEAR, 60],
+        ])('after its first minute, %s', async (_, answer, every) => {
+            const { play } = await openAnswering(answer)
+            await play(2, 2, 58)
+            expect(looked).toHaveLength(30)
+            looked = [58]
+            await play(2, 60, 3600)
+            expect(gapsAfter(0)).toEqual([every])
+        })
+
+        // By the time since the last look, not by the timer's count, which a
+        // hidden page's could keep out of step with for good
+        it.each([
+            ['with no login there', { ...NOBODY, unasked: true }],
+            ['with one that Reddit says nothing of', UNCLEAR],
+        ])('at each turn of a hidden page’s timer, once a minute, %s', async (_, answer) => {
+            for (const from of [62, 63, 64, 65]) {
+                const { play } = await openAnswering(answer)
+                await play(2, 2, 2)
+                await play(59.9, from, from + 600)
+                expect(looked).toHaveLength(2 + 11)
+            }
+        })
+
+        it('at once as the person comes back to it, as from logging in in another tab', async () => {
+            const { document, window, play } = await openAnswering(NOBODY)
+            await play(2, 2, 60)
+            const before = looked.length
+            const turn = state => {
+                Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
+                document.dispatchEvent(new window.Event('visibilitychange'))
+            }
+            seconds = 70
+            turn('hidden')
+            expect(looked).toHaveLength(before)
+            seconds = 75
+            turn('visible')
+            expect(looked.slice(before)).toEqual([75])
+        })
+    })
 })
