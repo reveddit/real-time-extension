@@ -145,6 +145,20 @@ describe('a thread’s page on new reddit', () => {
         expect(one).not.toHaveProperty('author_fullname')
     })
 
+    // "İ" is one letter longer in lower case, where a moderator's tools are looked for
+    it.each(['Istanbul', 'İstanbul'])('marks what a moderator’s view shows as removed, under the title %s', title => {
+        const attributes = 'post-type="text" moderation-verdict="MOD_REMOVED"'
+        const tools = '<shreddit-post-mod-actions-menu mod-mode></shreddit-post-mod-actions-menu>'
+        const page = newThreadPage(
+            postElement(POST, { ...THREAD_POST, title, postTitle: title, attributes }) +
+                tools +
+                commentTree([comment('t1_c1', { author: 'ann', verdict: 'MOD_REMOVED' }), comment('t1_c2')]),
+        )
+        const { post, comments } = read(page)
+        expect([post, ...comments].map(({ removed }) => removed)).toEqual([true, true, undefined])
+        expect(post.is_robot_indexable).toBe(false)
+    })
+
     it('says which replies the page left out, and how many', () => {
         const { more } = read(
             threadOf([comment('t1_c1', { replies: comment('t1_c2', { parent: 't1_c1', replies: moreReplies(12) }) })]),

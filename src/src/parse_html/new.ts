@@ -738,7 +738,8 @@ export const readCommentTag = ({ tagAttrs, attrs, own }: OwnCommentTag): OwnComm
 
 // A moderator's view: any tag of the page, template markup included, carrying
 // one of moderatorViewAttributes by name, outside any quoted value. Each place
-// a name appears is read in the tag around it, if it sits inside one.
+// a name appears is read in the tag around it, if it sits inside one. The tag is
+// cut out of the lower case too: "İ" is one letter longer there.
 const OPEN_TAG_REGEX = /^<[a-z][\w-]*(\s[^>]*)$/i
 export const isModeratorView = (html: string): boolean => {
     const lower = html.toLowerCase()
@@ -747,7 +748,7 @@ export const isModeratorView = (html: string): boolean => {
             const open = lower.lastIndexOf('<', at)
             const close = lower.indexOf('>', at)
             if (open < 0 || close < 0 || lower.lastIndexOf('>', at) > open) continue
-            const tag = OPEN_TAG_REGEX.exec(html.slice(open, close))
+            const tag = OPEN_TAG_REGEX.exec(lower.slice(open, close))
             if (tag && hasBareAttr(tag[1], name)) return true
         }
     }

@@ -222,6 +222,15 @@ describe("a comment's own page", () => {
             expect(ownCommentVerdict(told, ID)).toBe('live')
         })
 
+        // Turkish's and Azeri's capital "İ" is one letter longer in lower case
+        it('reads the view after a title with "İ" in it', () => {
+            const title = '<title>İstanbul İzmir</title>'
+            const page = title + commentPage(ID, { moderator: 'drawn', verdict: 'MOD_REMOVED' })
+            expect(ownCommentVerdict(page, ID)).toBe('removed')
+            const old = title + oldThread([oldComment(ID, { spam: true, canBan: true })])
+            expect(ownCommentVerdict(old, ID)).toBe('removed')
+        })
+
         it('reads a mark the feed adds, and the built-in one still', () => {
             setMarkupConfig({
                 removalMarks: [
