@@ -114,6 +114,13 @@ describe('one request alone (once)', () => {
         await fetchLoggedIn(tab, { modes: UNCACHED_MODES })
         expect(modesSent()).toEqual(['no-cache', 'no-cache'])
     })
+
+    it.each([429, 503])('leaves them in the usual mode where the other got a %i', async status => {
+        vi.stubGlobal('fetch', vi.fn(answering({ [tab]: async () => res(status, '') })))
+        await fetchLoggedIn(tab, { modes: UNCACHED_MODES, once: 'other' })
+        await fetchLoggedIn(tab, { modes: UNCACHED_MODES })
+        expect(modesSent()).toEqual(['no-cache', 'no-store'])
+    })
 })
 
 describe('both modes refused', () => {

@@ -165,7 +165,9 @@ export const fetchLoggedIn = async (
             keepState()
         }
     }
-    if (!blockPage && opts.once === 'other') learn(kind, modes, first)
+    // Its page came. Any other answer says nothing of the usual mode, as the read
+    // before it may have failed for something else than the edge.
+    if (response.ok && opts.once === 'other') learn(kind, modes, first)
     // Skipped for a kind with no mode of its own too, unlike in viewer.ts: its
     // retry would double the refused me.json reads the login check makes every
     // cycle (issue #28)
