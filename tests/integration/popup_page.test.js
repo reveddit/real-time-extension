@@ -1085,48 +1085,81 @@ describe('a warning about checks', () => {
     })
 })
 
-// Chrome's and Edge's private windows have a login of their own, which their copy of
-// the extension never stores or checks with (page_login.test.js)
+// No check goes by a private window's login, so the popup sends people to a normal
+// window for that, and opens no login over a private one (the user, 12-29). Chrome's
+// and Edge's copy of the extension for those windows checks nothing (page_login.test.js),
+// while Firefox's popup asks the normal windows' background
 describe('the ways to be checked, over a private window', () => {
-    const waysIn = document =>
+    const LOG_IN = 'Log in to Reddit in a normal window, not a private or incognito one.'
+    const LOGGED_OUT = { last_logged_in_user: 'alice', error_status: 'needs_user' }
+    const reads = ({ document }, text) => [...document.querySelectorAll('div')].some(div => div.textContent === text)
+    const waysIn = ({ document }) =>
         Array.from(document.querySelectorAll('button'))
             .map(button => button.textContent)
             .filter(text => ['Connect', 'Log in to Reddit', 'Check again'].includes(text))
-    const over = (built, local) =>
+    const over = (built, local, isPrivate = true) =>
         openPopup({
             local,
             fakes: () => {
                 vi.stubGlobal('__BUILT_FOR__', built)
-                chrome.extension = { inIncognitoContext: true }
+                chrome.extension = { inIncognitoContext: isPrivate }
             },
         })
     const states = [
-        ['no one known', {}, 'Want to know when your own posts and comments', ['Connect']],
+        [
+            'no one known',
+            {},
+            'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch?',
+            ['Connect'],
+        ],
         [
             'no one signed in',
-            { last_logged_in_user: 'alice', error_status: 'needs_user' },
-            "⚠ You don't seem to be logged in to Reddit",
-            ['Log in to Reddit', 'Check again'],
+            LOGGED_OUT,
+            "⚠ You don't seem to be logged in to Reddit, so your posts and comments aren't being checked.",
+            ['Check again'],
         ],
         [
             'a login Reddit refuses',
-            { last_logged_in_user: 'alice', error_status: 'logged_in_view_unavailable' },
-            "⚠ Reddit isn't accepting your login",
-            ['Log in to Reddit', 'Check again'],
+            { ...LOGGED_OUT, error_status: 'logged_in_view_unavailable' },
+            "⚠ Reddit isn't accepting your login, so your posts and comments aren't being checked.",
+            ['Check again'],
         ],
     ]
 
-    it.each(states)('are not offered in Chrome or Edge, with %s', async (_, local, says) => {
-        const { document } = await over('chrome', local)
-        await vi.waitFor(() => expect(document.body.textContent).toContain(says))
-        expect(waysIn(document)).toEqual([])
+    it.each(states)('are not offered in Chrome or Edge, only named, with %s', async (_, local, says) => {
+        const page = await over('chrome', local)
+        await vi.waitFor(() => expect(reads(page, `${says} ${LOG_IN}`)).toBe(true))
+        expect(waysIn(page)).toEqual([])
     })
 
-    it.each(states)('are in Firefox, whose popup asks the normal windows’ background, with %s', async (...state) => {
-        const [, local, says, ways] = state
-        const { document } = await over('firefox', local)
-        await vi.waitFor(() => expect(document.body.textContent).toContain(says))
-        expect(waysIn(document)).toEqual(ways)
+    it.each(states)('are named in Firefox, and offered but for the login, with %s', async (_, local, says, ways) => {
+        const page = await over('firefox', local)
+        await vi.waitFor(() => expect(reads(page, `${says} ${LOG_IN}`)).toBe(true))
+        expect(waysIn(page)).toEqual(ways)
+    })
+
+    it.each(states)('are all offered in a normal one, which isn’t named, with %s', async (_, local, says, ways) => {
+        for (const built of ['chrome', 'firefox']) {
+            const page = await over(built, local, false)
+            await vi.waitFor(() => expect(page.document.body.textContent).toContain(says))
+            expect(page.document.body.textContent).not.toContain('normal window')
+            expect(waysIn(page)).toEqual(ways[0] === 'Connect' ? ways : ['Log in to Reddit', ...ways])
+        }
+    })
+
+    // Nobody is signed in to Reddit in the normal windows, whatever a private one has
+    it.each([
+        ['Connect', {}, 'Could not detect user.', 'Could not detect user. Make sure you are logged in to Reddit.'],
+        ['Check again', LOGGED_OUT, "⚠ Reddit still isn't showing you as logged in."],
+    ])('are named once more in Firefox when a click on %s finds nobody', async (way, local, says, normally = says) => {
+        for (const [isPrivate, answer] of [[true, `${says} ${LOG_IN}`], [false, normally]]) {
+            const page = await over('firefox', local, isPrivate)
+            const button = () => [...page.document.querySelectorAll('button')].find(b => b.textContent === way)
+            await vi.waitFor(() => expect(button()).toBeTruthy())
+            expect(reads(page, answer)).toBe(false)
+            button().click()
+            await vi.waitFor(() => expect(reads(page, answer)).toBe(true), { timeout: 3000 })
+        }
     })
 })
 

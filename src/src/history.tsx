@@ -3,7 +3,6 @@ import styled from '@emotion/styled'
 import {
   getAllChanges,
   getNotificationLog,
-  LOGIN_ADDS_TEXT,
   NotificationLogEntry,
   OWN_ITEMS_CHECK_KEY,
   warnsWithoutAccount,
@@ -15,7 +14,7 @@ import { useDiagStatus } from './diag-status'
 import { StatusLineText } from './ui/status-line'
 import { tokens } from './ui/tokens'
 import { redditItemUrl } from './ui/links'
-import { isViewerConnecting, VIEWER_CONNECT_KEY } from './viewer'
+import { isViewerConnecting, loginAddsText, VIEWER_CONNECT_KEY } from './viewer'
 import { ChangeRow, FilterValue, SortValue, matchesFilter, ChangeCard, toRow } from './history-rows'
 import { HistoryControls } from './history-controls'
 import { CopiesBanner, FullWelcomeBanner, SlimWelcomeBanner, useCopiesOffer } from './history-welcome'
@@ -246,7 +245,7 @@ function History() {
           someone whose second account is signing in, which would be taken for it */}
       {neverLoggedIn && !signingIn ? (
         <MessageBanner variant="info" style={{ marginBottom: tokens.space.lg }}>
-          {LOGIN_ADDS_TEXT}
+          {loginAddsText()}
         </MessageBanner>
       ) : (
         warning && (

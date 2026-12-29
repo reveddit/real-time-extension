@@ -599,13 +599,16 @@ describe('someone no account is known for', () => {
         await vi.waitFor(() => expect(words(page)).toContain(OFFER))
     })
 
-    // Copies are never kept there, so there's nothing to offer or bring back
-    it.each([true, false])('is offered nothing in a private window, its welcome up: %s', async banner => {
+    // No check goes by a private window's login, and copies are never kept there, so
+    // there's nothing to offer or bring back
+    it.each([true, false])('is only sent to a normal window from a private one, its welcome up: %s', async banner => {
         const prepare = () => (chrome.extension = { inIncognitoContext: true })
         const page = await open({ banner, prepare })
         await vi.waitFor(() => expect(words(page)).toContain(NONE))
         await lastEffects()
-        expect(words(page).split('History')[0]).toBe(LOGIN_ADDS)
+        expect(words(page).split('History')[0]).toBe(
+            LOGIN_ADDS.replace('in this browser.', 'in a normal window, not a private or incognito one.'),
+        )
     })
 
     it('sees the changes that another computer of theirs synced', async () => {

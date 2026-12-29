@@ -217,6 +217,18 @@ export const inIncognitoContext = (): boolean => {
 // asks the one background, which has the normal windows' login.
 export const inIncognitoCopy = (): boolean => inIncognitoContext() && __BUILT_FOR__ !== 'firefox'
 
+// Checks go by the normal windows' login only, in Firefox too, so a private window's
+// popup and History name those, in the options page's words (the user, 12-29)
+export const LOG_IN_ELSEWHERE = 'Log in to Reddit in a normal window, not a private or incognito one.'
+
+// What the popup and History say to someone no account is known for here, in place
+// of a warning: nothing of theirs is checked, so nothing has stopped (the user,
+// 12-29). It names whatever else needs a login, as the icon's ! stands for those
+// (storage.ts marksIcon).
+export const loginAddsText = (): string =>
+    'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? ' +
+    (inIncognitoContext() ? LOG_IN_ELSEWHERE : 'Log in to Reddit in this browser.')
+
 // The browser's reddit cookies, or another cookie store's (storeId: a Firefox
 // private window's or container's, tab-login.ts)
 export const redditCookies = async (storeId?: string): Promise<any[]> => {

@@ -3,9 +3,9 @@ import styled from '@emotion/styled'
 import { ActionBtn, MessageBanner } from './ui/components'
 import { tokens } from './ui/tokens'
 import {
-  markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor, LOGIN_ADDS_TEXT,
+  markThingSeen, updateBadgeUnseenCount, clearPendingNotification, notificationName, historyUrlFor,
 } from './storage'
-import { inIncognitoCopy } from './viewer'
+import { inIncognitoCopy, loginAddsText } from './viewer'
 
 const SubRow = styled.a`
   display: flex;
@@ -259,7 +259,7 @@ export function CurrentUserSection({ currentUser, users, historyUrl, connectResu
       ) : (
         <>
           <MessageBanner variant="info">
-            {connectMessage || LOGIN_ADDS_TEXT}
+            {connectMessage || loginAddsText()}
           </MessageBanner>
           {/* Connect is tab-independent (direct cookie-authenticated fetch),
               so always offer it — the old tab gate left users with no

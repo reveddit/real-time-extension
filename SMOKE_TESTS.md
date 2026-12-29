@@ -25,6 +25,7 @@ Testing subreddit: **r/CantSayAnything** (auto-removes all posts/comments).
 - [ ] Log in to Reddit in another tab: the welcome page says who you are, subscribes you and moves on to the history page, with no click
 - [ ] The popup, never logged in: the offer of copies, and below it "Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? Log in to Reddit in this browser." with "Connect"
 - [ ] History, never logged in: the same sentence at the top, no "⚠", and nothing about monitoring or scanning. The offer of copies is below it with copies off, and gone with copies on
+- [ ] In a private window, with the extension allowed there, the popup and History say "Log in to Reddit in a normal window, not a private or incognito one." in place of "Log in to Reddit in this browser." The popup's two warnings about the login end with it too. Chrome and Edge show no "Connect", "Log in to Reddit" or "Check again" there, and Firefox leaves out only "Log in to Reddit"
 
 ---
 
