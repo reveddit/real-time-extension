@@ -560,7 +560,7 @@ describe('a warning about checks', () => {
 // does (popup_page.test.js), and nothing of monitoring (the user, 12-29)
 describe('someone no account is known for', () => {
     const LOGIN_ADDS =
-        'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'
+        'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? Log in to Reddit in this browser.'
     const NONE = 'No actions observed since extension installation.'
     const OFFER = 'Keep a private copy of posts and comments you read?'
     const CHECKS = /not be checked|monitoring|now watching|be notified|scanning/i

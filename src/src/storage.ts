@@ -1099,9 +1099,10 @@ const marksIcon = (local: Record<string, any>, sync: Record<string, any>) =>
     )
 
 // What the popup and History say to someone no account is known for here, in place
-// of a warning: nothing of theirs is checked, so nothing has stopped (the user, 12-29)
+// of a warning: nothing of theirs is checked, so nothing has stopped (the user,
+// 12-29). It names whatever else needs a login, as the icon's ! stands for those.
 export const LOGIN_ADDS_TEXT =
-    'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'
+    'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? Log in to Reddit in this browser.'
 
 // The warnings that they get all the same, as they may be logged in: Reddit
 // doesn't accept the login, or doesn't answer

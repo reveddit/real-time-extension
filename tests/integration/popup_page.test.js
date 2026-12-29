@@ -1230,7 +1230,7 @@ describe("the personal archive's release card", () => {
 it('says what a login is for to someone who never signed in here, below the offer of copies', async () => {
     const { document } = await openPopup({ local: { error_status: 'needs_user' } })
     const line =
-        'Want to know when your own posts and comments, or ones you follow, are removed? Log in to Reddit in this browser.'
+        'Want to know when your own posts and comments are removed, or ones you follow, or ones by people you watch? Log in to Reddit in this browser.'
     const at = found => [...document.querySelectorAll('*')].findIndex(found)
     const lineAt = () => at(e => e.textContent === line)
     const inviteAt = () => at(e => e.classList?.contains('archive-invite'))
