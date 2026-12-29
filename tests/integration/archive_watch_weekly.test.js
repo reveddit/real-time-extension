@@ -19,7 +19,7 @@ import browserMock, { __resetStorage } from '../mocks/webextension-polyfill.js'
 import { loadBackground } from '../mocks/background.js'
 import { json, res } from '../mocks/responses.js'
 import { cookie, fill } from '../mocks/cookies.js'
-import { commentPage, oldPost, oldThread, postElement } from '../reddit-markup.js'
+import { commentPage, oldPost, oldThread, postElement, sentOn } from '../reddit-markup.js'
 import { ARCHIVE_SETTINGS_KEY } from '../../src/src/storage'
 import { _resetArchiveBackground } from '../../src/src/archive-background'
 import {
@@ -103,8 +103,14 @@ const tabOf = url => {
 const ownOf = url => {
     const comment = /\/comments\/[a-z0-9]+\/comment\/([a-z0-9]+)\//.exec(url)
     if (comment) return `t1_${comment[1]}`
-    const post = /\/r\/[A-Za-z0-9_]+\/comments\/([a-z0-9]+)\/(?:[?#]|$)/.exec(url)
+    const post = /\/r\/[A-Za-z0-9_]+\/comments\/([a-z0-9]+)\/\w+\/(?:[?#]|$)/.exec(url)
     return post ? `t3_${post[1]}` : undefined
+}
+// New reddit gives a post only at the link that ends with the title it shows,
+// and sends just a browser on to it from any other
+const linkOf = (id, page) => {
+    const title = id?.startsWith('t3_') && /\bpost-title="([^"]*)"/.exec(page)?.[1]
+    return title && `/r/pics/comments/${id.slice(3)}/${title.replace(/[^\w ]/g, '').trim().replace(/ /g, '_').toLowerCase()}/`
 }
 const reads = () => requests.map(url => tabOf(url) || ownOf(url) || new URL(url).pathname)
 const listing = (kind, items) =>
@@ -140,7 +146,10 @@ const answer = async url => {
     if (tab) return listingOf(tab)
     const page = pages[ownOf(url)]
     if (typeof page === 'function') return page()
-    if (typeof page === 'string') return res(200, page, 'text/html; charset=utf-8')
+    if (typeof page === 'string') {
+        const link = linkOf(ownOf(url), page)
+        return res(200, link && link !== new URL(url).pathname ? sentOn(link) : page, 'text/html; charset=utf-8')
+    }
     return res(404, 'nothing here')
 }
 const removedPage = id => commentPage(id, { post: 't3_post', kind: 'removed' })
@@ -296,14 +305,14 @@ describe('a weekly read', () => {
         expect(reads()).toEqual([])
     })
 
-    it('reads a post too, by its own page', async () => {
+    it('reads a post too, by its own page at the link its removal gave it', async () => {
         signIn()
         await removedPosts('someone', ['t3_p1'], 8)
         await watchingSomeone()
         const was = await stored('posts', 't3_p1')
         pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: STAND_IN })
         await watchRound()
-        expect(reads()).toEqual(['t3_p1'])
+        expect(requests.map(url => new URL(url).pathname)).toEqual(['/r/pics/comments/p1/removed_by_moderator/'])
         const now = await stored('posts', 't3_p1')
         expect(now).toMatchObject({ removedAt: was.removedAt, how: 'thread', lastSeen: was.lastSeen })
         expect(close(now.checkedAt)).toBe(true)
@@ -498,23 +507,30 @@ describe('a weekly read’s verdict', () => {
     })
 
     it.each([
-        ['approved since', postElement('t3_p1', { author: 'someone', postTitle: 'The title of t3_p1' }), 'live'],
+        ['approved since', postElement('t3_p1', { author: 'someone', postTitle: 'The title of t3_p1' }), 'live', 2],
         [
-            'shown removed with its author gone (finding 174)',
+            'removed and then deleted (finding 174)',
+            postElement('t3_p1', { author: '[deleted]', postTitle: STAND_IN }),
+            'dropped',
+            1,
+        ],
+        [
+            'shown removed under its own title with its author gone (finding 174)',
             postElement('t3_p1', {
                 postTitle: 'The title of t3_p1',
                 author: '[deleted]',
                 banner: 'Sorry, this post has been removed by the moderators of r/pics.',
             }),
             'dropped',
+            2,
         ],
-    ])('handles a post %s', async (_, page, outcome) => {
+    ])('handles a post %s', async (_, page, outcome, taken) => {
         signIn()
         await removedPosts('someone', ['t3_p1'], 8)
         await watchingSomeone()
         pages.t3_p1 = page
         await watchRound()
-        expect(reads()).toEqual(['t3_p1'])
+        expect(reads()).toEqual(Array(taken).fill('t3_p1'))
         const now = await stored('posts', 't3_p1')
         if (outcome === 'dropped') {
             expect(now).toBeUndefined()
@@ -555,7 +571,10 @@ describe('a weekly read’s verdict', () => {
         const was = await stored('posts', 't3_p1')
         pages.t3_p1 = postElement('t3_p1', { author: 'someone', postTitle: '[ Removed by Reddit ]' })
         await watchRound()
-        expect(reads()).toEqual(['t3_p1'])
+        // The moderators' link leads to Reddit's, which says enough
+        const asked = () => requests.map(url => new URL(url).pathname)
+        const [theirs, reddits] = ['moderator', 'reddit'].map(by => `/r/pics/comments/p1/removed_by_${by}/`)
+        expect(asked()).toEqual([theirs])
         expect(await stored('posts', 't3_p1')).toMatchObject({
             removedAt: found,
             how: 'thread',
@@ -565,6 +584,12 @@ describe('a weekly read’s verdict', () => {
         })
         expect(told).toEqual([])
         expect(notices).toEqual([])
+        // Where the next week's begins
+        vi.useFakeTimers({ now: Date.now() + 8 * DAY, toFake: ['Date'] })
+        await watchingSomeone()
+        requests = []
+        await watchRound()
+        expect(asked()).toEqual([reddits])
     })
 
     it('drops a known removal of theirs that old reddit shows in Reddit’s box alone, edited since its copy was read, as its author’s erasure', async () => {

@@ -64,6 +64,13 @@
 // its own that needs no request (answerOwnWords).
 // Monitoring's own public-view fetches stay logged out.
 //
+// While Reddit refuses this JSON, its web pages stand in for it where a page has
+// the same (bridge-pages.ts), under the same limits: each page is a request, and
+// what's on it goes through toPublicView too. Once pages have shown two things
+// that the JSON refused, that kind of JSON rests, and it's tried again as each
+// rest ends (request-gates.ts), so nothing here has to know when Reddit closes or
+// reopens it.
+//
 // A reveddit.com tab in a Firefox private window reads with its own login
 // instead (tab-login.ts), whose account, asked of reddit, is the user here.
 // Nothing such a read does is saved: its log lines go to the console only, and
@@ -81,7 +88,16 @@ import {
     OWN_ITEMS_CHECK_KEY,
     RATE_LIMIT_BASE_MS,
 } from './storage'
-import { flagIfRateLimited, RECENT_RATE_LIMIT_WINDOW_MS, readLocal, isFresh } from './request-gates'
+import {
+    failedStatus,
+    flagIfRateLimited,
+    isCapabilityResting,
+    isFresh,
+    noteCapabilityRefused,
+    noteCapabilityWorked,
+    readLocal,
+    RECENT_RATE_LIMIT_WINDOW_MS,
+} from './request-gates'
 import { getHiddenAccount, isPublicProfileUnavailable } from './lookup-status'
 import { isCycleInFlight } from './monitoring'
 import {
@@ -96,9 +112,20 @@ import {
 import { dlog, consoleOnly } from './diaglog'
 import { isCollapseCheckOff } from './remote-pauses'
 import { getPublicModlogsFeed } from './bridge-config'
-import { fetchLoggedIn, isBlockPage, withDeadline } from './logged-in-fetch'
+import {
+    fetchLoggedIn,
+    isBlockPage,
+    isBlockPageByWords,
+    UNCACHED_MODES,
+    withDeadline,
+    workerSession,
+} from './logged-in-fetch'
 import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext } from './viewer'
-import { fetchAsTab, tabLoginName, TabLogin } from './tab-login'
+import { fetchAsTab, loginFingerprint, tabLoginName, TabLogin, withoutTabMarker } from './tab-login'
+import { answerFromPages, isPagesMarker, PageAsk, pageAskOf, PagesAnswer } from './bridge-pages'
+import { pageFetcher, pagesMode, privateCommunitiesOf, REFUSED_STATUSES } from './own-pages'
+import { MECHANISM_BRIDGE_PAGES } from './news'
+import { solveChallenge } from './parse_html/new'
 
 const www_reddit = 'https://www.reddit.com'
 
@@ -536,9 +563,19 @@ interface BridgeResponse {
     retryAfterMs?: number
     // Fetched with the user's login and rewritten to the public view (above)
     view?: 'logged_in'
+    // Read from Reddit's web pages, which hold less than its JSON (bridge-pages.ts)
+    from?: 'pages'
+    // Reddit's page answered 404 as well as its JSON: what was asked for isn't
+    // there, and the 404 isn't the JSON's closing
+    gone?: true
 }
 
-const busy = (): BridgeResponse => ({ ok: false, status: 0, error: 'busy', retryAfterMs: BUSY_RETRY_AFTER_MS })
+const busy = (retryAfterMs = BUSY_RETRY_AFTER_MS): BridgeResponse => ({
+    ok: false,
+    status: 0,
+    error: 'busy',
+    retryAfterMs,
+})
 
 // The user's own listings and abouts, under /user/<name>
 const ownProfileUser = (url: string, me: string): boolean => {
@@ -652,6 +689,335 @@ const noteRateLimited = (tab?: TabLogin) => {
     }
 }
 
+// The remote option (news.ts MECHANISM_BRIDGE_PAGES) and its dev override:
+//   chrome.storage.local.set({ dev_bridge_pages: 'on' })  // or 'off', 'auto'
+const DEV_BRIDGE_PAGES_KEY = 'dev_bridge_pages'
+// What Reddit last refused as JSON, of each kind. For 10 minutes the pages come
+// first for that one thing, and for its whole kind once pages have shown two
+// things that the JSON refused, with no JSON answer in between: one thing's
+// refusal can be about it alone, as some communities' is (reddit.md). The kind
+// then rests too (request-gates.ts), except for a private window, whose asks
+// store nothing. The others' are kept in session storage as well, as Chrome's
+// worker stops between asks.
+interface Refusal {
+    // The account, thread or community asked for
+    thing: string
+    t: number
+    status: number
+    // A page showed it, and one it refused before it
+    shown?: true
+    othersShown?: true
+}
+const JSON_REFUSED_MS = 10 * 60 * 1000
+const REFUSALS_KEY = 'bridge_refusals'
+const refusals: Record<string, Refusal> = {}
+let refusalsLoaded: Promise<void> | undefined
+const loadRefusals = () =>
+    (refusalsLoaded ??= (async () => {
+        const stored: Record<string, any> | undefined = await workerSession()
+            ?.get(REFUSALS_KEY)
+            .catch(() => undefined)
+        Object.assign(refusals, stored?.[REFUSALS_KEY])
+    })())
+const refusalKey = ({ kind }: PageAsk, tab?: TabLogin) => (tab ? `${kind} ${tab.storeId}` : kind)
+const setRefusal = async (ask: PageAsk, tab: TabLogin | undefined, refusal?: Refusal) => {
+    const key = refusalKey(ask, tab)
+    if (refusal) refusals[key] = refusal
+    else if (refusals[key]) delete refusals[key]
+    else return
+    if (tab) return
+    const kept = Object.fromEntries(Object.entries(refusals).filter(([key]) => !key.includes(' ')))
+    await workerSession()
+        ?.set({ [REFUSALS_KEY]: kept })
+        .catch(() => {})
+}
+const thingOf = (ask: PageAsk) => ('post' in ask ? ask.post : 'user' in ask ? ask.user : ask.subreddit).toLowerCase()
+// Its refusal, where this very thing was refused just now
+const refusalOf = async (ask: PageAsk, tab?: TabLogin): Promise<Refusal | undefined> => {
+    await loadRefusals()
+    const last = refusals[refusalKey(ask, tab)]
+    return last?.thing === thingOf(ask) && isFresh(last.t, JSON_REFUSED_MS, Date.now()) ? last : undefined
+}
+const isJsonRefused = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => {
+    if (await refusalOf(ask, tab)) return true
+    const last = refusals[refusalKey(ask, tab)]
+    const isKind = !!last?.shown && !!last.othersShown && isFresh(last.t, JSON_REFUSED_MS, Date.now())
+    return isKind || (await isCapabilityResting(ask.kind))
+}
+const noteJsonRefused = async (ask: PageAsk, tab: TabLogin | undefined, status: number) => {
+    await loadRefusals()
+    const last = refusals[refusalKey(ask, tab)]
+    const thing = thingOf(ask)
+    const othersShown = last && (last.thing === thing ? last.othersShown : last.shown || last.othersShown)
+    await setRefusal(ask, tab, { thing, t: Date.now(), status, ...(othersShown && { othersShown }) })
+}
+// A page has shown what the JSON just refused: whether that makes two
+const notePageShown = async (ask: PageAsk, tab?: TabLogin): Promise<boolean> => {
+    const refusal = await refusalOf(ask, tab)
+    if (!refusal) return false
+    await setRefusal(ask, tab, { ...refusal, shown: true })
+    return !!refusal.othersShown
+}
+export const _resetBridgeRefusals = () => {
+    Object.keys(refusals).forEach(key => delete refusals[key])
+    refusalsLoaded = undefined
+}
+// When the last request went out
+let lastRequestAt = 0
+// An ask that ran out of time: the site asks again after this long
+const OUT_OF_TIME_RETRY_MS = 1000
+class OutOfTime extends Error {}
+
+// One ask of the site's, once it may go out
+interface Asked {
+    url: string
+    // Where a page has the same
+    ask?: PageAsk
+    tab?: TabLogin
+    // Whose login it reads with, and whether that's the account monitoring checks
+    me: string
+    current: boolean
+    asksAsOwner: boolean
+    timeLeft: () => number
+    // At each request it sends
+    onRequest: () => void
+    log: typeof dlog
+}
+
+const inPublicView = async (
+    json: any,
+    { url, me, current, asksAsOwner, log }: Asked,
+    status = 200,
+): Promise<BridgeResponse> => {
+    if (isMembersOnlyAnswer(json)) {
+        log('bridge', `[reveddit] bridge: ${url.split('?')[0]} -> members-only community, answered 403`)
+        return { ok: false, status: 403, data: MEMBERS_ONLY_ANSWER }
+    }
+    const isOwnList = asksAsOwner && ownProfileUser(url, me)
+    return {
+        ok: true,
+        status,
+        data: toPublicView(json, await getPublicViewContext(me, current, isOwnList)),
+        view: 'logged_in',
+    }
+}
+
+// refused: why the answer may mean that Reddit refuses this kind of JSON, and not
+// only the one thing asked for: its block page, another page in the JSON's place,
+// JSON with nothing in it, or a bare 401, 403, 404 or 410. isBare: only the last,
+// which is also what Reddit answers for an account that's gone. One that gives its
+// reason (a private community, a banned one) is about what was asked for.
+interface JsonAnswer {
+    answer: BridgeResponse
+    refused?: string
+    isBare?: boolean
+}
+const readJson = async (asked: Asked, signal: AbortSignal): Promise<JsonAnswer> => {
+    const { url, tab, timeLeft, onRequest, log } = asked
+    try {
+        onRequest()
+        const { response: r, blockPage } = tab
+            ? await fetchAsTab(url, tab, signal).then(response => ({
+                  response,
+                  blockPage: isBlockPage(response),
+              }))
+            : await fetchLoggedIn(url, {
+                  signal,
+                  canRetry: () => timeLeft() >= MIN_FETCH_MS,
+                  // the retry is a request too
+                  onRetry: onRequest,
+                  onSwitched: (blocked, answered, status) =>
+                      log(
+                          'bridge',
+                          `[reveddit] bridge: block page in cache mode ${blocked}, ${answered} got through (${status})`,
+                      ),
+              })
+        const type = r.headers?.get?.('content-type') || ''
+        if (!r.ok) {
+            log('bridge', `[reveddit] bridge: ${url.split('?')[0]} -> ${r.status}${blockPage ? ' (block page)' : ''}`)
+            if (r.status === 429) {
+                noteRateLimited(tab)
+            }
+            const said = /json/i.test(type) ? await r.json().catch(() => null) : undefined
+            const reason = typeof said?.reason === 'string' ? said.reason : ''
+            return {
+                answer: {
+                    ok: false,
+                    status: r.status,
+                    data: reason ? { reason, message: said.message, error: r.status } : null,
+                },
+                ...(REFUSED_STATUSES.has(r.status) &&
+                    !reason && {
+                        refused: blockPage ? 'block page' : said === undefined ? 'not JSON' : String(r.status),
+                        isBare: said !== undefined,
+                    }),
+            }
+        }
+        let json
+        try {
+            json = await r.json()
+        } catch (err: any) {
+            if (signal.aborted || !/html/i.test(type)) throw err
+            return { answer: { ok: false, status: 0, error: String(err?.message || err) }, refused: 'not JSON' }
+        }
+        const answer = await inPublicView(json, asked, r.status)
+        return { answer, ...(!Array.isArray(json) && !json?.data && { refused: 'no data' }) }
+    } catch (err: any) {
+        return { answer: { ok: false, status: 0, error: signal.aborted ? 'timeout' : String(err?.message || err) } }
+    }
+}
+
+// The same from Reddit's web pages, or undefined where they say nothing of it.
+// json: what the JSON said just before, if it was asked.
+const readPages = async (
+    asked: Asked & { ask: PageAsk },
+    json: JsonAnswer | undefined,
+    signal: AbortSignal,
+): Promise<BridgeResponse | undefined> => {
+    const { url, ask, tab, me, asksAsOwner, timeLeft, onRequest, log } = asked
+    let status = 0
+    let landed = ''
+    let requests = 0
+    const count = () => {
+        requests++
+        onRequest()
+    }
+    const { fetchHtml, refusal } = pageFetcher(async address => {
+        // One ask's requests keep the lane's distance too, and no more than that
+        // where the clock was set back since the last one
+        const wait = Math.min(lastRequestAt + BRIDGE_SPACING_MS - Date.now(), BRIDGE_SPACING_MS)
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+        if (timeLeft() < MIN_FETCH_MS) throw new OutOfTime()
+        count()
+        const { response: r, blockPage } = tab
+            ? await fetchAsTab(address, tab, signal).then(async response => ({
+                  response,
+                  blockPage: await isBlockPageByWords(response),
+              }))
+            : await fetchLoggedIn(address, {
+                  signal,
+                  modes: UNCACHED_MODES,
+                  canRetry: () => timeLeft() >= MIN_FETCH_MS,
+                  onRetry: count,
+                  isBlock: isBlockPageByWords,
+              })
+        status = r.status
+        landed = r.redirected ? withoutTabMarker(r.url) : address
+        if (blockPage) return { blocked: true, status }
+        return {
+            blocked: false,
+            status,
+            ...(r.redirected && { landed: r.url }),
+            type: r.headers?.get?.('content-type') || '',
+            // A refusal's own page says what is refused
+            ...((r.ok || REFUSED_STATUSES.has(status)) && { html: await r.text() }),
+        }
+    })
+    let said: PagesAnswer
+    try {
+        said = await answerFromPages(url, ask, {
+            login: await loginFingerprint(tab?.storeId),
+            me,
+            hasTime: () => timeLeft() >= 2 * MIN_FETCH_MS,
+            fetchPage: async (address, accept) => {
+                let isAccepted = false
+                const accepts = (html: string) => (isAccepted = accept(html))
+                let html = await fetchHtml(address, accepts)
+                // A first challenge, solved once, as the person's own pages' is, where
+                // it came from: a redirect loses the solution (reddit.md, Item pages)
+                const solved = isAccepted ? null : solveChallenge(html, landed)
+                if (solved) html = await fetchHtml(solved, accepts)
+                return { status, html }
+            },
+        })
+    } catch (err: any) {
+        // Asked again, it goes to the pages at once, with all its time, and those
+        // it got are kept for a moment
+        if (err instanceof OutOfTime || (signal.aborted && (json || requests > 1))) return busy(OUT_OF_TIME_RETRY_MS)
+        if (signal.aborted) return { ok: false, status: 0, error: 'timeout' }
+        if (failedStatus(err) === 429) {
+            noteRateLimited(tab)
+            return { ok: false, status: 429, data: null }
+        }
+        const why = refusal()
+        log('bridge', `[reveddit] bridge: ${ask.kind}: no page (${why || String(err?.message || err)})`)
+        // A status is about one page. What turns every page away rests them all.
+        if (why && !Number(why) && !tab) await noteCapabilityRefused('bridge_pages', why)
+        return undefined
+    }
+    if ('failed' in said) {
+        log('bridge', `[reveddit] bridge: ${ask.kind}: ${said.failed}`)
+        return undefined
+    }
+    if ('status' in said) {
+        const jsonStatus = json?.answer.status ?? (await refusalOf(ask, tab))?.status
+        const isGone = said.status === 404 && jsonStatus === 404
+        return {
+            ok: false,
+            status: said.status,
+            data: said.data ?? null,
+            from: 'pages',
+            ...(isGone && { gone: true as const }),
+        }
+    }
+    const { shows, reader } = said
+    // Signed out, a person's own list leaves out what was removed, as if nothing was
+    if (asksAsOwner && reader.signedIn === false) return { ok: false, status: 0, error: 'not_logged_in' }
+    // An account that hides its list, or is gone, can have a bare status and an
+    // empty page: the JSON isn't closed for that. It is once the account's about,
+    // which the site asks for first, is refused too.
+    const isListAlone = json?.isBare && !shows && ask.kind === 'bridge_lists'
+    if (isListAlone && !(await isJsonRefused({ kind: 'bridge_abouts', user: ask.user }, tab))) return undefined
+    log('bridge', `[reveddit] bridge: ${ask.kind} from Reddit's web pages, requests: ${requests}`)
+    const isKindRefused = !!json?.refused && (await notePageShown(ask, tab))
+    if (!tab) {
+        if (isKindRefused) await noteCapabilityRefused(ask.kind, json!.refused!)
+        await noteCapabilityWorked('bridge_pages')
+    }
+    const { readerName } = reader
+    // New reddit's cards don't say which community is private, so toPublicView goes
+    // by those the reader has written in, as far as the checks know
+    if (ask.kind === 'bridge_lists') {
+        const hidden = await privateCommunitiesOf(readerName || me)
+        for (const { data } of said.json.data.children) {
+            if (hidden.has(String(data.subreddit).toLowerCase())) data.subreddit_type = 'private'
+        }
+    }
+    const isAnother = !!readerName && readerName.toLowerCase() !== me.toLowerCase()
+    const answer = await inPublicView(said.json, isAnother ? { ...asked, me: readerName, current: false } : asked)
+    return { ...answer, from: 'pages' }
+}
+
+const answerAsked = async (asked: Asked, signal: AbortSignal): Promise<BridgeResponse> => {
+    const { url, ask, tab, timeLeft } = asked
+    const fromJson = async () => {
+        const json = await readJson(asked, signal)
+        if (ask && json.answer.ok && !json.refused) {
+            await loadRefusals()
+            await setRefusal(ask, tab)
+            if (!tab) await noteCapabilityWorked(ask.kind)
+        } else if (ask && json.refused) {
+            await noteJsonRefused(ask, tab, json.answer.status)
+        }
+        return json
+    }
+    const mode = ask ? await pagesMode(DEV_BRIDGE_PAGES_KEY, MECHANISM_BRIDGE_PAGES) : 'off'
+    const canReadPages = mode !== 'off' && !(await isCapabilityResting('bridge_pages'))
+    // The JSON has no such place in a list
+    const isOnlyOnPages = isPagesMarker(url)
+    if (!ask || !canReadPages) {
+        return isOnlyOnPages ? { ok: false, status: 0, error: 'no_pages' } : (await fromJson()).answer
+    }
+    const pagesFirst = isOnlyOnPages || mode === 'on' || (await isJsonRefused(ask, tab))
+    const json = pagesFirst ? undefined : await fromJson()
+    if (json && !json.refused) return json.answer
+    const pages = await readPages({ ...asked, ask }, json, signal)
+    if (pages) return pages
+    if (json) return json.answer
+    if (isOnlyOnPages) return { ok: false, status: 0, error: 'no_pages' }
+    return timeLeft() < MIN_FETCH_MS ? busy(OUT_OF_TIME_RETRY_MS) : (await fromJson()).answer
+}
+
 // tab: a Firefox private window's own login (tab-login.ts)
 export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<BridgeResponse> => {
     const deadline = Date.now() + BRIDGE_DEADLINE_MS
@@ -719,61 +1085,36 @@ export const handleBridgeFetch = async (request: any, tab?: TabLogin): Promise<B
         current = who.name.toLowerCase() === me.toLowerCase()
         me = who.name
     }
-    const isOwnList = ownProfileUser(url, me)
     const asksAsOwner = request?.own === true
-    if (!asksAsOwner && isOwnList && (await isPublicProfileUnavailable(me))) {
+    if (!asksAsOwner && ownProfileUser(url, me) && (await isPublicProfileUnavailable(me))) {
         return { ok: false, status: 404 }
     }
+    // Its first request is counted as it arrives, any further one as it goes out
     recentTimes.push(now)
+    let isCounted = true
+    const timeLeft = () => deadline - Date.now()
     const run = lane.then(async (): Promise<BridgeResponse> => {
         // Queued behind other requests past the point an answer could arrive in
         // time, or while a second account began signing in
-        if (deadline - Date.now() < MIN_FETCH_MS || (await isViewerConnecting())) {
+        if (timeLeft() < MIN_FETCH_MS || (await isViewerConnecting())) {
             return busy()
         }
-        return withDeadline(deadline - Date.now(), async signal => {
-            try {
-                const { response: r, blockPage } = tab
-                    ? await fetchAsTab(url, tab, signal).then(response => ({
-                          response,
-                          blockPage: isBlockPage(response),
-                      }))
-                    : await fetchLoggedIn(url, {
-                          signal,
-                          canRetry: () => deadline - Date.now() >= MIN_FETCH_MS,
-                          // the retry is a request too
-                          onRetry: () => recentTimes.push(Date.now()),
-                          onSwitched: (blocked, answered, status) =>
-                              log(
-                                  'bridge',
-                                  `[reveddit] bridge: block page in cache mode ${blocked}, ${answered} got through (${status})`,
-                              ),
-                      })
-                if (!r.ok) {
-                    log(
-                        'bridge',
-                        `[reveddit] bridge: ${url.split('?')[0]} -> ${r.status}${blockPage ? ' (block page)' : ''}`,
-                    )
-                    if (r.status === 429) {
-                        noteRateLimited(tab)
-                    }
-                    return { ok: false, status: r.status, data: null }
-                }
-                const json = await r.json()
-                if (isMembersOnlyAnswer(json)) {
-                    log('bridge', `[reveddit] bridge: ${url.split('?')[0]} -> members-only community, answered 403`)
-                    return { ok: false, status: 403, data: MEMBERS_ONLY_ANSWER }
-                }
-                return {
-                    ok: true,
-                    status: r.status,
-                    data: toPublicView(json, await getPublicViewContext(me, current, isOwnList && asksAsOwner)),
-                    view: 'logged_in',
-                }
-            } catch (err: any) {
-                return { ok: false, status: 0, error: signal.aborted ? 'timeout' : String(err?.message || err) }
-            }
-        })
+        const asked: Asked = {
+            url,
+            ask: pageAskOf(url),
+            tab,
+            me,
+            current,
+            asksAsOwner,
+            timeLeft,
+            onRequest: () => {
+                lastRequestAt = Date.now()
+                if (!isCounted) recentTimes.push(lastRequestAt)
+                isCounted = false
+            },
+            log,
+        }
+        return withDeadline(timeLeft(), signal => answerAsked(asked, signal))
     })
     lane = run
         .then(

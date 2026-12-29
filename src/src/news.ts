@@ -161,6 +161,11 @@ export const MECHANISM_OWN_LIST_PAGES = 'ownListPages'
 // reads them whatever its JSON does; 'off' never reads them, so a refused
 // JSON rests the account and the logged-out view checks meanwhile, as before.
 export const MECHANISM_VIEWER_PAGES = 'viewerPages'
+// Reddit's web pages for what reveddit.com asks the bridge, while Reddit refuses
+// it as JSON (bridge-pages.ts): 'auto' reads them while that kind of JSON rests,
+// and tries the JSON again as each rest ends; 'on' reads them whatever the JSON
+// does; 'off' never reads them, so the site gets the JSON's refusal, as before.
+export const MECHANISM_BRIDGE_PAGES = 'bridgePages'
 
 interface NewsFeed {
     messages: NewsMessage[]

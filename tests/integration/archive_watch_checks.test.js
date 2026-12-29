@@ -121,7 +121,7 @@ const tabOf = url => {
 const ownOf = url => {
     const comment = /\/comments\/[a-z0-9]+\/comment\/([a-z0-9]+)\//.exec(url)
     if (comment) return `t1_${comment[1]}`
-    const post = /\/r\/[A-Za-z0-9_]+\/comments\/([a-z0-9]+)\/(?:[?#]|$)/.exec(url)
+    const post = /\/r\/[A-Za-z0-9_]+\/comments\/([a-z0-9]+)\/the_title_of_t3_\1\/(?:[?#]|$)/.exec(url)
     return post ? `t3_${post[1]}` : undefined
 }
 const readOf = url => tabOf(url) || ownOf(url) || new URL(url).pathname

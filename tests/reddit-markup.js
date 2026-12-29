@@ -263,16 +263,31 @@ const actionRow = (id, score, hidden, verdict, rowIn) => {
         : row
 }
 
-// A comment tree, naming its post
-export const commentTree = (comments, { post = POST } = {}) =>
-    `<shreddit-comment-tree id="comment-tree" post-id="${post}">${[].concat(comments).join('')}</shreddit-comment-tree>`
+// A comment tree, naming its post, and how many comments the thread has where
+// total is given
+export const commentTree = (comments, { post = POST, total } = {}) =>
+    `<shreddit-comment-tree id="comment-tree" post-id="${post}"${total === undefined ? '' : ` total-comments="${total}"`}>` +
+    `${[].concat(comments).join('')}</shreddit-comment-tree>`
+
+// The button that fetches the replies a new reddit thread page left out of the
+// comment it's drawn in, with how many (the saves of 12-19), and the thread's
+// own at the tree's end, which gives no number
+const morePartial = (query, inner) =>
+    `<faceplate-partial class="more-comments-partial" src="/svc/shreddit/more-comments/${SUBREDDIT}/${POST}?${query}" method="post">` +
+    `<input type="hidden" name="cursor" value="Y29tbWVudHRyZWU=">${inner}</faceplate-partial>`
+export const moreReplies = count =>
+    morePartial(
+        'sort=TOP&amp;startingDepth=1',
+        `<button type="button"><faceplate-number number="${count}" pretty></faceplate-number> more replies</button>`,
+    )
+export const moreAtEnd = morePartial('top-level=1&amp;comments-remaining=75', '<shreddit-loading></shreddit-loading>')
 
 // A thread page's post and comment tree, with the sort it says it shows
 // (CONFIDENCE, TOP, NEW, OLD, CONTROVERSIAL, QA) where given
-export const thread = (comments, { post = POST, sort, title } = {}) =>
+export const thread = (comments, { post = POST, sort, title, total } = {}) =>
     postElement(post, { author: 'op', title }) +
     (sort ? `<shreddit-comment-tree-stats total-comments="1" sort="${sort}"></shreddit-comment-tree-stats>` : '') +
-    commentTree(comments, { post })
+    commentTree(comments, { post, total })
 
 // A comment's own new reddit page, as the personal archive's check reads it:
 // the post, then a tree naming the comment, holding it as the page's focus.
@@ -404,7 +419,9 @@ export const oldComment = (
             : '') +
         (score !== undefined && !scoreHidden ? oldScores(score, vote) : '') +
         ` <time datetime="${created}" class="live-timestamp">1 hour ago</time>` +
-        (nsfw ? ' <span class="nsfw-stamp stamp"><acronym title="Adult content: Not Safe For Work">NSFW</acronym></span>' : '') +
+        (nsfw
+            ? ' <span class="nsfw-stamp stamp"><acronym title="Adult content: Not Safe For Work">NSFW</acronym></span>'
+            : '') +
         (edited
             ? `<time class="edited-timestamp" title="last edited 1 hour ago"${edited === true ? '' : ` datetime="${edited}"`}>*</time>`
             : '') +
@@ -435,7 +452,8 @@ const oldScores = (score, vote) => {
 // draws a post removed and then deleted: class deleted, and no fullname or
 // author, its id only in its permalink. type is its community's type.
 // authorId is its data-author-fullname; nsfw, locked and stickied are old
-// reddit's marks for those, as a listing draws them.
+// reddit's marks for those, as a listing draws them. crosspostable draws the
+// button a signed-in reader gets on a post others can see (saves 25, 55, 79, 81).
 export const oldPost = (
     post,
     {
@@ -456,6 +474,7 @@ export const oldPost = (
         promoted = false,
         subreddit = SUBREDDIT,
         type = 'public',
+        crosspostable = false,
     } = {},
 ) =>
     `<div class=" thing id-${post}${stickied ? ' stickied' : ''}${nsfw ? ' over18' : ''}${locked ? ' locked' : ''} link self${deleted ? ' deleted' : ''}" data-promoted="${promoted}"` +
@@ -478,6 +497,10 @@ export const oldPost = (
         ? `<div class="expando"><form class="usertext"><div class="usertext-body may-blank-within md-container${takedown ? ' admin_takedown' : ''}">` +
           (text !== undefined ? `<div class="md">${text}</div>` : boxText) +
           `</div></form></div>`
+        : '') +
+    (crosspostable
+        ? `<ul class="flat-list buttons"><li class="crosspost-button"><a class="post-crosspost-button" href="javascript: void 0;" ` +
+          `data-crosspost-fullname="${post}">crosspost</a></li></ul>`
         : '') +
     `</div></div>`
 
@@ -505,6 +528,17 @@ export const oldThread = (comments, { post = POST, sort, title, postThing } = {}
 export const oldMore = id =>
     `<div class=" thing id-${id} noncollapsed morechildren " data-fullname="${id}" data-type="morechildren">` +
     `<p class="parent"></p><div class="entry unvoted"><span class="morecomments"><a class="button">load more comments</a></span></div></div>`
+
+// Its button for the replies a thread's page left out, naming them (the saves of
+// 12-19), and the link in place of those too deep for the page (save 52)
+export const oldMoreReplies = (ids, count = ids.length, post = POST) =>
+    `<div class=" thing noncollapsed morechildren " data-type="morechildren"><p class="parent"></p><div class="entry unvoted">` +
+    `<span class="morecomments"><a class="button" href="javascript:void(0)" ` +
+    `onclick="return morechildren(this, '${post}', 'top', '${ids.join(',')}', 'False')">load more comments` +
+    `<span class="gray">&nbsp;(${count} replies)</span></a></span></div></div>`
+export const oldDeeper = path =>
+    `<div class=" thing id-t1__ noncollapsed morerecursion " data-fullname="t1__" data-type="morerecursion"><p class="parent"></p>` +
+    `<div class="entry unvoted"><span class="deepthread"><a href="${path}">continue this thread</a></span></div></div>`
 
 // Old reddit's comment page of one community, /r/SUB/comments/ (Step 2), as the
 // Phase 0 saves of 12-04 draw it, their structure only: each comment listed
@@ -546,10 +580,12 @@ const articles = cards =>
         .concat(cards)
         .map(card => `<article>${card}</article>`)
         .join('')
-export const postsFeed = (cards, { ads = 0 } = {}) => `<shreddit-feed>${articles(cards)}${AD.repeat(ads)}</shreddit-feed>`
+export const postsFeed = (cards, { ads = 0 } = {}) =>
+    `<shreddit-feed>${articles(cards)}${AD.repeat(ads)}</shreddit-feed>`
 // A batch Reddit's script adds to the feed as the person scrolls (save 31):
 // its cards in a faceplate-batch, an ad among them
-export const postsBatch = (cards, { ads = 0 } = {}) => `<faceplate-batch>${articles(cards)}${AD.repeat(ads)}</faceplate-batch>`
+export const postsBatch = (cards, { ads = 0 } = {}) =>
+    `<faceplate-batch>${articles(cards)}${AD.repeat(ads)}</faceplate-batch>`
 // And on old reddit (saves 05 and 32): its things in #siteTable, no text, each
 // with a clearleft after it, and the server's render line where rendered is
 // given (in ms)
@@ -618,26 +654,112 @@ export const profilePost = (id, options = {}) =>
 // A profile tab's feed as the server sends it, and a batch Reddit's script adds
 // as the person scrolls (saves 76 and 82): each card in an <article>, the last
 // `observed` inside the load-more observer Reddit puts among them, and, where
-// after is given, the next batch's partial at the end, its cursor after
+// after is given, the next batch's partial at the end, its cursor after, in the
+// tab and the order the page is in
 const profileArticles = (cards, observed) => {
     const all = [].concat(cards)
     const cut = all.length - Math.min(observed, all.length)
     return (
         articles(all.slice(0, cut)) +
-        (cut < all.length ? `<shreddit-feed-load-more-observer>${articles(all.slice(cut))}</shreddit-feed-load-more-observer>` : '')
+        (cut < all.length
+            ? `<shreddit-feed-load-more-observer>${articles(all.slice(cut))}</shreddit-feed-load-more-observer>`
+            : '')
     )
 }
-const loadAfter = after =>
-    after ? `<faceplate-partial slot="load-after" loading="lazy" src="/svc/shreddit/profiles/profile_comments-more-posts/new/?after=${after}"></faceplate-partial>` : ''
-export const profileFeed = (cards, { observed = 0, after } = {}) =>
-    `<shreddit-feed>${profileArticles(cards, observed)}${loadAfter(after)}</shreddit-feed>`
-export const profileBatch = (cards, { observed = 0, after } = {}) =>
-    `<faceplate-batch>${profileArticles(cards, observed)}${loadAfter(after)}</faceplate-batch>`
+const loadAfter = ({ after, feed = 'comments', sort = 'new' }) =>
+    after
+        ? `<faceplate-partial slot="load-after" loading="lazy" src="/svc/shreddit/profiles/profile_${feed}-more-posts/${sort}/?after=${after}"></faceplate-partial>`
+        : ''
+export const profileFeed = (cards, { observed = 0, ...next } = {}) =>
+    `<shreddit-feed>${profileArticles(cards, observed)}${loadAfter(next)}</shreddit-feed>`
+export const profileBatch = (cards, { observed = 0, ...next } = {}) =>
+    `<faceplate-batch>${profileArticles(cards, observed)}${loadAfter(next)}</faceplate-batch>`
 // And on old reddit (saves 80 and 81): its things in #siteTable, each with a
 // clearleft after it, comments with their thread's title above them (listed)
 // and posts without their text (oldPost), and the server's render line where
 // rendered is given (in ms)
 export const oldProfilePage = (things, options) => oldPostsPage(things, options)
+
+// What a new reddit page says of the account or the community it's about, for its
+// own scripts (saves 27 to 31 and 72 to 77)
+const pageDataTag = (name, data) => `<${name} data="${JSON.stringify(data).replaceAll('"', '&quot;')}"></${name}>`
+// A new reddit page around main, as Reddit sends it to the login whose id is
+// reader, or to a signed-out reader where that's null
+const newFrame = (main, reader) =>
+    `<!DOCTYPE html><html lang="en"><body><shreddit-app${reader ? ` user-logged-in="true" logged-in-user-id="${reader}"` : ''}>` +
+    `${main}</shreddit-app></body></html>`
+export const newThreadPage = (main, { reader = 't2_reader1' } = {}) => newFrame(main, reader)
+// A profile's: the account's name and id, its card with its karma and the day it
+// was made, then the feed of one tab, or the tab's mark for none
+export const profilePage = (
+    { name, id = 't2_owner1', karma = [157, 5114], made = '2021-11-06T00:00:00.000Z', nsfw = false },
+    cards = [],
+    { reader = 't2_reader1', ...options } = {},
+) =>
+    newFrame(
+        pageDataTag('reddit-page-data', { profile: { id, name, isNsfw: nsfw } }) +
+            `<p><faceplate-tooltip><span slot="trigger" data-testid="karma-number">${karma[0] + karma[1]}</span>` +
+            `<span>${karma[0].toLocaleString('en-US')} post karma, ${karma[1].toLocaleString('en-US')} comment karma</span></faceplate-tooltip></p>` +
+            `<p><faceplate-tooltip><span slot="trigger"><time datetime="${made}" data-testid="cake-day">5 y</time></span></faceplate-tooltip></p>` +
+            (cards.length
+                ? profileFeed(cards, options)
+                : '<shreddit-feed><div id="empty-feed-content">nothing yet</div></shreddit-feed>'),
+        reader,
+    )
+// A community's: what it is, the posts its moderators pinned in a row of cards of
+// their own, then its feed. pinned: { id, title } each. type: { icon, word }, the
+// drawing and the word its header says who can read it with, which nothing else on
+// the page does. No save is of a community that isn't public.
+export const PUBLIC = { icon: 'browser', word: 'Public' }
+const communityHeader = ({ icon, word }) => {
+    const line = (name, words) =>
+        `<rpl-tooltip appearance="inverted"><div class="flex items-center w-max"> <svg rpl class="me-xs" height="16" icon-name="${name}" width="16"><path d="M0 0Z"></path></svg> ${words} </div>` +
+        `<span slot="content"><p class="my-0">About it</p></span></rpl-tooltip>`
+    return `<shreddit-subreddit-header>${line('cake', 'Created Aug 28, 2011')}${line(icon, word)}</shreddit-subreddit-header>`
+}
+export const communityPage = (
+    name,
+    { id = 't5_abc12', nsfw = false, quarantined = false, type, pinned = [], cards = [], reader = 't2_reader1' } = {},
+) =>
+    newFrame(
+        pageDataTag('reddit-page-data', { subreddit: { id, name, isNsfw: nsfw, isQuarantined: quarantined } }) +
+            pageDataTag('shreddit-screenview-data', {
+                subreddit: { id, name: name.toLowerCase(), nsfw, quarantined },
+            }) +
+            (type ? communityHeader(type) : '') +
+            `<ul>${pinned
+                .map(
+                    post =>
+                        `<li><a class="block" href="/r/${name}/comments/${post.id.slice(3)}/a_title/">` +
+                        `<community-highlight-card clickable highlighted id="highlight_card_${post.id}" subreddit-prefixed-name="r/${name}">` +
+                        `<h2 slot="title">${post.title}</h2></community-highlight-card></a></li>`,
+                )
+                .join('')}</ul>` +
+            postsFeed(cards),
+        reader,
+    )
+// Old reddit's profile, for the login named reader: its things, and beside them
+// the box that names the account, with its karma and when it was made (saves 80
+// and 81). after: the item its next link starts after.
+export const oldProfileOf = (
+    { name, id = 't2_owner1', karma = [157, 5114], made = '2021-11-06T19:11:50+00:00' },
+    things = [],
+    { reader = 'reader', after } = {},
+) =>
+    `<!doctype html><html><head><script>r.setup({"logged": ${reader ? `"${reader}"` : false}})</script></head><body>` +
+    `<div class="side"><div class="titlebox"><h1>${name}</h1><span class="karma">${karma[0].toLocaleString('en-US')}</span>&#32; post karma<br/>` +
+    `<span class="karma comment-karma">${karma[1].toLocaleString('en-US')}</span>&#32; comment karma` +
+    `<a href="/premium" data-type="account" data-fullname="${id}">give premium</a>` +
+    `<span class="age">redditor for&#32;<time title="a day" datetime="${made}">5 years</time></span></div></div>` +
+    `<div class="content" role="main"><div id="siteTable" class="sitetable linklisting">` +
+    (things.length
+        ? things.map(thing => `${thing}<div class="clearleft"></div>`).join('')
+        : '<p id="noresults" class="error">nothing here</p>') +
+    (after
+        ? `<div class="nav-buttons"><span class="nextprev">view more:&#32;<span class="next-button">` +
+          `<a href="https://old.reddit.com/user/${name}/comments/?count=25&amp;after=${after}" rel="nofollow next">next &rsaquo;</a></span></span></div>`
+        : '') +
+    `</div></div></body></html>`
 
 // A page as Reddit makes it for a login, or with no name for a signed-out
 // reader: its frame alone, which names the account (the saves of 12-19 and
@@ -667,3 +789,13 @@ export const oldPageFor = (name, main = '') =>
         : `Want to join?&#32;<a href="https://www.reddit.com/login" class="login-required login-link">Log in</a>&#32;or&#32;` +
           `<a href="https://www.reddit.com/login" class="login-required">sign up</a>&#32;in seconds.`) +
     `</span></div></div><div class="content" role="main">${main}</div></body></html>`
+// The page for an address with a name in other letters than its own, a post's
+// without its title, or a removed post's with the title it had, which sends only a
+// browser on, by script (four pages of 2026-12-29, trimmed)
+export const sentOn = path =>
+    `<html><head><title>Reddit - The heart of the internet</title></head><body>` +
+    `<shreddit-app user-logged-in="true" logged-in-user-id="t2_abc123"><div><ac-dispatch detail="{&quot;value&quot;:` +
+    `&quot;https://www.reddit.com${path.split('?')[0]}&quot;}" event-name="canonical-url-updated" trigger="init">` +
+    `</ac-dispatch>     </div>   <div id="shreddit-redirect">     <ac-call nonce="N_0" delay="0" ` +
+    `method="location.replace(&quot;${path.replaceAll('&', '&amp;')}&quot;)" target="window" trigger="init"></ac-call>` +
+    `   </div></shreddit-app></body></html>`

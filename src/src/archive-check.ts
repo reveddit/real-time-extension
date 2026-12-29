@@ -25,6 +25,7 @@ import {
     buildPostThreadUrl,
     classifyCommentPage,
     FetchHtml,
+    fetchItemPage,
     isCaptchaPage,
     isSolvedChallengeUrl,
     OwnPostPage,
@@ -106,37 +107,37 @@ export const inReadTurn = async <T>(read: () => Promise<T>): Promise<T | 'busy'>
     }
 }
 
+// A comment or a post to check, by what was kept of it
+interface ToRead {
+    id: string
+    post: string
+    subreddit: string
+    // A post's, for its address
+    title?: string
+    watched?: true
+}
+
 // One comment's own page, and what its element says; or a post's (Step 3),
 // named as its own post, its thread page, and what its element says there
 // (parse_html/new.ts readOwnPostPage), for a copy marked watched by its rule for
-// a watched person's post (finding 174). A page served for another comment or
-// post, or none, moves the signed-out fetcher to its next route. The full
-// page, not page-verify's svc partial, which isn't measured to carry the
-// comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
+// a watched person's post (finding 174), or where its old link leads now. A page
+// served for another comment or post, or none, moves the signed-out fetcher to its
+// next route. The full page, not page-verify's svc partial, which isn't measured to
+// carry the comment's own element (PERSONAL-ARCHIVE-PLAN-2026-11.md §4).
 const readOwnPage = async (
     fetchHtml: FetchHtml,
-    id: string,
-    post: string,
-    subreddit: string,
-    watched: boolean,
+    { id, post, subreddit, title = '', watched }: ToRead,
 ): Promise<OwnPostPage> => {
     const isPost = id === post
     const url = isPost
-        ? buildPostThreadUrl(subreddit, post)
+        ? buildPostThreadUrl(subreddit, post, title)
         : buildCommentThreadUrl(`/r/${subreddit}/comments/${post.replace(/^t3_/, '')}/`, id)
     if (!url) return { verdict: 'unknown' }
     const servedFor = isPost
         ? (html: string) => postPageServed(html, id)
         : (html: string) => classifyCommentPage(html, id, 'removed') !== 'unknown'
-    const readPage = (html: string): OwnPostPage =>
-        isPost ? readOwnPostPage(html, id, watched) : readOwnComment(html, id)
-    const html = await fetchHtml(url, servedFor)
-    const read = readPage(html)
-    if (read.verdict !== 'unknown' || servedFor(html)) return read
-    // Reddit's challenge, solved once, as page-verify solves it, and its answer
-    // read with the same account
-    const solved = solveChallenge(html, url)
-    return solved ? readPage(await fetchHtml(solved, servedFor)) : { verdict: 'unknown' }
+    const html = await fetchItemPage(fetchHtml, url, servedFor)
+    return isPost ? readOwnPostPage(html, id, watched) : readOwnComment(html, id)
 }
 
 // What a failed read says of the page itself, which says nothing of the
@@ -165,8 +166,8 @@ const httpFailure = (status: number) => new Error(`www.reddit.com request failed
 
 // A signed-in read's answer, as the check takes it: the page, or an error
 // the check reads as the signed-out fetcher's. A page that isn't the comment's
-// goes back to readOwnPage, which solves a first challenge and reads anything
-// else as unknown, but a captcha or a challenge met again is no page.
+// goes back to fetchItemPage, which solves a first challenge, and anything else
+// reads as unknown, but a captcha or a challenge met again is no page.
 const pageOf = (
     url: string,
     status: number,
@@ -420,7 +421,7 @@ type OwnPagesRead =
 // read (request-gates.ts extraReadsWait), and whose 429 halves the extras'
 // caps; a person's click isn't one, and waits only for the backoff.
 export const readOwnPages = async (
-    comments: { id: string; post: string; subreddit: string; watched?: true }[],
+    comments: ToRead[],
     stillWanted: () => Promise<boolean>,
     extra: boolean,
 ): Promise<OwnPagesRead> => {
@@ -441,7 +442,7 @@ export const readOwnPages = async (
         const signedOutFetch = async () => (signedOut ??= (await getWwwHtmlFetcher({ kind: 'archive' })).fetchHtml)
         while (queue.length) {
             const comment = queue[0]
-            const { id, post, subreddit, watched } = comment
+            const { id, post, subreddit } = comment
             await awaitReadGap()
             if (!(await stillWanted())) return { verdicts, edits, retitled, later: left(), reads, stopped: 'off' }
             if (isCycleInFlight() || (await isViewerConnecting())) {
@@ -455,13 +456,7 @@ export const readOwnPages = async (
             noteRead()
             reads++
             try {
-                const { verdict, edited, titled } = await readOwnPage(
-                    reader.fetchHtml,
-                    id,
-                    post,
-                    subreddit,
-                    watched === true,
-                )
+                const { verdict, edited, titled } = await readOwnPage(reader.fetchHtml, comment)
                 queue.shift()
                 verdicts[id] = verdict
                 if (edited !== undefined) edits[id] = edited

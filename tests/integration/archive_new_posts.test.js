@@ -306,7 +306,7 @@ const fromPage = (url, id = 5) => ({
 let pages, requests
 const pageIdOf = url => {
     const comment = String(url).match(/\/comment\/([a-z0-9]+)\//)
-    return comment ? `t1_${comment[1]}` : `t3_${(String(url).match(/\/comments\/([a-z0-9]+)\//) || [])[1]}`
+    return comment ? `t1_${comment[1]}` : `t3_${(String(url).match(/\/comments\/([a-z0-9]+)\/question_\d+_about_the_romans\//) || [])[1]}`
 }
 const answer = url => {
     requests.push(pageIdOf(url))

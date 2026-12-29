@@ -8,6 +8,7 @@ import '../mocks/chrome-api.js'
 import { describe, it, expect, vi } from 'vitest'
 import browserMock, { __resetStorage, __getLocalStorage } from '../mocks/webextension-polyfill.js'
 import { res } from '../mocks/responses.js'
+import { sentOn } from '../reddit-markup.js'
 import { lookupItemsByID, lookupItemsByID_fromPublicProfile } from '../../src/src/requests'
 import { verifyFeedPresentPosts } from '../../src/src/page-verify'
 import {
@@ -63,6 +64,20 @@ describe('feed-present post verification', () => {
         })
         expect(results.find(r => r.data.name === POST).data.is_robot_indexable).toBe(false)
         expect(calls.filter(u => u.includes('/comments/post11/'))).toHaveLength(2)
+    })
+
+    it('reads a post removed since, whose permalink only sends a browser on to its new link, in one request', async () => {
+        const calls = installFetch([
+            [`/user/${USER}/comments/?sort=new`, emptyStatePage('comments')],
+            [`/user/${USER}/submitted/?sort=new`, thingIdEl(POST)],
+            [POST_PERMALINK, sentOn('/r/somesub/comments/post11/removed_by_moderator/')],
+        ])
+        const results = await lookupItemsByID_fromPublicProfile([POST], USER, {
+            [POST]: { locked: false, created_utc: Math.floor(Date.now() / 1000) - 3600, permalink: POST_PERMALINK },
+        })
+        expect(results.find(r => r.data.name === POST).data.is_robot_indexable).toBe(false)
+        expect(calls.filter(u => u.includes('/comments/post11/'))).toHaveLength(1)
+        expect(__getLocalStorage().www_post_page_verdicts[POST].v).toBe('removed')
     })
 
     it("paces a post page it can't read instead of fetching it every cycle", async () => {

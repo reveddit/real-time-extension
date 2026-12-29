@@ -20,8 +20,10 @@ import {
     fullnameValue,
     isCaptchaPage,
     isSolvedChallengeUrl,
+    scriptRedirect,
+    fetchItemPage,
 } from '../../src/src/parse_html/new'
-import { comment, commentPage } from '../reddit-markup.js'
+import { comment, commentPage, sentOn } from '../reddit-markup.js'
 
 // HTML fragments modeled on live www.reddit.com responses (verified 2026-07-01)
 
@@ -298,6 +300,18 @@ describe('classifyPostPage', () => {
 
     it('returns unknown when the page is another post', () => {
         expect(classifyPostPage(postPage(''), 't3_other1').status).toBe('unknown')
+    })
+
+    // As the link in the JSON of a post removed since is answered (2026-12-29)
+    it('reads a page that only sends a browser on to its link as a removed post as removed, and any other as unknown', () => {
+        const link = '/r/CantSayAnything/comments/1ukv6vb/'
+        for (const title of ['removed_by_moderator', 'removed_by_reddit']) {
+            expect(classifyPostPage(sentOn(`${link}${title}/`), POST)).toEqual({ status: 'removed' })
+            expect(classifyPostPage(sentOn(`${link}${title}/`), 't3_other1').status).toBe('unknown')
+        }
+        for (const title of ['testtest', 'removed_by_reddit_why', 'not_removed_by_moderator', 'comment/removed_by_moderator']) {
+            expect(classifyPostPage(sentOn(`${link}${title}/`), POST).status, title).toBe('unknown')
+        }
     })
 
     it('returns unknown, not live, for the front page served in place of the post', () => {
@@ -840,6 +854,119 @@ describe('sitePermalink', () => {
 
     it("can't read a comment from the API permalink's redirect shell", () => {
         expect(classifyCommentPage(redirectShell, 't1_phb7gaf')).toBe('unknown')
+    })
+})
+
+// A name in other letters than its own is sent on by script (2026-12-29)
+describe('scriptRedirect', () => {
+    const WWW = 'https://www.reddit.com'
+    const pointing = target =>
+        redirectShell.replace('/r/delta/comments/1x8b2za/comment/phb7gaf/', target.replaceAll('&', '&amp;'))
+
+    it('says where the page of a name in other letters leads', () => {
+        const asked = `${WWW}/user/somebody/comments/?sort=top&t=all`
+        const target = '/user/SomeBody/comments/?sort=top&t=all'
+        expect(scriptRedirect(pointing(target), asked)).toBe(WWW + target)
+        // To a thread's whole address too
+        const thread = '/r/Delta/comments/1x8b2za/a_title/?sort=top'
+        expect(scriptRedirect(pointing(thread), `${WWW}/r/delta/comments/1x8b2za/?sort=top`)).toBe(WWW + thread)
+        // Asked for by its id, should Reddit stop sending a 301 for that
+        expect(scriptRedirect(pointing(thread), `${WWW}/comments/1x8b2za/?sort=top`)).toBe(WWW + thread)
+    })
+
+    it.each([
+        ['another account', '/user/other/comments/'],
+        ['one whose name starts the same', '/user/somebody_else/comments/'],
+        ['another tab', '/user/SomeBody/submitted/'],
+        ['a login page', '/login/?dest=https%3A%2F%2Fwww.reddit.com%2Fuser%2Fsomebody%2Fcomments%2F'],
+        ['another site', 'https://example.com/user/somebody/comments/'],
+        ['the address itself', '/user/somebody/comments/'],
+        ['no address', '\\'],
+    ])('leads nowhere for %s', (_what, target) => {
+        expect(scriptRedirect(pointing(target), `${WWW}/user/somebody/comments/`)).toBeNull()
+    })
+
+    it('is none on a page of its own, whatever its words say', () => {
+        const page = `<p>location.replace(&quot;/user/SomeBody/comments/&quot;)</p>`
+        expect(scriptRedirect(page, `${WWW}/user/somebody/comments/`)).toBeNull()
+    })
+
+    // A post's link ends with its title as Reddit shows it now
+    it('says where a post’s page is from its address without a title, or with another', () => {
+        const target = '/r/delta/comments/1x8b2za/removed_by_moderator/'
+        for (const title of ['', 'a_title/', '_/']) {
+            expect(scriptRedirect(pointing(target), `${WWW}/r/delta/comments/1x8b2za/${title}`), title).toBe(WWW + target)
+        }
+        const onProfile = '/user/SomeBody/comments/1x8b2za/removed_by_reddit/'
+        expect(scriptRedirect(pointing(onProfile), `${WWW}/user/SomeBody/comments/1x8b2za/a_title/`)).toBe(WWW + onProfile)
+    })
+
+    it.each([
+        ['a post to another', 'a_title/', '/r/delta/comments/1x8b2zb/a_title/'],
+        ['a post to one in another community', 'a_title/', '/r/gamma/comments/1x8b2za/a_title/'],
+        ['a post to its own address', 'a_title/', '/r/delta/comments/1x8b2za/a_title/'],
+        ['a comment to its thread', 'comment/phb7gaf/', '/r/delta/comments/1x8b2za/a_title/'],
+        ['a comment to another', 'comment/phb7gaf/', '/r/delta/comments/1x8b2za/comment/phb7gag/'],
+    ])('leads nowhere from %s', (_what, asked, target) => {
+        expect(scriptRedirect(pointing(target), `${WWW}/r/delta/comments/1x8b2za/${asked}`)).toBeNull()
+    })
+})
+
+describe('fetchItemPage', () => {
+    const at = title => `https://www.reddit.com/r/delta/comments/1x8b2za/${title}/`
+    const [OLD, NOW] = [at('a_title'), at('removed_by_moderator')]
+    const shell = sentOn('/r/delta/comments/1x8b2za/removed_by_moderator/?js_challenge=1&x=y')
+    const POST = 'the post'
+    // answers: Reddit's page at each address. Gives what came of it, each
+    // address asked in turn, and whether the reader took what was there.
+    const reading = async (answers, ...mayFollow) => {
+        const asked = []
+        const fetchHtml = async (url, accept) => {
+            asked.push([url, accept(answers[url])])
+            return answers[url]
+        }
+        const html = await fetchItemPage(fetchHtml, OLD, page => page === POST, ...mayFollow)
+        return { html, asked }
+    }
+
+    it('takes one request where the page is there, or one that says nothing', async () => {
+        expect(await reading({ [OLD]: POST })).toEqual({ html: POST, asked: [[OLD, true]] })
+        expect(await reading({ [OLD]: '<p>Hm</p>' })).toEqual({ html: '<p>Hm</p>', asked: [[OLD, false]] })
+    })
+
+    // Taken by the reader, so the signed-out fetcher tries no other route for it
+    it('goes on to where Reddit sends a browser, by its address alone', async () => {
+        expect(await reading({ [OLD]: shell, [NOW]: POST })).toEqual({
+            html: POST,
+            asked: [
+                [OLD, true],
+                [NOW, true],
+            ],
+        })
+    })
+
+    it('goes on once at most, and not where the read may send one request only', async () => {
+        const twice = await reading({ [OLD]: shell, [NOW]: shell })
+        expect(twice.html).toBe(shell)
+        expect(twice.asked.map(([url]) => url)).toEqual([OLD, NOW])
+        const once = await reading({ [OLD]: shell, [NOW]: POST }, () => false)
+        expect(once).toEqual({ html: shell, asked: [[OLD, true]] })
+    })
+
+    it('answers a challenge at each address, once', async () => {
+        const [oldSolved, nowSolved] = [OLD, NOW].map(url => solveChallenge(challengePageJsc, url))
+        const answers = { [OLD]: challengePageJsc, [oldSolved]: shell, [NOW]: challengePageJsc, [nowSolved]: POST }
+        const { html, asked } = await reading(answers)
+        expect(html).toBe(POST)
+        expect(asked).toEqual([
+            [OLD, false],
+            [oldSolved, true],
+            [NOW, false],
+            [nowSolved, true],
+        ])
+        const again = await reading({ [OLD]: challengePageJsc, [oldSolved]: challengePageJsc })
+        expect(again.html).toBe(challengePageJsc)
+        expect(again.asked).toHaveLength(2)
     })
 })
 

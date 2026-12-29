@@ -32,17 +32,19 @@ import {
 import { isLoginWallPage, loginWallLanding } from './login-wall-config'
 import {
     buildCommentThreadUrl,
-    buildPostThreadUrl,
     classifyCommentPage,
     FetchHtml,
+    fetchItemPage,
     fullnameValue,
     isCaptchaPage,
     isOldPostPage,
     isSolvedChallengeUrl,
     postPageServed,
     readOwnPostPage,
+    sitePermalink,
     solveChallenge,
 } from './parse_html/new'
+import { newReddit } from './parse_html/common'
 import {
     oldPageShows,
     ProfileCard,
@@ -85,7 +87,7 @@ export const GOOD: OwnListAnswer = { good: true }
 const isGood = (answer: OwnListAnswer): boolean => !!answer && 'good' in answer
 
 // The statuses that refuse the list. A 5xx is an outage and a 429 a rate limit.
-const REFUSED_STATUSES = new Set([401, 403, 404, 410])
+export const REFUSED_STATUSES = new Set([401, 403, 404, 410])
 
 // Whether a failed read of the own list was a refusal, and why: a 401, 403,
 // 404 or 410, a 200 that isn't JSON, or JSON with no list. Its own test, as
@@ -685,20 +687,20 @@ const readAsAuthor = async (
     item: RememberedItem,
     user: string,
     id: string,
+    mayFollow: () => boolean,
 ): Promise<AuthorPage> => {
     const isPost = item.name.startsWith('t3_')
     const [post, , , subreddit = ''] = getFullIDsFromPath(item.permalink)
-    const url = isPost ? buildPostThreadUrl(subreddit, item.name) : buildCommentThreadUrl(item.permalink, item.name)
-    if (!url || (!isPost && !post)) return 'unknown'
+    // A post's whole link, as a fetch of the address without its title gets no post (reddit.md)
+    const url = isPost ? newReddit + sitePermalink(item.permalink) : buildCommentThreadUrl(item.permalink, item.name)
+    if (!url || !post || (isPost && post !== item.name)) return 'unknown'
     const readComment = (html: string) =>
         oldPageShows(html, item.name, user) ? 'live' : classifyCommentPage(html, item.name, 'removed')
     const served = isPost
         ? (html: string) => postPageServed(html, item.name)
         : (html: string) => readComment(html) !== 'unknown'
     try {
-        let html = await fetchHtml(url, served)
-        const solved = served(html) ? null : solveChallenge(html, url)
-        if (solved) html = await fetchHtml(solved, served)
+        const html = await fetchItemPage(fetchHtml, url, served, mayFollow)
         const asAuthor = subreddit.toLowerCase() === `u_${user.toLowerCase()}`
         // A comment is live to its author, removed or not; [deleted], or its
         // thread without it
@@ -928,6 +930,13 @@ const pageMarks = (list: RememberedList) => {
         })
     }
     return { communities, nsfwThreads, nsfwCommunities }
+}
+// The private communities among those of the user's items, in lower case, for the
+// lists the bridge reads from pages (bridge.ts)
+export const privateCommunitiesOf = async (user: string): Promise<Set<string>> => {
+    const list = await readRememberedList(user)
+    const { communities } = pageMarks({ id: '', items: list?.items ?? [] })
+    return new Set([...communities].filter(([, marks]) => marks.subreddit_type === 'private').map(([name]) => name))
 }
 
 // One item of the list in the JSON's shape, as checkForChanges_thing_byId
@@ -1443,7 +1452,7 @@ export const readOwnPages = async (ctx: CheckContext): Promise<OwnPagesCheck> =>
     let itemsFailed = ''
     const readItem = async (item: RememberedItem) => {
         slots--
-        const page = await readAsAuthor(fetchHtml, item, user, before?.id || changes.id || '')
+        const page = await readAsAuthor(fetchHtml, item, user, before?.id || changes.id || '', () => !isInItsPlace())
         if (typeof page === 'object' && page.words) pageWords.set(item.name, page.words)
         if (page === 'gone' || (typeof page === 'object' && page.served)) itemAt = now
         return page
