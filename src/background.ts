@@ -514,7 +514,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             sendResponse({ ok: false, error: 'forbidden' })
             return true
         }
-        answerOwnPage(request.user, isOtherIdentity(sender?.tab)).then(sendResponse)
+        answerOwnPage(request.user, !hasMainLogin(sender?.tab)).then(sendResponse)
         return true
     } else if (request.action === 'own-words') {
         // And its ask for the words of the visitor's own removed comments in
@@ -524,7 +524,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             sendResponse({ ok: false, error: 'forbidden' })
             return true
         }
-        answerOwnWords(request.ids, { url, otherIdentity: isOtherIdentity(sender?.tab) }).then(sendResponse)
+        answerOwnWords(request.ids, { url, otherIdentity: !hasMainLogin(sender?.tab) }).then(sendResponse)
         return true
     } else if (SITE_ACTIONS.includes(request.action)) {
         // reveddit.com's asks for the archive's copies of removed comments and

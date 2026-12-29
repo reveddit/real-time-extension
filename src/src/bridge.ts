@@ -120,7 +120,7 @@ import {
     withDeadline,
     workerSession,
 } from './logged-in-fetch'
-import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext } from './viewer'
+import { isViewerConnecting, hasRedditLoginCookie, inIncognitoContext, inIncognitoCopy } from './viewer'
 import { fetchAsTab, loginFingerprint, tabLoginName, TabLogin, withoutTabMarker } from './tab-login'
 import { answerFromPages, isPagesMarker, PageAsk, pageAskOf, PagesAnswer } from './bridge-pages'
 import { pageFetcher, pagesMode, privateCommunitiesOf, REFUSED_STATUSES } from './own-pages'
@@ -586,10 +586,10 @@ const ownProfileUser = (url: string, me: string): boolean => {
 // The account a reveddit.com page may be told of: the one monitoring knows,
 // while the browser is signed in to reddit. The name stays stored after a
 // sign-out, and whoever uses the browser then may be someone else.
-// otherIdentity: a private window's or a container's tab, whose account isn't
-// the stored one.
+// otherIdentity: a container's tab, or a private window's beside normal ones,
+// whose account isn't the stored one (viewer.ts hasMainLogin).
 const accountToTell = async (otherIdentity: boolean) =>
-    otherIdentity || inIncognitoContext() || !(await hasRedditLoginCookie()) ? '' : await getLoggedInUser()
+    otherIdentity || inIncognitoCopy() || !(await hasRedditLoginCookie()) ? '' : await getLoggedInUser()
 
 // Whether the user page reveddit.com is about to load is the visitor's own
 // (0.0.6.6), so that it reads that one here even when it has an API key, which
@@ -679,10 +679,11 @@ export const answerOwnWords = async (ids: any, { url, otherIdentity }: { url: st
 // know the IP is hot (message shape matters, see flagIfRateLimited). Other
 // statuses are about one resource and leave the user's warning alone. A
 // private window's reads store nothing, so theirs starts a backoff of their
-// own instead, in memory, as long as the shared one's first.
+// own instead, in memory, as long as the shared one's first. Where every window is
+// private (viewer.ts isAllPrivate), checks go by the same login, so it's shared.
 let privateBackoffUntil = 0
 const noteRateLimited = (tab?: TabLogin) => {
-    if (tab) {
+    if (tab && !inIncognitoContext()) {
         privateBackoffUntil = Date.now() + RATE_LIMIT_BASE_MS
     } else {
         flagIfRateLimited(new Error('www.reddit.com request failed: 429'))

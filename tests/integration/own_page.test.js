@@ -3,8 +3,9 @@
 // unknown, from what monitoring stored, never a name and never a request to
 // reddit. Only www.reveddit.com may ask, in Chrome and Edge directly and in
 // Firefox through the content script's relay, and a private window's or a
-// container's tab learns nothing, as its account isn't the stored one. Nor does
-// any once nobody is signed in to reddit, though the name stays stored.
+// container's tab learns nothing, as its account isn't the stored one (but
+// where every window is private: all_private_firefox.test.js). Nor does any
+// once nobody is signed in to reddit, though the name stays stored.
 
 // Install chrome global BEFORE any source import
 import '../mocks/chrome-api.js'
@@ -142,6 +143,7 @@ describe('who learns whose page it is', () => {
     })
 
     it('nor Chrome’s incognito windows', async () => {
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         expect(await inChrome(ask('alice'))).toEqual({ ok: true, own: 'unknown' })
     })

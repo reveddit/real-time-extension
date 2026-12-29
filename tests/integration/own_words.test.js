@@ -173,6 +173,7 @@ describe('who gets them', () => {
         const other = tab => inFirefox(ask('t1_told'), SITE, 0, tab)
         expect(await other({ incognito: true, cookieStoreId: 'firefox-private' })).toEqual(NONE)
         expect(await other({ cookieStoreId: 'firefox-container-2' })).toEqual(NONE)
+        vi.stubGlobal('__BUILT_FOR__', 'chrome')
         chrome.extension.inIncognitoContext = true
         expect(await inChrome(ask('t1_told'))).toEqual(NONE)
     })

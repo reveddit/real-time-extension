@@ -19,8 +19,9 @@ import { cookie, cookiesApi, fill, find } from '../mocks/cookies.js'
 import { blockPage, json, page, res } from '../mocks/responses.js'
 import { commentEl, commentsPage, emptyStatePage, thingIdEl } from '../mocks/public-profile.js'
 import { ALARM_NAME, PAGE_LOGIN } from '../../src/src/common'
+import { PUBLIC_PROFILE_UNAVAILABLE_KEY } from '../../src/src/lookup-status'
 import { publicViewMarking } from '../../src/src/public-cookies'
-import { ARCHIVE_SETTINGS_KEY, PAGE_WRITE, getUserInit } from '../../src/src/storage'
+import { ARCHIVE_SETTINGS_KEY, PAGE_WRITE, getRateLimitBackoffRemainingMs, getUserInit } from '../../src/src/storage'
 import { hasMainLogin, isAllPrivate, isBesideNormalWindows } from '../../src/src/viewer'
 
 const USER = 'Alice'
@@ -205,6 +206,43 @@ describe('a Firefox whose windows are all private', () => {
             ),
         ).toEqual({ ok: true, answer: true })
         expect(__getSyncStorage()[`removed_u_${USER}`][GONE].u).toBe(false)
+    })
+
+    // Its tabs hold the login the checks go by, so the site is told of that account
+    // as in a normal window
+    it('tells reveddit.com whose page it shows, and since when others can’t see the account', async () => {
+        const ownPage = user =>
+            background.send({ action: 'own-page', user }, { tab: REVEDDIT_TAB, url: REVEDDIT_TAB.url, frameId: 0 })
+        expect(await ownPage(USER)).toEqual({ ok: true, own: 'yes', unchecked: true })
+        expect(await ownPage('Bob')).toEqual({ ok: true, own: 'no' })
+        background.alarm(ALARM_NAME)
+        await checked()
+        await vi.waitFor(async () => expect(await ownPage(USER)).toEqual({ ok: true, own: 'yes' }))
+        const since = Date.now() - 3600 * 1000
+        __getLocalStorage()[PUBLIC_PROFILE_UNAVAILABLE_KEY] = { alice: { t: Date.now(), since } }
+        expect(await ownPage(USER)).toEqual({ ok: true, own: 'yes', hiddenSince: since })
+    })
+
+    it('gives a thread on reveddit.com the words of the comment a check found removed', async () => {
+        background.alarm(ALARM_NAME)
+        await checked()
+        await vi.waitFor(() => expect(removals()).toEqual([GONE]))
+        const url = 'https://www.reveddit.com/v/pics/comments/abc123/a_title/'
+        expect(
+            await background.send(
+                { action: 'own-words', ids: [UP, GONE] },
+                { tab: { ...REVEDDIT_TAB, url }, url, frameId: 0 },
+            ),
+        ).toEqual({ ok: true, author: USER, words: { [GONE]: { body: wordsOf(GONE) } } })
+    })
+
+    it('pauses its checks once a read of reveddit.com’s meets a 429', async () => {
+        fill([cookie('reddit_session', 'alices', { storeId: REVEDDIT_TAB.cookieStoreId })])
+        globalThis.fetch = vi.fn(async () => res(429, ''))
+        const url = 'https://www.reddit.com/user/someone/about.json'
+        const sender = { tab: REVEDDIT_TAB, url: REVEDDIT_TAB.url, frameId: 0 }
+        expect(await background.send({ action: 'bridge-fetch', url }, sender)).toMatchObject({ ok: false, status: 429 })
+        expect(await getRateLimitBackoffRemainingMs()).toBeGreaterThan(0)
     })
 
     // None are kept there. The setting may still be on from before.
