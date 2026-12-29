@@ -731,6 +731,34 @@ describe('three or four posts pinned to the profile', () => {
         expect(listed().sort()).toEqual(newest().sort())
     })
 
+    // Their page, which says what's pinned, is read first once the person is back.
+    // It may fail, and the batch left from before go ahead of it, which shows none
+    // of them (the review of 0.0.6.9).
+    it.each([15, 60])(
+        'checks %i minutes apart: one pinned stays on the list after a change of accounts, though their page fails',
+        async every => {
+            await pinSome(1, every, false, [3])
+            await run(8)
+            manyAtOnce(60)
+            let refused = 'own:batch'
+            answering(read => (read === refused ? res(503, '') : undefined))
+            do await run(1)
+            while (!tabOf('posts').more)
+            signInAs(OTHER)
+            await run(3)
+            signInAs(USER)
+            refused = 'own:submitted'
+            for (let n = 0; n < 16; n++) {
+                await run(1)
+                expect(listed()).toContain('t3_b17')
+            }
+            expect(listed()).toContain('t3_e111')
+            refused = ''
+            await run(20)
+            expect(listed().sort()).toEqual(newest().sort())
+        },
+    )
+
     // Newer ones deleted, the batch after them reads past where the gap starts
     it('a gap it has read into goes on from there', async () => {
         await pinSome(3, 1)

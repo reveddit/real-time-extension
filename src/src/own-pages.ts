@@ -506,10 +506,11 @@ const OTHERS_MAX = 5
 const left = (state: OwnPagesState): Left => {
     const { user, lastMore, turn, postAt, postLast, markedLast, markedTurn } = state
     // Its first page is read first once they're back, which gives the batch
-    // after pinned posts again
+    // after pinned posts again. Should it fail, another batch may go before it,
+    // which shows none of the posts pinned.
     const tab = (kept: TabState) =>
         withPlaces(
-            { at: 0 },
+            { at: 0, ...(kept.pinned && { pinned: kept.pinned }) },
             placesOf(kept)
                 .filter(({ below }) => below)
                 .map(place => ({ ...place, instead: true })),
