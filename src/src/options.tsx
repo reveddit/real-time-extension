@@ -522,17 +522,22 @@ function OptionsPage() {
   }
 
   const runCheckNow = () =>
-    sendMessageAny({ action: 'run-check-now' }, (resp: { started?: boolean; throttled?: boolean }) => {
-      if (runtimeAny.lastError || !resp) {
-        setDiagNote("Couldn't start a check. Try reopening this page.")
-        return
-      }
-      setDiagNote(
-        resp.throttled
-          ? 'A check you started already ran in the last minute.'
-          : 'Check started. Wait about 30 seconds, then copy the log.',
-      )
-    })
+    sendMessageAny(
+      { action: 'run-check-now' },
+      (resp: { started?: boolean; throttled?: boolean; private?: boolean }) => {
+        if (runtimeAny.lastError || !resp) {
+          setDiagNote("Couldn't start a check. Try reopening this page.")
+          return
+        }
+        setDiagNote(
+          resp.private
+            ? 'To run a check, open these options in a normal window, not a private or incognito one.'
+            : resp.throttled
+              ? 'A check you started already ran in the last minute.'
+              : 'Check started. Wait about 30 seconds, then copy the log.',
+        )
+      },
+    )
 
   const copyLog = () => {
     setLogBusy(true)

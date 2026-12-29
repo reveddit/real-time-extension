@@ -301,6 +301,23 @@ describe('a page is heard only where it can say', () => {
         expect(stored()).toBe('Bob')
     })
 
+    // Its check would keep the name, and start watching that account
+    it('nor by "Check now" there, which asks Reddit nothing and stores nothing', async () => {
+        const kept = () => JSON.stringify([__getLocalStorage(), __getSyncStorage()])
+        chrome.extension.inIncognitoContext = true
+        fill([cookie('reddit_session', 'carols')])
+        const before = kept()
+        expect(await background.send({ action: 'run-check-now' })).toEqual({ private: true })
+        await settle()
+        expect(asked).toEqual([])
+        expect(kept()).toBe(before)
+        // Nor does it count as the check a minute a normal window's may ask for
+        chrome.extension.inIncognitoContext = false
+        fill([cookie('reddit_session', 'alices')])
+        expect(await background.send({ action: 'run-check-now' })).toEqual({ started: true })
+        await vi.waitFor(() => expect(asked).toContain('/user/me.json'))
+    })
+
     it.each([
         ['new', newPageFor],
         ['old', oldPageFor],

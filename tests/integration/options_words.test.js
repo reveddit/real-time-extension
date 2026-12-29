@@ -273,9 +273,13 @@ describe("the options page's words", () => {
     })
 
     it('are plain after each thing the page can be asked to do', async () => {
+        const answers = { ...ANSWERS }
         const { document, shows, button, type, pressEnter } = await open({
             local: { ...COPIES_ON, ...WATCHING },
-            load: withDialogs,
+            load: () => {
+                withDialogs()
+                answering(answers)()
+            },
         })
         globalThis.navigator.clipboard = { writeText: () => Promise.resolve() }
         const interval = document.getElementById('interval')
@@ -292,6 +296,12 @@ describe("the options page's words", () => {
         await shows('Copied 2 lines.')
         button('Clear the log').click()
         await shows('Log cleared.')
+        answers['run-check-now'] = { throttled: true }
+        button('Check now').click()
+        await shows('A check you started already ran in the last minute.')
+        answers['run-check-now'] = { private: true }
+        button('Check now').click()
+        await shows('To run a check, open these options in a normal window, not a private or incognito one.')
         // Each confirmation, open
         button('Clear all copies').click()
         button('Connect a second account').click()

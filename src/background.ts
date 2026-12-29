@@ -602,6 +602,12 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
             .catch(err => sendResponse({ error: String(err?.message || err) }))
         return true
     } else if (request.action === 'run-check-now') {
+        // Chrome's incognito copy has no checks: one would store the name of the
+        // account that only a private window is signed in to
+        if (inIncognitoContext()) {
+            sendResponse({ private: true })
+            return true
+        }
         const now = Date.now()
         if (now - lastManualCheckTs < MANUAL_CHECK_MIN_INTERVAL_MS) {
             sendResponse({ throttled: true })
