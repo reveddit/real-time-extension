@@ -1972,9 +1972,9 @@ __metadata:
   linkType: hard
 
 "chrome-types@npm:^0.1.425":
-  version: 0.1.470
-  resolution: "chrome-types@npm:0.1.470"
-  checksum: 10c0/10ece6168aca893a5d393f4544c242dc107b27949a388f6ae3d78bfade66adb44d00f2278ac3a8a1a8f18c796479e97a9998cd7477bcf6a8675e77c2ecceadf9
+  version: 0.1.471
+  resolution: "chrome-types@npm:0.1.471"
+  checksum: 10c0/d25a40acea4b4efcbe0372af0bdc17a423a1955bb68be3f210bc39ba0c477ab211dd2bd4bc6aca75eddeec15f887186a4ec3fd090acbc53ab52eecdc08d327c1
   languageName: node
   linkType: hard
 
@@ -3381,9 +3381,9 @@ __metadata:
   linkType: hard
 
 "globals@npm:^17.4.0":
-  version: 17.15.0
-  resolution: "globals@npm:17.15.0"
-  checksum: 10c0/c1999d652518ee87f669ca409cfa136be56eba954a5a88be76c4612bd6aa482746c50a67389904da05e20ca00fe432233989c91fb7724fff3ac26ba4e06eb20e
+  version: 17.15.1
+  resolution: "globals@npm:17.15.1"
+  checksum: 10c0/6b2c5e6495cfb2fbf22c4e72d0f947a84085868caf06f7dc366f25882324482f1eecccc211a9d75e01d8e6831aae9462fd4e345ae51845d8cb5aa828fc39f753
   languageName: node
   linkType: hard
 
@@ -6633,8 +6633,8 @@ __metadata:
   linkType: hard
 
 "webpack@npm:^5.88.0":
-  version: 5.114.1
-  resolution: "webpack@npm:5.114.1"
+  version: 5.114.4
+  resolution: "webpack@npm:5.114.4"
   dependencies:
     "@types/estree": "npm:^1.0.8"
     "@types/json-schema": "npm:^7.0.15"
@@ -6657,7 +6657,7 @@ __metadata:
       optional: true
   bin:
     webpack: bin/webpack.js
-  checksum: 10c0/e98f093f2897931f13aaf5512be8edacf081ebc2ba6d5aecad56c31d15bf9a6bc21035a7a6aa98f9659c5bcd0136214654e52804f622b86a7304e4be7432da4c
+  checksum: 10c0/8945fe1e9444ad0085481c868ee142c3f1b2b5a1deff038a7afbf95585a9bef0da8781e79ab59cad9efa792c5db3e5c9a9d14edadcf6f54dda9c74aede801ff6
   languageName: node
   linkType: hard
 
